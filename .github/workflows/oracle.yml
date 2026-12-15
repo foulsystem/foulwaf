@@ -12,8 +12,9 @@ on:
     paths:
       - "oracle/**"
       - "crates/oracle-client/**"
-      - "crates/engine/src/transformations/**"
+      - "crates/engine/src/transform/**"
       - "crates/engine/src/body/**"
+      - "crates/oracle-client/**"
       - ".github/workflows/oracle.yml"
   workflow_dispatch:
 
