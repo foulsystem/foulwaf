@@ -48,3 +48,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D38 [integration](integration.md): 403 by default, 400 for rules 200002–200009, one HAProxy rule per status
 - D39 [build](build.md): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
 - D40 [integration](integration.md) (amends D29): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
+- D41 [integration](integration.md): `foulwaf-crowdsec` pulls the CrowdSec ban list and denies banned `src-ip` before CRS runs

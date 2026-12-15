@@ -380,25 +380,6 @@ Handle`.
   and answers D25's revisit trigger ("code that fits neither its app nor
   `foulwaf-runtime`") without bending the layout.
 
-## Proposed decisions
+## Decision
 
-These are proposals, not recorded decisions.
-
-- Add CrowdSec support as `crates/crowdsec` (`foulwaf-crowdsec`), wired by
-  `foulwaf-runtime` behind a `crowdsec` cargo feature, configured under a
-  `crowdsec:` YAML key.
-- Pull with `GET /v1/decisions/stream` only: `startup=true` once, then deltas every
-  10 s by default; API key or client certificate; no live mode.
-- Enforce `ban` on `Ip` and `Range` scopes. `captcha` maps to `ban` or is ignored,
-  by config (default: ignore). Ignore and count other types and scopes.
-- Check `src-ip` from the existing `coraza-req` message before queueing; answer
-  with the normal deny (D15, D38) plus a `crowdsec` variable naming type and origin.
-  No HAProxy or n42-gateway change.
-- The ban list fails open: start without waiting for the LAPI, keep the last
-  snapshot on errors, expire entries locally from `duration`.
-- Push usage metrics to `/v1/usage-metrics` every 15 minutes, with the bouncer's
-  item names (`active_decisions`, `dropped`, `processed`), so `cscli metrics`
-  works.
-- Skip captcha, AppSec forwarding, challenges, GeoIP and per-host config. Revisit
-  the bouncer's `crowdsec-tcp` contract (option C) when a user wants to migrate off
-  cs-haproxy-spoa-bouncer.
+Decided in D41 (`docs/decisions/integration.md`).

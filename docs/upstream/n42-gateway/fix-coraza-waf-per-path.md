@@ -79,5 +79,5 @@ when another path of the same backend uses `waf-mode: deny`.
 * `gofmt -l pkg`: only `pkg/acme/x/acme/integration_test.go`, which is already
   reported on `upstream/master` and not touched here.
 
-Note: this conflicts textually with `feat/modsecurity-fail-closed`, which
-edits the same template block. The conflict is trivial to resolve.
+Note: `feat/modsecurity-on-error` (`modsecurity-on-error: deny`, Coraza only)
+is built on this branch and should be merged after it.

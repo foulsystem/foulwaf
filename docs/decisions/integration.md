@@ -60,7 +60,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 ## D20: Upstream the SPOE template fix to n42-gateway
 
 - **Decision:** pull requests to n42-gateway's `rootfs/etc/templates/modsecurity/modsecurity.tmpl` and `haproxy/haproxy.tmpl`:
-  - a global key `modsecurity-fail-closed`, default `false`, that adds `option set-on-error error` to the SPOE agent; optionally a body-buffering key later;
+  - a global key `modsecurity-on-error: deny` (Coraza only), default `pass`, that adds `option set-on-error error` to the SPOE agent; optionally a body-buffering key later;
   - apply the `txn.pathID` condition to each of the eight Coraza rules, not only the last (`v0.17.0:haproxy.tmpl:694-705`);
   - stop writing the bare `master-worker` keyword, which 3.5 rejects (`v0.17.0:haproxy.tmpl:68-69`); every supported start path already passes `-W`.
 
@@ -83,7 +83,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 
 ## D37: Fail closed once enforcing
 
-- **Decision:** wherever `waf-mode` is `deny`, the SPOE config sets `option set-on-error error`, denies when `txn.coraza.error` is greater than 0, and sets `timeout processing 200ms`. HAProxy then rejects the request when the agent errors, times out, is unreachable, or the message is too big. In detect mode HAProxy keeps its default, fail open (D19). Through n42-gateway, this needs the new SPOE error key of D20; its deny-mode 504 rule on `txn.coraza.error` already exists.
+- **Decision:** wherever `waf-mode` is `deny`, the SPOE config sets `option set-on-error error`, denies when `txn.coraza.error` is greater than 0, and sets `timeout processing 200ms`. HAProxy then rejects the request when the agent errors, times out, is unreachable, or the message is too big. In detect mode HAProxy keeps its default, fail open (D19). Through n42-gateway, this needs `modsecurity-on-error: deny` (Coraza only) from D20; its deny-mode 504 rule on `txn.coraza.error` already exists.
 - **Because:** a WAF that enforces but lets every request through when it is down or overloaded protects nothing at the moments that matter. The runtime's bounded queue fails fast with `error` set (D29), so overload turns into a quick reject rather than a timeout.
 - **Cost:** an agent outage becomes an outage of the WAF-enabled routes. 200 ms bounds the latency an evaluation can add.
 - **Revisit when:** the agent's availability in production says otherwise, or a route needs to stay up rather than stay protected; that is the per-route `detect` mode.
@@ -108,3 +108,21 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - `tokio::sync::oneshot` also works without a tokio runtime, but it puts tokio in the runtime's dependency tree for every integration.
 - **Cost:** under disk pressure the audit log loses lines; only `audit_dropped_total` shows it. `queue_timeout` must be kept in step with HAProxy's `timeout processing` by hand.
 - **Revisit when:** the audit log must be lossless: apply back-pressure instead.
+
+
+## D41: CrowdSec ban list, minimal
+
+- **Decision:** a crate `foulwaf-crowdsec` (`crates/crowdsec`), wired in by `foulwaf-runtime` behind a `crowdsec` cargo feature and configured under a `crowdsec:` key (D30):
+  - pulls decisions from the CrowdSec LAPI with `GET /v1/decisions/stream` only: `startup=true` once, then deltas every 10 s by default; API key or client certificate; blocking `ureq` on its own thread, since the runtime has no async executor (D29);
+  - enforces `ban` on the `Ip` and `Range` scopes, from a `HashMap` of addresses and a `prefix-trie` of ranges, rebuilt off the request path and swapped in whole, so lookups take no lock. `captcha` is ignored, or mapped to `ban` by config. Other types and scopes are ignored and counted;
+  - checks `src-ip` from the existing `coraza-req` message (D15) before the request is queued for evaluation. A banned address gets the normal deny (D15, D38) plus a variable naming the decision's type and origin; CRS does not run;
+  - fails open: starts without waiting for the LAPI, keeps the last snapshot on errors, and expires entries locally from their `duration`;
+  - pushes usage metrics to `POST /v1/usage-metrics` every 15 minutes with the bouncer's names (`active_decisions`, `dropped`, `processed`), so `cscli metrics` shows foulwaf.
+- **Because:** one agent gives both the ban list and CRS, with no HAProxy or n42-gateway change, and the existing `detect` mode gives a shadow rollout. No Rust CrowdSec client exists; the subset needed is one GET, one POST and a few serde types (`docs/research/crowdsec.md`). Estimate, not measured: about 1k lines and 500 of tests, 4–6 days.
+- **Cost:**
+  - a banned client still sends its body before it is denied, because the check rides on the WAF message;
+  - a ban list kept fail-open: a LAPI outage keeps stale bans until they expire, and a fresh start has none;
+  - two instances sharing one API key from the same address steal each other's deltas, so each instance gets its own key;
+  - behind another proxy, `src-ip` is that proxy unless HAProxy restores the client address first.
+- **Out of scope:** captcha, challenges, AppSec forwarding, GeoIP, per-host config, per-request LAPI queries, the bouncer's `crowdsec-tcp` contract.
+- **Revisit when:** a user migrates from cs-haproxy-spoa-bouncer (speak its contract, about 100 lines), or the ban check must run before the body is buffered (a separate message on `on-frontend-tcp-request` or `on-frontend-http-request` without the body).
