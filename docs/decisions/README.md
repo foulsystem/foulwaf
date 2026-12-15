@@ -56,4 +56,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D46 [engine](engine.md): `SecRxPreFilter Off` accepted and ignored
 - D47 [build](build.md): fat LTO, one codegen unit, stripped, `panic = "unwind"`; plain mimalloc on musl, no transparent huge pages
 - D48 [build](build.md): lld until mold measures 10% faster on our builds
-- D49 [build](build.md): targets are Linux x86_64 and aarch64 (musl) only
+- D49 [build](build.md): targets are `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` only; no glibc build ships

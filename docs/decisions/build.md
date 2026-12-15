@@ -74,7 +74,7 @@ Repository conventions, Rust conventions, and how the work is done.
 
 - **Decision:**
   - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "unwind"`.
-  - The musl release binaries (D27) use plain mimalloc, without the crate's `secure` feature, as `#[global_allocator]` in each app's `main.rs`, through a `[target.'cfg(target_env = "musl")'.dependencies]` entry. Non-musl builds and tool builds (Miri, fuzz, mutants) keep the system allocator. The release build sets `SOURCE_DATE_EPOCH=0`.
+  - The binaries for D49's targets use plain mimalloc, without the crate's `secure` feature, as `#[global_allocator]` in each app's `main.rs`, through a `[target.'cfg(target_env = "musl")'.dependencies]` entry. Tool builds (Miri, fuzz, mutants), which run on the host's toolchain target, keep the system allocator. The release build sets `SOURCE_DATE_EPOCH=0`.
   - On Linux, first thing in `main`, each app sets `PR_SET_THP_DISABLE` unless `MIMALLOC_ALLOW_THP` is in its environment.
   - All of it as spnngl/speculaire does (D46, D203, D217 there; `Cargo.toml:229-232`).
 - **Because:**
@@ -89,12 +89,12 @@ Repository conventions, Rust conventions, and how the work is done.
 
 ## D48: lld until mold measures faster
 
-- **Decision:** builds link with lld: rustc's own `rust-lld` on x86_64 (the default since Rust 1.90), and lld through a `.cargo/` wrapper on aarch64 and musl, as spnngl/speculaire does. Once the workspace has its first crates, mold is measured against lld on a one-binary relink and on a full test build, and replaces lld if it is 10% faster on the first without slowing the second.
+- **Decision:** builds for D49's musl targets link with lld through a `.cargo/` wrapper, as spnngl/speculaire does. Once the workspace has its first crates, mold is measured against lld on a one-binary relink and on a full test build, and replaces lld if it is 10% faster on the first without slowing the second.
 - **Because:** the user asked for mold, but speculaire tried it on 2026-12-13 and kept lld (`docs/research/checkers.md:41` there): one test binary relinked in 0.7–0.8 s against 1.2–1.5 s, but 68 binaries at once in 33.5 s against 23.8 s. foulwaf has far fewer binaries, which favours mold, so it is measured here rather than assumed. The linker changes build time, not the release binary's speed (D47).
 - **Revisit when:** the measurement above; then when the number of binaries grows past a dozen.
 
 ## D49: Linux on x86_64 and aarch64 only
 
-- **Decision:** foulwaf targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, nothing else. Releases ship static musl binaries for both (D27, D47), CI builds and tests on both architectures, and `e2e/` and `bench/` (D23, D33) run on both. Code may use Linux-only APIs without a fallback (D47's `prctl`). Other operating systems and architectures are neither tested nor supported.
-- **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). Each extra target is a CI leg and a release artifact to keep green for no user.
+- **Decision:** foulwaf targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, nothing else: no glibc build ships. Releases ship static binaries for both (D27, D47), CI builds and tests both targets on runners of each architecture, and `e2e/` and `bench/` (D23, D33) run on both. Code may use Linux-only APIs without a fallback (D47's `prctl`). Other operating systems and architectures are neither tested nor supported.
+- **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
