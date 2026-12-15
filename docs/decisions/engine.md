@@ -150,3 +150,9 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Decision:** the engine accepts `SecRxPreFilter`, which the stock `coraza.conf-recommended` sets to `Off` (D5), and ignores its value: D10's prefilter always runs.
 - **Because:** in Coraza the prefilter only answers "definitely no match" or "maybe", and every "maybe" falls through to the full regex (`coraza v3.8.1+50:docs/adr/0049-rx-literal-prefilter.md:22-24`, `internal/seclang/directives.go:1818-1823`). Switching it off changes no rule match.
 - **Revisit when:** a prefilter bug makes a user want to switch it off: then `Off` disables it.
+
+## D50: SecLang is the only rule input; the compiled program stays internal
+
+- **Decision:** rules enter the engine only as SecLang in the CRS profile (D2). The compiled program (D9) is the single internal representation: unstable across versions, never serialized, never authored directly. The parser → AST → compiler seam stays explicit, so a second frontend (CRSLang, or a native format) can be added later without touching the compiler or the evaluator.
+- **Because:** CRS ships as SecLang, and every oracle (D21, D22, D34) judges SecLang in, verdict out, so the SecLang frontend must exist regardless; a program compiles once per load, and D33 only asks to load no slower than coraza-spoa, so an ahead-of-time or cached format solves no measured problem; a stable serialized format would add a version contract, one more parser of outside data with its fuzz target (D22), and a drift risk between frontends.
+- **Revisit when:** CRSLang replaces SecLang upstream (a new frontend at the seam), or load or reload time misses D33's target.
