@@ -46,7 +46,7 @@ test:
 conformance *args:
     cargo run --release --locked --quiet -p foulwaf-conformance -- {{ args }}
 
-# Replay the fuzz seeds on stable (D22). Runs nothing while `fuzz/` has no target.
+# Replay the fuzz seeds on stable (D22): the files of `fuzz/seeds/` and, for `seclang`, every CRS configuration file.
 fuzz-smoke:
     cargo test --manifest-path fuzz/Cargo.toml --lib --locked
 

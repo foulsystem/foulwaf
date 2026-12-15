@@ -6,7 +6,7 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
-The scaffold, the oracles, a stub of the engine API and the conformance runner exist; the engine's logic does not. This document describes the planned design; the decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
+The scaffold, the oracles, a stub of the engine API, the conformance runner and the SecLang parser exist; the engine's logic does not. This document describes the planned design; the decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
 
 **Scope:**
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
@@ -60,7 +60,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
                    (load time: unsupported feature = error)        (request time: no I/O)
 ```
 
-- **Parser:** reads SecLang sources, handles continuations and quoting, and produces an AST. `Include` goes through a resolver the runtime supplies (path in, bytes out); the parser never touches the file system. Anything outside the CRS profile is an error naming the feature and its file and line.
+- **Parser:** reads SecLang sources, handles continuations and quoting, and produces an AST of owned nodes, one per directive, each with its file and line. It splits macros into literal and variable segments (D46) and keeps `chain`, `skipAfter` and `SecMarker` as written: it compiles no regex and resolves nothing, which is the compiler's job. `Include` goes through the `Resolver` the runtime supplies (a pattern in, names out; a name in, bytes out); the parser never touches the file system. Anything outside the CRS profile is a `CompileError` naming the feature, its file and its line (D53).
 - **Compiler:** applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains, resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode with `(?sm)` (D8, D36) and pre-evaluates the CRS setup (D9).
 - **Transaction:** fills the collections from the request line, headers and body, runs a phase's program, and returns an interruption and the matched rules. Body processors: urlencoded, multipart, JSON (our own tokenizer, D43) and XML (`quick-xml`, two pseudo-XPaths only, D43); a truncated body is inspected as far as it goes (D35).
 - **Detectors:** `@detectSQLi` and `@detectXSS` through `barbacane-libinjection` behind a two-function seam (D11).
@@ -82,16 +82,19 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 The engine mirrors Coraza's phase API, which integrations already understand:
 
 ```rust
-let program = Program::compile(&sources, &resolver)?; // the runtime supplies the sources and the Include resolver; immutable, Arc-able
-let mut tx = program.transaction(conn);
-tx.request_line(method, uri, proto);
+// `sources`: &[Source { name, text: &[u8] }], files already read; `resolver`: &dyn Resolver (D53). Immutable, Arc-able.
+let program = Program::compile(&sources, &resolver)?; // Err(CompileError::{Unsupported, Syntax, Unresolved}), each with file and line
+let mut tx = program.transaction(Connection { client_addr, client_port, server_addr, server_port });
+tx.request_line(method, uri, proto); // every argument is &[u8]: a client may send what is not UTF-8 (D7)
 tx.request_header(k, v); /* ... */
 if let Some(i) = tx.process_request_headers() { return deny(i) }
 tx.request_body_chunk(bytes)?; /* respects limits and limit actions */
 tx.request_body_truncated(); // only when the integration knows the body was cut (D35)
 if let Some(i) = tx.process_request_body()? { return deny(i) }
-let verdict = tx.process_logging(); // matched rules and anomaly scores, for the runtime's audit line
+let verdict = tx.process_logging(); // consumes the transaction; Verdict { matched_rules, inbound_anomaly_score }, for the runtime's audit line
 ```
+
+An `Interruption` carries the rule id, the status and the `Phase` that produced it; phases are an enum so response phases can be added without breaking callers (D4). `Resolver` returns file bytes owned, not borrowed: loading is not the request path (D51, D53).
 
 The engine does no I/O and spawns no threads (D10, D12); the runtime and the integrations own both. An in-process embedding (tower, pingora) calls this API directly.
 

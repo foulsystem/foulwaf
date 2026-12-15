@@ -1,7 +1,5 @@
 //! The transaction: one request's evaluation state, and what it returns.
 
-use std::error::Error;
-use std::fmt;
 use std::marker::PhantomData;
 use std::net::IpAddr;
 
@@ -61,22 +59,12 @@ pub struct Verdict {
 }
 
 /// A body that could not be buffered.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum BodyError {
     /// The body is past the configured limit and the limit action is to reject.
+    #[error("request body exceeds the configured limit")]
     LimitExceeded,
 }
-
-// Hand-rolled `Display` and `Error`, where `thiserror` would derive them: the engine has no dependency yet (D12, D39).
-impl fmt::Display for BodyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::LimitExceeded => f.write_str("request body exceeds the configured limit"),
-        }
-    }
-}
-
-impl Error for BodyError {}
 
 /// One request's evaluation state, owned by one thread. Call the methods in the order of the phases.
 #[derive(Debug)]

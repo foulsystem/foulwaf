@@ -1,0 +1,80 @@
+//! `%{...}` macros, split into segments at load (D46) and expanded at run time.
+//!
+//! Syntax and error cases follow `coraza 4e7f9751:experimental/plugins/macro/macro.go:98-168` (`compile`; behaviour
+//! only, D24): the characters a macro may hold are those of `:170-172`; an empty name (`:129`), an unknown variable
+//! (`:134`), a bad character (`:146`) and a missing `}` (`:152`) are errors. Case is kept as written; the compiler
+//! normalises it (Coraza lowercases the key at `:139`).
+
+use super::Fault;
+use super::variable::Variable;
+
+/// Text with macros: `Score: %{tx.anomaly_score}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Template {
+    pub(crate) segments: Vec<Segment>,
+}
+
+/// A piece of a [`Template`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Segment {
+    Literal(String),
+    Macro(Macro),
+}
+
+/// `%{variable}` or `%{variable.key}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Macro {
+    pub(crate) variable: Variable,
+    pub(crate) key: Option<String>,
+}
+
+impl Template {
+    pub(super) fn parse(text: &str) -> Result<Self, Fault> {
+        let mut segments = Vec::new();
+        let mut literal = String::new();
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once("%{") {
+            literal.push_str(before);
+            let Some((inner, tail)) = after.split_once('}') else {
+                return Err(Fault::syntax(format!(
+                    "macro without closing brace in `{text}`"
+                )));
+            };
+            if !literal.is_empty() {
+                segments.push(Segment::Literal(std::mem::take(&mut literal)));
+            }
+            segments.push(Segment::Macro(Macro::parse(inner)?));
+            rest = tail;
+        }
+        literal.push_str(rest);
+        if !literal.is_empty() {
+            segments.push(Segment::Literal(literal));
+        }
+        Ok(Self { segments })
+    }
+}
+
+impl Macro {
+    fn parse(inner: &str) -> Result<Self, Fault> {
+        if let Some(bad) = inner
+            .chars()
+            .find(|c| !(c.is_ascii_alphanumeric() || "[]._-".contains(*c)))
+        {
+            return Err(Fault::syntax(format!(
+                "invalid character `{bad}` in macro `%{{{inner}}}`"
+            )));
+        }
+        let (name, key) = match inner.split_once('.') {
+            Some((name, key)) => (name, Some(key)),
+            None => (inner, None),
+        };
+        if name.is_empty() || key == Some("") {
+            return Err(Fault::syntax(format!("empty name in macro `%{{{inner}}}`")));
+        }
+        let variable = Variable::parse(name)?;
+        Ok(Self {
+            variable,
+            key: key.map(str::to_owned),
+        })
+    }
+}

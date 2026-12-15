@@ -1,6 +1,7 @@
 # Ported from speculaire `fuzz/Cargo.toml` at 397c06bd (D24, D22): a workspace of its own, so that its nightly-only
-# dependencies and flags stay out of the stable workspace. It has no target yet; the first one adds `libfuzzer-sys`,
-# a `[[bin]]` and `fuzz_targets/`.
+# dependencies and flags stay out of the stable workspace. One target per parser of outside data; each file in
+# `fuzz_targets/` is a one-line shim over the function of the same name in `src/`, which `cargo test --lib` also
+# drives on stable with the seeds (`just fuzz-smoke`).
 [package]
 name = "foulwaf-fuzz"
 version = "0.0.0"
@@ -35,3 +36,14 @@ dbg_macro = "warn"
 multiple_unsafe_ops_per_block = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+foulwaf-engine = { path = "../crates/engine" }
+
+[[bin]]
+name = "seclang"
+path = "fuzz_targets/seclang.rs"
+test = false
+doc = false
+bench = false

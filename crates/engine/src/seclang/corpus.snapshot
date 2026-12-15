@@ -1,0 +1,44 @@
+# Per-file directive counts of the CRS v4.31.0 rules and of the two config files the engine loads stock (D2, D5).
+# Columns: file, SecRule, `chain` actions, SecAction, SecMarker, other directives.
+# Counted by grep on the files, not by the parser, so that the parser is checked against an independent count.
+# Re-derive at the next CRS bump, for each FILE (from third_party/coreruleset, or third_party/ for the config file):
+#   SecRule    grep -c -E '^[[:space:]]*SecRule[[:space:]]' FILE
+#   chain      grep -c -E '^[^#]*[ ,"]chain[,"]' FILE
+#   SecAction  grep -c -E '^[[:space:]]*SecAction[[:space:]]' FILE
+#   SecMarker  grep -c -E '^[[:space:]]*SecMarker[[:space:]]' FILE
+#   other      grep -c -E '^[[:space:]]*(Sec|Include)[A-Za-z]*[[:space:]]' FILE, minus the SecRule, SecAction and
+#              SecMarker counts
+# Totals over rules/*.conf at the pin: 706 SecRule, 77 chain, 7 SecAction, 31 SecMarker and 56 other (55
+# SecRuleUpdateTargetById, 1 SecComponentSignature). crs-setup.conf.example adds 1 SecAction, hence 8 SecAction in
+# this file; coraza.conf-recommended holds 8 SecRule.
+# docs/research/crs-inventory.md: its headline 707 SecRule and 79 chained links are from CRS 5623d6e4c (4.32.0-dev), not
+# from the pin; its script run at the pin gives these totals (docs/TODECIDE.md).
+REQUEST-901-INITIALIZATION.conf 42 3 1 1 1
+REQUEST-905-COMMON-EXCEPTIONS.conf 5 3 0 0 0
+REQUEST-911-METHOD-ENFORCEMENT.conf 10 1 0 1 0
+REQUEST-913-SCANNER-DETECTION.conf 9 0 0 1 0
+REQUEST-920-PROTOCOL-ENFORCEMENT.conf 106 38 0 2 0
+REQUEST-921-PROTOCOL-ATTACK.conf 26 0 0 1 0
+REQUEST-922-MULTIPART-ATTACK.conf 9 2 0 0 0
+REQUEST-930-APPLICATION-ATTACK-LFI.conf 14 0 0 1 0
+REQUEST-931-APPLICATION-ATTACK-RFI.conf 14 1 0 1 0
+REQUEST-932-APPLICATION-ATTACK-RCE.conf 71 14 0 1 0
+REQUEST-933-APPLICATION-ATTACK-PHP.conf 30 1 0 1 0
+REQUEST-934-APPLICATION-ATTACK-GENERIC.conf 22 0 0 1 0
+REQUEST-941-APPLICATION-ATTACK-XSS.conf 43 1 0 1 0
+REQUEST-942-APPLICATION-ATTACK-SQLI.conf 73 5 0 1 0
+REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf 14 3 0 1 0
+REQUEST-944-APPLICATION-ATTACK-JAVA.conf 24 2 0 1 0
+REQUEST-949-BLOCKING-EVALUATION.conf 27 1 2 2 0
+REQUEST-999-COMMON-EXCEPTIONS-AFTER.conf 0 0 0 0 55
+RESPONSE-950-DATA-LEAKAGES.conf 15 0 0 1 0
+RESPONSE-951-DATA-LEAKAGES-SQL.conf 25 0 0 2 0
+RESPONSE-952-DATA-LEAKAGES-JAVA.conf 9 0 0 1 0
+RESPONSE-953-DATA-LEAKAGES-PHP.conf 13 0 0 1 0
+RESPONSE-954-DATA-LEAKAGES-IIS.conf 14 1 0 1 0
+RESPONSE-955-WEB-SHELLS.conf 35 0 0 1 0
+RESPONSE-956-DATA-LEAKAGES-RUBY.conf 10 0 0 1 0
+RESPONSE-959-BLOCKING-EVALUATION.conf 27 1 2 3 0
+RESPONSE-980-CORRELATION.conf 19 0 2 3 0
+crs-setup.conf.example 0 0 1 0 5
+coraza.conf-recommended 8 0 0 0 19

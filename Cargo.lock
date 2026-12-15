@@ -125,6 +125,9 @@ version = "0.0.0"
 [[package]]
 name = "foulwaf-engine"
 version = "0.0.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "foulwaf-oracle-client"
