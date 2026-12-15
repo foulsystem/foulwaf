@@ -1,2 +1,15 @@
 foulwaf
 Copyright 2026 Lola Delannoy
+
+This product includes software ported from speculaire (https://github.com/spnngl/speculaire),
+Copyright 2026 Lola Delannoy, licensed under the Apache License, Version 2.0.
+
+This product includes software ported from dedens (https://github.com/spnngl/dedens), through speculaire,
+Copyright 2026 Lola Delannoy, licensed under the Apache License, Version 2.0.
+
+This product includes configuration ported from Coraza (https://github.com/corazawaf/coraza),
+Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed under the Apache License, Version 2.0.
+
+This product includes configuration ported from the OWASP CRS (https://github.com/coreruleset/coreruleset),
+Copyright (c) 2006-2020 Trustwave and contributors, Copyright (c) 2021-2026 CRS project, licensed under the Apache
+License, Version 2.0.

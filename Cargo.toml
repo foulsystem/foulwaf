@@ -1,0 +1,57 @@
+# Virtual workspace (D25, D39). `fuzz/` is a workspace of its own, built on nightly.
+[workspace]
+resolver = "3"
+members = ["apps/spoa", "conformance", "crates/crowdsec", "crates/engine", "crates/oracle-client", "crates/runtime"]
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# The pinned stable of rust-toolchain.toml (D39); at least the highest MSRV of a dependency.
+rust-version = "1.100.1"
+license = "Apache-2.0"
+repository = "https://github.com/foulsystem/foulwaf"
+publish = false
+
+[workspace.dependencies]
+# Allocator and THP switch of the apps (D47). Versions: `speculaire 397c06bd:Cargo.toml:229-232`.
+mimalloc = "0.1.52"
+nix = { version = "0.32.0", default-features = false, features = ["process"] }
+
+# Ported from speculaire `Cargo.toml` at 397c06bd (D24), itself from dedens; the `unwrap_used`, `panic` and
+# `allow_attributes_without_reason` levels are D39's.
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unnameable_types = "warn"
+unreachable_pub = "warn"
+unused_lifetimes = "warn"
+# One entry per custom cfg the code tests; none yet.
+unexpected_cfgs = { level = "warn", check-cfg = [] }
+# The engine forbids it outright (D10); `#[expect]` lifts it where an app needs it.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# D39: denied; a lint is suppressed with `#[expect(lint, reason = "...")]` only.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+panic = "deny"
+unwrap_used = "deny"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+multiple_unsafe_ops_per_block = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# D47. `panic = "unwind"` keeps a panic in one request from aborting the agent (D37).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"

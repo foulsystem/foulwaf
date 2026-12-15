@@ -1,0 +1,4 @@
+# CRS release downloaded by the tests (internal/crsfetch).
+/.crs-cache/
+# Built oracle binary.
+/oracle

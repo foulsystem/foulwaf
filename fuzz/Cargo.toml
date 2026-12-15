@@ -1,0 +1,37 @@
+# Ported from speculaire `fuzz/Cargo.toml` at 397c06bd (D24, D22): a workspace of its own, so that its nightly-only
+# dependencies and flags stay out of the stable workspace. It has no target yet; the first one adds `libfuzzer-sys`,
+# a `[[bin]]` and `fuzz_targets/`.
+[package]
+name = "foulwaf-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[profile.test]
+opt-level = 1
+
+# The lints of the root `Cargo.toml`, copied: this workspace cannot inherit them.
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_docs = "warn"
+unreachable_pub = "warn"
+unnameable_types = "warn"
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+allow_attributes_without_reason = "deny"
+panic = "deny"
+unwrap_used = "deny"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+multiple_unsafe_ops_per_block = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"

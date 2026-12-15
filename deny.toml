@@ -1,0 +1,27 @@
+# Ported from speculaire `deny.toml` at 397c06bd (D24). cargo-deny: `just deny`.
+
+[graph]
+all-features = true
+
+[advisories]
+# Unmaintained crates fail the check, transitive ones included.
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# Each entry beyond Apache-2.0 and MIT names the dependency that needs it, as speculaire's list does.
+# BSD-3-Clause: `barbacane-libinjection`, the `@detectSQLi` and `@detectXSS` port (D11, D24).
+# ISC: `rustls-webpki` and `untrusted`, which `ureq`'s TLS to the CrowdSec LAPI pulls in (D41).
+# Unicode-3.0: `unicode-ident`, which `thiserror`'s proc macros pull in (D39).
+# Zlib: `foldhash`, hashbrown's default hasher, reached through the runtime's dependencies.
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace path dependencies carry no version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

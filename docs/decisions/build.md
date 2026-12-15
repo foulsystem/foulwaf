@@ -17,6 +17,7 @@ Repository conventions, Rust conventions, and how the work is done.
   | `crates/engine` | `foulwaf-engine` | SecLang subset parser, compiler, evaluator (D2–D12, D35, D36, D43, D45, D46) |
   | `crates/runtime` | `foulwaf-runtime` | config, rule loading and reload, evaluation pool, audit-log writer, verdict summary, metrics and logs (D13, D29–D32, D40) |
   | `crates/crowdsec` | `foulwaf-crowdsec` | CrowdSec ban list, behind the runtime's `crowdsec` feature (D41) |
+  | `crates/oracle-client` | `foulwaf-oracle-client` | test support: the Rust client of `oracle/` for the parity tests; a dev-dependency only, never a dependency of the engine (D22) |
   | `apps/spoa` | `foulwaf-spoa` | the SPOE agent (D14–D18) |
   | `conformance/` | — | in-process CRS regression runner and skip list (D21) |
   | `oracle/` | — | Go module running Coraza for differential tests, never shipped (D22) |

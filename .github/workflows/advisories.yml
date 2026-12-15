@@ -1,0 +1,46 @@
+name: advisories
+
+# cargo-deny's advisory check (RustSec) on the lockfile: every day, since an advisory appears without a change here,
+# and when a pull request or a push to main changes Cargo.lock. `just check` leaves it out so that a new advisory does
+# not fail an unrelated pull request. Ported from speculaire `.github/workflows/advisories.yml` at 397c06bd (D24).
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "**/Cargo.lock"
+  pull_request:
+    paths:
+      - "**/Cargo.lock"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  # renovate: datasource=crate depName=cargo-deny
+  CARGO_DENY_VERSION: "0.22.3"
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
+      - run: just deny advisories

@@ -106,9 +106,8 @@ lcov.info
 perf.data*
 flamegraph*.svg
 
-# go-ftw runs: the engine's error log and the CRS checkout it reads
+# go-ftw runs: the engine's error log
 ftw-*.log
-conformance/coreruleset/
 
 # Research experiments: generated inputs and the vendored C (docs/research/experiments/README.md)
 docs/research/experiments/crs_rx.txt

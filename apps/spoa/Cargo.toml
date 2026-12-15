@@ -1,0 +1,20 @@
+[package]
+name = "foulwaf-spoa"
+description = "The HAProxy SPOA integration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc.workspace = true
+
+# D47: the prctl that turns transparent huge pages off.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix.workspace = true
+
+[lints]
+workspace = true

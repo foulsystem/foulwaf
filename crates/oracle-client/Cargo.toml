@@ -1,0 +1,18 @@
+[package]
+name = "foulwaf-oracle-client"
+description = "Test support: a client of the Go oracle (oracle/) for differential tests (D22)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"

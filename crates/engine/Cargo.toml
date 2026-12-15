@@ -1,0 +1,12 @@
+[package]
+name = "foulwaf-engine"
+description = "the engine: a library that compiles and evaluates a CRS-profile program (D10)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

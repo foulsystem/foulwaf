@@ -1,0 +1,241 @@
+package harness
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/corazawaf/coraza/v3/types"
+
+	"github.com/foulsystem/foulwaf/oracle/protocol"
+)
+
+// Mode B loads CRS at paranoia level 4 and scores serialised requests the
+// way coraza-spoa does. Citations are paths in coraza-spoa v0.9.1+15
+// (`381ab07`) and Coraza v3.8.1+50 (`4e7f9751`).
+
+// Directive order follows Coraza's own CRS test (Coraza
+// `testing/coreruleset/coreruleset_test.go:555-566`): Coraza config, test
+// overrides, CRS setup, CRS rules. The first two stand in for
+// `Include @coraza.conf-recommended` (coraza-spoa
+// `example/coraza-spoa.yaml:21`); the loader reads CRS from disk, where
+// coraza-spoa embeds it.
+const (
+	// corazaConf is a subset of `coraza.conf-recommended` (Coraza root), copied
+	// for the request side: body access, limits and rules 200000-200006 and
+	// 200009, as the file has them. The response, audit and data-dir directives
+	// are left out, since they cannot change a request's score, and
+	// `SecRuleEngine On` stands where the file says `DetectionOnly`, as
+	// coraza-spoa has it after its Include (`example/coraza-spoa.yaml:24`).
+	//
+	// Ported from Coraza `coraza.conf-recommended` at v3.8.1+50 (`4e7f9751`),
+	// Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors,
+	// Apache-2.0 (D24).
+	corazaConf = `
+SecRuleEngine On
+SecRxPreFilter Off
+SecRequestBodyAccess On
+SecRequestBodyJsonDepthLimit 1024
+SecArgumentsLimit 1000
+SecRequestBodyLimit 13107200
+SecRequestBodyInMemoryLimit 131072
+SecRequestBodyLimitAction Reject
+
+SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
+    "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
+SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+    "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+    "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+SecRule URI_PARSE_ERROR "@eq 1" \
+    "id:'200009',phase:1,t:none,log,deny,status:400,msg:'URI failed to parse.'"
+SecRule REQBODY_ERROR "!@eq 0" \
+    "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
+    "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.', \
+    logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
+    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200004',phase:1,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (GET/PATH args)'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
+`
+
+	// crsTestOverrides is rule 900005 of CRS's regression-suite README with
+	// the same setvars, minus `ctl:ruleEngine=DetectionOnly` (the harness runs with the
+	// engine On, like production) and `ctl:ruleRemoveById=910000` (no such
+	// rule in v4.31.0). It sets paranoia level 4 and the limits that enable
+	// CRS's size and encoding checks.
+	//
+	// Ported from OWASP CRS v4.31.0 `tests/regression/README.md:48-61`,
+	// Copyright (c) 2006-2020 Trustwave and contributors, Copyright (c)
+	// 2021-2026 CRS project, Apache-2.0 (D24).
+	crsTestOverrides = `
+SecAction "id:900005,\
+  phase:1,\
+  nolog,\
+  pass,\
+  setvar:tx.blocking_paranoia_level=4,\
+  setvar:tx.crs_validate_utf8_encoding=1,\
+  setvar:tx.arg_name_length=100,\
+  setvar:tx.arg_length=400,\
+  setvar:tx.total_arg_length=64000,\
+  setvar:tx.max_num_args=255,\
+  setvar:tx.max_file_size=64100,\
+  setvar:tx.combined_file_sizes=65535"
+`
+
+	// The CRS files, relative to FOULWAF_CRS_DIR (a CRS release's layout).
+	crsSetup = "crs-setup.conf.example"
+	crsRules = "rules/*.conf"
+
+	// scoreVar is the TX variable coraza-spoa exports as the anomaly score
+	// (`internal/application.go:709`).
+	scoreVar = "blocking_inbound_anomaly_score"
+
+	// The connection every request comes from: the wire carries none.
+	clientAddr = "127.0.0.1"
+	clientPort = 40000
+	serverAddr = "127.0.0.1"
+	serverPort = 80
+	httpProto  = "HTTP/1.1"
+)
+
+type scorer struct {
+	crsDir string
+	waf    coraza.WAF
+	// logged collects the ids of rules that matched and log, in match order,
+	// for the transaction in flight. Coraza calls the error callback only for
+	// rules with logging on (`internal/corazawaf/transaction.go:631`), and
+	// `MatchedRule` has no public accessor for that flag.
+	logged []int
+}
+
+// load compiles CRS once, on the first score request.
+func (s *scorer) load() error {
+	if s.waf != nil {
+		return nil
+	}
+	if s.crsDir == "" {
+		return newError(protocol.KindNotConfigured, "score mode needs FOULWAF_CRS_DIR, the CRS directory")
+	}
+	for _, p := range []string{crsSetup, filepath.Dir(crsRules)} {
+		if _, err := os.Stat(filepath.Join(s.crsDir, p)); err != nil {
+			return newError(protocol.KindNotConfigured, "FOULWAF_CRS_DIR=%q is not a CRS directory: %v", s.crsDir, err)
+		}
+	}
+	cfg := coraza.NewWAFConfig().
+		WithRootFS(os.DirFS(s.crsDir)).
+		WithErrorCallback(func(mr types.MatchedRule) { s.logged = append(s.logged, mr.Rule().ID()) }).
+		WithDirectives(corazaConf).
+		WithDirectives(crsTestOverrides).
+		WithDirectives("Include " + crsSetup).
+		WithDirectives("Include " + crsRules)
+	waf, err := coraza.NewWAF(cfg)
+	if err != nil {
+		return newError(protocol.KindCoraza, "loading CRS from %q: %v", s.crsDir, err)
+	}
+	s.waf = waf
+	return nil
+}
+
+func (s *scorer) score(req protocol.ScoreRequest) (protocol.ScoreResponse, error) {
+	// D35: Coraza denies every cut JSON body with 400; foulwaf inspects it as
+	// far as it goes. The scores differ by design, so the request is refused
+	// before any Coraza work. Only JSON is excluded: Coraza tolerates a cut
+	// urlencoded or multipart body, so those still compare. JSON means what
+	// rules 200001 and 200006 of corazaConf select.
+	if req.Truncated && isJSON(req.Headers) {
+		return protocol.ScoreResponse{}, newError(protocol.KindExcluded,
+			"truncated JSON bodies are excluded from score parity (D35)")
+	}
+	if err := s.load(); err != nil {
+		return protocol.ScoreResponse{}, err
+	}
+	s.logged = s.logged[:0]
+
+	tx := s.waf.NewTransaction()
+	defer func() { _ = tx.Close() }()
+
+	interruption, err := run(tx, req)
+	if err != nil {
+		return protocol.ScoreResponse{}, newError(protocol.KindCoraza, "%v", err)
+	}
+
+	state, ok := tx.(plugintypes.TransactionState)
+	if !ok {
+		return protocol.ScoreResponse{}, newError(protocol.KindInternal, "transaction is %T, not a TransactionState", tx)
+	}
+	var score int64
+	if values := state.Variables().TX().Get(scoreVar); len(values) != 0 {
+		score, err = strconv.ParseInt(values[0], 10, 64)
+		if err != nil {
+			return protocol.ScoreResponse{}, newError(protocol.KindCoraza, "tx.%s = %q: %v", scoreVar, values[0], err)
+		}
+	}
+
+	resp := protocol.ScoreResponse{
+		InboundScore: score,
+		MatchedRules: append([]int{}, s.logged...),
+	}
+	if interruption != nil {
+		resp.Interruption = &protocol.Interruption{
+			RuleID: interruption.RuleID,
+			Action: interruption.Action,
+			Status: interruption.Status,
+		}
+	}
+	return resp, nil
+}
+
+// jsonContentType matches the lowercased Content-Type that rules 200001 and
+// 200006 of corazaConf route to the JSON body processor.
+var jsonContentType = regexp.MustCompile(`^application/json|^application/[a-z0-9.-]+[+]json`)
+
+// isJSON reports whether any Content-Type header selects the JSON body
+// processor, as corazaConf does.
+func isJSON(headers []protocol.Header) bool {
+	for _, h := range headers {
+		if strings.EqualFold(string(h[0]), "content-type") &&
+			jsonContentType.MatchString(strings.ToLower(string(h[1]))) {
+			return true
+		}
+	}
+	return false
+}
+
+// run drives phases 1 and 2 as coraza-spoa does
+// (`internal/application.go:214-248`) and returns the interruption, if any.
+func run(tx types.Transaction, req protocol.ScoreRequest) (*types.Interruption, error) {
+	tx.ProcessConnection(clientAddr, clientPort, serverAddr, serverPort)
+	tx.ProcessURI(string(req.URI), string(req.Method), httpProto)
+	for _, h := range req.Headers {
+		name, value := string(h[0]), string(h[1])
+		tx.AddRequestHeader(name, value)
+		// coraza-spoa passes the Host header to SetServerName
+		// (`internal/application.go:267-269`); HAProxy lowercases names.
+		if strings.EqualFold(name, "host") {
+			tx.SetServerName(value)
+		}
+	}
+	if it := tx.ProcessRequestHeaders(); it != nil {
+		return it, nil
+	}
+	it, _, err := tx.WriteRequestBody(req.Body)
+	if err != nil {
+		return nil, fmt.Errorf("writing request body: %w", err)
+	}
+	if it != nil {
+		return it, nil
+	}
+	it, err = tx.ProcessRequestBody()
+	if err != nil {
+		return nil, fmt.Errorf("processing request body: %w", err)
+	}
+	return it, nil
+}

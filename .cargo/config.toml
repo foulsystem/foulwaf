@@ -1,0 +1,26 @@
+# Ported from speculaire `.cargo/config.toml` at 397c06bd (D24, D48).
+#
+# Both musl targets link with lld through `linker` (D48), which `RUSTFLAGS` in the environment (cargo-fuzz) does not
+# replace as it does `rustflags`. The host targets (macOS, glibc) have no entry.
+#
+# The musl entries also remap the paths of the workspace (`/src`) and of CARGO_HOME in the build container (`just
+# musl`), so that no path of the machine is in a release binary (D47, D49); set here, not in RUSTFLAGS, which would
+# replace them.
+
+# x86_64 links static-pie by default; aarch64 does not (rustc's target spec): `lld-cc` links it so, from
+# position-independent code.
+[target.x86_64-unknown-linux-musl]
+linker = ".cargo/lld-cc"
+rustflags = [
+  "--remap-path-prefix=/src=foulwaf",
+  "--remap-path-prefix=/usr/local/cargo=cargo",
+]
+
+[target.aarch64-unknown-linux-musl]
+linker = ".cargo/lld-cc"
+rustflags = [
+  "-C",
+  "relocation-model=pic",
+  "--remap-path-prefix=/src=foulwaf",
+  "--remap-path-prefix=/usr/local/cargo=cargo",
+]

@@ -1,0 +1,12 @@
+[package]
+name = "foulwaf-crowdsec"
+description = "the CrowdSec ban list the runtime consults before the CRS (D41)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,195 @@
+# oracle
+
+The Coraza differential oracle (D22). A Go process that answers two kinds of
+question with what Coraza answers, so foulwaf's Rust code can be compared
+against it:
+
+- `transform`: what Coraza's transformation `<name>` returns for these bytes.
+- `score`: the inbound anomaly score and the matched rule ids Coraza gives
+  a request, with CRS at paranoia level 4.
+
+The oracle is test-only. It never ships and no crate depends on it at build
+time (D22).
+
+## Run
+
+```sh
+go build -o oracle .                       # in oracle/
+FOULWAF_CRS_DIR=/path/to/crs ./oracle      # reads stdin, writes stdout
+```
+
+`FOULWAF_CRS_DIR` holds `crs-setup.conf.example` and `rules/*.conf`: a CRS
+checkout or a release (`third_party/coreruleset` in the repo). Only `score`
+needs it. The process loads CRS on the first `score` request (about 1 s) and
+exits 0 at end of input on stdin. It writes diagnostics, never protocol
+output, to stderr.
+
+```sh
+go test ./...   # CRS comes from FOULWAF_CRS_DIR, else third_party/coreruleset,
+                # else a download of CRS v4.31.0 into .crs-cache/ (git-ignored),
+                # checked against a pinned sha256
+```
+
+When no CRS is available, score tests skip, unless the `CI` environment
+variable is set: then they fail.
+
+## Protocol
+
+One JSON object per line, in both directions. A line ends with `\n`. The last
+request line needs no trailing `\n`.
+
+The protocol is **lockstep**: every request line, a blank one included, gets
+exactly one response line, flushed before the next request line is read.
+There is no pipelining: a client sends one line, reads one line, and only then
+sends the next. A blank (or whitespace-only) line is a `bad_request`
+(`empty request line`), so the pairing never shifts. Only the end of the input
+ends the stream. A line is read whole into memory: there is no limit on its
+size, a 4 MiB body is fine.
+
+Every field that can carry arbitrary bytes is **standard base64 with padding**
+(RFC 4648 §4): `input`, `output`, `method`, `uri`, each header name and each
+header value, and `body`. So a request can hold overlong UTF-8, a byte above
+0x7f in a header or a NUL, and reaches Coraza unchanged (D42). Only `op`,
+`name` and `kind` are plain JSON strings.
+
+Validation:
+
+- An unknown field, a wrong type, a base64 string that is not valid, or text
+  after the JSON object is a `bad_request`.
+- A required field that is missing or `null` is a `bad_request` whose message
+  names the field. Required: `name` (also non-empty) and `input` for
+  `transform`; `method`, `uri`, `headers` and `body` for `score`. An empty
+  value (`""`, `[]`) is valid.
+
+What the oracle does not enforce, because Go's `encoding/json` decides:
+
+- Keys match case-insensitively: `"URI"` is read as `uri`.
+- A key given twice takes its last value.
+- Base64 text may contain `\r` and `\n`, which the decoder skips.
+
+### `transform`
+
+```json
+{"op":"transform","name":"lowercase","input":"QUJD"}
+```
+
+Response: `{"output":"YWJj"}`, the bytes a rule sees after `t:lowercase`.
+
+- `name`: a Coraza transformation name, matched case-insensitively, `[A-Za-z0-9]+`
+  (`none` included). Coraza's list is `internal/transformations/transformations.go:31-64`.
+- Empty `input` is valid.
+- A transformation that fails leaves the value unchanged, as a rule does
+  (`internal/corazawaf/rule.go:772-773`); the oracle reports the unchanged value.
+- Coraza's `lowercase` and `uppercase` replace invalid UTF-8 with U+FFFD
+  (`internal/transformations/lowercase.go:13`, `uppercase.go:13`, Coraza 4e7f9751). Compare on that
+  output, not on a bytewise lowercase.
+
+### `score`
+
+```json
+{"op":"score","method":"UE9TVA==","uri":"L3Bvc3Q/YT0x",
+ "headers":[["SG9zdA==","bG9jYWxob3N0"],
+            ["Q29udGVudC1UeXBl","YXBwbGljYXRpb24veC13d3ctZm9ybS11cmxlbmNvZGVk"]],
+ "body":"dmFyPTEyMzQgT1IgMT0x"}
+```
+
+(`POST /post?a=1`, headers `Host: localhost` and
+`Content-Type: application/x-www-form-urlencoded`, body `var=1234 OR 1=1`.)
+
+Response:
+
+```json
+{"inbound_score":30,"matched_rules":[920180,942100,949110],
+ "interruption":{"rule_id":949110,"action":"deny","status":403}}
+```
+
+Request fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `method` | base64 | HTTP method |
+| `uri` | base64 | request target, with query string |
+| `headers` | `[[name, value], ...]`, both base64 | in wire order; every pair has exactly 2 elements; duplicates allowed |
+| `body` | base64 | request body; empty for none |
+| `truncated` | bool, optional | `true` when the body is cut (D35) |
+
+The oracle fixes the rest: HTTP/1.1, client `127.0.0.1:40000`, server
+`127.0.0.1:80`. It does not add `Content-Length`; send it in `headers` when
+the case needs it. `Host` (matched case-insensitively) also sets Coraza's
+server name.
+
+Response fields:
+
+- `inbound_score`: CRS `tx.blocking_inbound_anomaly_score` after phase 2
+  (`coraza-spoa` `internal/application.go:709`), the sum of all paranoia levels; `0` when no
+  rule scored.
+- `matched_rules`: ids of matched rules that log, in match order, duplicates
+  kept. Rules marked `nolog` are left out.
+- `interruption`: present only when Coraza interrupted the transaction.
+  `action` is Coraza's (`deny`, ...), `status` the HTTP status.
+
+State is never shared between `score` requests: each runs in its own
+transaction.
+
+**Excluded by design (D35):** a request with `"truncated":true` is answered
+`{"error":"...","kind":"excluded"}` without running Coraza when the body
+is JSON. Coraza denies every cut JSON body with 400; foulwaf inspects it as
+far as it goes, so the scores differ on purpose. A body is JSON when a
+`Content-Type` header (name matched case-insensitively, value lowercased)
+matches `^application/json` or `^application/[a-z0-9.-]+[+]json`, the
+patterns of rules 200001 and 200006. A truncated urlencoded, multipart or XML
+body is not excluded: Coraza tolerates it at its limit, so it is scored and
+compared. A client skips `excluded` cases and does not count them as
+failures.
+
+### Errors
+
+```json
+{"error":"unknown op \"x\"","kind":"bad_request"}
+```
+
+An error answers that line only; the process keeps serving. `kind`:
+
+| `kind` | Meaning |
+|---|---|
+| `bad_request` | the line is blank, is not valid JSON, has no known `op`, or fails validation (see Protocol) |
+| `unknown_transformation` | Coraza has no transformation `name` |
+| `excluded` | left out of the comparison by design (`truncated`) |
+| `not_configured` | `score` without a usable `FOULWAF_CRS_DIR` |
+| `coraza` | Coraza failed (CRS load error, body processing error) |
+| `internal` | oracle bug, including a recovered panic |
+
+## What `score` loads
+
+Directives, in order (`harness/score.go`):
+
+1. A subset of `coraza.conf-recommended`, copied: the request side (body
+   access, body limits, rules 200000-200006 and 200009). Response, audit
+   and data-dir directives are left out; they cannot change a request's score.
+   `SecRuleEngine On` replaces `DetectionOnly`, as coraza-spoa does after its
+   include (`example/coraza-spoa.yaml:24`).
+2. CRS's regression-test overrides (rule 900005 of
+   `tests/regression/README.md:48-61`, CRS v4.31.0), without its
+   `DetectionOnly` and `ruleRemoveById=910000` lines: PL4 and the test limits.
+3. `crs-setup.conf.example`, then `rules/*.conf`.
+
+Phases run as coraza-spoa runs them (`internal/application.go:214-248`):
+connection, URI, headers, body, then phase 2.
+
+## Source
+
+| What | Where |
+|---|---|
+| Coraza | `github.com/corazawaf/coraza/v3` at `4e7f9751` (v3.8.1+50, `go.mod`), default build (D36) |
+| Transformations | run through Coraza's public operator registry (`experimental/plugins/operators.go:13`): the harness compiles a rule `t:<name>` + a capturing operator, so Coraza's own code transforms the bytes. Nothing of `internal/` is copied. The `coraza.conf-recommended` subset and CRS's rule 900005 are, and are credited in `score.go` and `NOTICE` (D24) |
+| CRS | v4.31.0 (D21) |
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `main.go` | stdin/stdout loop |
+| `protocol/` | the wire types above, in Go |
+| `harness/` | `transform` and `score` implementations |
+| `corpus/` | D42 mutation x placement matrix; generators are M1 work, stubs return `ErrNotImplemented` |
+| `internal/crsfetch/` | test helper: finds or downloads CRS |
