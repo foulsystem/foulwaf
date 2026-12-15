@@ -1,6 +1,6 @@
 # References
 
-Upstream source is the source of truth. A path written `~/src/<host>/<owner>/<repo>/…` in these docs points to a local clone: make it with `git clone https://<host>/<owner>/<repo> ~/src/<host>/<owner>/<repo>` (or a `git_clone` tool that clones to the same place), then `git -C ~/src/<host>/<owner>/<repo> checkout <version read>` from the table below. A citation written `v2.8.0:src/flt_spoe.c:803` is a file and line at that tag of the repository the note names; `zentinel-modsec v0.19.0:src/bytes.rs` names the project too; a bare path such as `internal/operators/rx.go:66` is in Coraza. When a research note and upstream code disagree, the code wins: fix the note.
+Upstream source is the source of truth. A path written `~/src/<host>/<owner>/<repo>/…` in these docs points to a local clone: make it with `git clone https://<host>/<owner>/<repo> ~/src/<host>/<owner>/<repo>` (or a `git_clone` tool that clones to the same place), then `git -C ~/src/<host>/<owner>/<repo> checkout <version read>` from the table below. A citation written `v2.8.0:src/flt_spoe.c:803` is a file and line at that tag of the repository the note names; `zentinel-modsec v0.19.0:src/bytes.rs` names the project too; a bare path such as `internal/operators/rx.go:66` is in Coraza; `go1.26.1 unicode/utf8/utf8.go:219` is a path under `src/` of that Go release, and `golang.org/x/net v0.64.0 html/entity.go:17` names the module. When a research note and upstream code disagree, the code wins: fix the note.
 
 ## Research notes
 
@@ -8,7 +8,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 
 - [`docs/research/summary.md`](docs/research/summary.md): the question, the short answer and where each part is argued. **Read first.**
 - [`docs/research/crs-inventory.md`](docs/research/crs-inventory.md): what "compatible" means, the regression suite, and every directive, operator, transformation, variable, action and `ctl:` CRS uses, with counts. **Read before** adding to the CRS profile or revisiting D2.
-- [`docs/research/regex.md`](docs/research/regex.md): CRS's RE2 policy, all 336 `@rx` patterns on `regex::bytes`, byte vs Unicode mode, `(?m)`, throughput against Go `regexp`. **Read before** touching `@rx`, the prefilter, or revisiting D8, D36, D45, D46.
+- [`docs/research/regex.md`](docs/research/regex.md): CRS's RE2 policy, the 335 `@rx` operators of the pinned CRS on `regex::bytes`, byte vs Unicode mode, `(?m)`, throughput against Go `regexp`. **Read before** touching `@rx`, the prefilter, or revisiting D8, D36, D45, D46.
 - [`docs/research/prior-art.md`](docs/research/prior-art.md): Coraza's design, zentinel-modsec, parapet, their scores, line counts, shortcuts and stalls; the reasons not to fork. **Read before** revisiting D1 or borrowing their code.
 - [`docs/research/libinjection.md`](docs/research/libinjection.md): Rust ports, our differential test against C v4.0.3 on 2.3M inputs, speed. **Read before** touching `@detectSQLi`/`@detectXSS` or revisiting D11.
 - [`docs/research/haproxy-spoe.md`](docs/research/haproxy-spoe.md): HAProxy integration options, SPOE on HAProxy 3.1+, the body limit, the agent. **Read before** working on the agent or revisiting D14–D18, D35, D37, D38.
@@ -40,6 +40,8 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `wallarm/gotestwaf` | v0.5.11 (`5daeba0`) | a WAF tester with an MIT corpus (D42) |
 | `spnngl/speculaire` | `397c06bd` | release profile, allocator, linker and CI tooling we copy (D27, D47, D48) |
 | `spnngl/dedens` | `7d9feca0` | the allocator measurements behind speculaire's D46 (D47) |
+| Go (`golang/go`) | go1.26.1 | the standard-library code the transformation ports copy (D55): `path.Clean` (`src/path/path.go`), the case tables and `ToLower` (`src/unicode/tables.go`, `letter.go`), `utf8` decoding (`src/unicode/utf8/utf8.go`), `strings.Map`; the oracle is built with it (D22). Its Unicode version is `unicode.Version`, 15.0.0 (`src/unicode/tables.go:6`) |
+| `golang.org/x/net` | v0.64.0 | the HTML entity tables and `html.UnescapeString` that `htmlEntityDecode` ports (D55): `html/entity.go`, `html/escape.go` |
 | `spnngl/agent-skills` | `1aeb53a` | the rs-coding skill (D39) |
 | `spnngl/.github` | `b0925da` | the shared workflows (D27) |
 | `zentinelproxy/zentinel-modsec` | v0.19.0 | prior art: in-process FTW runner, regex requirements, TX snapshot |
@@ -48,7 +50,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `barbacane-libinjection` | 0.1.4 | the libinjection port we use (D11) |
 | crate `spop` | 0.14.0 | SPOP framing for the agent (D17) |
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching and the prefilter's literal extraction (D8, D10) |
-| crate `regex-automata` | 0.4.16 | the lazy-DFA cache limit (D45) |
+| crate `regex-automata` | 0.4.19 | the lazy-DFA cache limit (D45) |
 | crate `quick-xml` | 0.42 | XML bodies (D43) |
 | crate `serde-saphyr` | 3.1.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |
 | crate `anyhow` | 1.0.105 | error reporting of binaries, here the conformance runner's `main` (D39) |

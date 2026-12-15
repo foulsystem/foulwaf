@@ -61,7 +61,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 ```
 
 - **Parser:** reads SecLang sources, handles continuations and quoting, and produces an AST of owned nodes, one per directive, each with its file and line. It splits macros into literal and variable segments (D46) and keeps `chain`, `skipAfter` and `SecMarker` as written: it compiles no regex and resolves nothing, which is the compiler's job. `Include` goes through the `Resolver` the runtime supplies (a pattern in, names out; a name in, bytes out); the parser never touches the file system. Anything outside the CRS profile is a `CompileError` naming the feature, its file and its line (D53).
-- **Compiler:** applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains, resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode with `(?sm)` (D8, D36) and pre-evaluates the CRS setup (D9).
+- **Compiler:** applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains, resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode with `(?sm)` (D8, D36) and pre-evaluates the CRS setup (D9, D54).
 - **Transaction:** fills the collections from the request line, headers and body, runs a phase's program, and returns an interruption and the matched rules. Body processors: urlencoded, multipart, JSON (our own tokenizer, D43) and XML (`quick-xml`, two pseudo-XPaths only, D43); a truncated body is inspected as far as it goes (D35).
 - **Detectors:** `@detectSQLi` and `@detectXSS` through `barbacane-libinjection` behind a two-function seam (D11).
 - **Runtime:** reads the YAML config (D30) and compiles one program per application, reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread, summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades. A panic or an expired job fails only its own request (D13, D29–D32, D40). With the `crowdsec` feature, it pulls the CrowdSec ban list through `foulwaf-crowdsec` and denies a banned `src-ip` before the request is queued; CRS does not run (D41).
@@ -83,7 +83,8 @@ The engine mirrors Coraza's phase API, which integrations already understand:
 
 ```rust
 // `sources`: &[Source { name, text: &[u8] }], files already read; `resolver`: &dyn Resolver (D53). Immutable, Arc-able.
-let program = Program::compile(&sources, &resolver)?; // Err(CompileError::{Unsupported, Syntax, Unresolved}), each with file and line
+let program = Program::compile(&sources, &resolver)?; // Err(CompileError::{Unsupported, Syntax, Unresolved, Invalid}), each with file and line
+for w in program.warnings() { /* phase 3-4 rules load and never run (D4): log one startup warning each */ }
 let mut tx = program.transaction(Connection { client_addr, client_port, server_addr, server_port });
 tx.request_line(method, uri, proto); // every argument is &[u8]: a client may send what is not UTF-8 (D7)
 tx.request_header(k, v); /* ... */

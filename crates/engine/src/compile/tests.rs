@@ -1,0 +1,691 @@
+//! Compiler tests: the CRS corpus against its golden snapshot, then what each pass does to a handful of rules.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::ir::{Disposition, Effect, Matcher, SetVar};
+use super::{Compiled, Op, PHASES, Stats};
+use crate::program::{CompileError, Program, Resolver, Source, Warning};
+
+/// A resolver over a directory: source names are paths relative to it, and `expand` joins them to the including
+/// file's directory.
+struct Dir(PathBuf);
+
+impl Resolver for Dir {
+    fn expand(&self, from: &str, pattern: &str) -> Vec<String> {
+        let parent = Path::new(from).parent().unwrap_or(Path::new(""));
+        vec![parent.join(pattern).to_string_lossy().into_owned()]
+    }
+
+    fn resolve(&self, name: &str) -> Option<Vec<u8>> {
+        fs::read(self.0.join(name)).ok()
+    }
+}
+
+/// A resolver over a map of named texts.
+struct Files(BTreeMap<&'static str, &'static str>);
+
+impl Resolver for Files {
+    fn resolve(&self, name: &str) -> Option<Vec<u8>> {
+        self.0.get(name).map(|text| text.as_bytes().to_vec())
+    }
+}
+
+fn repo(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative)
+}
+
+fn build(text: &str) -> Result<Program, CompileError> {
+    build_with(text, &[])
+}
+
+fn build_with(text: &str, files: &[(&'static str, &'static str)]) -> Result<Program, CompileError> {
+    let resolver = Files(files.iter().copied().collect());
+    Program::compile(
+        &[Source {
+            name: "test.conf",
+            text: text.as_bytes(),
+        }],
+        &resolver,
+    )
+}
+
+fn ops(program: &Program, phase: usize) -> &[Op] {
+    program
+        .compiled()
+        .phases
+        .get(phase.saturating_sub(1))
+        .expect("a phase of 1 to 5")
+}
+
+fn invalid(text: &str) -> (String, u32) {
+    match build(text) {
+        Err(CompileError::Invalid { reason, line, .. }) => (reason, line),
+        other => panic!("expected an invalid rule set, got {other:?}"),
+    }
+}
+
+// The CRS corpus.
+
+/// The sources of a CRS deployment at paranoia level `level`: a site file that sets it, `crs-setup.conf.example`, the
+/// rules in file name order, and `coraza.conf-recommended` first, as `coraza-spoa` is configured.
+fn crs(level: u8) -> (Vec<(String, Vec<u8>)>, Dir) {
+    let third_party = repo("third_party");
+    let mut sources = vec![(
+        "coraza.conf-recommended".to_owned(),
+        fs::read(third_party.join("coraza.conf-recommended")).expect("coraza.conf-recommended"),
+    )];
+    sources.push((
+        "coreruleset/crs-setup.conf.example".to_owned(),
+        fs::read(third_party.join("coreruleset/crs-setup.conf.example")).expect("crs-setup"),
+    ));
+    let site = format!(
+        "SecAction \"id:9000001,phase:1,pass,nolog,setvar:tx.crs_setup_version=4310,\
+         setvar:tx.blocking_paranoia_level={level}\"\n"
+    );
+    sources.push(("site.conf".to_owned(), site.into_bytes()));
+    let mut rules: Vec<_> = fs::read_dir(third_party.join("coreruleset/rules"))
+        .expect("the rules directory")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "conf"))
+        .collect();
+    rules.sort();
+    for path in rules {
+        let name = path.file_name().expect("a file name").to_string_lossy();
+        sources.push((
+            format!("coreruleset/rules/{name}"),
+            fs::read(&path).expect("a rule file"),
+        ));
+    }
+    (sources, Dir(third_party))
+}
+
+fn compile_crs(level: u8) -> Program {
+    let (sources, resolver) = crs(level);
+    let sources: Vec<Source<'_>> = sources
+        .iter()
+        .map(|(name, text)| Source { name, text })
+        .collect();
+    Program::compile(&sources, &resolver).unwrap_or_else(|error| panic!("PL{level}: {error}"))
+}
+
+#[test]
+fn the_crs_compiles_at_every_paranoia_level() {
+    for level in 1..=4 {
+        let program = compile_crs(level);
+        assert!(program.compiled().stats.ops.iter().sum::<usize>() > 0);
+    }
+}
+
+#[test]
+fn the_warning_lists_the_phase_3_and_4_rules() {
+    let program = compile_crs(4);
+    let warnings = program.warnings();
+    let stats = &program.compiled().stats;
+    assert_eq!(warnings.len(), stats.ops[2] + stats.ops[3]);
+    assert_eq!(warnings.len(), 148);
+    assert!(
+        warnings
+            .iter()
+            .all(|w: &Warning| w.phase == 3 || w.phase == 4)
+    );
+    assert!(
+        warnings.iter().all(|w| w.file.contains("RESPONSE-")),
+        "only the response files have such rules"
+    );
+}
+
+/// What `just conformance`'s configuration compiles to at PL4: CRS v4.31.0, its `crs-setup.conf.example`,
+/// `coraza.conf-recommended` and the one-rule site file of [`crs`]. Every number is cross-checked below; a change in
+/// one is a change in what the compiler keeps, so it is reviewed, not regenerated.
+#[test]
+fn the_crs_at_pl4_has_the_golden_counts() {
+    let program = compile_crs(4);
+    let Compiled { stats, .. } = program.compiled();
+    assert_eq!(
+        *stats,
+        Stats {
+            ops: [154, 297, 43, 105, 13],
+            pre_evaluated: 34,
+            rx_operators: 338,
+            rx_patterns: 306,
+            selector_patterns: 20,
+            chains: 38,
+            templates: 488,
+        }
+    );
+}
+
+/// `seclang/corpus.snapshot` counts the directives of every CRS file: each `SecRule` and `SecAction` is a rule and
+/// each `chain` action folds one rule into another. The site file adds one `SecAction`.
+#[test]
+fn every_rule_of_the_corpus_is_an_op_or_a_setup_rule() {
+    let mut rules = 0_usize;
+    for row in include_str!("../seclang/corpus.snapshot")
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let columns: Vec<usize> = row
+            .split(' ')
+            .skip(1)
+            .map(|column| column.parse().expect("a count"))
+            .collect();
+        let [secrule, chain, secaction, ..] = columns.as_slice() else {
+            panic!("{row}")
+        };
+        rules += secrule + secaction - chain;
+    }
+    let stats = compile_crs(4).compiled().stats.clone();
+    assert_eq!(
+        stats.ops.iter().sum::<usize>() + stats.pre_evaluated,
+        rules + 1
+    );
+}
+
+/// The 114 response-side regression cases of `crs-inventory.md` are the 36 test files of the `RESPONSE-*`
+/// directories; every rule they name is in phase 3, 4 or 5, and all but the phase 5 correlation rule are warned.
+#[test]
+fn the_warning_covers_the_rules_of_the_response_side_tests() {
+    let mut wanted = Vec::new();
+    for dir in fs::read_dir(repo("third_party/coreruleset/tests/regression/tests")).expect("tests")
+    {
+        let dir = dir.expect("an entry").path();
+        if !dir
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("RESPONSE-"))
+        {
+            continue;
+        }
+        for file in fs::read_dir(&dir).expect("a test directory") {
+            let stem = file.expect("an entry").path();
+            wanted.push(
+                stem.file_stem()
+                    .expect("a stem")
+                    .to_string_lossy()
+                    .parse::<u32>()
+                    .expect("an id"),
+            );
+        }
+    }
+    assert_eq!(wanted.len(), 36);
+    let program = compile_crs(4);
+    let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
+    let phase_5: Vec<u32> = ops(&program, 5).iter().map(|op| op.id.0).collect();
+    for id in wanted {
+        assert!(
+            warned.contains(&id) || (id == 980_170 && phase_5.contains(&id)),
+            "rule {id} is neither warned nor the phase 5 correlation rule"
+        );
+    }
+}
+
+// The program is shared across threads (D10).
+
+#[test]
+fn a_program_is_send_and_sync() {
+    fn check<T: Send + Sync>() {}
+    check::<Program>();
+}
+
+#[test]
+fn phases_keep_their_own_op_lists() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:1,phase:1,pass\"\n\
+         SecRule ARGS \"@rx b\" \"id:2,phase:2,pass\"\n\
+         SecRule ARGS \"@rx c\" \"id:3,phase:3,pass\"\n\
+         SecRule ARGS \"@rx d\" \"id:4,phase:4,pass\"\n\
+         SecRule ARGS \"@rx e\" \"id:5,phase:5,pass\"\n",
+    )
+    .expect("compiles");
+    let counts: Vec<usize> = (1..=PHASES)
+        .map(|phase| ops(&program, phase).len())
+        .collect();
+    assert_eq!(counts, [1, 1, 1, 1, 1]);
+    let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
+    assert_eq!(warned, [3, 4]);
+}
+
+#[test]
+fn a_chain_is_one_op() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:1,phase:2,deny,chain\"\n\
+         \x20   SecRule REQUEST_HEADERS:Host \"@rx b\" \"t:lowercase\"\n",
+    )
+    .expect("compiles");
+    let [op] = ops(&program, 2) else {
+        panic!("one op")
+    };
+    assert_eq!(op.links.len(), 2);
+    assert_eq!(op.disposition, Disposition::Deny);
+}
+
+#[test]
+fn block_takes_the_default_action_of_its_phase() {
+    let denies = build(
+        "SecDefaultAction \"phase:2,deny,status:403,log\"\n\
+         SecRule ARGS \"@rx a\" \"id:1,phase:2,block\"\n",
+    )
+    .expect("compiles");
+    let [op] = ops(&denies, 2) else {
+        panic!("one op")
+    };
+    assert_eq!(op.disposition, Disposition::Deny);
+    assert_eq!(op.status.map(std::num::NonZeroU16::get), Some(403));
+    assert!(op.log);
+
+    let explicit = build(
+        "SecDefaultAction \"phase:2,deny,status:403,log\"\n\
+         SecRule ARGS \"@rx a\" \"id:1,phase:2,pass,nolog\"\n",
+    )
+    .expect("compiles");
+    let [op] = ops(&explicit, 2) else {
+        panic!("one op")
+    };
+    assert_eq!(op.disposition, Disposition::Pass);
+    assert!(!op.log);
+}
+
+#[test]
+fn the_phase_2_default_applies_without_a_directive() {
+    let program = build("SecRule ARGS \"@rx a\" \"id:1,block\"\n").expect("compiles");
+    let [op] = ops(&program, 2) else {
+        panic!("one op")
+    };
+    assert_eq!(op.disposition, Disposition::Pass);
+    assert!(op.log && op.audit_log);
+}
+
+// skipAfter.
+
+#[test]
+fn skip_after_resolves_to_the_op_index_after_the_marker() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:1,phase:1,pass,skipAfter:END\"\n\
+         SecRule ARGS \"@rx b\" \"id:2,phase:1,pass\"\n\
+         SecMarker END\n\
+         SecRule ARGS \"@rx c\" \"id:3,phase:1,pass\"\n",
+    )
+    .expect("compiles");
+    let list = ops(&program, 1);
+    assert_eq!(list.len(), 3, "the marker leaves no op");
+    assert_eq!(list.first().and_then(|op| op.skip_to), Some(2));
+}
+
+#[test]
+fn skip_after_at_the_end_jumps_past_the_last_op() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:1,phase:1,pass,skipAfter:END\"\n\
+         SecMarker END\n",
+    )
+    .expect("compiles");
+    assert_eq!(ops(&program, 1).first().and_then(|op| op.skip_to), Some(1));
+}
+
+#[test]
+fn skip_after_names_the_first_marker_after_the_rule() {
+    let program = build(
+        "SecMarker END\n\
+         SecRule ARGS \"@rx a\" \"id:1,phase:1,pass,skipAfter:END\"\n\
+         SecRule ARGS \"@rx b\" \"id:2,phase:1,pass\"\n\
+         SecMarker END\n\
+         SecRule ARGS \"@rx c\" \"id:3,phase:1,pass\"\n",
+    )
+    .expect("compiles");
+    assert_eq!(ops(&program, 1).first().and_then(|op| op.skip_to), Some(2));
+}
+
+#[test]
+fn skip_after_an_unknown_marker_names_the_rule() {
+    let (reason, line) = invalid("SecRule ARGS \"@rx a\" \"id:77,phase:1,pass,skipAfter:NOPE\"\n");
+    assert!(
+        reason.contains("rule 77") && reason.contains("NOPE"),
+        "{reason}"
+    );
+    assert_eq!(line, 1);
+}
+
+#[test]
+fn skip_after_a_marker_before_the_rule_is_an_error() {
+    let (reason, _) =
+        invalid("SecMarker END\nSecRule ARGS \"@rx a\" \"id:5,phase:1,pass,skipAfter:END\"\n");
+    assert!(reason.contains("rule 5"), "{reason}");
+}
+
+// Exclusions.
+
+const THREE_RULES: &str = "\
+SecRule ARGS \"@rx a\" \"id:100,phase:2,deny,tag:'attack-sqli'\"\n\
+SecRule ARGS \"@rx b\" \"id:101,phase:2,deny,tag:'attack-xss'\"\n\
+SecRule ARGS \"@rx c\" \"id:102,phase:2,deny,tag:'attack-xss'\"\n";
+
+fn ids(program: &Program, phase: usize) -> Vec<u32> {
+    ops(program, phase).iter().map(|op| op.id.0).collect()
+}
+
+#[test]
+fn remove_by_id_drops_the_rules_loaded_before_it() {
+    let program = build(&format!("{THREE_RULES}SecRuleRemoveById 101\n")).expect("compiles");
+    assert_eq!(ids(&program, 2), [100, 102]);
+}
+
+/// Coraza: "Placing it before has no effect because those rules do not yet exist" (`directives.go:465-466,519-521`).
+#[test]
+fn a_removal_before_its_rules_has_no_effect() {
+    let program = build(&format!(
+        "SecRuleRemoveById 101\nSecRuleRemoveByTag attack-xss\n{THREE_RULES}"
+    ))
+    .expect("compiles");
+    assert_eq!(ids(&program, 2), [100, 101, 102]);
+}
+
+/// Coraza refuses an update of a rule it does not have, loaded yet or not (`directives.go:1536-1538,1651-1654`).
+#[test]
+fn an_update_before_its_rule_is_an_error() {
+    let (reason, line) = invalid(&format!(
+        "SecRuleUpdateActionById 100 \"pass\"\n{THREE_RULES}"
+    ));
+    assert!(reason.contains("100"), "{reason}");
+    assert_eq!(line, 1);
+}
+
+#[test]
+fn an_update_of_a_removed_rule_is_an_error() {
+    for update in [
+        "SecRuleUpdateTargetById 101 \"!ARGS:foo\"",
+        "SecRuleUpdateActionById 101 \"pass\"",
+    ] {
+        let (reason, line) = invalid(&format!("{THREE_RULES}SecRuleRemoveById 101\n{update}\n"));
+        assert!(reason.contains("101"), "{reason}");
+        assert_eq!(line, 5);
+    }
+}
+
+/// An update by tag or by range that matches nothing, removed rules included, is not an error
+/// (`directives.go:1508-1523,1701-1722`).
+#[test]
+fn an_update_by_tag_or_range_of_removed_rules_is_not_an_error() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleRemoveById 101-102\nSecRuleUpdateTargetByTag attack-xss \"!ARGS:foo\"\n\
+         SecRuleUpdateTargetById 101-102 \"!ARGS:foo\"\n"
+    ))
+    .expect("compiles");
+    assert_eq!(ids(&program, 2), [100]);
+}
+
+/// Coraza checks an id against the rules still loaded (`rulegroup.go:26-47`).
+#[test]
+fn a_removed_rule_frees_its_id() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleRemoveById 101\nSecRule ARGS \"@rx d\" \"id:101,phase:2,deny\"\n"
+    ))
+    .expect("compiles");
+    assert_eq!(ids(&program, 2), [100, 102, 101]);
+    let (reason, line) = invalid(&format!(
+        "{THREE_RULES}SecRule ARGS \"@rx d\" \"id:101,phase:2,deny\"\n"
+    ));
+    assert!(reason.contains("already defined"), "{reason}");
+    assert_eq!(line, 4);
+}
+
+#[test]
+fn remove_by_id_takes_ranges() {
+    let program = build(&format!("{THREE_RULES}SecRuleRemoveById 100-101\n")).expect("compiles");
+    assert_eq!(ids(&program, 2), [102]);
+}
+
+#[test]
+fn remove_by_tag_drops_the_rules_that_carry_it() {
+    let program =
+        build(&format!("{THREE_RULES}SecRuleRemoveByTag attack-xss\n")).expect("compiles");
+    assert_eq!(ids(&program, 2), [100]);
+}
+
+#[test]
+fn removing_a_rule_that_does_not_exist_is_not_an_error() {
+    let program = build(&format!("{THREE_RULES}SecRuleRemoveById 999\n")).expect("compiles");
+    assert_eq!(ids(&program, 2), [100, 101, 102]);
+}
+
+#[test]
+fn updating_a_rule_that_does_not_exist_is_an_error() {
+    let (reason, line) = invalid(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetById 999 \"!ARGS:foo\"\n"
+    ));
+    assert!(reason.contains("999"), "{reason}");
+    assert_eq!(line, 4);
+}
+
+#[test]
+fn update_target_by_id_adds_a_target_to_the_starter() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetById 101 \"!ARGS:foo\"\n"
+    ))
+    .expect("compiles");
+    let rule = ops(&program, 2).get(1).expect("rule 101");
+    let target = rule
+        .links
+        .first()
+        .and_then(|link| link.targets.first())
+        .expect("a target");
+    assert_eq!(target.exceptions.len(), 1);
+    let other = ops(&program, 2).first().expect("rule 100");
+    assert!(
+        other
+            .links
+            .first()
+            .and_then(|link| link.targets.first())
+            .is_some_and(|t| t.exceptions.is_empty())
+    );
+}
+
+#[test]
+fn update_target_by_tag_reaches_every_tagged_rule() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetByTag attack-xss \"!ARGS:foo\"\n"
+    ))
+    .expect("compiles");
+    let excepted: Vec<usize> = ops(&program, 2)
+        .iter()
+        .map(|op| {
+            op.links
+                .first()
+                .and_then(|link| link.targets.first())
+                .map_or(0, |t| t.exceptions.len())
+        })
+        .collect();
+    assert_eq!(excepted, [0, 1, 1]);
+}
+
+#[test]
+fn update_action_by_id_replaces_the_disruptive_action_and_adds_the_rest() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateActionById 100 \"pass,nolog\"\n"
+    ))
+    .expect("compiles");
+    let rule = ops(&program, 2).first().expect("rule 100");
+    assert_eq!(rule.disposition, Disposition::Pass);
+    assert!(!rule.log);
+}
+
+#[test]
+fn exclusions_apply_in_source_order() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateActionById 100 \"pass\"\nSecRuleRemoveById 101\n\
+         SecRule ARGS \"@rx d\" \"id:103,phase:2,deny\"\n"
+    ))
+    .expect("compiles");
+    assert_eq!(ids(&program, 2), [100, 102, 103]);
+    let dispositions: Vec<_> = ops(&program, 2).iter().map(|op| op.disposition).collect();
+    assert_eq!(
+        dispositions,
+        [Disposition::Pass, Disposition::Deny, Disposition::Deny]
+    );
+}
+
+// Setup pre-evaluation.
+
+#[test]
+fn constant_setup_rules_run_once_and_leave_the_program() {
+    let program = build(
+        "SecAction \"id:1,phase:1,pass,nolog,setvar:tx.a=5,setvar:tx.b=%{tx.a}\"\n\
+         SecRule &TX:a \"@eq 1\" \"id:2,phase:1,pass,nolog,setvar:tx.c=+3\"\n\
+         SecRule &TX:d \"@eq 0\" \"id:3,phase:1,pass,nolog,setvar:tx.d=7\"\n\
+         SecRule ARGS \"@rx x\" \"id:4,phase:1,pass,nolog\"\n",
+    )
+    .expect("compiles");
+    let compiled = program.compiled();
+    assert_eq!(compiled.stats.pre_evaluated, 3);
+    assert_eq!(ids(&program, 1), [4]);
+    let tx: Vec<(&str, &str)> = compiled
+        .initial_tx
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(tx, [("a", "5"), ("b", "5"), ("c", "3"), ("d", "7")]);
+}
+
+#[test]
+fn a_rule_that_reads_the_request_ends_the_setup_prefix() {
+    let program = build(
+        "SecAction \"id:1,phase:1,pass,nolog,setvar:tx.a=1\"\n\
+         SecRule REQUEST_METHOD \"@rx x\" \"id:2,phase:1,pass,nolog,setvar:tx.b=1\"\n\
+         SecAction \"id:3,phase:1,pass,nolog,setvar:tx.c=1\"\n",
+    )
+    .expect("compiles");
+    assert_eq!(program.compiled().stats.pre_evaluated, 1);
+    assert_eq!(ids(&program, 1), [2, 3]);
+}
+
+/// A rule that jumps is not harmless: stepping over it would pre-evaluate a rule it may skip.
+#[test]
+fn a_skip_after_rule_ends_the_setup_prefix() {
+    let program = build(
+        "SecRule REQUEST_METHOD \"@streq GET\" \"id:1,phase:1,pass,nolog,skipAfter:END\"\n\
+         SecAction \"id:2,phase:1,pass,nolog,setvar:tx.a=1\"\n\
+         SecMarker END\n",
+    )
+    .expect("compiles");
+    assert_eq!(program.compiled().stats.pre_evaluated, 0);
+    assert!(program.compiled().initial_tx.is_empty());
+    assert_eq!(ids(&program, 1), [1, 2]);
+
+    let unconditional = build(
+        "SecAction \"id:1,phase:1,pass,nolog,skipAfter:END\"\n\
+         SecAction \"id:2,phase:1,pass,nolog,setvar:tx.a=1\"\n\
+         SecMarker END\n",
+    )
+    .expect("compiles");
+    assert_eq!(unconditional.compiled().stats.pre_evaluated, 0);
+    assert_eq!(ids(&unconditional, 1), [1, 2]);
+}
+
+#[test]
+fn a_rule_that_logs_is_not_setup() {
+    let program = build("SecAction \"id:1,phase:1,pass,log,setvar:tx.a=1\"\n").expect("compiles");
+    assert_eq!(program.compiled().stats.pre_evaluated, 0);
+}
+
+#[test]
+fn a_setvar_in_a_phase_2_rule_is_not_setup() {
+    let program = build("SecAction \"id:1,phase:2,pass,nolog,setvar:tx.a=1\"\n").expect("compiles");
+    assert_eq!(program.compiled().stats.pre_evaluated, 0);
+    let [op] = ops(&program, 2) else {
+        panic!("one op")
+    };
+    assert!(matches!(
+        op.links.first().and_then(|link| link.effects.first()),
+        Some(Effect::SetVar {
+            operation: SetVar::Set(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn initcol_compiles_to_a_run_time_error_op() {
+    let program = build("SecAction \"id:1,phase:1,pass,nolog,initcol:ip=%{remote_addr}\"\n")
+        .expect("compiles");
+    let [op] = ops(&program, 1) else {
+        panic!("one op")
+    };
+    assert!(matches!(
+        op.links.first().and_then(|link| link.effects.first()),
+        Some(Effect::InitCol)
+    ));
+}
+
+// Regexes, chains, templates.
+
+#[test]
+fn equal_regexes_compile_once() {
+    let program = build(
+        "SecRule ARGS \"@rx a+\" \"id:1,phase:2,pass\"\n\
+         SecRule ARGS_NAMES \"@rx a+\" \"id:2,phase:2,pass\"\n\
+         SecRule ARGS \"@rx b\" \"id:3,phase:2,pass\"\n",
+    )
+    .expect("compiles");
+    let stats = &program.compiled().stats;
+    assert_eq!((stats.rx_operators, stats.rx_patterns), (3, 2));
+}
+
+#[test]
+fn equal_transformation_chains_share_an_id() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:1,phase:2,pass,t:none,t:lowercase\"\n\
+         SecRule ARGS_NAMES \"@rx b\" \"id:2,phase:2,pass,t:lowercase\"\n\
+         SecRule ARGS \"@rx c\" \"id:3,phase:2,pass,t:none\"\n\
+         SecRule ARGS \"@rx d\" \"id:4,phase:2,pass\"\n",
+    )
+    .expect("compiles");
+    let chains: Vec<_> = ops(&program, 2)
+        .iter()
+        .map(|op| op.links.first().map(|link| link.transformations))
+        .collect();
+    assert_eq!(chains.first(), chains.get(1));
+    assert_eq!(chains.get(2), chains.get(3));
+    assert_ne!(chains.first(), chains.get(2));
+    assert_eq!(program.compiled().stats.chains, 2);
+}
+
+#[test]
+fn an_rx_op_holds_the_prefilter_seam() {
+    let program = build("SecRule ARGS \"@rx a\" \"id:1,phase:2,pass\"\n").expect("compiles");
+    let matcher = &ops(&program, 2)
+        .first()
+        .and_then(|op| op.links.first())
+        .expect("a link")
+        .matcher;
+    assert!(matches!(
+        matcher,
+        Matcher::Rx {
+            required_literal: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_bad_regex_names_its_rule_place() {
+    let (reason, line) = invalid("\nSecRule ARGS \"@rx (\" \"id:1,phase:2,pass\"\n");
+    assert!(reason.contains("regex"), "{reason}");
+    assert_eq!(line, 2);
+}
+
+#[test]
+fn a_missing_pm_file_is_an_error() {
+    let error = build("SecRule ARGS \"@pmFromFile nope.data\" \"id:1,phase:2,pass\"\n")
+        .expect_err("no such file");
+    assert!(
+        matches!(error, CompileError::Unresolved { line: 1, .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn rx_prefilter_is_accepted_and_ignored() {
+    build("SecRxPreFilter On\nSecRule ARGS \"@rx a\" \"id:1,phase:2,pass\"\n").expect("compiles");
+    build("SecRxPreFilter Off\n").expect("compiles");
+}

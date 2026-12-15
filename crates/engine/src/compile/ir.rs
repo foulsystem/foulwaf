@@ -1,0 +1,185 @@
+//! The operations a [`Program`](crate::Program) holds: what the compiler produces and the evaluator reads (D9).
+//!
+//! Everything here is plain owned data: a program is immutable and shared (D10), so nothing is lazy and nothing is
+//! behind interior mutability. Names that repeat across rules are indexes into the program's tables
+//! ([`TransformationChainId`], [`TemplateId`], [`RegexId`]), never copies.
+
+use std::num::NonZeroU16;
+use std::sync::Arc;
+
+use crate::seclang::{Ctl, Operator, RuleId, RulePhase, Severity, Variable};
+
+/// Where a rule or one of its chain links was written, for errors and logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Site {
+    /// The [`Source::name`](crate::Source::name) of the file.
+    pub(crate) file: Arc<str>,
+    /// The 1-based line the directive starts on.
+    pub(crate) line: u32,
+}
+
+/// An interned transformation chain: the `t:` list of a link, `t:none` already applied.
+///
+/// Equal lists share one id, so M0.10's per-transaction cache keys on `(TransformationChainId, value)`: two rules
+/// that transform the same value the same way transform it once (D10). The empty list is a chain like any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TransformationChainId(pub(crate) usize);
+
+/// An interned macro template (`%{tx.score}` segments, or plain text): an index into the program's templates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TemplateId(pub(crate) usize);
+
+/// A compiled regular expression: an index into the program's regexes. Equal patterns share one id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RegexId(pub(crate) usize);
+
+/// One rule, chain folded: its links run in order and all must match.
+///
+/// The first link is the chain starter. Whatever the rule does when its links all match (disposition, jump, log
+/// flags, metadata) lives here; what each link does per matched value lives in the [`Link`].
+#[derive(Debug)]
+pub(crate) struct Op {
+    pub(crate) id: RuleId,
+    pub(crate) site: Site,
+    /// At least one: the starter.
+    pub(crate) links: Box<[Link]>,
+    /// What `block` or the rule's own disruptive action comes to, after the `SecDefaultAction` merge.
+    pub(crate) disposition: Disposition,
+    pub(crate) status: Option<NonZeroU16>,
+    /// `skipAfter`: the index, in the same phase's op list, of the first op to run next. Always after this op's own
+    /// index; the list's length means "past the last op".
+    pub(crate) skip_to: Option<usize>,
+    pub(crate) log: bool,
+    pub(crate) audit_log: bool,
+    pub(crate) severity: Option<Severity>,
+    pub(crate) msg: Option<TemplateId>,
+    pub(crate) log_data: Option<TemplateId>,
+    pub(crate) tags: Box<[Box<str>]>,
+    pub(crate) ver: Option<Box<str>>,
+}
+
+/// What a matching rule does to the request: `pass` continues, `deny` interrupts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Disposition {
+    Pass,
+    Deny,
+}
+
+/// One `SecRule` of a chain.
+#[derive(Debug)]
+pub(crate) struct Link {
+    pub(crate) site: Site,
+    pub(crate) targets: Box<[Target]>,
+    /// The operator is negated (`!@rx`).
+    pub(crate) negated: bool,
+    pub(crate) matcher: Matcher,
+    pub(crate) transformations: TransformationChainId,
+    pub(crate) multi_match: bool,
+    /// The link writes the operator's capture groups to `TX:0`..`TX:9`.
+    pub(crate) capture: bool,
+    /// The link's non-disruptive actions, in source order; each runs once per matched value (D10).
+    pub(crate) effects: Box<[Effect]>,
+}
+
+/// One variable a link inspects.
+#[derive(Debug)]
+pub(crate) struct Target {
+    pub(crate) variable: Variable,
+    /// `&VARIABLE`: the count of values, not the values.
+    pub(crate) count: bool,
+    pub(crate) selector: Option<Selector>,
+    /// `!VARIABLE:key` entries folded into this target (and `SecRuleUpdateTarget*` exclusions).
+    pub(crate) exceptions: Box<[Selector]>,
+}
+
+/// The part of a collection a target selects.
+#[derive(Clone, Debug)]
+pub(crate) enum Selector {
+    /// One key, lowercased unless its collection is case-sensitive (D7).
+    Key(Box<str>),
+    /// Every key the pattern matches.
+    Regex(RegexId),
+}
+
+/// The operator of a link, with everything it needs at run time already resolved.
+#[derive(Debug)]
+pub(crate) enum Matcher {
+    /// `@rx`: the compiled pattern and the prefilter seam (D10).
+    Rx {
+        regex: RegexId,
+        /// A literal every match must contain, for a prefilter to test before the regex runs (D46). Always `None`
+        /// until the prefilter lands; the seam exists so an op already knows its requirement.
+        required_literal: Option<Box<[u8]>>,
+    },
+    /// `@eq`, `@ge`, `@gt`, `@lt`: the value is compared with the expanded operand.
+    Numeric {
+        operator: NumericOperator,
+        operand: TemplateId,
+    },
+    /// `@streq`, `@within`, `@beginsWith`, `@endsWith`, `@contains`: byte-wise, the operand macro-expanded.
+    Text {
+        operator: TextOperator,
+        operand: TemplateId,
+    },
+    /// `@unconditionalMatch`, and what `SecAction` is.
+    Always,
+    /// `@pmFromFile`: the file the resolver found at compile time, as it is. M1 parses the phrases; the engine does
+    /// no I/O at run time (D10), so the bytes are kept here, shared by the rules that name the same file.
+    PmFromFile { name: Box<str>, text: Arc<[u8]> },
+    /// An operator a later milestone evaluates (M1), kept as parsed.
+    Deferred(Operator),
+}
+
+/// The numeric operators of the CRS profile. The value is the left side: `@gt 5` matches values above 5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NumericOperator {
+    Eq,
+    Ge,
+    Gt,
+    Lt,
+}
+
+/// The string operators of the CRS profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextOperator {
+    Streq,
+    Within,
+    BeginsWith,
+    EndsWith,
+    Contains,
+}
+
+/// A non-disruptive action of a link.
+#[derive(Debug)]
+pub(crate) enum Effect {
+    SetVar {
+        key: TemplateId,
+        operation: SetVar,
+    },
+    Ctl(Ctl),
+    /// `initcol` is outside the profile's run-time (D2): a transaction that reaches it fails with an error.
+    InitCol,
+}
+
+/// What `setvar` does to its `TX` variable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SetVar {
+    Set(TemplateId),
+    Add(TemplateId),
+    Subtract(TemplateId),
+    Delete,
+}
+
+/// The number of `ModSecurity` phases; programs keep one op list per phase.
+pub(crate) const PHASES: usize = 5;
+
+/// The index of `phase` in a per-phase array: phase 1 is 0.
+pub(crate) const fn phase_index(phase: RulePhase) -> usize {
+    match phase {
+        RulePhase::RequestHeaders => 0,
+        RulePhase::RequestBody => 1,
+        RulePhase::ResponseHeaders => 2,
+        RulePhase::ResponseBody => 3,
+        RulePhase::Logging => 4,
+    }
+}

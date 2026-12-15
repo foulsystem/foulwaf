@@ -151,8 +151,10 @@ fn parse<T: serde::de::DeserializeOwned>(line: &str) -> Result<T, Error> {
     })
 }
 
-/// Whether the `CI` environment variable is set: a missing oracle then fails instead of skipping.
-pub(crate) fn in_ci() -> bool {
+/// Whether the `CI` environment variable is set: a missing oracle, or a missing corpus, then fails instead of
+/// skipping.
+#[must_use]
+pub fn in_ci() -> bool {
     env::var_os("CI").is_some_and(|value| !value.is_empty())
 }
 

@@ -1,0 +1,184 @@
+//! The compiler: parsed directives in, one flat list of operations per phase out (D9, D53, D54).
+//!
+//! Passes, in order, each in its own module:
+//!
+//! 1. [`draft`]: fold chains, hand each rule its phase's `SecDefaultAction`, and apply each [`exclusions`] directive to
+//!    the rules loaded before it, as Coraza does.
+//! 2. [`lower`]: turn each draft into an [`Op`], interning chains, macro templates and regexes in [`tables`].
+//! 3. [`setup`]: run the `TX`-configuring prefix of phase 1 once, leaving the snapshot transactions start from.
+//! 4. Here: split the rules into phases and resolve every `skipAfter` into an op index. `SecMarker` ends here.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
+mod draft;
+mod exclusions;
+pub(crate) mod ir;
+mod lower;
+mod regexes;
+mod setup;
+mod tables;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+
+pub(crate) use ir::{Op, PHASES};
+pub(crate) use setup::Snapshot;
+pub(crate) use tables::TableParts;
+
+use self::lower::{Lowering, Placed};
+use self::tables::Tables;
+use crate::program::{CompileError, Resolver};
+use crate::seclang::Node;
+
+/// What compiling a rule set produced: immutable, and shared by every transaction.
+#[derive(Debug)]
+pub(crate) struct Compiled {
+    /// One op list per phase, in source order; `phases[0]` is phase 1. Phases 3 and 4 hold their ops so they are
+    /// validated and counted, and no transaction runs them (D53).
+    pub(crate) phases: [Box<[Op]>; PHASES],
+    pub(crate) tables: TableParts,
+    /// The `TX` collection after the setup rules ran, keys lowercase (D9).
+    pub(crate) initial_tx: Snapshot,
+    pub(crate) stats: Stats,
+}
+
+/// What a compile counted, for the startup log and for the tests' golden snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stats {
+    /// Ops per phase, after the setup rules left the program.
+    pub(crate) ops: [usize; PHASES],
+    /// The phase 1 rules run at compile time and removed from the program.
+    pub(crate) pre_evaluated: usize,
+    /// `@rx` operators of the sources, before deduplication and before the setup rules leave the program.
+    pub(crate) rx_operators: usize,
+    /// Distinct `@rx` patterns compiled.
+    pub(crate) rx_patterns: usize,
+    /// Distinct selector patterns (`ARGS:/^id_/`) compiled.
+    pub(crate) selector_patterns: usize,
+    /// Distinct transformation chains.
+    pub(crate) chains: usize,
+    /// Distinct macro templates.
+    pub(crate) templates: usize,
+}
+
+/// Compiles the parsed `nodes`.
+///
+/// # Errors
+///
+/// Any [`CompileError`] of the passes: a rule without an id, an exclusion naming a rule that does not exist, a regex
+/// the `regex` crate rejects, a `skipAfter` whose marker does not follow it, an unresolvable `@pmFromFile`.
+pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compiled, CompileError> {
+    let items = draft::group(nodes)?;
+
+    let mut tables = Tables::default();
+    let mut placed = Vec::with_capacity(items.len());
+    {
+        let mut lowering = Lowering {
+            tables: &mut tables,
+            resolver,
+            files: HashMap::new(),
+        };
+        for item in items {
+            placed.push(match item {
+                draft::Item::Rule(rule) => Placed::Rule(lowering.rule(rule)?),
+                draft::Item::Marker { name } => Placed::Marker(name.into()),
+            });
+        }
+    }
+
+    let rx_operators = placed
+        .iter()
+        .filter_map(|entry| match entry {
+            Placed::Rule(lowered) => Some(lowered.op.links.iter()),
+            Placed::Marker(_) => None,
+        })
+        .flatten()
+        .filter(|link| matches!(link.matcher, ir::Matcher::Rx { .. }))
+        .count();
+    let (initial_tx, pre_evaluated) = setup::pre_evaluate(&mut placed, &tables);
+    let phases = split(placed)?;
+    let (rx_patterns, selector_patterns) = tables.regexes.counts();
+    let parts = tables.into_parts();
+    let stats = Stats {
+        ops: phases.each_ref().map(|ops| ops.len()),
+        pre_evaluated,
+        rx_operators,
+        rx_patterns,
+        selector_patterns,
+        chains: parts.chains.len(),
+        templates: parts.templates.len(),
+    };
+    Ok(Compiled {
+        phases,
+        tables: parts,
+        initial_tx,
+        stats,
+    })
+}
+
+/// A `skipAfter` waiting for its marker.
+struct Skip {
+    op: usize,
+    marker: Box<str>,
+}
+
+/// Buckets the rules by phase and resolves each `skipAfter` into the index of the first op after the first
+/// `SecMarker` of that name that follows it, in the rule's own phase (`SecMarker` is a no-op rule of every phase in
+/// Coraza: `coraza 4e7f9751:internal/corazawaf/rulegroup.go`, the `SkipAfter` handling of `Eval`). The marker
+/// disappears: the jump is an index.
+fn split(placed: Vec<Placed>) -> Result<[Box<[Op]>; PHASES], CompileError> {
+    let mut ops: [Vec<Op>; PHASES] = Default::default();
+    let mut skips: [Vec<Skip>; PHASES] = Default::default();
+    // Per phase, each marker with the index of the op that follows it.
+    let mut markers: [Vec<(Box<str>, usize)>; PHASES] = Default::default();
+    for entry in placed {
+        match entry {
+            Placed::Rule(lowered) => {
+                let phase = ir::phase_index(lowered.phase);
+                if let (Some(list), Some(wanted)) = (ops.get_mut(phase), lowered.skip_after)
+                    && let Some(waiting) = skips.get_mut(phase)
+                {
+                    waiting.push(Skip {
+                        op: list.len(),
+                        marker: wanted,
+                    });
+                }
+                if let Some(list) = ops.get_mut(phase) {
+                    list.push(lowered.op);
+                }
+            }
+            Placed::Marker(name) => {
+                for (list, at) in ops.iter().zip(markers.iter_mut()) {
+                    at.push((name.clone(), list.len()));
+                }
+            }
+        }
+    }
+    for ((list, waiting), at) in ops.iter_mut().zip(&skips).zip(&markers) {
+        for skip in waiting {
+            let target = at
+                .iter()
+                .find(|(name, after)| *name == skip.marker && *after > skip.op)
+                .map(|(_, after)| *after);
+            let Some(op) = list.get_mut(skip.op) else {
+                continue;
+            };
+            let Some(target) = target else {
+                return Err(CompileError::Invalid {
+                    reason: format!(
+                        "rule {} skips to marker {} that no SecMarker defines after it",
+                        op.id.0, skip.marker
+                    ),
+                    file: op.site.file.to_string(),
+                    line: op.site.line,
+                });
+            };
+            op.skip_to = Some(target);
+        }
+    }
+    Ok(ops.map(Vec::into_boxed_slice))
+}

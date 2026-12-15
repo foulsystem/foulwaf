@@ -1,0 +1,224 @@
+//! The pieces of Go's standard library whose behaviour the ports depend on, and the helper that copies on first
+//! change.
+//!
+//! Coraza works on Go strings, which hold arbitrary bytes and are read as UTF-8 by `range`, `strings.Map` and
+//! `unicode/utf8`. Those read each byte of an invalid sequence as `U+FFFD` of width 1. Rust's `str` cannot hold
+//! such bytes, so [`Runes`] decodes the way Go does and the ports built on it keep Go's output byte for byte.
+
+use std::borrow::Cow;
+
+/// `U+FFFD`, Go's `utf8.RuneError`: what `range` yields for an invalid byte.
+const RUNE_ERROR: char = '\u{FFFD}';
+
+/// One rune of a byte string, as Go's `for i, r := range s` yields it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rune {
+    /// Byte offset of the rune in the string (Go's `i`).
+    pub(super) at: usize,
+    /// The rune; [`RUNE_ERROR`] when `valid` is false.
+    pub(super) ch: char,
+    /// Bytes the rune takes: 1 for an invalid byte.
+    pub(super) width: usize,
+    /// False for a byte that does not start a valid UTF-8 encoding: Go reads it as `U+FFFD`, width 1.
+    pub(super) valid: bool,
+}
+
+impl Rune {
+    /// Byte offset just after the rune.
+    pub(super) const fn end(self) -> usize {
+        self.at.saturating_add(self.width)
+    }
+}
+
+/// Go's `range` over a string: `utf8.DecodeRuneInString` (go1.26.1 `unicode/utf8/utf8.go:219`) at each step.
+#[derive(Clone, Debug)]
+pub(super) struct Runes<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Runes<'a> {
+    pub(super) const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+}
+
+impl Iterator for Runes<'_> {
+    type Item = Rune;
+
+    fn next(&mut self) -> Option<Rune> {
+        let rest = self.bytes.get(self.at..).filter(|rest| !rest.is_empty())?;
+        let at = self.at;
+        let rune = match decode(rest) {
+            Some((ch, width)) => Rune {
+                at,
+                ch,
+                width,
+                valid: true,
+            },
+            None => Rune {
+                at,
+                ch: RUNE_ERROR,
+                width: 1,
+                valid: false,
+            },
+        };
+        self.at = rune.end();
+        Some(rune)
+    }
+}
+
+/// The first rune of `bytes` and its width, or `None` for an empty slice or an invalid encoding (overlong, a
+/// surrogate, above `U+10FFFF`, truncated, or a stray continuation byte): Go's `(RuneError, 1)`.
+fn decode(bytes: &[u8]) -> Option<(char, usize)> {
+    let first = *bytes.first()?;
+    if first.is_ascii() {
+        return Some((char::from(first), 1));
+    }
+    let window = bytes.get(..4).unwrap_or(bytes);
+    let valid = match str::from_utf8(window) {
+        Ok(text) => text,
+        Err(error) => str::from_utf8(window.get(..error.valid_up_to())?).ok()?,
+    };
+    let ch = valid.chars().next()?;
+    Some((ch, ch.len_utf8()))
+}
+
+/// `strings.Map` (go1.26.1 `strings/strings.go:532-589`): `mapping` applied to every rune, `None` dropping it.
+/// Every invalid byte is read as `U+FFFD`, so each one comes out as `U+FFFD` unless `mapping` drops it. When no
+/// rune changes, the input comes back as it is.
+pub(super) fn map_runes(
+    input: &[u8],
+    mut mapping: impl FnMut(char) -> Option<char>,
+) -> Cow<'_, [u8]> {
+    let mut runes = Runes::new(input);
+    // Go's `r == c && c != RuneError`, and for `RuneError` the `width != 1 && r == c` of :550: a rune that maps to
+    // itself stays, unless it is an invalid byte.
+    let Some(first) = runes.find(|rune| !(rune.valid && mapping(rune.ch) == Some(rune.ch))) else {
+        return Cow::Borrowed(input);
+    };
+    let mut out = input.get(..first.at).unwrap_or_default().to_vec();
+    // The rune found is mapped again here, which Go does not: `mapping` must give the same answer twice.
+    for rune in std::iter::once(first).chain(runes) {
+        if let Some(mapped) = mapping(rune.ch) {
+            let mut buffer = [0; 4];
+            out.extend_from_slice(mapped.encode_utf8(&mut buffer).as_bytes());
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Copies the input on the first edit and not before, so that an input no edit touches is never copied (D7).
+///
+/// Edits are given in increasing order and do not overlap.
+#[derive(Debug)]
+pub(super) struct Rewriter<'a> {
+    input: &'a [u8],
+    out: Vec<u8>,
+    /// Input bytes before this offset are in `out`.
+    copied: usize,
+    edited: bool,
+}
+
+impl<'a> Rewriter<'a> {
+    pub(super) const fn new(input: &'a [u8]) -> Self {
+        Self {
+            input,
+            out: Vec::new(),
+            copied: 0,
+            edited: false,
+        }
+    }
+
+    /// Replaces `input[from..to]` with `with`.
+    pub(super) fn replace(&mut self, from: usize, to: usize, with: &[u8]) {
+        self.edited = true;
+        self.out
+            .extend_from_slice(self.input.get(self.copied..from).unwrap_or_default());
+        self.out.extend_from_slice(with);
+        self.copied = to;
+    }
+
+    /// Whether an edit was made.
+    pub(super) const fn edited(&self) -> bool {
+        self.edited
+    }
+
+    /// The result: the input itself when no edit was made.
+    pub(super) fn finish(mut self) -> Cow<'a, [u8]> {
+        if !self.edited {
+            return Cow::Borrowed(self.input);
+        }
+        self.out
+            .extend_from_slice(self.input.get(self.copied..).unwrap_or_default());
+        Cow::Owned(self.out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runes(bytes: &[u8]) -> Vec<(usize, char, usize, bool)> {
+        Runes::new(bytes)
+            .map(|r| (r.at, r.ch, r.width, r.valid))
+            .collect()
+    }
+
+    #[test]
+    fn invalid_bytes_are_one_rune_error_each() {
+        // A truncated three-byte sequence, a surrogate (`ED A0 80`), an overlong NUL (`C0 80`), a stray
+        // continuation byte: Go reads each byte as `U+FFFD`, width 1.
+        for bytes in [
+            &b"\xE2\x82"[..],
+            b"\xED\xA0\x80",
+            b"\xC0\x80",
+            b"\x80",
+            b"\xF4\x90\x80\x80",
+        ] {
+            let all = runes(bytes);
+            assert_eq!(all.len(), bytes.len(), "{bytes:?}");
+            assert!(
+                all.iter()
+                    .all(|&(_, ch, w, valid)| ch == '\u{FFFD}' && w == 1 && !valid)
+            );
+        }
+    }
+
+    #[test]
+    fn a_valid_encoding_keeps_its_width() {
+        assert_eq!(
+            runes("a\u{e9}\u{20ac}\u{1f600}\u{fffd}".as_bytes()),
+            [
+                (0, 'a', 1, true),
+                (1, '\u{e9}', 2, true),
+                (3, '\u{20ac}', 3, true),
+                (6, '\u{1f600}', 4, true),
+                (10, '\u{fffd}', 3, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn map_borrows_when_nothing_changes() {
+        let out = map_runes("a\u{fffd}b".as_bytes(), Some);
+        assert!(matches!(out, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn map_rewrites_invalid_bytes_even_when_mapping_is_the_identity() {
+        let out = map_runes(b"a\xFFb", Some);
+        assert_eq!(out.as_ref(), "a\u{fffd}b".as_bytes());
+    }
+
+    #[test]
+    fn rewriter_copies_on_the_first_edit() {
+        let untouched = Rewriter::new(b"abc");
+        assert!(matches!(untouched.finish(), Cow::Borrowed(b"abc")));
+        let mut rewrite = Rewriter::new(b"a-b-c");
+        rewrite.replace(1, 2, b"");
+        rewrite.replace(3, 4, b"++");
+        assert!(rewrite.edited());
+        assert_eq!(rewrite.finish().as_ref(), b"ab++c");
+    }
+}

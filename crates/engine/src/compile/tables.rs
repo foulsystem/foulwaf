@@ -1,0 +1,91 @@
+//! The interning tables: one entry per distinct transformation chain, macro template and regex (D9, D10).
+//!
+//! Ops hold indexes into these tables, so a value that many rules share is stored once and compared as a number.
+
+use std::collections::HashMap;
+
+use regex::bytes::Regex;
+
+use super::ir::{TemplateId, TransformationChainId};
+use super::regexes::Regexes;
+use crate::seclang::{Macro, Segment, Template, Transformation};
+
+/// What the compiler interns while it lowers rules; it becomes the program's tables.
+#[derive(Debug, Default)]
+pub(crate) struct Tables {
+    chains: Vec<Box<[Transformation]>>,
+    chain_ids: HashMap<Box<[Transformation]>, TransformationChainId>,
+    templates: Vec<Template>,
+    template_ids: HashMap<Template, TemplateId>,
+    /// `RegexId` indexes this.
+    pub(crate) regexes: Regexes,
+}
+
+impl Tables {
+    /// Returns the id of `chain`, the list of a link's transformations in order, `t:none` already applied.
+    pub(crate) fn chain(&mut self, chain: &[Transformation]) -> TransformationChainId {
+        if let Some(&id) = self.chain_ids.get(chain) {
+            return id;
+        }
+        let id = TransformationChainId(self.chains.len());
+        let owned: Box<[Transformation]> = chain.into();
+        self.chains.push(owned.clone());
+        self.chain_ids.insert(owned, id);
+        id
+    }
+
+    /// Returns the id of `template`, its macro keys lowercased: the parser keeps their case as written, and
+    /// `%{TX.Score}` and `%{tx.score}` name one variable (`coraza 4e7f9751:experimental/plugins/macro/macro.go:139`).
+    pub(crate) fn template(&mut self, template: &Template) -> TemplateId {
+        let normalised = Template {
+            segments: template
+                .segments
+                .iter()
+                .map(|segment| match segment {
+                    Segment::Macro(m) => Segment::Macro(Macro {
+                        variable: m.variable,
+                        key: m.key.as_deref().map(str::to_lowercase),
+                    }),
+                    Segment::Literal(text) => Segment::Literal(text.clone()),
+                })
+                .collect(),
+        };
+        if let Some(&id) = self.template_ids.get(&normalised) {
+            return id;
+        }
+        let id = TemplateId(self.templates.len());
+        self.templates.push(normalised.clone());
+        self.template_ids.insert(normalised, id);
+        id
+    }
+
+    /// The template `id` names.
+    pub(crate) fn template_of(&self, id: TemplateId) -> Option<&Template> {
+        self.templates.get(id.0)
+    }
+
+    /// The transformations of the chain `id` names.
+    pub(crate) fn chain_of(&self, id: TransformationChainId) -> Option<&[Transformation]> {
+        self.chains.get(id.0).map(|chain| &**chain)
+    }
+
+    /// The chains, [`TransformationChainId`] indexing them.
+    pub(crate) fn into_parts(self) -> TableParts {
+        TableParts {
+            chains: self.chains.into_boxed_slice(),
+            templates: self.templates.into_boxed_slice(),
+            regexes: self.regexes.into_boxed(),
+        }
+    }
+}
+
+/// The tables, frozen.
+#[derive(Debug)]
+pub(crate) struct TableParts {
+    /// `TransformationChainId` indexes this.
+    pub(crate) chains: Box<[Box<[Transformation]>]>,
+    /// `TemplateId` indexes this.
+    pub(crate) templates: Box<[Template]>,
+    /// `RegexId` indexes this.
+    pub(crate) regexes: Box<[Regex]>,
+}

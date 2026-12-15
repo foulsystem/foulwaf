@@ -1,0 +1,198 @@
+//! The per-transaction cache of transformed values (D51): a seam M0.6 to M0.8 fill in.
+//!
+//! The CRS applies the same `t:` chain to the same value in many rules; the cache keeps the first result so that
+//! each (chain, value) pair is transformed once per transaction. It is lazy: a pair is stored when a rule first asks
+//! for it. A rule with `t:none` has an empty chain and does not go through the cache.
+//!
+//! The chain is M0.5's [`TransformationChainId`]. [`ValueId`] is still a placeholder for M0.6 (the transaction's
+//! value store), whose constructor is the only thing that changes when it lands.
+//!
+//! # Two steps, so a rule can hold several values
+//!
+//! A rule with several targets (`ARGS|REQUEST_HEADERS`, M0.8) transforms each value and then matches them all. A
+//! single `get_or_transform(&mut self, ..) -> &[u8]` would keep the cache mutably borrowed for as long as its result
+//! lives, so only one transformed value could be held at a time. Instead [`TransformCache::ensure`] takes `&mut self`
+//! and returns a [`CacheIdx`], which borrows nothing, and [`TransformCache::get`] takes `&self`: any number of
+//! results can be alive at once, and read in any order. The store only grows, so an index stays valid until the
+//! cache is dropped.
+
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "M0.8 is the first user of the cache")
+)]
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::compile::ir::TransformationChainId;
+
+/// Names one value of the transaction (a variable's value, as the transaction stores it).
+///
+/// Placeholder: M0.6 gives each stored value its identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ValueId(pub(crate) u32);
+
+/// What a chain made of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    /// The chain left the bytes as they are: the input is the answer, and nothing is stored twice (D7).
+    Same,
+    /// The chain changed the bytes: the position of the result in the store.
+    Stored(usize),
+}
+
+/// Where [`TransformCache::ensure`] left a result, for [`TransformCache::get`]. It belongs to the cache that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CacheIdx(Entry);
+
+/// One transaction's transformed values. Dropped with the transaction.
+#[derive(Debug, Default)]
+pub(crate) struct TransformCache {
+    entries: HashMap<(TransformationChainId, ValueId), Entry>,
+    /// The results that differ from their input, in the order they were made.
+    stored: Vec<Box<[u8]>>,
+}
+
+impl TransformCache {
+    /// Makes sure the cache holds what `transform` makes of `input`, which is the value `value`, for the chain
+    /// `chain`: it calls `transform` when the pair is not there yet, and keeps what it returns.
+    ///
+    /// `transform` must give the same answer for the same pair; the cache does not check. `get` needs the same `input`.
+    pub(crate) fn ensure(
+        &mut self,
+        chain: TransformationChainId,
+        value: ValueId,
+        input: &[u8],
+        transform: impl FnOnce(&[u8]) -> Cow<'_, [u8]>,
+    ) -> CacheIdx {
+        if let Some(&entry) = self.entries.get(&(chain, value)) {
+            return CacheIdx(entry);
+        }
+        let entry = match transform(input) {
+            // The same bytes, not equal ones: a borrowed prefix of the input is a different value.
+            Cow::Borrowed(bytes) if std::ptr::eq(bytes, input) => Entry::Same,
+            changed => {
+                let position = self.stored.len();
+                self.stored.push(changed.into_owned().into_boxed_slice());
+                Entry::Stored(position)
+            }
+        };
+        self.entries.insert((chain, value), entry);
+        CacheIdx(entry)
+    }
+
+    /// The result `idx` stands for: `input` itself when the chain left it alone, the stored bytes otherwise.
+    pub(crate) fn get<'a>(&'a self, idx: CacheIdx, input: &'a [u8]) -> &'a [u8] {
+        match idx.0 {
+            Entry::Same => input,
+            Entry::Stored(position) => self.stored.get(position).map_or_default(|bytes| &**bytes),
+        }
+    }
+
+    /// The number of (chain, value) pairs held.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::transform::{Transformation, apply_chain};
+
+    const CHAIN: [Transformation; 2] = [Transformation::UrlDecodeUni, Transformation::Lowercase];
+
+    fn run(bytes: &[u8]) -> Cow<'_, [u8]> {
+        apply_chain(&CHAIN, bytes)
+    }
+
+    #[test]
+    fn the_same_chain_on_the_same_value_transforms_once() {
+        let calls = Cell::new(0_u32);
+        let mut cache = TransformCache::default();
+        let input = b"%41BC";
+        for _ in 0..3 {
+            let idx = cache.ensure(TransformationChainId(0), ValueId(0), input, |bytes| {
+                calls.set(calls.get() + 1);
+                apply_chain(&CHAIN, bytes)
+            });
+            assert_eq!(cache.get(idx, input), b"abc");
+        }
+        assert_eq!(calls.get(), 1);
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn another_chain_or_another_value_transforms_again() {
+        let calls = Cell::new(0_u32);
+        let mut cache = TransformCache::default();
+        let mut ask = |chain: usize, value: u32, input: &'static [u8]| {
+            let idx = cache.ensure(
+                TransformationChainId(chain),
+                ValueId(value),
+                input,
+                |bytes| {
+                    calls.set(calls.get() + 1);
+                    apply_chain(&CHAIN, bytes)
+                },
+            );
+            cache.get(idx, input).to_vec()
+        };
+        assert_eq!(ask(0, 0, b"%41"), b"a");
+        assert_eq!(ask(1, 0, b"%41"), b"a");
+        assert_eq!(ask(0, 1, b"%42"), b"b");
+        assert_eq!(ask(0, 0, b"%41"), b"a");
+        assert_eq!(calls.get(), 3);
+    }
+
+    /// The regression test of the borrow trap: a rule with several targets holds every transformed value at once.
+    #[test]
+    fn several_results_can_be_held_at_once() {
+        let mut cache = TransformCache::default();
+        let (first, second, third): (&[u8], &[u8], &[u8]) = (b"%41", b"%42", b"abc");
+        let chain = TransformationChainId(0);
+        let a = cache.ensure(chain, ValueId(0), first, run);
+        let b = cache.ensure(chain, ValueId(1), second, run);
+        let c = cache.ensure(chain, ValueId(2), third, run);
+        let held = [
+            cache.get(a, first),
+            cache.get(b, second),
+            cache.get(c, third),
+        ];
+        assert_eq!(held, [b"a".as_slice(), b"b", b"abc"]);
+        assert!(std::ptr::eq(held[2], third));
+    }
+
+    #[test]
+    fn a_value_the_chain_leaves_alone_is_not_stored_twice() {
+        let mut cache = TransformCache::default();
+        let input = b"abc";
+        let idx = cache.ensure(TransformationChainId(0), ValueId(0), input, |bytes| {
+            apply_chain(&CHAIN, bytes)
+        });
+        assert_eq!(idx, CacheIdx(Entry::Same));
+        assert!(std::ptr::eq(cache.get(idx, input), input.as_slice()));
+        assert_eq!(cache.stored.len(), 0);
+    }
+
+    #[test]
+    fn a_borrowed_prefix_is_a_changed_value() {
+        let mut cache = TransformCache::default();
+        let input = b"abc  ";
+        let idx = cache.ensure(TransformationChainId(0), ValueId(0), input, |bytes| {
+            Cow::Borrowed(bytes.get(..3).unwrap_or_default())
+        });
+        assert_eq!(idx, CacheIdx(Entry::Stored(0)));
+        assert_eq!(cache.get(idx, input), b"abc");
+    }
+
+    #[test]
+    fn an_empty_chain_is_the_input() {
+        // `t:none`: nothing to cache, the caller uses the value as it is.
+        let out = apply_chain(&[], b"%41");
+        assert!(matches!(out, Cow::Borrowed(b"%41")));
+    }
+}

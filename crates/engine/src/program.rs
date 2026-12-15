@@ -1,5 +1,6 @@
 //! The program: a compiled rule set, immutable and shared by all transactions.
 
+use crate::compile::{self, Compiled};
 use crate::seclang;
 use crate::transaction::{Connection, Transaction};
 
@@ -69,13 +70,54 @@ pub enum CompileError {
         /// The 1-based line of the `Include`.
         line: u32,
     },
+    /// The source parses, and means something the compiler cannot build: a rule without an id, a repeated id, an
+    /// exclusion naming a rule that does not exist, a `skipAfter` to a marker that does not follow it, a regex the
+    /// engine rejects.
+    #[error("{file}:{line}: {reason}")]
+    Invalid {
+        /// What is wrong, in a few words.
+        reason: String,
+        /// The [`Source::name`] that holds the offending directive.
+        file: String,
+        /// The 1-based line it starts on.
+        line: u32,
+    },
+}
+
+/// A rule the program compiled and no transaction will run, reported once at load (D4, D53).
+///
+/// Phases 3 and 4 (response headers and body) are outside the request path: the rules compile, so a typo in them is
+/// still an error, and the program lists them so the operator sees what the engine does not enforce.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Warning {
+    /// The rule's `id`.
+    pub rule_id: u32,
+    /// The rule's phase: 3 or 4.
+    pub phase: u8,
+    /// The [`Source::name`] that holds the rule.
+    pub file: String,
+    /// The 1-based line the rule starts on.
+    pub line: u32,
+}
+
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}: rule {} is in phase {}, which is not evaluated",
+            self.file, self.line, self.rule_id, self.phase
+        )
+    }
 }
 
 /// A compiled rule set: one flat list of operations per phase.
 ///
 /// Immutable and `Sync`: share it across threads (behind an `Arc`) and open one [`Transaction`] per request.
 #[derive(Debug)]
-pub struct Program {}
+pub struct Program {
+    compiled: Compiled,
+}
 
 impl Program {
     /// Compiles `sources`, in order, into a program. `resolver` supplies the files they refer to.
@@ -85,9 +127,34 @@ impl Program {
     /// Returns a [`CompileError`] naming the feature, source and line when a source is outside the CRS profile or
     /// malformed, or when an `Include` cannot be satisfied.
     pub fn compile(sources: &[Source<'_>], resolver: &dyn Resolver) -> Result<Self, CompileError> {
-        // M0.4 stops at the AST: the compiler of M0.5 turns it into operations.
-        seclang::parse(sources, resolver)?;
-        Ok(Self {})
+        let nodes = seclang::parse(sources, resolver)?;
+        Ok(Self {
+            compiled: compile::compile(nodes, resolver)?,
+        })
+    }
+
+    /// The rules this program compiled and never runs: those of phases 3 and 4, in source order.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<Warning> {
+        let deferred = [(2_usize, 3_u8), (3, 4)];
+        deferred
+            .into_iter()
+            .filter_map(|(index, phase)| Some((self.compiled.phases.get(index)?, phase)))
+            .flat_map(|(ops, phase)| {
+                ops.iter().map(move |op| Warning {
+                    rule_id: op.id.0,
+                    phase,
+                    file: op.site.file.to_string(),
+                    line: op.site.line,
+                })
+            })
+            .collect()
+    }
+
+    /// What compiling counted, for the tests of this crate.
+    #[cfg(test)]
+    pub(crate) fn compiled(&self) -> &Compiled {
+        &self.compiled
     }
 
     /// Opens the transaction of one request on this program.

@@ -67,7 +67,7 @@ pub(crate) enum Severity {
 }
 
 /// The 20 transformations of the CRS profile, plus `none`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Transformation {
     None,
     Base64Decode,

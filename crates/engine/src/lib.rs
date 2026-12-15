@@ -6,14 +6,20 @@
 //!
 //! # Status
 //!
-//! This is the public API of ARCHITECTURE.md § Engine API, half built: [`Program::compile`] parses SecLang (M0.4)
-//! but compiles nothing, and a [`Transaction`] matches nothing. It exists so the conformance runner drives the final
-//! API before the engine's logic lands (D22, D28). M0.5 replaces the bodies, not the signatures.
+//! This is the public API of ARCHITECTURE.md § Engine API, half built: [`Program::compile`] compiles SecLang
+//! (M0.4, M0.5) into a flat program per phase, and a [`Transaction`] matches nothing yet. It exists so the
+//! conformance runner drives the final API before the engine's logic lands (D22, D28). The evaluator replaces the
+//! bodies, not the signatures.
 //!
 //! Every method takes bytes: the request is whatever the client sent, not necessarily UTF-8.
 
 #![forbid(unsafe_code)]
 
+#[expect(
+    dead_code,
+    reason = "M0.6-M0.8, the evaluator, is the first reader of the ops"
+)]
+mod compile;
 mod program;
 #[expect(
     dead_code,
@@ -21,8 +27,11 @@ mod program;
 )]
 mod seclang;
 mod transaction;
+// Public, and hidden, for the differential tests and the fuzz target; it is not the engine API.
+#[doc(hidden)]
+pub mod transform;
 
-pub use program::{CompileError, Program, Resolver, Source};
+pub use program::{CompileError, Program, Resolver, Source, Warning};
 pub use transaction::{
     BodyError, Connection, Interruption, MatchedRule, Phase, Transaction, Verdict,
 };

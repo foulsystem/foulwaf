@@ -14,7 +14,7 @@
 mod oracle;
 mod protocol;
 
-pub use oracle::{CRS_DIR_ENV, Error, ORACLE_BIN_ENV, Oracle, shared};
+pub use oracle::{CRS_DIR_ENV, Error, ORACLE_BIN_ENV, Oracle, in_ci, shared};
 pub use protocol::{ErrorKind, Interruption, Score, ScoreRequest};
 
 /// Panics with `message`: the one way a failed parity check fails a test.
@@ -58,7 +58,7 @@ pub fn assert_transform_parity(name: &str, input: &[u8], ours: &[u8]) {
 pub fn assert_score_parity(request: &ScoreRequest, ours: &Score) {
     let Some(mut oracle) = shared() else { return };
     if !oracle.has_crs() {
-        if oracle::in_ci() {
+        if in_ci() {
             fail("no CRS directory: set FOULWAF_CRS_DIR or add third_party/coreruleset");
         }
         eprintln!("skipped: no CRS directory (set FOULWAF_CRS_DIR)");

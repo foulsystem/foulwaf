@@ -47,3 +47,10 @@ path = "fuzz_targets/seclang.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "transforms"
+path = "fuzz_targets/transforms.rs"
+test = false
+doc = false
+bench = false

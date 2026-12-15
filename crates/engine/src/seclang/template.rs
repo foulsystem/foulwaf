@@ -9,20 +9,20 @@ use super::Fault;
 use super::variable::Variable;
 
 /// Text with macros: `Score: %{tx.anomaly_score}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Template {
     pub(crate) segments: Vec<Segment>,
 }
 
 /// A piece of a [`Template`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Segment {
     Literal(String),
     Macro(Macro),
 }
 
 /// `%{variable}` or `%{variable.key}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Macro {
     pub(crate) variable: Variable,
     pub(crate) key: Option<String>,

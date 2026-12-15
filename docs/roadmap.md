@@ -130,7 +130,7 @@ boundary.
 - **"Minimal" erosion.** Every user request ("support `@rbl`", "support
   `SESSION`") pushes toward full SecLang. The fail-closed scope list (D2) is
   the defence.
-- **Regex memory.** Lazy-DFA caches per thread across 336 regexes can grow
+- **Regex memory.** Lazy-DFA caches per thread across 326 regexes (D54) can grow
   under load (D33; the limit stays the default until measured, D45). The regex
   numbers predate D36's `m` and must be re-measured (`research/regex.md`).
 - **CRSLang may replace SecLang** as the CRS source format in a few years

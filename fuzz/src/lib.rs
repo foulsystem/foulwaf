@@ -13,6 +13,7 @@
 #[cfg(test)]
 mod smoke;
 
+use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Program, Resolver, Source};
 
 /// A fuzz entry point.
@@ -38,7 +39,7 @@ macro_rules! targets {
     };
 }
 
-targets!(seclang);
+targets!(seclang, transforms);
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
 struct Canned;
@@ -60,4 +61,19 @@ pub fn seclang(data: &[u8]) {
         text: text.as_bytes(),
     };
     drop(Program::compile(&[source], &Canned));
+}
+
+/// Arbitrary bytes through one of the ten core transformations: the first byte picks it (modulo their number), the
+/// rest is the value. It transforms or leaves the value alone, and never panics (D10).
+///
+/// The seeds (`seeds/transforms/`) hold one file per transformation, so the first byte of each is its index in
+/// [`Transformation::ALL`].
+pub fn transforms(data: &[u8]) {
+    let Some((&pick, value)) = data.split_first() else {
+        return;
+    };
+    let all = Transformation::ALL;
+    if let Some(transformation) = all.get(usize::from(pick) % all.len()) {
+        drop(transformation.apply(value));
+    }
 }
