@@ -9,7 +9,16 @@ A small, fast web application firewall in Rust that runs the [OWASP Core Rule Se
 - **CrowdSec:** optionally, the same agent enforces the CrowdSec ban list (D41).
 - **Linux only:** static musl binaries for x86_64 and aarch64 (D49).
 
-**Status:** design only, no code yet. The research and decisions are in `docs/`.
+**Status:** early implementation; the build scaffold and the test oracles exist, the engine does not yet. The research and decisions are in `docs/`.
+
+## Development
+
+```sh
+git clone --recurse-submodules https://github.com/foulsystem/foulwaf
+just check   # everything CI's required job runs
+```
+
+An existing clone gets the CRS submodule with `git submodule update --init`.
 
 ## Documentation
 
