@@ -89,6 +89,12 @@ Repository conventions, Rust conventions, and how the work is done.
 
 ## D48: lld until mold measures faster
 
-- **Decision:** Linux builds link with lld: rustc's own `rust-lld` on x86_64 (the default since Rust 1.90), and lld through a `.cargo/` wrapper on aarch64 and musl, as spnngl/speculaire does. Once the workspace has its first crates, mold is measured against lld on a one-binary relink and on a full test build, and replaces lld if it is 10% faster on the first without slowing the second. macOS builds keep Apple's linker.
-- **Because:** the user asked for mold, but speculaire tried it on 2026-12-13 and kept lld (`docs/research/checkers.md:41` there): one test binary relinked in 0.7–0.8 s against 1.2–1.5 s, but 68 binaries at once in 33.5 s against 23.8 s. foulwaf has far fewer binaries, which favours mold, so it is measured here rather than assumed. mold links no Mach-O. The linker changes build time, not the release binary's speed (D47).
+- **Decision:** builds link with lld: rustc's own `rust-lld` on x86_64 (the default since Rust 1.90), and lld through a `.cargo/` wrapper on aarch64 and musl, as spnngl/speculaire does. Once the workspace has its first crates, mold is measured against lld on a one-binary relink and on a full test build, and replaces lld if it is 10% faster on the first without slowing the second.
+- **Because:** the user asked for mold, but speculaire tried it on 2026-12-13 and kept lld (`docs/research/checkers.md:41` there): one test binary relinked in 0.7–0.8 s against 1.2–1.5 s, but 68 binaries at once in 33.5 s against 23.8 s. foulwaf has far fewer binaries, which favours mold, so it is measured here rather than assumed. The linker changes build time, not the release binary's speed (D47).
 - **Revisit when:** the measurement above; then when the number of binaries grows past a dozen.
+
+## D49: Linux on x86_64 and aarch64 only
+
+- **Decision:** foulwaf targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, nothing else. Releases ship static musl binaries for both (D27, D47), CI builds and tests on both architectures, and `e2e/` and `bench/` (D23, D33) run on both. Code may use Linux-only APIs without a fallback (D47's `prctl`). Other operating systems and architectures are neither tested nor supported.
+- **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). Each extra target is a CI leg and a release artifact to keep green for no user.
+- **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
