@@ -24,5 +24,12 @@
             "groupName": "crates",
             "schedule": ["before 6am on monday"],
         },
+        {
+            "description": "barbacane-libinjection is pinned and audited behind its seam (D11): a person reviews every bump against the C differential (D22), its own pull request, never automerged.",
+            "matchManagers": ["cargo"],
+            "matchPackageNames": ["barbacane-libinjection"],
+            "groupName": null,
+            "automerge": false,
+        },
     ],
 }
