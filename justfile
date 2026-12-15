@@ -89,6 +89,9 @@ musl target:
         -e SOURCE_DATE_EPOCH=0 "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
         sh -euc '
             apk add --quiet --no-cache lld file binutils git
+            # The runner uid owns the workspace and git runs as root here: without this, every
+            # `git` call in the container (the CRS pin test) fails with "detected dubious ownership".
+            git config --global --add safe.directory "*"
             cargo test --workspace --locked
             cargo build --release --locked -p foulwaf-spoa
             bin=/out/foulwaf-spoa
