@@ -27,7 +27,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 ## D4: Request side only
 
 - **Decision:** phases 1 and 2 run. Rules in phases 3 and 4 load and never run; a startup warning lists them, so stock CRS loads unmodified. Phase 5 runs for logging. The engine API is shaped so response-phase methods can be added without breaking callers: phases are an enum, and a verdict names the phase that produced it.
-- **Because:** response inspection is not needed in the first releases. It saves response-body buffering, MIME gating and the request/response correlation cache coraza-spoa needs (its error codes 1001–1004 and its #411 OOM). It costs 114 of the 5,352 regression tests (950–956, 959, 980).
+- **Because:** response inspection is not needed in the first releases. It saves response-body buffering, MIME gating and the request/response correlation cache coraza-spoa needs (its error codes 1001–1004 and its #411 OOM). It costs 114 of the 5,328 regression tests (950–956, 959, 980).
 - **Revisit when:** response inspection is requested, or an integration that sees responses lands (D29). Over SPOE it needs a second message and a correlation design.
 
 ## D5: Engine config accepts the stock `coraza.conf-recommended`
@@ -39,7 +39,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 ## D6: Paranoia level is a deployment setting
 
 - **Decision:** deployments run PL1 or PL2. The engine still implements everything PL3–4 rules use, and CI runs the suite at PL4 (D21). A PL below 4 only enables the compile-time folding of D9.
-- **Because:** CRS's own CI runs `BLOCKING_PARANOIA: 4` (`coreruleset/tests/docker-compose.yml:8`); the regression tests assume it.
+- **Because:** CRS's own CI runs `BLOCKING_PARANOIA: 4` (`coreruleset v4.31.0:tests/docker-compose.yml:8`); the regression tests assume it.
 - **Revisit when:** never; PL is CRS config, not engine scope.
 
 ## D7: Bytes, not strings
@@ -48,7 +48,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** requests are not UTF-8. A `&str` model needs zentinel's stand-in hack, and Unicode-aware matching opens a bypass class (D8).
 - **Revisit when:** never without a measured reason.
 
-## D8: Regexes on the `regex` crate in byte mode (amended by D36)
+## D8: Regexes on the `regex` crate in byte mode (amended by D36, D45)
 
 - **Decision:** `regex::bytes` with `unicode(false)` and `dot_matches_new_line(true)`, after rewriting `\x{HH}` to `\xHH`. Patterns are compiled eagerly and deduplicated. The lazy-DFA cache limit is D45's.
 - **Because:**
@@ -72,7 +72,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** compile-time work is free per request. The parser stays a thin front end, so a future CRSLang input is a second front end, not a rewrite.
 - **Revisit when:** CRSLang's target language is accepted upstream (today only its ADR-0008 and ADR-0009 are).
 
-## D10: A plain interpreter, with a transformation cache and a regex prefilter
+## D10: A plain interpreter, with a transformation cache and a regex prefilter (amended by D46)
 
 - **Decision:**
   - an interpreter over the flat program; no JIT and no `RegexSet` merging (rules differ in targets, transformations and side effects);
@@ -103,9 +103,9 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - **Cost:** SQLi is about 4x slower than C (3x with the patch). SQLi plus XSS on 20 values costs about 86 µs (65 µs patched) against about 25 µs in C (`docs/research/libinjection.md`).
 - **Revisit when:** libinjection still dominates the profile after the patch, or the crate goes unmaintained: fix or fork the Rust crate. Binding C libinjection would need its own `-sys` crate outside the engine's `forbid(unsafe_code)` (D10), and a new decision.
 
-## D12: A closed list of engine dependencies
+## D12: A closed list of engine dependencies (amended by D39, D43)
 
-- **Decision:** the engine depends on `regex`, `regex-syntax`, `aho-corasick`, `memchr`, `barbacane-libinjection` and `sha1`, plus `quick-xml` for XML bodies (D43). Any other crate needs a decision. It has no HTTP, async or file-watching dependency, and follows D10's no-I/O, no-threads, no-`unsafe` rule; integrations are separate crates (D29). WASM and `no_std` are not goals, but those constraints keep a WASM build (proxy-wasm) possible.
+- **Decision:** the engine depends on `regex`, `regex-syntax`, `aho-corasick`, `memchr`, `barbacane-libinjection` and `sha1`, plus `quick-xml` for XML bodies (D43) and `thiserror` for its error types (D39). Any other crate needs a decision. It has no HTTP, async or file-watching dependency, and follows D10's no-I/O, no-threads, no-`unsafe` rule; integrations are separate crates (D29). WASM and `no_std` are not goals, but those constraints keep a WASM build (proxy-wasm) possible.
 - **Because:** the user asked for small, simple and fast, and "easiest, simplest, most efficient" over WASM.
 - **Revisit when:** a dependency would replace more of our code than it adds review burden, or a proxy-wasm integration is requested.
 
@@ -131,21 +131,21 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Revisit when:** Coraza drops the default `m`: follow it.
 
 
-## D43: `quick-xml` for XML bodies, our own JSON tokenizer
+## D43: `quick-xml` for XML bodies, our own JSON tokenizer (amends D12)
 
-- **Decision:** the XML body processor uses `quick-xml` (0.42) with entity expansion off, for the two pseudo-XPaths CRS uses. The JSON body processor is a hand-written streaming tokenizer that flattens to `json.a.b`, enforces a depth limit and stops at a cut tail (D35). `quick-xml` joins D12's list.
+- **Decision:** the XML body processor uses `quick-xml` (0.42) with entity expansion off, for the two pseudo-XPaths CRS uses. The JSON body processor is a hand-written streaming tokenizer that flattens to `json.a.b`, enforces a depth limit and stops at a cut tail (D35).
 - **Because:** an XML tokenizer that never expands entities is hard to write safely by hand, and `quick-xml` has no dependencies. A JSON tokenizer is small, and owning it lets the engine flatten without building a tree and decide exactly what a truncated body does.
 - **Cost:** one more engine dependency, MSRV 1.86. The JSON tokenizer needs its own fuzz target and Coraza differential (D22).
 - **Revisit when:** `quick-xml` goes unmaintained, or the JSON tokenizer's bug count exceeds what a crate would cost.
 
-## D45: The `regex` crate's default lazy-DFA cache limit, until measured
+## D45: The `regex` crate's default lazy-DFA cache limit, until measured (amends D8)
 
 - **Decision:** each compiled regex keeps the `regex` crate's default `dfa_size_limit` (2 MiB per regex, `regex-automata 0.4.16:src/meta/regex.rs:3160`) until `bench/` measures resident memory (D33). Then the limit becomes the smallest that keeps the CRS pass time.
 - **Because:** `docs/research/regex.md` measured no limit, so any other number is a guess. The cache fills lazily, per regex and per thread.
 - **Cost:** the worst case is 336 regexes times 2 MiB per evaluation thread, and the measured 16 MB heap (D33) already threatens the memory target.
 - **Revisit when:** the first `bench/` run.
 
-## D46: `SecRxPreFilter Off` is accepted and ignored
+## D46: `SecRxPreFilter Off` is accepted and ignored (amends D10)
 
 - **Decision:** the engine accepts `SecRxPreFilter`, which the stock `coraza.conf-recommended` sets to `Off` (D5), and ignores its value: D10's prefilter always runs.
 - **Because:** in Coraza the prefilter only answers "definitely no match" or "maybe", and every "maybe" falls through to the full regex (`coraza v3.8.1+50:docs/adr/0049-rx-literal-prefilter.md:22-24`, `internal/seclang/directives.go:1818-1823`). Switching it off changes no rule match.

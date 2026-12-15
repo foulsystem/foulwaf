@@ -2,10 +2,12 @@
 
 A small, fast web application firewall in Rust that runs the [OWASP Core Rule Set](https://github.com/coreruleset/coreruleset) v4 behind a proxy: first HAProxy 3.2+, as an SPOE agent; other proxies later, on the same engine.
 
-- **Small:** it implements only the slice of SecLang that CRS uses, and rejects anything else at load, apart from the documented no-ops (D2).
+- **Small:** it implements only the slice of SecLang that CRS uses, and rejects anything else at load (D2), apart from the documented no-ops (D4, D5, D13, D46).
 - **Fast:** byte-mode regexes on the Rust `regex` crate, a flat compiled program, a per-request transformation cache.
 - **Compatible:** the CRS regression suite gates every change.
 - **Drop-in:** it speaks the wire contract of [coraza-spoa](https://github.com/corazawaf/coraza-spoa), so an existing Coraza SPOE configuration works with the HAProxy-side settings of D18, on HAProxy 3.2+.
+- **CrowdSec:** optionally, the same agent enforces the CrowdSec ban list (D41).
+- **Linux only:** static musl binaries for x86_64 and aarch64 (D49).
 
 **Status:** design only, no code yet. The research and decisions are in `docs/`.
 

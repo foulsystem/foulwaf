@@ -4,32 +4,32 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 
 ## D21: The CRS regression suite gates CI from the first commit of code
 
-- **Decision:** run CRS's regression suite (`coreruleset/tests/regression/tests`, 5,352 tests) at a pinned CRS tag, at `BLOCKING_PARANOIA: 4`, in two modes:
-  - **in-process** (`conformance/`): a Rust runner that feeds the YAML stages to the engine and compares the matched rule ids with the test's expectations, on every pull request; request-side tests only (5,238, D4);
+- **Decision:** run CRS's regression suite (`coreruleset/tests/regression/tests`, 5,328 tests at v4.31.0) at `BLOCKING_PARANOIA: 4` and at the pinned CRS tag: the newest CRS v4 release, today v4.31.0. A bump to a newer tag is a pull request that passes D34's checks. Two modes:
+  - **in-process** (`conformance/`): a Rust runner that feeds the YAML stages to the engine and compares the matched rule ids with the test's expectations, on every pull request; request-side tests only (5,214, D4);
   - **over HTTP**: go-ftw through HAProxy and the agent (D23), nightly.
 
   Skip lists and the pass-count rule are D34's.
 - **Because:** it is the one objective definition of "CRS-compatible", and the oracle that makes agent-written code converge (D28). zentinel runs the in-process mode in about 0.9 s.
 - **Revisit when:** CRS changes its test format, or CRSLang replaces SecLang upstream.
 
-## D22: Oracles exist before the code they check
+## D22: Oracles exist before the code they check (amended by D42)
 
 - **Decision:** before each component lands, its oracle does:
-  - **Coraza differential** (`oracle/`, Go, test-only): transformations, body processors (urlencoded, multipart, JSON, XML) and the inbound anomaly score of every regression request; any difference is a bug until explained;
+  - **Coraza differential** (`oracle/`, Go, test-only): transformations, body processors (urlencoded, multipart, JSON, XML) and the inbound anomaly score of every regression request, also under D42's encoding mutations and placement matrix; any difference is a bug until explained;
   - **libinjection differential**: `barbacane-libinjection` against C libinjection at a pinned tag, C built only in the test (D11);
   - **fuzzing**: one `cargo fuzz` target per parser of outside data (SecLang, transformations, body processors, SPOP frames), seeds replayed on stable in `just check`. The SPOP target fuzzes the `spop` crate's decoder together with our argument decoding.
 - **Because:** go-ftw only checks which rule ids fire, not scores (parapet passes tests while under-scoring, `docs/research/prior-art.md`). Decoders are where bypasses hide, and Coraza already found and fixed their edge cases (parapet's differential test found 2 Coraza bugs).
 - **Revisit when:** a check stops finding anything for a year and costs CI time.
 
-## D23: HAProxy integration tests on 3.2 and the newest release
+## D23: HAProxy integration tests on 3.2 and the newest release (amended by D42, D49)
 
-- **Decision:** `e2e/` runs go-ftw through the agent and HAProxy 3.2 (D16's floor) and the newest HAProxy release, in containers. At least one configuration is n42-gateway v0.17's *rendered* SPOE and backend templates with our D19 settings, on HAProxy 3.2, not only our hand-written config; `docs/research/experiments/n42-haproxy32/run.sh` already renders them. HAProxy-side rejections (HTTP/0.9, invalid request lines, duplicate `Content-Length`) go in the HAProxy check's skip list (D34).
+- **Decision:** `e2e/` runs go-ftw through the agent and HAProxy 3.2 (D16's floor) and the newest HAProxy release, in containers, on both architectures of D49. It also sends a payload past the body cap (D42). At least one configuration is n42-gateway v0.17's *rendered* SPOE and backend templates with our D19 settings, on HAProxy 3.2, not only our hand-written config; `docs/research/experiments/n42-haproxy32/run.sh` already renders them. HAProxy-side rejections (HTTP/0.9, invalid request lines, duplicate `Content-Length`) go in the HAProxy check's skip list (D34).
 - **Because:** the template is what production runs. The full config has passed `haproxy -c` and a smoke test on 3.2, but no real SPOP exchange has been tested yet (D19). The floor and the newest release bound the versions in between. A request HAProxy rejects is not a security gap; it only fails the test because the WAF never logs the rule id.
 - **Revisit when:** D16's floor moves, or a second integration lands: it gets its own e2e target.
 
-## D33: Performance targets are relative to coraza-spoa
+## D33: Performance targets are relative to coraza-spoa (amended by D42, D49)
 
-- **Decision:** `bench/` measures foulwaf and coraza-spoa on the same host, with the same CRS tag, the same HAProxy (3.2) and the same load, at PL1 (the production setting) and PL4 (the worst case). It runs two corpora: a benign one (realistic requests, no rule should fire) and the CRS regression requests (mostly attacks). The targets apply to the benign corpus at PL1; the rest is reported.
+- **Decision:** `bench/` measures foulwaf and coraza-spoa on the same host, with the same CRS tag, the same HAProxy (3.2) and the same load, at PL1 (the production setting) and PL4 (the worst case), on both architectures of D49. It runs two corpora: a benign one (realistic requests including D42's near-misses, no rule should fire) and the CRS regression requests (mostly attacks). The targets apply to the benign corpus at PL1; the rest is reported.
 
   | Metric | Target |
   |---|---|
@@ -46,15 +46,15 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 
 ## D34: "Compatible" means three checks at a pinned CRS tag
 
-- **Decision:** foulwaf is CRS-compatible when three checks pass, each at the CRS tag the binary embeds (D30), each with a reviewed skip list where every entry gives its reason:
-  1. **Engine check** (every pull request, in-process, about 1 s, D21): the 5,238 request-side regression tests at PL4 pass, minus the tests the in-process runner cannot express (about 10). The pass count never goes down.
+- **Decision:** foulwaf is CRS-compatible when three checks pass, each at D21's pinned CRS tag, which the binary embeds (D30), each with a reviewed skip list where every entry gives its reason:
+  1. **Engine check** (every pull request, in-process, about 1 s, D21): the 5,214 request-side regression tests at PL4 pass, minus the tests the in-process runner cannot express (about 10). The pass count never goes down.
   2. **HAProxy check** (nightly, go-ftw through HAProxy and the agent, D23): the same tests, minus the requests HAProxy rejects or normalises first (coraza-spoa skips about 13 in `ftw/ftw.yml`).
   3. **Score parity** (D22): no unexplained difference from Coraza's inbound anomaly score over every regression request, with Coraza in its default build (D36). Truncated JSON bodies are left out (D35).
 - **Because:** each check covers a blind spot of the others. The engine check is fast enough to gate every change. The HAProxy check proves the agent and HAProxy's own parsing do not change the result. Score parity catches what go-ftw misses (D22).
 - **Revisit when:** a CRS release adds tests the runner cannot express, or the skip lists grow past a few dozen entries.
 
 
-## D42: waf-checker's ideas, not waf-checker
+## D42: waf-checker's ideas, not waf-checker (amends D22, D23, D33)
 
 - **Decision:** waf-checker (SecH0us3/waf-checker) runs in no CI job and its payloads are not copied. Four of its ideas are built into checks we already plan, with our own data under Apache-2.0:
   1. **Benign near-miss corpus,** part of D33's benign corpus: inputs that look like attacks but are not (`John O'Connor`, prose with `SELECT * FROM products`, `${user.name}`). At PL1, no rule fires, or each rule that fires is listed with a reason, and the score matches Coraza's.

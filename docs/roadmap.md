@@ -32,8 +32,8 @@
    - Interruption semantics.
 5. **Exclusions and tuning.** This is the user-facing surface that makes CRS
    usable in production.
-   - Config time: `SecRuleRemoveById`, `SecRuleRemoveByTag` and
-     `SecRuleUpdateTargetById`/`ByTag`.
+   - Config time: `SecRuleRemoveById`, `SecRuleRemoveByTag`,
+     `SecRuleUpdateTargetById`/`ByTag` and `SecRuleUpdateActionById`.
    - Per-request (`ctl:`): `ctl:ruleRemove*` and `ctl:ruleEngine`.
    - CRS plugins (`Include` of `plugins/*-before.conf`, `*-config.conf`,
      `*-after.conf`).
@@ -63,8 +63,8 @@ commit (heavily AI-assisted), and stalled around 96%. zentinel took about
 | --- | --- | --- |
 | M0 | parser subset, flat compile, phases 1–2, TX, `setvar`, macros, `@rx`, numeric operators, 10 core transformations, urlencoded, in-process FTW runner | 2–3 weeks → about 80% |
 | M1 | all 20 transformations (ported plus diff-tested), JSON, XML, cookies, `@pm*`, libinjection, chains, `multiMatch`, `capture`, exclusions | 3–4 weeks → about 93–95% |
-| M2 | multipart with strict flags, limits and limit actions (including truncated SPOE bodies), `SecDefaultAction`, plugins, JSON audit log, SPOA agent and HAProxy config | 3–5 weeks → about 98% of request-side tests |
-| M3 | long tail to about 100% of request-side tests, go-ftw through HAProxy, skip lists, fuzzing, benchmarks, docs | 3–6 weeks |
+| M2 | multipart with strict flags, limits and limit actions (including truncated SPOE bodies), `SecDefaultAction`, plugins, JSON audit log, SPOA agent and HAProxy config; runtime: YAML config, reload, metrics, panic isolation (D30–D32, D40) | 3–5 weeks → about 98% of request-side tests |
+| M3 | long tail to about 100% of request-side tests, go-ftw through HAProxy, skip lists, fuzzing, benchmarks, docs; D42's mutation, placement and near-miss corpora; release builds for both musl targets (D47, D49) | 3–6 weeks |
 
 Dropping response phases saves about 1–2 weeks; the SPOA adds about 1. That
 is roughly 3–4 months to something we would put in front of production
@@ -100,6 +100,7 @@ Rough agent-assisted plan, for one developer driving agents and reviewing:
 | M2 (about 98% of request-side tests, SPOA working on HAProxy 3.2+) | 2–3 weeks |
 | M3 (long tail, go-ftw through HAProxy, fuzzing, benchmarks) | 3–5 weeks; the least compressible part |
 | Detect-mode rollout and A/B on production traffic until we trust it enough to enforce | 2–4 weeks of calendar time, in parallel with M3 |
+| CrowdSec ban list (D41) | 4–6 days, after M2 |
 
 That is roughly **2–3 weeks to a prototype behind HAProxy in detect mode**
 (M0 + M1, plus a basic SPOA pulled forward from M2) and **2–3 months to
@@ -118,8 +119,8 @@ boundary.
   edge case becomes a bypass. Mitigate with differential testing against
   Coraza (D22) plus fuzzing.
 - **CRS drift.** CRS evolves (CRS 4.9 → 4.31 broke parapet). Fail-closed
-  loading surfaces this immediately (D2). Pin the CRS version and track
-  upstream in CI.
+  loading surfaces this immediately (D2). The CRS tag is pinned and bumped
+  through D34's checks (D21).
 - **libinjection quality.** All Rust ports are young and partly AI-generated.
   The crate has a single maintainer and is at version 0.1.x: D11 pins and
   audits it behind a seam, and D22 keeps the differential test in CI.

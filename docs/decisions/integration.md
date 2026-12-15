@@ -49,6 +49,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - `waf: modsecurity` and `waf-mode: detect` on the chosen routes, so the template's fail-open is acceptable;
   - `modsecurity-args` with a capped body (`body=req.body,bytes(0,8192)`) and the URL sent once (`url`, or `path`+`query`);
   - `option http-buffer-request` through the `config-backend` annotation on WAF-enabled backends;
+  - `modsecurity-timeout-processing: 200ms`, D37's `timeout processing` (the key defaults to 1 s);
   - coraza-spoa and foulwaf swapped behind the same config, comparing verdicts, scores and latency. Requests whose body was cut are left out of the comparison: coraza-spoa flags truncated multipart and JSON bodies with 200002/200003 (`docs/research/haproxy-spoe.md`, "Truncated bodies in Coraza and coraza-spoa").
 
   `waf-mode: deny` waits for D20's fix to be released.
@@ -60,20 +61,20 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 ## D20: Upstream the SPOE template fix to n42-gateway
 
 - **Decision:** pull requests to n42-gateway's `rootfs/etc/templates/modsecurity/modsecurity.tmpl` and `haproxy/haproxy.tmpl`:
-  - a global key `modsecurity-on-error: deny` (Coraza only), default `pass`, that adds `option set-on-error error` to the SPOE agent; optionally a body-buffering key later;
+  - the `modsecurity-on-error` key: global, Coraza only, `pass` by default; `deny` adds `option set-on-error error` to the SPOE agent. Optionally a body-buffering key later;
   - apply the `txn.pathID` condition to each of the eight Coraza rules, not only the last (`v0.17.0:haproxy.tmpl:694-705`);
   - stop writing the bare `master-worker` keyword, which 3.5 rejects (`v0.17.0:haproxy.tmpl:68-69`); every supported start path already passes `-W`.
 
-  Drafts, one branch each, with their descriptions in `docs/upstream/n42-gateway/`.
+  Drafts, one branch each, with their descriptions in `docs/upstream/n42-gateway/`. The `modsecurity-on-error` branch is built on the per-path fix and merges after it.
 - **Because:** with today's template:
   - agent errors and oversized messages always fail open: `txn.coraza.error` is only set by the agent, so nothing denies when the agent cannot answer (confirmed by the run in D19);
   - a `detect` path is blocked as soon as another path of its backend is in `deny` mode;
   - external mode cannot run HAProxy 3.5.
 - **Revisit when:** merged and released.
 
-## D29: Integration-neutral engine, shared runtime, thin integrations (amended by D40)
+## D29: Integration-neutral engine, shared runtime, thin integrations (amended by D40, D41)
 
-- **Decision:** three layers, each depending only on the one below:
+- **Decision:** three layers, each depending only on the one below, plus optional runtime subsystems in their own crates (D41):
   - **`foulwaf-engine`** knows no proxy. A normalised request goes in (connection, request line, headers, body with a truncation flag) and a verdict comes out (interruption, matched rules, anomaly scores). Response phases can be added later without breaking callers (D4).
   - **`foulwaf-runtime`** holds what every out-of-process integration needs: config and rule loading, the bounded pool of evaluation threads fed by a bounded queue (a full queue fails the request fast), the audit-log writer thread, and the verdict summary every contract encodes (action, status, rule ids, score). It has no async executor dependency: results come back through an executor-agnostic one-shot channel (D40).
   - **`apps/<integration>`** is one thin binary per integration: decode its wire contract into the engine's request, encode the summary into its answer. `apps/spoa` is the first (D14–D18). Candidates: Envoy ext_proc or ext_authz, nginx, Traefik. An in-process embedding (tower, pingora) uses the engine directly.
@@ -83,18 +84,18 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 
 ## D37: Fail closed once enforcing
 
-- **Decision:** wherever `waf-mode` is `deny`, the SPOE config sets `option set-on-error error`, denies when `txn.coraza.error` is greater than 0, and sets `timeout processing 200ms`. HAProxy then rejects the request when the agent errors, times out, is unreachable, or the message is too big. In detect mode HAProxy keeps its default, fail open (D19). Through n42-gateway, this needs `modsecurity-on-error: deny` (Coraza only) from D20; its deny-mode 504 rule on `txn.coraza.error` already exists.
+- **Decision:** wherever `waf-mode` is `deny`, the SPOE config sets `option set-on-error error`, denies when `txn.coraza.error` is greater than 0, and sets `timeout processing 200ms`. HAProxy then rejects the request when the agent errors, times out, is unreachable, or the message is too big. Our own config denies these with 504, like n42-gateway's template. In detect mode HAProxy keeps its default, fail open (D19). Through n42-gateway, this needs the `modsecurity-on-error` key set to `deny` (D20) and `modsecurity-timeout-processing: 200ms`; the template's deny-mode 504 rule on `txn.coraza.error` already exists.
 - **Because:** a WAF that enforces but lets every request through when it is down or overloaded protects nothing at the moments that matter. The runtime's bounded queue fails fast with `error` set (D29), so overload turns into a quick reject rather than a timeout.
 - **Cost:** an agent outage becomes an outage of the WAF-enabled routes. 200 ms bounds the latency an evaluation can add.
 - **Revisit when:** the agent's availability in production says otherwise, or a route needs to stay up rather than stay protected; that is the per-route `detect` mode.
 
 ## D38: 403 by default, 400 for body and protocol errors
 
-- **Decision:** HAProxy cannot take the status of a deny from a variable (D14), so our own HAProxy config has one deny rule per status: 403 by default, 400 for rules 200002–200009, and one rule for each other `status:` value CRS uses. The agent sets `txn.coraza.status` to the rule's status, and each rule matches its value. Through n42-gateway's template, every deny is 403 until it supports more (D19).
+- **Decision:** HAProxy cannot take the status of a deny from a variable (D14), so our own HAProxy config has one deny rule per status: 403 by default, 400 for rules 200002–200009, and one rule for each other `status:` value CRS uses. The agent sets `txn.coraza.status` to the rule's status, and each rule matches its value. Through n42-gateway's template, every verdict deny is 403 and every agent error 504 (`docs/research/haproxy-2.8-n42.md`).
 - **Because:** 403 is what n42-gateway's template returns. A malformed body (200002–200009) is a client error, and 400 says so to the client.
 - **Revisit when:** a client depends on another status, or n42-gateway's template supports a status from the agent.
 
-## D40: Runtime robustness (amends D29)
+## D40: Runtime robustness (amends D29, D30, D32)
 
 - **Decision:** the runtime of D29 also:
   - **isolates panics:** each evaluation thread runs one transaction inside `std::panic::catch_unwind`. A panic answers that request with `error` set, counts `errors_total{kind="panic"}`, and the thread keeps serving. This needs `panic = "unwind"` in release builds;
@@ -110,14 +111,17 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Revisit when:** the audit log must be lossless: apply back-pressure instead.
 
 
-## D41: CrowdSec ban list, minimal
+## D41: CrowdSec ban list, minimal (amends D29, D30, D32)
 
 - **Decision:** a crate `foulwaf-crowdsec` (`crates/crowdsec`), wired in by `foulwaf-runtime` behind a `crowdsec` cargo feature and configured under a `crowdsec:` key (D30):
   - pulls decisions from the CrowdSec LAPI with `GET /v1/decisions/stream` only: `startup=true` once, then deltas every 10 s by default; API key or client certificate; blocking `ureq` on its own thread, since the runtime has no async executor (D29);
   - enforces `ban` on the `Ip` and `Range` scopes, from a `HashMap` of addresses and a `prefix-trie` of ranges, rebuilt off the request path and swapped in whole, so lookups take no lock. `captcha` is ignored, or mapped to `ban` by config. Other types and scopes are ignored and counted;
   - checks `src-ip` from the existing `coraza-req` message (D15) before the request is queued for evaluation. A banned address gets the normal deny (D15, D38) plus a variable naming the decision's type and origin; CRS does not run;
   - fails open: starts without waiting for the LAPI, keeps the last snapshot on errors, and expires entries locally from their `duration`;
-  - pushes usage metrics to `POST /v1/usage-metrics` every 15 minutes with the bouncer's names (`active_decisions`, `dropped`, `processed`), so `cscli metrics` shows foulwaf.
+  - pushes usage metrics to `POST /v1/usage-metrics` every 15 minutes with the bouncer's names (`active_decisions`, `dropped`, `processed`), so `cscli metrics` shows foulwaf;
+  - records `crowdsec_synced`, `crowdsec_decisions{type,origin}`, `crowdsec_ignored_total{type,scope}` and `errors_total{kind="crowdsec"}` (D32);
+  - on a reload (D31) that changes `crowdsec:`, restarts the puller with `startup=true`; a reload that leaves it unchanged leaves the puller alone;
+  - treats a LAPI answer as untrusted input: the decision count and the body size are capped, and a decision that does not parse is skipped, not the whole pull.
 - **Because:** one agent gives both the ban list and CRS, with no HAProxy or n42-gateway change, and the existing `detect` mode gives a shadow rollout. No Rust CrowdSec client exists; the subset needed is one GET, one POST and a few serde types (`docs/research/crowdsec.md`). Estimate, not measured: about 1k lines and 500 of tests, 4–6 days.
 - **Cost:**
   - a banned client still sends its body before it is denied, because the check rides on the WAF message;

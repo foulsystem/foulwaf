@@ -9,12 +9,16 @@ Before any task, read the decisions' index, `docs/decisions/README.md`, then the
 ## Rules
 
 - Use the words in ARCHITECTURE.md § Vocabulary with exactly that meaning, in code, docs, logs and commits.
-- Add a feature only when CRS, its exclusion mechanisms or `coraza.conf-recommended` use it, and only through a decision (D2).
+- Add a SecLang feature (directive, operator, action, variable) only when CRS, its exclusion mechanisms or `coraza.conf-recommended` use it, and any feature only through a decision (D2).
+- Add an engine dependency only through a decision (D12).
 - Write code against an oracle that already exists, in small increments, and name the tests each change makes pass (D28).
 - Keep the engine free of I/O, threads, `unsafe` and panics (D10).
 - Put proxy-specific code, wire contracts included, only in its `apps/<integration>` (D29).
+- Keep the coraza-spoa wire contract unchanged (D15).
+- A failure in the runtime or an integration answers that one request with `error` set and never stops the agent (D37, D40).
+- Target only x86_64 and aarch64 Linux musl; Linux-only APIs need no fallback (D49).
 - On the request path, borrow from the request buffer and allocate only when a transformation changes a value (D7, D10).
-- Cite upstream behaviour as `project version:path:line` in a clone (REFERENCES.md).
+- Cite upstream behaviour with its version, path and line, in the forms REFERENCES.md gives.
 - Give every parser of outside data a fuzz target (D22).
 - Credit ported code as D24 says.
 - Follow the Rust conventions of D39.

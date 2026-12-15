@@ -1,5 +1,7 @@
 # Research: prior art
 
+Status: decided in D1.
+
 The existing CRS engines (Coraza and two Rust engines), their scores, sizes and shortcuts, and why foulwaf forks none of them (D1).
 
 ## Prior art

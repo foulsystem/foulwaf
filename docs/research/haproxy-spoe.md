@@ -1,8 +1,10 @@
 # Research: HAProxy integration through SPOE
 
+Status: decided in D14–D18, D35, D37, D38.
+
 Sources: HAProxy v3.5.0 source (`doc/SPOE.txt`, `src/flt_spoe.c`,
-`src/mux_spop.c`, `doc/configuration.txt`) and coraza-spoa at its
-2026-12 HEAD. Latencies marked *(inferred)* were not measured. This note
+`src/mux_spop.c`, `doc/configuration.txt`) and coraza-spoa v0.9.1+15
+(`381ab07`). Latencies marked *(inferred)* were not measured. This note
 describes HAProxy 3.1+, which covers D16's 3.2 floor. [`haproxy-2.8-n42.md`](haproxy-2.8-n42.md)
 covers the older versions and the n42-gateway integration.
 

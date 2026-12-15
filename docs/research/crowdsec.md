@@ -1,5 +1,7 @@
 # Research: CrowdSec decisions in the SPOE agent
 
+Status: decided in D41.
+
 Sources: cs-haproxy-spoa-bouncer at tag `v0.4.1` (HEAD `f3a79a1`), go-cs-bouncer
 `v0.0.21` (from the Go module cache, the version the bouncer's `go.mod` pins),
 CrowdSec `v1.7.5` (LAPI handlers and `pkg/models/localapi_swagger.yaml`, read with
@@ -372,14 +374,8 @@ Handle`.
 - **Not the SPOE app:** every integration (Envoy, nginx) would need it again, which
   is exactly what D29's runtime layer exists to avoid.
 - **The runtime wires it**, behind a cargo feature `crowdsec`: it reads the
-  `crowdsec:` section (D30's rule for integration-specific settings applies to any
-  subsystem), starts the puller, reloads it (D31), records metrics (D32), and offers
+  `crowdsec:` section (a top-level key; D41 amends D30), starts the puller, reloads it (D31), records metrics (D32), and offers
   the check before a request enters the queue. The SPOE app only maps a hit to its
   answer and the extra variable. A separate crate rather than a module of the
-  runtime keeps `ureq`, rustls and the trie out of builds that do not want them,
-  and answers D25's revisit trigger ("code that fits neither its app nor
-  `foulwaf-runtime`") without bending the layout.
-
-## Decision
-
-Decided in D41 (`docs/decisions/integration.md`).
+  runtime keeps `ureq`, rustls and the trie out of builds that do not want them;
+  D25's layout lists it under `crates/`.

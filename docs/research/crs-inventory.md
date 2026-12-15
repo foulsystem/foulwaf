@@ -1,9 +1,12 @@
 # Research: what CRS uses, and what "compatible" means
 
+Status: decided in D2, D3, D21, D34.
+
 There is one objective contract: the **CRS regression suite**.
 
-- It contains **5,352 test cases** in 336 YAML files under
-  `coreruleset/tests/regression/tests`.
+- It contains **5,328 test cases** at v4.31.0 (5,342 at `5623d6e4c`), counted
+  as the entries of each file's `tests:` list, under
+  `coreruleset/tests/regression/tests`; 114 of them are response-side.
 - go-ftw runs it by sending HTTP requests and grepping the engine's error log
   for `[id "NNNNNN"]`.
 - The backend is `albedo`, a CRS test server that can echo controlled response

@@ -14,7 +14,7 @@ Repository conventions, Rust conventions, and how the work is done.
 
   | Path | Package | Role |
   |---|---|---|
-  | `crates/engine` | `foulwaf-engine` | SecLang subset parser, compiler, evaluator (D2–D12) |
+  | `crates/engine` | `foulwaf-engine` | SecLang subset parser, compiler, evaluator (D2–D12, D35, D36, D43, D45, D46) |
   | `crates/runtime` | `foulwaf-runtime` | config, rule loading and reload, evaluation pool, audit-log writer, verdict summary, metrics and logs (D13, D29–D32, D40) |
   | `crates/crowdsec` | `foulwaf-crowdsec` | CrowdSec ban list, behind the runtime's `crowdsec` feature (D41) |
   | `apps/spoa` | `foulwaf-spoa` | the SPOE agent (D14–D18) |
@@ -34,13 +34,16 @@ Repository conventions, Rust conventions, and how the work is done.
   - `docs/decisions/`: numbered decisions by topic, with an index (`docs/decisions/README.md`);
   - `docs/TODECIDE.md`: open questions with proposed defaults;
   - `docs/research/`: notes with file:line citations at named versions; `REFERENCES.md` lists them and the upstream clones;
+  - `docs/research/experiments/`: the throwaway programs behind the measurements;
+  - `docs/upstream/<project>/`: drafts of upstream pull requests, one file per branch;
+  - `SECURITY.md`: the reporting policy and what counts as a vulnerability;
   - `docs/roadmap.md`: milestones, estimates and risks;
   - `plan/` is local and git-ignored;
   - each `AGENTS.md` has a `CLAUDE.md` symlink.
 - **Because:** one source of truth per fact, readable by humans and coding agents.
 - **Revisit when:** the decisions outgrow one file per topic.
 
-## D27: CI grows with the code
+## D27: CI grows with the code (amended by D49)
 
 - **Decision:** CI is added in this order:
   1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
@@ -58,7 +61,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** agents converge fast against a machine-checkable target and drift without one. Both prior-art engines were AI-assisted: parapet reached about 94% in days and stalled; zentinel needed about 11 months and 17k lines for 97.7%. Review, not typing, is the bottleneck (`docs/roadmap.md`).
 - **Revisit when:** the long tail is done.
 
-## D39: Rust conventions
+## D39: Rust conventions (amends D12)
 
 - **Decision:** following the rs-coding skill (`spnngl/agent-skills:skills/rust/rs-coding`):
   - **Toolchain:** edition 2024 and the `rust-toolchain.toml` pin of D24; a virtual workspace root with `resolver = "3"`.
@@ -76,10 +79,10 @@ Repository conventions, Rust conventions, and how the work is done.
   - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "unwind"`.
   - The binaries for D49's targets use plain mimalloc, without the crate's `secure` feature, as `#[global_allocator]` in each app's `main.rs`, through a `[target.'cfg(target_env = "musl")'.dependencies]` entry. Tool builds (Miri, fuzz, mutants), which run on the host's toolchain target, keep the system allocator. The release build sets `SOURCE_DATE_EPOCH=0`.
   - On Linux, first thing in `main`, each app sets `PR_SET_THP_DISABLE` unless `MIMALLOC_ALLOW_THP` is in its environment.
-  - All of it as spnngl/speculaire does (D46, D203, D217 there; `Cargo.toml:229-232`).
+  - All of it as spnngl/speculaire does (speculaire's D46, D203 and D217; `speculaire 397c06bd:Cargo.toml:229-232`).
 - **Because:**
   - fat LTO and one codegen unit give the smallest, fastest binary, for D33's size and speed targets. `panic = "unwind"` is required by D40's `catch_unwind`.
-  - musl's own allocator is slow, and speculaire and dedens measured mimalloc at the speed of the fastest allocator. The secure feature multiplied speculaire's anonymous memory by 3 to 4 at the same speed, against D33's memory target.
+  - musl's own allocator is slow: dedens measured mimalloc at 0.89 of the fastest allocator, against 0.68 for musl's mallocng (speculaire's D46). The secure feature multiplied speculaire's anonymous memory by 3 to 4 at the same speed, against D33's memory target.
   - mimalloc embeds `__DATE__` and `__TIME__`, so a reproducible build needs `SOURCE_DATE_EPOCH`. mimalloc v3 asks for transparent huge pages on its arenas, and speculaire measured the extra resident memory.
 - **Cost:**
   - slower release builds;
@@ -90,10 +93,10 @@ Repository conventions, Rust conventions, and how the work is done.
 ## D48: lld until mold measures faster
 
 - **Decision:** builds for D49's musl targets link with lld through a `.cargo/` wrapper, as spnngl/speculaire does. Once the workspace has its first crates, mold is measured against lld on a one-binary relink and on a full test build, and replaces lld if it is 10% faster on the first without slowing the second.
-- **Because:** the user asked for mold, but speculaire tried it on 2026-12-13 and kept lld (`docs/research/checkers.md:41` there): one test binary relinked in 0.7–0.8 s against 1.2–1.5 s, but 68 binaries at once in 33.5 s against 23.8 s. foulwaf has far fewer binaries, which favours mold, so it is measured here rather than assumed. The linker changes build time, not the release binary's speed (D47).
+- **Because:** the user asked for mold, but speculaire tried it on 2026-12-13 and kept lld (`speculaire 397c06bd:docs/research/checkers.md:41`): one test binary relinked in 0.7–0.8 s against 1.2–1.5 s, but 68 binaries at once in 33.5 s against 23.8 s. foulwaf has far fewer binaries, which favours mold, so it is measured here rather than assumed. The linker changes build time, not the release binary's speed (D47).
 - **Revisit when:** the measurement above; then when the number of binaries grows past a dozen.
 
-## D49: Linux on x86_64 and aarch64 only
+## D49: Linux on x86_64 and aarch64 only (amends D23, D27, D33)
 
 - **Decision:** foulwaf targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, nothing else: no glibc build ships. Releases ship static binaries for both (D27, D47), CI builds and tests both targets on runners of each architecture, and `e2e/` and `bench/` (D23, D33) run on both. Code may use Linux-only APIs without a fallback (D47's `prctl`). Other operating systems and architectures are neither tested nor supported.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.

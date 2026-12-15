@@ -1,13 +1,15 @@
 # Research: waf-checker
 
+Status: decided in D42.
+
 Question: is [SecH0us3/waf-checker](https://github.com/SecH0us3/waf-checker)
 useful for testing foulwaf, as a GitHub Actions step or as a source of ideas?
 Read at HEAD `a293ce6` (2026-12-12, release 1.10.0). Paths below are in that
 repository unless they start with `docs/` (ours) or name another project.
 
-Short answer: not as a gate. At most a nightly, non-blocking differential
-report against coraza-spoa, run from the pinned Docker image. Its real value
-is four ideas we should build ourselves, under our own license.
+Short answer: not in CI (D42). A nightly, non-blocking `--compare` report
+against coraza-spoa is D42's revisit option, once its four checks exist. Its
+real value is four ideas we build ourselves, under our own license.
 
 ## What it is
 
@@ -85,8 +87,7 @@ and the body:
 - **Everything else is "passed"** (or "exposed" when a 2xx body looks like
   the probed file). So a **400 is not a block**: foulwaf answers 400 for
   rules 200002–200009 (D38), and a D37 fail-closed reject may be a 5xx.
-  Both would count as bypasses unless our test HAProxy config denies with
-  403 only.
+  Both count as bypasses, so a report has to filter them out.
 - **Score:** `blocked / total` (`packages/cli/src/index.ts:1033-1053`).
 
 It never sees which rule fired or the anomaly score. Its oracle is "did
@@ -165,7 +166,7 @@ turn this off.
 | | CRS regression suite + go-ftw (D21, D23) | Coraza score differential (D22) | waf-checker |
 | --- | --- | --- | --- |
 | Oracle | exact rule ids per test, via log markers | anomaly score per request | status code and body phrases |
-| Corpus | 5,352 tests written by CRS maintainers, versioned with the CRS tag | same requests | 530 hand-written payloads, changes every release |
+| Corpus | 5,328 tests (v4.31.0) written by CRS maintainers, versioned with the CRS tag | same requests | 530 hand-written payloads, changes every release |
 | Placements | anything the YAML can express: args, cookies, headers, bodies, raw requests | same | one query or body parameter, headers, paths |
 | Benign traffic | some negative tests (`no_expect_ids`), not a realistic corpus | none | 292 near-miss strings |
 | License | Apache-2.0 | ours / Apache-2.0 | BSL 1.1 |
@@ -205,14 +206,14 @@ rule ids, no score.
   every release and has no provenance. Its absolute score measures CRS and
   the paranoia level, not our engine. A gate on it would fail on CRS's design
   choices and pass while we under-score (the parapet failure mode, D22).
-- **As a nightly, non-blocking report: optional.** Scan coraza-spoa and
+- **As a nightly, non-blocking report: D42's revisit option.** Scan coraza-spoa and
   foulwaf behind the same HAProxy, then `--compare`. A difference in either
   direction is a lead for the D22 differential, nothing more. Its encoded
   variants are inputs the CRS suite does not contain. Cost: one more job and
   a third-party image to pin and review.
 - **Never: the GitHub Action.** It cannot reach a local target, builds from
   `main` with `npm ci` on an end-of-life Node, and would add a supply-chain
-  surface that speculaire's hardening rules (D27) would reject anyway.
+  surface that the hardening rules of `.github/AGENTS.md` (D27) would reject anyway.
 
 ## Ideas worth taking
 
@@ -224,13 +225,14 @@ We should build these ourselves, in Rust or as data we write, not copy them.
    benign corpus anyway. Check it at PL1: no rule fires, or each rule that
    fires is listed with a reason, and foulwaf's score matches Coraza's. It is
    the only check here that catches false positives before production
-   (roadmap: false-positive triage is calendar time, `docs/roadmap.md:94`).
+   (false-positive triage is calendar time: `docs/roadmap.md`, "With coding
+   agents").
 2. **Encoding and evasion mutations for the Coraza differential.** Apply
    fixed, seeded transforms to every CRS regression payload: double URL
    encoding, overlong UTF-8, full-width, HTML entities, `\u` escapes, keyword
    case, SQL comments and whitespace, XSS tag separators. Compare the inbound
    anomaly score with Coraza's (D22). This aims straight at the top risk,
-   "a decoding edge case becomes a bypass" (`docs/roadmap.md:131-132`). The
+   "a decoding edge case becomes a bypass" (`docs/roadmap.md`, "Risks"). The
    transform list is a well-known technique, not their code.
 3. **Placement matrix.** Send the same payload as a query arg, urlencoded
    body, JSON, multipart field, cookie, header and path. This exercises our
@@ -249,12 +251,13 @@ n42-gateway's config turns them into a pass. Key differential results on a
 stable test id and report regressions in both directions as JUnit plus a
 Markdown step summary, as `--compare` does.
 
-## GitHub Actions sketch (nightly, report only)
+## GitHub Actions sketch (nightly, report only; kept for D42's revisit condition)
 
 This assumes the D23 `e2e/` compose file exists, with an albedo backend,
 HAProxy plus foulwaf on port 8080, and the same HAProxy config plus
-coraza-spoa on port 8081 (the D33 bench needs that pair too). Our test
-HAProxy must deny with 403 only, or 400s read as bypasses. Pin every SHA and
+coraza-spoa on port 8081 (the D33 bench needs that pair too). waf-checker
+has no option for the block status, and our HAProxy denies rules
+200002–200009 with 400 (D38): filter those results out of the report. Pin every SHA and
 the image digest; Renovate bumps them.
 
 ```yaml
@@ -334,7 +337,3 @@ with `--false-positives` would compare the benign set the same way.
   Payload lists change every release, so a digest bump changes the baseline.
 - **Cost.** Another job to keep green and read. Ideas 1–4 give the same
   signal with a stronger oracle, inside checks we already plan.
-
-## Decision
-
-Decided in D42 (`docs/decisions/conformance.md`).

@@ -1,5 +1,7 @@
 # Research: HAProxy 2.8 and n42-gateway
 
+Status: decided in D16, D19, D20, D37.
+
 Production runs n42-gateway v0.16.4, which embeds `haproxy:2.8.32-alpine`
 (`n42-gateway v0.16.4:rootfs/Dockerfile:15`). Sources:
 - n42-gateway at tags v0.16.4 and v0.17.0;
@@ -53,7 +55,8 @@ built-in ModSecurity/Coraza SPOA support:
 needs config only, no gateway change:
 - message `coraza-req`;
 - variable prefix `coraza`;
-- it sets `action` (`deny|redirect|drop`), `data`, `status`, `error`, `id`,
+- it sets `action` (`deny` only; the contract's `redirect` and `drop` are
+  never produced, D15), `data`, `status`, `error`, `id`,
   `rule_ids` and `anomaly_score`;
 - it accepts coraza-spoa's argument names: `app`, `id`, `src-ip`,
   `src-port`, `dst-ip`, `dst-port`, `method`, `path`, `query`, `version`,
@@ -66,7 +69,7 @@ Since `modsecurity-args` is free-form, we pick the argument expressions.
 Always ACK with at least one `set-var`, even for a pass: on 3.1 an empty ACK
 stalled until the processing timeout (fixed in `851e52b55`).
 
-## SPOE on 2.8: what differs from 3.x
+## SPOE on 2.8: what differs from 3.x (historical, moot since D16)
 
 - **The engine:** each thread keeps its own applets, and each applet is one
   TCP connection to a `mode tcp` backend. Applets are spawned by a rate
@@ -101,10 +104,8 @@ stalled until the processing timeout (fixed in `851e52b55`).
      Headers and the buffered body share the same HTX buffer
      (`bufsize - maxrewrite`, about 15 KB), so an uncapped body plus large
      headers can overflow it *(inferred)*.
-  2. Upstream a small n42-gateway template change: `no option
-     send-frag-payload`, `option set-on-error error` and a `waf-fail` policy.
-     Until then, run our own SPOE file through `config-sections` and
-     `config-backend` snippets (we lose the per-path `waf-mode` wiring).
+  2. The upstream template change became D20 (the `modsecurity-on-error`
+     key); D19 rejected running our own SPOE file.
   3. Agent-side alternative: announce `fragmentation` and reassemble the
      NOTIFY fragments (about 100 lines). This works on 2.8 and 3.0 only and
      is unnecessary on 3.1+ *(inferred from the capability AND at

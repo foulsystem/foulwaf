@@ -1,5 +1,7 @@
 # Research: libinjection
 
+Status: decided in D11.
+
 Four CRS rules use it: 942100 `@detectSQLi` and 941100 `@detectXSS`, each on
 `REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS:User-Agent|ARGS_NAMES|ARGS|XML:/*|XML://@*`
 (942100 adds `Referer`), plus the two `REQUEST_FILENAME`/`REQUEST_BASENAME`

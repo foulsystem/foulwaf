@@ -1,5 +1,7 @@
 # Research: CRS regexes on the Rust `regex` crate
 
+Status: decided in D8, D36, D45.
+
 The CRS contribution guidelines forbid lookaround, backreferences, possessive
 quantifiers and atomic groups, "to ensure compatibility with non-backtracking
 regular expression engines, such as RE2"

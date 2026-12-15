@@ -8,18 +8,20 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 
 - [`docs/research/summary.md`](docs/research/summary.md): the question, the short answer and where each part is argued. **Read first.**
 - [`docs/research/crs-inventory.md`](docs/research/crs-inventory.md): what "compatible" means, the regression suite, and every directive, operator, transformation, variable, action and `ctl:` CRS uses, with counts. **Read before** adding to the CRS profile or revisiting D2.
-- [`docs/research/regex.md`](docs/research/regex.md): CRS's RE2 policy, all 336 `@rx` patterns on `regex::bytes`, byte vs Unicode mode, `(?m)`, throughput against Go `regexp`. **Read before** touching `@rx`, the prefilter, or revisiting D8.
+- [`docs/research/regex.md`](docs/research/regex.md): CRS's RE2 policy, all 336 `@rx` patterns on `regex::bytes`, byte vs Unicode mode, `(?m)`, throughput against Go `regexp`. **Read before** touching `@rx`, the prefilter, or revisiting D8, D36, D45, D46.
 - [`docs/research/prior-art.md`](docs/research/prior-art.md): Coraza's design, zentinel-modsec, parapet, their scores, line counts, shortcuts and stalls; the reasons not to fork. **Read before** revisiting D1 or borrowing their code.
 - [`docs/research/libinjection.md`](docs/research/libinjection.md): Rust ports, our differential test against C v4.0.3 on 2.3M inputs, speed. **Read before** touching `@detectSQLi`/`@detectXSS` or revisiting D11.
-- [`docs/research/haproxy-spoe.md`](docs/research/haproxy-spoe.md): HAProxy integration options, SPOE on HAProxy 3.1+, the body limit, the agent. **Read before** working on the agent or revisiting D14–D18.
-- [`docs/research/haproxy-2.8-n42.md`](docs/research/haproxy-2.8-n42.md): n42-gateway's Coraza SPOE hook, running it with an external HAProxy 3.2, and why 2.8/3.0 were dropped. **Read before** working on the agent's handshake, the configs, or revisiting D16, D19, D20.
+- [`docs/research/haproxy-spoe.md`](docs/research/haproxy-spoe.md): HAProxy integration options, SPOE on HAProxy 3.1+, the body limit, the agent. **Read before** working on the agent or revisiting D14–D18, D35, D37, D38.
+- [`docs/research/haproxy-2.8-n42.md`](docs/research/haproxy-2.8-n42.md): n42-gateway's Coraza SPOE hook, running it with an external HAProxy 3.2, and why 2.8/3.0 were dropped. **Read before** working on the agent's handshake, the configs, or revisiting D16, D19, D20, D37.
+- [`docs/research/crowdsec.md`](docs/research/crowdsec.md): the CrowdSec LAPI stream, the bouncer's contract, the ban-list data structure and effort. **Read before** touching `foulwaf-crowdsec` or revisiting D41.
+- [`docs/research/waf-checker.md`](docs/research/waf-checker.md): waf-checker and GoTestWAF as oracles, and why neither runs in CI. **Read before** revisiting D42 or building the corpora of D22, D23 and D33.
 - [`docs/research/experiments/`](docs/research/experiments/README.md): the programs behind the measurements, and how to rerun them.
 
 ## Upstream
 
 | Repo | Version read | Use for |
 |---|---|---|
-| `coreruleset/coreruleset` | `5623d6e4c` (4.32.0-dev, after v4.31.0) | the rules, `crs-setup.conf.example`, the regression suite (`tests/regression/tests`) |
+| `coreruleset/coreruleset` | v4.31.0 (the pinned tag, D21); `5623d6e4c` (4.32.0-dev, after v4.31.0) for the research notes | the rules, `crs-setup.conf.example`, the regression suite (`tests/regression/tests`) |
 | `coreruleset/documentation` | `8f688ca` | contribution rules (RE2 policy), exclusion mechanisms, paranoia levels, plugins |
 | `coreruleset/crslang` | v0.2.0+17 (`05a7523`) | CRS's planned YAML rule language; not used yet |
 | `coreruleset/website` | `8a2e3d3` | project context only |
@@ -28,10 +30,26 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `corazawaf/coraza-spoa` | v0.9.1+15 (`381ab07`) | the SPOE wire contract (D15), its go-ftw skip list (`ftw/ftw.yml`), config keys (`example/coraza-spoa.yaml`, D30), SIGHUP reload (`main.go:180-198`, D31), metric names (`internal/metrics.go`, D32), the D33 baseline |
 | `haproxy/haproxy` | v3.2.0, v3.5.0 | SPOE and SPOP on 3.1+ (`src/flt_spoe.c`, `src/mux_spop.c`, `doc/SPOE.txt`, `doc/configuration.txt`) |
 | `git.haproxy.org/git/haproxy-2.8` | v2.8.0, v2.8.32 | SPOE on 2.8, evidence for D16 only (`src/flt_spoe.c`, `include/haproxy/channel-t.h`) |
-| `n42-gateway/n42-gateway` | v0.16.4 (production), v0.17.0 | the Coraza SPOE templates (`rootfs/etc/templates/modsecurity/`), WAF annotations, HAProxy version per release, external HAProxy mode (D19) |
+| `n42-gateway/n42-gateway` | v0.16.4 (production), v0.17.0; `upstream/master` `c2cd6303` | the Coraza SPOE templates (`rootfs/etc/templates/modsecurity/`), WAF annotations, HAProxy version per release, external HAProxy mode (D19); `c2cd6303` is the base of the drafts in `docs/upstream/n42-gateway/` (D20) |
+| `crowdsecurity/cs-haproxy-spoa-bouncer` | v0.4.1 (`f3a79a1`) | the bouncer foulwaf's ban list replaces: decision pulling, lookup, usage metrics (D41) |
+| `crowdsecurity/go-cs-bouncer` | v0.0.21 | the LAPI stream client the bouncer uses (D41) |
+| `crowdsecurity/crowdsec` | v1.7.5 | the LAPI handlers and `pkg/models/localapi_swagger.yaml` (D41) |
+| `SecH0us3/waf-checker` | 1.10.0 (`a293ce6`) | the WAF tester D42 takes ideas from |
+| `wallarm/gotestwaf` | v0.5.11 (`5daeba0`) | a WAF tester with an MIT corpus (D42) |
+| `spnngl/speculaire` | `397c06bd` | release profile, allocator, linker and CI tooling we copy (D27, D47, D48) |
+| `spnngl/dedens` | `7d9feca0` | the allocator measurements behind speculaire's D46 (D47) |
+| `spnngl/agent-skills` | `1aeb53a` | the rs-coding skill (D39) |
+| `spnngl/.github` | `b0925da` | the shared workflows (D27) |
 | `zentinelproxy/zentinel-modsec` | v0.19.0 | prior art: in-process FTW runner, regex requirements, TX snapshot |
 | `barbacane-dev/parapet` | v0.1.2 | prior art: Coraza differential test, `barbacane-libinjection` |
 | `libinjection/libinjection` | v4.0.3 (`40946c5`) | the C reference for the libinjection differential (D11, D22) |
 | crate `barbacane-libinjection` | 0.1.4 | the libinjection port we use (D11) |
 | crate `spop` | 0.14.0 | SPOP framing for the agent (D17) |
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching and the prefilter's literal extraction (D8, D10) |
+| crate `regex-automata` | 0.4.16 | the lazy-DFA cache limit (D45) |
+| crate `quick-xml` | 0.42 | XML bodies (D43) |
+| crate `serde-saphyr` | 3.1.0 | the YAML config (D44) |
+| crate `arc-swap` | 1.9.5 | the reload swap (D31) |
+| crate `sha2` | 0.11 | the config hash (D31, D39) |
+| crate `ureq` / `prefix-trie` / `ipnet` | 3.6.0 / 0.10.2 / 2.12.3 | the LAPI client and the ban-list ranges (D41) |
+| crate `mimalloc` / `nix` | 0.1.52 / 0.32.0 (speculaire's pins at `397c06bd`) | the musl allocator and the `prctl` call (D47) |
