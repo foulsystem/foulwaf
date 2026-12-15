@@ -47,6 +47,6 @@ one `is_match` per pattern per pass, on an Apple Silicon laptop.
   - It is a signal, not an end-to-end claim.
 - Memory: the Rust heap after compiling and one match pass was about 16 MB,
   which includes the lazy-DFA caches. The Go heap after compile was about
-  4.7 MB. This is a known risk in D33; the cache limit is open
-  (`docs/TODECIDE.md`, `dfa_size_limit`).
+  4.7 MB. This is a known risk in D33; the cache limit stays the
+  crate's default until `bench/` measures it (D45).
 - Binary: the test program linked against `regex` alone is 2.2 MB unstripped.

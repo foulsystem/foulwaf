@@ -20,7 +20,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 
   `Include @coraza.conf-recommended`, `@crs-setup.conf.example` and `@owasp_crs/<file or glob>` resolve to copies of those files, at the CRS tag the conformance suite runs (D21), compiled into the binary. Any other `Include` path is read from disk, relative to the config file.
 - **Because:** an existing coraza-spoa config then runs unchanged, which completes D15's drop-in story for the A/B test (D19). Rejecting unknown keys follows D2: a typo must fail at load, not silently disable something. The embedded CRS is exactly the one the conformance suite runs.
-- **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime: `serde_yaml` is archived; the crate is open (`docs/TODECIDE.md`).
+- **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
 
 ## D31: Reload on SIGHUP, or when the content hash changes (amends D13)
@@ -54,3 +54,11 @@ How an integration binary is configured, reloaded, observed and audited. All of 
   - The audit log is a data contract with a schema; a log-level filter must never drop it.
   - Keeping both crates out of the engine respects D12's dependency budget and keeps instrumentation off the per-rule hot path.
 - **Revisit when:** tuning false positives needs per-rule evaluation traces like Coraza's debug log: add them to the engine behind a cargo feature, off by default.
+
+
+## D44: `serde-saphyr` reads the YAML config
+
+- **Decision:** the runtime parses the config (D30) with `serde-saphyr` 3.1.0.
+- **Because:** `serde_yaml` is archived. `serde-saphyr` is maintained, pure Rust, and deserialises straight into serde types, which D30's typed parse needs.
+- **Cost:** MSRV 1.89, the highest of our dependencies (D39).
+- **Revisit when:** it goes unmaintained.

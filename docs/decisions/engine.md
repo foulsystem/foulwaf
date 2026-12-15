@@ -50,7 +50,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 
 ## D8: Regexes on the `regex` crate in byte mode (amended by D36)
 
-- **Decision:** `regex::bytes` with `unicode(false)` and `dot_matches_new_line(true)`, after rewriting `\x{HH}` to `\xHH`. Patterns are compiled eagerly and deduplicated. `dfa_size_limit` is open (`docs/TODECIDE.md`).
+- **Decision:** `regex::bytes` with `unicode(false)` and `dot_matches_new_line(true)`, after rewriting `\x{HH}` to `\xHH`. Patterns are compiled eagerly and deduplicated. The lazy-DFA cache limit is D45's.
 - **Because:**
   - CRS forbids lookaround, backreferences, possessive quantifiers and atomic groups for RE2 compatibility; all 336 `@rx` patterns compile on the `regex` crate.
   - ModSecurity, the reference, uses PCRE without UTF: byte semantics. Go's `regexp` (Coraza) has ASCII-only `\w\d\s\b`, which byte mode matches too.
@@ -78,7 +78,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - an interpreter over the flat program; no JIT and no `RegexSet` merging (rules differ in targets, transformations and side effects);
   - actions run **per matched value**, not per rule;
   - a per-transaction transformation cache keyed by (value id, chain-prefix id);
-  - a regex prefilter from `regex-syntax` (required literals, minimum length), as zentinel's `requirements.rs` and Coraza's `SecRxPreFilter` (what `SecRxPreFilter Off` does: `docs/TODECIDE.md`);
+  - a regex prefilter from `regex-syntax` (required literals, minimum length), as zentinel's `requirements.rs` and Coraza's `SecRxPreFilter` (`SecRxPreFilter Off` is ignored, D46);
   - `@pm`/`@pmFromFile` on `aho-corasick`, built once and shared;
   - buffer reuse per transaction. The program is `Send + Sync` behind an `Arc`; a transaction is owned by one thread;
   - the engine does no I/O, spawns no threads, holds no global mutable state, has `#![forbid(unsafe_code)]`, and never panics on request data or rule files. The runtime and the integrations own all I/O and threads (D29).
@@ -105,7 +105,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 
 ## D12: A closed list of engine dependencies
 
-- **Decision:** the engine depends on `regex`, `regex-syntax`, `aho-corasick`, `memchr`, `barbacane-libinjection` and `sha1`, plus the XML and JSON parsers `docs/TODECIDE.md` picks, if any. Any other crate needs a decision. It has no HTTP, async or file-watching dependency, and follows D10's no-I/O, no-threads, no-`unsafe` rule; integrations are separate crates (D29). WASM and `no_std` are not goals, but those constraints keep a WASM build (proxy-wasm) possible.
+- **Decision:** the engine depends on `regex`, `regex-syntax`, `aho-corasick`, `memchr`, `barbacane-libinjection` and `sha1`, plus `quick-xml` for XML bodies (D43). Any other crate needs a decision. It has no HTTP, async or file-watching dependency, and follows D10's no-I/O, no-threads, no-`unsafe` rule; integrations are separate crates (D29). WASM and `no_std` are not goals, but those constraints keep a WASM build (proxy-wasm) possible.
 - **Because:** the user asked for small, simple and fast, and "easiest, simplest, most efficient" over WASM.
 - **Revisit when:** a dependency would replace more of our code than it adds review burden, or a proxy-wasm integration is requested.
 
@@ -129,3 +129,24 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** we follow Coraza rather than ModSecurity (no `m`) here. Coraza is the engine production runs today and the oracle of D22, so verdicts and scores stay comparable with a default Coraza build and with coraza-spoa during the A/B (D19). CRS passes both ways: Coraza's CI also runs it with the `coraza.rule.no_regex_multiline` tag.
 - **Cost:** `m` is a Coraza legacy with a TODO to drop it in Coraza v4: it costs some speed, and `$` can match before a newline inside a value, which can cause false positives.
 - **Revisit when:** Coraza drops the default `m`: follow it.
+
+
+## D43: `quick-xml` for XML bodies, our own JSON tokenizer
+
+- **Decision:** the XML body processor uses `quick-xml` (0.42) with entity expansion off, for the two pseudo-XPaths CRS uses. The JSON body processor is a hand-written streaming tokenizer that flattens to `json.a.b`, enforces a depth limit and stops at a cut tail (D35). `quick-xml` joins D12's list.
+- **Because:** an XML tokenizer that never expands entities is hard to write safely by hand, and `quick-xml` has no dependencies. A JSON tokenizer is small, and owning it lets the engine flatten without building a tree and decide exactly what a truncated body does.
+- **Cost:** one more engine dependency, MSRV 1.86. The JSON tokenizer needs its own fuzz target and Coraza differential (D22).
+- **Revisit when:** `quick-xml` goes unmaintained, or the JSON tokenizer's bug count exceeds what a crate would cost.
+
+## D45: The `regex` crate's default lazy-DFA cache limit, until measured
+
+- **Decision:** each compiled regex keeps the `regex` crate's default `dfa_size_limit` (2 MiB per regex, `regex-automata 0.4.16:src/meta/regex.rs:3160`) until `bench/` measures resident memory (D33). Then the limit becomes the smallest that keeps the CRS pass time.
+- **Because:** `docs/research/regex.md` measured no limit, so any other number is a guess. The cache fills lazily, per regex and per thread.
+- **Cost:** the worst case is 336 regexes times 2 MiB per evaluation thread, and the measured 16 MB heap (D33) already threatens the memory target.
+- **Revisit when:** the first `bench/` run.
+
+## D46: `SecRxPreFilter Off` is accepted and ignored
+
+- **Decision:** the engine accepts `SecRxPreFilter`, which the stock `coraza.conf-recommended` sets to `Off` (D5), and ignores its value: D10's prefilter always runs.
+- **Because:** in Coraza the prefilter only answers "definitely no match" or "maybe", and every "maybe" falls through to the full regex (`coraza v3.8.1+50:docs/adr/0049-rx-literal-prefilter.md:22-24`, `internal/seclang/directives.go:1818-1823`). Switching it off changes no rule match.
+- **Revisit when:** a prefilter bug makes a user want to switch it off: then `Off` disables it.

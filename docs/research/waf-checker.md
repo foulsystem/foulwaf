@@ -238,7 +238,7 @@ We should build these ourselves, in Rust or as data we write, not copy them.
    can drift from Coraza without any regression test noticing.
 4. **Padding past the SPOE buffer.** waf-checker's `--padding` puts 8–128 KB
    of junk before the payload (`http-manipulation.ts:73-75`); with POST it
-   becomes the body. Over SPOE the body is cut at one buffer (16 KB), and D35
+   becomes the body. Over SPOE the body is cut at 8 KB with the default 16 KB buffer (D18), and D35
    says the bytes past the cut are never inspected. A test should prove that
    a deny-mode config that denies on `INBOUND_DATA_ERROR` blocks it, and that
    detect mode records `INBOUND_DATA_ERROR=1`.
@@ -335,22 +335,6 @@ with `--false-positives` would compare the benign set the same way.
 - **Cost.** Another job to keep green and read. Ideas 1–4 give the same
   signal with a stronger oracle, inside checks we already plan.
 
-## Proposed decisions
+## Decision
 
-The human decides; nothing below is recorded yet.
-
-- Do not use waf-checker or its GitHub Action as a CI gate.
-- Optionally run it nightly, non-blocking, from a digest-pinned image, as a
-  foulwaf versus coraza-spoa `--compare` report behind the D23 stack. Drop it
-  if it finds nothing in three months.
-- Add a benign near-miss corpus that we write ourselves, under Apache-2.0, to
-  D33's benign corpus, checked at PL1 for no rule firing and for score parity
-  with Coraza.
-- Extend the D22 Coraza differential with deterministic encoding mutations of
-  every CRS regression payload and a placement matrix (query, urlencoded,
-  JSON, multipart, cookie, header, path).
-- Add a D23 end-to-end case for a payload placed past the SPOE buffer,
-  checking D35's `INBOUND_DATA_ERROR` behaviour in detect and deny mode.
-- Before borrowing any outside corpus, verify its license: GoTestWAF (MIT,
-  checked at v0.5.11) and similar MIT corpora are usable; waf-checker's BSL
-  payloads are not.
+Decided in D42 (`docs/decisions/conformance.md`).

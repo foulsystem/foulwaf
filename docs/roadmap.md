@@ -16,9 +16,9 @@
      used by `coraza.conf-recommended` rules 200002/200003), `FILES`,
      `FILES_NAMES`, `MULTIPART_PART_HEADERS`. This is consistently the
      biggest long-tail item in both Rust projects.
-   - JSON: flatten to `json.a.b` keys and enforce a depth limit.
-   - XML: two pseudo-XPaths only, no entity expansion (the parser is open:
-     `docs/TODECIDE.md`).
+   - JSON: a hand-written tokenizer that flattens to `json.a.b` keys and
+     enforces a depth limit (D43).
+   - XML: `quick-xml`, two pseudo-XPaths only, no entity expansion (D43).
 3. **Collection semantics.**
    - Case-insensitive keys for headers, ARGS and TX.
    - Regex key selectors, exclusions and `&count`.
@@ -130,7 +130,7 @@ boundary.
   `SESSION`") pushes toward full SecLang. The fail-closed scope list (D2) is
   the defence.
 - **Regex memory.** Lazy-DFA caches per thread across 336 regexes can grow
-  under load (D33; `dfa_size_limit` is open in `docs/TODECIDE.md`). The regex
+  under load (D33; the limit stays the default until measured, D45). The regex
   numbers predate D36's `m` and must be re-measured (`research/regex.md`).
 - **CRSLang may replace SecLang** as the CRS source format in a few years
   (D9).

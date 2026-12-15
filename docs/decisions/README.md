@@ -49,3 +49,9 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D39 [build](build.md): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
 - D40 [integration](integration.md) (amends D29): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
 - D41 [integration](integration.md): `foulwaf-crowdsec` pulls the CrowdSec ban list and denies banned `src-ip` before CRS runs
+- D42 [conformance](conformance.md): no waf-checker in CI; its four ideas (benign near-misses, encoding mutations, placement matrix, payload past the cap) built into D22, D23 and D33
+- D43 [engine](engine.md): `quick-xml` for XML bodies, a hand-written streaming JSON tokenizer
+- D44 [operations](operations.md): `serde-saphyr` reads the YAML config
+- D45 [engine](engine.md): the `regex` default lazy-DFA cache limit until `bench/` measures memory
+- D46 [engine](engine.md): `SecRxPreFilter Off` accepted and ignored
+- D47 [build](build.md): fat LTO, one codegen unit, stripped, `panic = "unwind"`; plain mimalloc on musl, no transparent huge pages

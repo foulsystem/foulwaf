@@ -65,7 +65,25 @@ Repository conventions, Rust conventions, and how the work is done.
   - **MSRV:** `rust-version` in `[workspace.package]`, inherited by every crate, set to the pinned stable when the first crate lands. It is at least the highest MSRV of the dependencies (today 1.89, for `serde-saphyr` 3.1.0; `sha2` 0.11 needs 1.88, `quick-xml` 0.42 needs 1.86). CI checks it with `cargo +<msrv> check`.
   - **Errors:** the engine and the runtime return `thiserror` enums, one per operation; a load error carries the file path and line. Only `apps/` use `anyhow`, with `.context()` at each boundary. An error is returned or logged, never both.
   - **Lints:** `[workspace.lints]` warns on `clippy::pedantic` and denies `unwrap_used`, `panic` and `allow_attributes_without_reason`. Parser, transformation and body-processor modules also deny `indexing_slicing` and `arithmetic_side_effects`. A lint is suppressed only with `#[expect(lint, reason = "...")]`.
-  - **Release profile:** decided in its own decision before D33's first measurement (`docs/TODECIDE.md`).
+  - **Release profile:** D47.
 - **Because:** these code paths read attacker-controlled bytes, and D10 forbids panics on them: the lints turn a panic path into a compile error. Typed errors let the runtime report a bad rule file with its location; `anyhow` belongs where an error is only shown.
 - **Cost:** pedantic lints and checked indexing make parser code longer. The MSRV follows the newest dependency rather than the users' toolchains.
 - **Revisit when:** a dependency raises its MSRV past the pin, or a lint costs more than it catches.
+
+
+## D47: Release profile and allocator
+
+- **Decision:**
+  - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "unwind"`.
+  - The musl release binaries (D27) use plain mimalloc, without the crate's `secure` feature, as `#[global_allocator]` in each app's `main.rs`, through a `[target.'cfg(target_env = "musl")'.dependencies]` entry. Non-musl builds and tool builds (Miri, fuzz, mutants) keep the system allocator. The release build sets `SOURCE_DATE_EPOCH=0`.
+  - On Linux, first thing in `main`, each app sets `PR_SET_THP_DISABLE` unless `MIMALLOC_ALLOW_THP` is in its environment.
+  - All of it as spnngl/speculaire does (D46, D203, D217 there; `Cargo.toml:229-232`).
+- **Because:**
+  - fat LTO and one codegen unit give the smallest, fastest binary, for D33's size and speed targets. `panic = "unwind"` is required by D40's `catch_unwind`.
+  - musl's own allocator is slow, and speculaire and dedens measured mimalloc at the speed of the fastest allocator. The secure feature multiplied speculaire's anonymous memory by 3 to 4 at the same speed, against D33's memory target.
+  - mimalloc embeds `__DATE__` and `__TIME__`, so a reproducible build needs `SOURCE_DATE_EPOCH`. mimalloc v3 asks for transparent huge pages on its arenas, and speculaire measured the extra resident memory.
+- **Cost:**
+  - slower release builds;
+  - about 16k lines of C built by `cc` in the apps (the engine stays free of it, D10, D12), and `nix` for the `prctl` call;
+  - plain mimalloc has no guard pages or free-list encoding, so a heap bug in a dependency's `unsafe` or in mimalloc's C is easier to exploit; fuzzing (D22) and cargo-vet are the mitigation.
+- **Revisit when:** `bench/` (D33) shows mimalloc costing memory or time against the system allocator, or a memory-safety advisory hits mimalloc.

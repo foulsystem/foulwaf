@@ -52,3 +52,16 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
   3. **Score parity** (D22): no unexplained difference from Coraza's inbound anomaly score over every regression request, with Coraza in its default build (D36). Truncated JSON bodies are left out (D35).
 - **Because:** each check covers a blind spot of the others. The engine check is fast enough to gate every change. The HAProxy check proves the agent and HAProxy's own parsing do not change the result. Score parity catches what go-ftw misses (D22).
 - **Revisit when:** a CRS release adds tests the runner cannot express, or the skip lists grow past a few dozen entries.
+
+
+## D42: waf-checker's ideas, not waf-checker
+
+- **Decision:** waf-checker (SecH0us3/waf-checker) runs in no CI job and its payloads are not copied. Four of its ideas are built into checks we already plan, with our own data under Apache-2.0:
+  1. **Benign near-miss corpus,** part of D33's benign corpus: inputs that look like attacks but are not (`John O'Connor`, prose with `SELECT * FROM products`, `${user.name}`). At PL1, no rule fires, or each rule that fires is listed with a reason, and the score matches Coraza's.
+  2. **Encoding mutations** in the Coraza differential (D22): fixed, seeded transforms of every CRS regression payload (double URL encoding, overlong UTF-8, full-width, HTML entities, `\u` escapes, keyword case, SQL comments and whitespace), compared on the inbound anomaly score.
+  3. **Placement matrix** in the same differential: each payload as query arg, urlencoded body, JSON, multipart field, cookie, header and path.
+  4. **Payload past the body cap** in `e2e/` (D23): a payload after more than 8 KB of padding sets `INBOUND_DATA_ERROR=1` in detect mode, and a deny-mode config that denies on it blocks the request (D35).
+
+  An outside corpus is borrowed only after its licence is checked: GoTestWAF is MIT (checked at v0.5.11), waf-checker is BSL 1.1.
+- **Because:** waf-checker judges only by status code and body phrases, so it cannot tell under-scoring from a match, counts D38's 400 and D37's 504 as bypasses, and changes its corpus every release. The same ideas against Coraza's score are a stronger oracle, inside checks we already run. Its GitHub Action cannot reach a local target and builds from `main` (`docs/research/waf-checker.md`).
+- **Revisit when:** the four checks are in place and production still finds bypasses they missed: then add waf-checker as a nightly, non-blocking `--compare` report against coraza-spoa.
