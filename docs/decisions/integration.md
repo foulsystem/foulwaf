@@ -60,9 +60,11 @@ Index: `docs/decisions/README.md`. How the engine meets proxies: the integration
 ## D20: Upstream the SPOE template fix to n42-gateway
 
 - **Decision:** pull requests to n42-gateway's `rootfs/etc/templates/modsecurity/modsecurity.tmpl` and `haproxy/haproxy.tmpl`:
-  - add `option set-on-error error` with a configurable fail-open / fail-closed key, and optionally a body-buffering key;
+  - a global key `modsecurity-fail-closed`, default `false`, that adds `option set-on-error error` to the SPOE agent; optionally a body-buffering key later;
   - apply the `txn.pathID` condition to each of the eight Coraza rules, not only the last (`v0.17.0:haproxy.tmpl:694-705`);
-  - stop writing the `master-worker` keyword in external mode on HAProxy 3.3 and later, where `-W` replaces it and 3.5 rejects it (`v0.17.0:haproxy.tmpl:68-69`).
+  - stop writing the bare `master-worker` keyword, which 3.5 rejects (`v0.17.0:haproxy.tmpl:68-69`); every supported start path already passes `-W`.
+
+  Drafts, one branch each, with their descriptions in `docs/upstream/n42-gateway/`.
 - **Because:** with today's template:
   - agent errors and oversized messages always fail open: `txn.coraza.error` is only set by the agent, so nothing denies when the agent cannot answer (confirmed by the run in D19);
   - a `detect` path is blocked as soon as another path of its backend is in `deny` mode;
