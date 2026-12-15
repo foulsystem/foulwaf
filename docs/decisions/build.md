@@ -70,7 +70,6 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** pedantic lints and checked indexing make parser code longer. The MSRV follows the newest dependency rather than the users' toolchains.
 - **Revisit when:** a dependency raises its MSRV past the pin, or a lint costs more than it catches.
 
-
 ## D47: Release profile and allocator
 
 - **Decision:**
@@ -87,3 +86,9 @@ Repository conventions, Rust conventions, and how the work is done.
   - about 16k lines of C built by `cc` in the apps (the engine stays free of it, D10, D12), and `nix` for the `prctl` call;
   - plain mimalloc has no guard pages or free-list encoding, so a heap bug in a dependency's `unsafe` or in mimalloc's C is easier to exploit; fuzzing (D22) and cargo-vet are the mitigation.
 - **Revisit when:** `bench/` (D33) shows mimalloc costing memory or time against the system allocator, or a memory-safety advisory hits mimalloc.
+
+## D48: lld until mold measures faster
+
+- **Decision:** Linux builds link with lld: rustc's own `rust-lld` on x86_64 (the default since Rust 1.90), and lld through a `.cargo/` wrapper on aarch64 and musl, as spnngl/speculaire does. Once the workspace has its first crates, mold is measured against lld on a one-binary relink and on a full test build, and replaces lld if it is 10% faster on the first without slowing the second. macOS builds keep Apple's linker.
+- **Because:** the user asked for mold, but speculaire tried it on 2026-12-13 and kept lld (`docs/research/checkers.md:41` there): one test binary relinked in 0.7–0.8 s against 1.2–1.5 s, but 68 binaries at once in 33.5 s against 23.8 s. foulwaf has far fewer binaries, which favours mold, so it is measured here rather than assumed. mold links no Mach-O. The linker changes build time, not the release binary's speed (D47).
+- **Revisit when:** the measurement above; then when the number of binaries grows past a dozen.

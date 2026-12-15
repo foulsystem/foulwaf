@@ -35,6 +35,8 @@ This PR adds the global key `modsecurity-on-error`:
   affected.
 
 An unknown value logs a warning and falls back to `pass`, like `forwardfor`.
+An empty value means unset and gives `pass` without a warning, like
+`modsecurity-use-coraza`.
 
 ### Coraza only
 

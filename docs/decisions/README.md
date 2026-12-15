@@ -55,3 +55,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D45 [engine](engine.md): the `regex` default lazy-DFA cache limit until `bench/` measures memory
 - D46 [engine](engine.md): `SecRxPreFilter Off` accepted and ignored
 - D47 [build](build.md): fat LTO, one codegen unit, stripped, `panic = "unwind"`; plain mimalloc on musl, no transparent huge pages
+- D48 [build](build.md): lld on Linux until mold measures 10% faster on our builds
