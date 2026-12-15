@@ -25,6 +25,8 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `coreruleset/documentation` | `8f688ca` | contribution rules (RE2 policy), exclusion mechanisms, paranoia levels, plugins |
 | `coreruleset/crslang` | v0.2.0+17 (`05a7523`) | CRS's planned YAML rule language; not used yet |
 | `coreruleset/website` | `8a2e3d3` | project context only |
+| `coreruleset/go-ftw` | v2.8.0 (`5901274`) | the regression-test runner: what it sends for a stage (`ftwhttp/request.go`, `test/types.go`, `test/defaults.go`), what it checks (`runner/check_logs.go`, `runner/check_status.go`), the test sanity rules (`runner/run.go`); the in-process runner mirrors it (D21) |
+| `coreruleset/ftw-tests-schema` | v3.0.1 (`7bb8f9d`) | the YAML schema of the tests (`types/types.go`) and of the engine overrides (`types/overrides/types.go`) the in-process runner parses strictly (D21, D52) |
 | `corazawaf/coraza` | v3.8.1+50 (`4e7f9751`) | reference semantics: transformations, body processors, operators, `coraza.conf-recommended`; the differential oracle (D22) |
 | `corazawaf/coraza.io` | `d2ffe17` | Coraza's documentation |
 | `corazawaf/coraza-spoa` | v0.9.1+15 (`381ab07`) | the SPOE wire contract (D15), its go-ftw skip list (`ftw/ftw.yml`), config keys (`example/coraza-spoa.yaml`, D30), SIGHUP reload (`main.go:180-198`, D31), metric names (`internal/metrics.go`, D32), the D33 baseline |
@@ -48,7 +50,8 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching and the prefilter's literal extraction (D8, D10) |
 | crate `regex-automata` | 0.4.16 | the lazy-DFA cache limit (D45) |
 | crate `quick-xml` | 0.42 | XML bodies (D43) |
-| crate `serde-saphyr` | 3.1.0 | the YAML config (D44) |
+| crate `serde-saphyr` | 3.1.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |
+| crate `anyhow` | 1.0.105 | error reporting of binaries, here the conformance runner's `main` (D39) |
 | crate `arc-swap` | 1.9.5 | the reload swap (D31) |
 | crate `sha2` | 0.11 | the config hash (D31, D39) |
 | crate `ureq` / `prefix-trie` / `ipnet` | 3.6.0 / 0.10.2 / 2.12.3 | the LAPI client and the ban-list ranges (D41) |

@@ -1,0 +1,362 @@
+//! Selection, the run against the stub engine, the skip list and the baseline.
+
+mod common;
+
+use foulwaf_conformance::baseline::Baseline;
+use foulwaf_conformance::baseline::Regression;
+use foulwaf_conformance::check::{Failure, Outcome, TestResult, run_test};
+use foulwaf_conformance::corpus::{CorpusFile, TestId, TestRef};
+use foulwaf_conformance::overrides::Overrides;
+use foulwaf_conformance::profile::{Profile, RulesDir};
+use foulwaf_conformance::report::{Report, RunError};
+use foulwaf_conformance::schema;
+use foulwaf_conformance::selection::{EXCLUSIONS, select};
+use foulwaf_conformance::skip::{SkipError, SkipList};
+use foulwaf_engine::Program;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+fn program() -> Program {
+    let root = common::root();
+    let profile = Profile::load(&root).expect("the rule set is readable");
+    Program::compile(&profile.sources(), &RulesDir::new(&root)).expect("compiles")
+}
+
+/// The shipped skip list.
+fn shipped_skip() -> SkipList {
+    SkipList::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("skip.yaml")).expect("loads")
+}
+
+/// CRS's Coraza overrides.
+fn shipped_overrides() -> Overrides {
+    Overrides::load(
+        &common::root().join("third_party/coreruleset/tests/regression/coraza-overrides.yaml"),
+    )
+    .expect("loads")
+}
+
+/// Runs the only test (`1-1`) of a one-stage file whose `output` is the given YAML.
+fn outcome_of(output: &str) -> Outcome {
+    result_of(output, &Overrides::default()).outcome
+}
+
+fn result_of(output: &str, overrides: &Overrides) -> TestResult {
+    let mut yaml = String::from(
+        "meta: {}\nrule_id: 1\ntests:\n  - test_id: 1\n    stages:\n      - input:\n          uri: /\n        output:\n",
+    );
+    for line in output.lines() {
+        yaml.push_str("          ");
+        yaml.push_str(line);
+        yaml.push('\n');
+    }
+    let file = CorpusFile {
+        path: "x.yaml".to_owned(),
+        content: schema::parse(&yaml).expect("parses").expect("has tests"),
+    };
+    let test = TestRef {
+        file: &file,
+        test: &file.content.tests[0],
+    };
+    run_test(&program(), test, overrides)
+}
+
+#[test]
+fn selection_is_the_5214_request_side_tests() {
+    let selection = select(common::corpus());
+    assert_eq!(selection.selected.len(), 5214);
+    assert!(selection.selected.iter().all(|t| {
+        !EXCLUSIONS
+            .iter()
+            .any(|e| e.rule_ids.contains(&t.file.content.rule_id))
+    }));
+}
+
+#[test]
+fn exclusions_cover_the_response_files_and_say_why() {
+    let selection = select(common::corpus());
+    let counts: Vec<usize> = selection.excluded.iter().map(|e| e.tests).collect();
+    // RESPONSE-950..956, RESPONSE-959 and RESPONSE-980.
+    assert_eq!(counts, [108, 3, 3]);
+    assert_eq!(counts.iter().sum::<usize>(), 5328 - 5214);
+    for exclusion in EXCLUSIONS {
+        assert!(exclusion.reason.contains("(D4)"), "{}", exclusion.reason);
+    }
+}
+
+#[test]
+fn the_stub_matches_nothing_so_only_negative_expectations_pass() {
+    assert!(matches!(
+        outcome_of("log:\n  expect_ids: [942100]"),
+        Outcome::Fail(Failure::Missing(942_100))
+    ));
+    assert!(matches!(
+        outcome_of("log:\n  no_expect_ids: [942100]"),
+        Outcome::Pass
+    ));
+    assert!(matches!(
+        outcome_of("log:\n  no_match_regex: '\\[id \"\\d+\"\\]'"),
+        Outcome::Pass
+    ));
+}
+
+#[test]
+fn a_status_alone_is_pending_until_interruptions_exist() {
+    assert!(matches!(outcome_of("status: 403"), Outcome::Pending));
+    // An id the stub does not match fails before the status matters.
+    assert!(matches!(
+        outcome_of("status: 403\nlog:\n  expect_ids: [1]"),
+        Outcome::Fail(Failure::Missing(1))
+    ));
+}
+
+#[test]
+fn the_regexes_over_the_log_text_are_ignored_and_the_ids_are_compared() {
+    // Nothing else is expected: nothing the runner can compare.
+    assert!(matches!(
+        outcome_of("log:\n  match_regex: found within ARGS:x"),
+        Outcome::Pending
+    ));
+    assert!(matches!(
+        outcome_of("log:\n  no_match_regex: something else"),
+        Outcome::Pending
+    ));
+    assert!(matches!(
+        outcome_of("log:\n  expect_ids: [1]\n  match_regex: found within ARGS:x"),
+        Outcome::Fail(Failure::Missing(1))
+    ));
+}
+
+#[test]
+fn what_the_runner_cannot_express_fails_loudly() {
+    assert!(matches!(
+        outcome_of("expect_error: true"),
+        Outcome::Fail(Failure::ExpectError)
+    ));
+}
+
+#[test]
+fn an_override_replaces_the_output_of_the_stages_it_names() {
+    let text = "version: v1.0.0\nmeta: {engine: coraza, platform: caddy}\ntest_overrides:\n  \
+                - {rule_id: 1, test_ids: [1], reason: r, output: {status: 400}}\n  \
+                - {rule_id: 1, test_ids: [2], reason: r, stage_ids: [1], output: {status: 400}}\n";
+    let overrides = Overrides::parse(text, Path::new("o.yaml")).expect("parses");
+    // `1-1` expects an id the stub does not match; the override replaces that with a status alone.
+    let plain = result_of("log:\n  expect_ids: [942100]", &Overrides::default());
+    assert!(matches!(plain.outcome, Outcome::Fail(Failure::Missing(_))));
+    assert!(!plain.overridden);
+    let replaced = result_of("log:\n  expect_ids: [942100]", &overrides);
+    assert!(matches!(replaced.outcome, Outcome::Pending));
+    assert!(replaced.overridden && replaced.status_unchecked);
+    let id = |test_id| TestId {
+        rule_id: 1,
+        test_id,
+    };
+    assert!(overrides.output(id(1), 0).is_some());
+    assert!(overrides.output(id(2), 0).is_none());
+    assert!(overrides.output(id(2), 1).is_some());
+    assert!(overrides.output(id(3), 0).is_none());
+}
+
+#[test]
+fn an_override_file_is_read_strictly() {
+    let parse = |text: &str| Overrides::parse(text, Path::new("o.yaml"));
+    let head = "version: v1.0.0\nmeta: {engine: coraza, platform: caddy}\n";
+    assert!(parse(&format!("{head}test_overrides: []\n")).is_ok());
+    assert!(parse(&format!("{head}extra: 1\ntest_overrides: []\n")).is_err());
+    assert!(
+        parse(&format!(
+            "{head}test_overrides:\n  - {{rule_id: 1, test_ids: [1], reason: r, output: {{}}, extra: 1}}\n"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn the_shipped_overrides_name_selected_tests() {
+    let overrides = shipped_overrides();
+    assert!(overrides.targets().next().is_some());
+    // `Report::run` refuses an override that names no selected test.
+    let report = Report::run(
+        common::corpus(),
+        &program(),
+        &SkipList::default(),
+        &overrides,
+    )
+    .expect("every override is selected");
+    assert!(report.overrides_applied > 0);
+    let unknown = Overrides::parse(
+        "version: v1.0.0\nmeta: {engine: coraza, platform: caddy}\ntest_overrides:\n  - {rule_id: 1, test_ids: [1], reason: r, output: {}}\n",
+        Path::new("o.yaml"),
+    )
+    .expect("parses");
+    assert!(matches!(
+        Report::run(common::corpus(), &program(), &SkipList::default(), &unknown),
+        Err(RunError::UnknownOverride(_))
+    ));
+}
+
+#[test]
+fn the_shipped_skip_list_is_valid_and_every_entry_is_selected() {
+    let skip = shipped_skip();
+    assert!(!skip.is_empty());
+    // `Report::run` refuses an entry that names no selected test.
+    let report = Report::run(common::corpus(), &program(), &skip, &Overrides::default())
+        .expect("every entry is selected");
+    assert_eq!(report.total.skipped as usize, skip.len());
+}
+
+#[test]
+fn a_skip_entry_needs_a_reason_and_a_selected_test() {
+    let parse = |text: &str| SkipList::parse(text, Path::new("skip.yaml"));
+    let run =
+        |skip: &SkipList| Report::run(common::corpus(), &program(), skip, &Overrides::default());
+    assert!(matches!(
+        parse("skip:\n  - test: '1-1'\n    reason: ' '\n"),
+        Err(SkipError::NoReason(_))
+    ));
+    assert!(matches!(
+        parse("skip:\n  - {test: '1-1', reason: a}\n  - {test: '1-1', reason: b}\n"),
+        Err(SkipError::Duplicate(_))
+    ));
+    assert!(parse("skip:\n  - test: '1-1'\n").is_err());
+    assert!(parse("skip:\n  - {test: 'one', reason: a}\n").is_err());
+    let unknown = parse("skip:\n  - {test: '1-1', reason: a}\n").expect("parses");
+    assert!(matches!(run(&unknown), Err(RunError::UnknownSkip(_))));
+    // A test of an excluded file is not selected either.
+    let excluded = parse("skip:\n  - {test: '980170-1', reason: a}\n").expect("parses");
+    assert!(matches!(run(&excluded), Err(RunError::UnknownSkip(_))));
+}
+
+#[test]
+fn the_report_adds_up() {
+    let report = Report::run(
+        common::corpus(),
+        &program(),
+        &SkipList::default(),
+        &Overrides::default(),
+    )
+    .expect("runs");
+    assert_eq!(report.corpus.tests, 5328);
+    assert_eq!(report.selected, 5214);
+    let t = report.total;
+    assert_eq!(
+        (t.passed + t.failed + t.pending + t.skipped) as usize,
+        report.selected
+    );
+    let per_file: u32 = report.files.values().map(|c| c.passed).sum();
+    assert_eq!(per_file, t.passed);
+    assert_eq!(report.failures.len(), t.failed as usize);
+    assert_eq!(report.baseline().passing.len(), t.passed as usize);
+    let json = serde_json::to_value(&report).expect("serializes");
+    assert_eq!(json["selected"], 5214);
+    assert!(json["files"].is_object());
+}
+
+fn id(rule_id: u32, test_id: u32) -> TestId {
+    TestId { rule_id, test_id }
+}
+
+/// A baseline of the tests `passing`, with the counts they imply per file `a`/`b` by rule id (1 is `a`, 2 is `b`).
+fn baseline(passing: &[TestId]) -> Baseline {
+    let mut files = std::collections::BTreeMap::new();
+    for test in passing {
+        *files
+            .entry(if test.rule_id == 1 { "a" } else { "b" }.to_owned())
+            .or_insert(0) += 1;
+    }
+    Baseline {
+        passed: u32::try_from(passing.len()).expect("small"),
+        files,
+        passing: passing.iter().copied().collect::<BTreeSet<_>>(),
+    }
+}
+
+#[test]
+fn a_drop_in_total_or_in_a_file_is_a_regression() {
+    let base = baseline(&[id(1, 1), id(1, 2), id(2, 1), id(2, 2)]);
+    assert_eq!(base.regressions_against(&base).len(), 0);
+    // A drop everywhere: the total, both files, and the two tests.
+    let dropped = baseline(&[id(1, 1), id(2, 1)]);
+    let regressions = dropped.regressions_against(&base);
+    assert_eq!(regressions.len(), 5, "{regressions:?}");
+    assert_eq!(
+        regressions[0],
+        Regression::Total {
+            baseline: 4,
+            actual: 2
+        }
+    );
+    // A file that vanished counts as zero.
+    let gone = baseline(&[id(1, 1), id(1, 2)]);
+    assert!(gone.regressions_against(&base).contains(&Regression::File {
+        file: "b".to_owned(),
+        baseline: 2,
+        actual: 0
+    }));
+}
+
+#[test]
+fn a_swap_inside_a_file_is_a_regression_that_names_the_test() {
+    let base = baseline(&[id(1, 1), id(1, 2)]);
+    let swapped = baseline(&[id(1, 1), id(1, 3)]);
+    // The counts are equal; only the ids differ.
+    assert_eq!(swapped.passed, base.passed);
+    assert_eq!(swapped.files, base.files);
+    assert_eq!(
+        swapped.regressions_against(&base),
+        [Regression::Test(id(1, 2))]
+    );
+    assert_eq!(
+        Regression::Test(id(1, 2)).to_string(),
+        "1-2 no longer passes"
+    );
+}
+
+#[test]
+fn a_rise_is_not_a_regression_but_it_differs() {
+    let base = baseline(&[id(1, 1), id(2, 1)]);
+    let better = baseline(&[id(1, 1), id(1, 2), id(2, 1)]);
+    assert_eq!(better.regressions_against(&base).len(), 0);
+    assert_ne!(better, base);
+}
+
+#[test]
+fn the_baseline_round_trips() {
+    let dir = std::env::temp_dir().join(format!("foulwaf-baseline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("baseline.json");
+    let base = baseline(&[id(1, 1), id(1, 3), id(2, 1)]);
+    base.save(&path).expect("saves");
+    assert_eq!(Baseline::load(&path).expect("loads"), base);
+    let text = std::fs::read_to_string(&path).expect("reads");
+    assert!(text.contains("\"1-1\""), "{text}");
+    std::fs::write(
+        &path,
+        r#"{"passed": 1, "files": {}, "passing": [], "extra": 1}"#,
+    )
+    .expect("writes");
+    assert!(Baseline::load(&path).is_err());
+    std::fs::write(&path, r#"{"passed": 1, "files": {}, "passing": ["one"]}"#).expect("writes");
+    assert!(Baseline::load(&path).is_err());
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn the_shipped_baseline_is_what_the_stub_scores() {
+    // The binary is the gate (`just conformance`); this keeps the file honest when only `cargo test` runs.
+    let report = Report::run(
+        common::corpus(),
+        &program(),
+        &shipped_skip(),
+        &shipped_overrides(),
+    )
+    .expect("runs");
+    let shipped = Baseline::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.json"))
+        .expect("loads");
+    assert_eq!(report.baseline().regressions_against(&shipped).len(), 0);
+    assert_eq!(
+        report.baseline(),
+        shipped,
+        "run `just conformance --update-baseline`"
+    );
+}

@@ -17,6 +17,13 @@ publish = false
 # Allocator and THP switch of the apps (D47). Versions: `speculaire 397c06bd:Cargo.toml:229-232`.
 mimalloc = "0.1.52"
 nix = { version = "0.32.0", default-features = false, features = ["process"] }
+# The conformance runner reads go-ftw YAML (D44 for `serde-saphyr`) and writes its JSON report; it is not the engine (D12).
+# Binaries report errors through `anyhow`, libraries define theirs with `thiserror` (D39).
+anyhow = "1.0.105"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
+thiserror = "2.0.21"
 
 # Ported from speculaire `Cargo.toml` at 397c06bd (D24), itself from dedens; the `unwrap_used`, `panic` and
 # `allow_attributes_without_reason` levels are D39's.

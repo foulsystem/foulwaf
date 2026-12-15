@@ -6,7 +6,7 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
-Nothing is implemented yet. This document describes the planned design; the decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
+The scaffold, the oracles, a stub of the engine API and the conformance runner exist; the engine's logic does not. This document describes the planned design; the decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
 
 **Scope:**
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);

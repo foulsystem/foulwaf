@@ -28,7 +28,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D18 [integration](integration.md): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
 - D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
-- D21 [conformance](conformance.md): CRS regression suite at PL4 and the newest CRS v4 tag gates CI, in-process and over HTTP
+- D21 [conformance](conformance.md) (amended by D52): CRS regression suite at PL4 and the newest CRS v4 tag gates CI, in-process and over HTTP
 - D22 [conformance](conformance.md) (amended by D42): Coraza and C libinjection differentials, and fuzzing, before the code
 - D23 [conformance](conformance.md) (amended by D42, D49): e2e on HAProxy 3.2 and the newest release, including n42-gateway's rendered templates
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
@@ -41,7 +41,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D31 [operations](operations.md) (amends D13): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
 - D32 [operations](operations.md) (amended by D40, D41): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md) (amended by D42, D49): performance targets relative to coraza-spoa, measured by `bench/`
-- D34 [conformance](conformance.md): compatible means the engine check, the HAProxy check and score parity with Coraza
+- D34 [conformance](conformance.md) (amended by D52): compatible means the engine check, the HAProxy check and score parity with Coraza
 - D35 [engine](engine.md): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
 - D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md): fail closed in deny mode (the `modsecurity-on-error` key through n42-gateway), open in detect mode
@@ -59,3 +59,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D49 [build](build.md) (amends D23, D27, D33): targets are `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` only; no glibc build ships
 - D50 [engine](engine.md): SecLang is the only rule input; the compiled program stays internal, unstable and never serialized; the frontend seam stays pluggable
 - D51 [engine](engine.md) (amends D12): borrow, don't copy, on the request path; `zerocopy` byte views where a copy disappears; optimisation only against a profile
+- D52 [conformance](conformance.md) (amends D21, D34): what passes in the in-process runner: ids logged, `status`-only tests pending, Coraza's overrides applied, a checked-in skip list and an exact baseline of passing tests that only ratchets up

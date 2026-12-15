@@ -19,7 +19,7 @@ default:
 
 # Everything `ci.yml`'s required job runs. Advisories stay out: a new advisory must not fail an unrelated pull
 # request, so `advisories.yml` runs them on a schedule.
-check: fmt-check clippy test oracle fuzz-smoke (deny 'licenses' 'bans' 'sources') vet
+check: fmt-check clippy test (conformance '--report' 'target/conformance-report.json') oracle fuzz-smoke (deny 'licenses' 'bans' 'sources') vet
 
 # Format the code.
 fmt:
@@ -39,6 +39,12 @@ clippy:
 # Run the tests of the workspace.
 test:
     cargo test --workspace --locked
+
+# Run the CRS regression tests through the engine in process, and fail on a count below or above conformance/baseline.json
+# (D21, D34, D52). `just conformance --report target/conformance-report.json` writes the JSON report;
+# `--update-baseline` raises the baseline after a rise, and never lowers it. Release, because D21 budgets about 1 s once the engine does work.
+conformance *args:
+    cargo run --release --locked --quiet -p foulwaf-conformance -- {{ args }}
 
 # Replay the fuzz seeds on stable (D22). Runs nothing while `fuzz/` has no target.
 fuzz-smoke:
@@ -82,7 +88,7 @@ musl target:
         -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_TARGET="{{ target }}" -e RUSTUP_TOOLCHAIN="{{ channel }}" \
         -e SOURCE_DATE_EPOCH=0 "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
         sh -euc '
-            apk add --quiet --no-cache lld file binutils
+            apk add --quiet --no-cache lld file binutils git
             cargo test --workspace --locked
             cargo build --release --locked -p foulwaf-spoa
             bin=/out/foulwaf-spoa

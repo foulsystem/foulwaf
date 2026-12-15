@@ -1,0 +1,10 @@
+# Tests the in-process runner cannot express (D34, check 1; D52). Every entry has a reason; an entry that names no
+# selected test fails the run.
+#
+# `expect_error` asserts that the transport fails, and there is no transport in process.
+#
+# The tests with `log.match_regex` or `log.no_match_regex` are not skipped: the runner compares their rule ids and
+# ignores the regex, which searches the text of Coraza's audit log, a text the engine does not write (D52).
+skip:
+  - test: "920430-5"
+    reason: "expect_error: go-ftw sees a premature EOF on the HTTP/0.9 response HAProxy never produces; asserts a transport failure"

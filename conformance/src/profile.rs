@@ -1,0 +1,121 @@
+//! The rule set the tests run against: `coraza.conf-recommended`, CRS's `crs-setup.conf.example` and its `rules/*.conf`,
+//! at the thresholds CRS's own test setup uses, and `BLOCKING_PARANOIA: 4` (D21).
+//!
+//! `tests/docker-compose.yml` of CRS v4.31.0 (`x-common-env`) sets `BLOCKING_PARANOIA: 4`, `ARG_LENGTH: 400`,
+//! `TOTAL_ARG_LENGTH: 6400`, `COMBINED_FILE_SIZES: 65535` and `MAX_FILE_SIZE: 64100`. The example setup file keeps
+//! them commented out, so the runner sets them with the same `SecAction` ids the example uses.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use foulwaf_engine::{Resolver, Source};
+
+/// The engine mode and the thresholds of CRS's test setup (`tests/docker-compose.yml` at v4.31.0), the thresholds as
+/// the `SecAction`s of `crs-setup.conf.example` that would set them.
+///
+/// `SecRuleEngine DetectionOnly` is the mode of CRS's own rig (`tests/docker-compose.yml:16,60`: `MODSEC_RULE_ENGINE`,
+/// `CORAZA_RULE_ENGINE`) and the default of `coraza.conf-recommended:11`. It is set again here so that the profile
+/// states the mode instead of inheriting it (D52).
+const OVERRIDES: &str = r#"SecRuleEngine DetectionOnly
+SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=4"
+SecAction "id:900320,phase:1,pass,t:none,nolog,setvar:tx.arg_length=400"
+SecAction "id:900330,phase:1,pass,t:none,nolog,setvar:tx.total_arg_length=6400"
+SecAction "id:900340,phase:1,pass,t:none,nolog,setvar:tx.max_file_size=64100"
+SecAction "id:900350,phase:1,pass,t:none,nolog,setvar:tx.combined_file_sizes=65535"
+"#;
+
+/// Why the rule set could not be read.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot read {}", path.display())]
+pub struct ProfileError {
+    path: PathBuf,
+    source: io::Error,
+}
+
+/// The sources of the rule set, in the order they are compiled.
+#[derive(Debug)]
+pub struct Profile {
+    sources: Vec<(String, Vec<u8>)>,
+}
+
+impl Profile {
+    /// Reads the rule set from the workspace root `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first file that cannot be read.
+    pub fn load(root: &Path) -> Result<Self, ProfileError> {
+        let crs = root.join("third_party/coreruleset");
+        let read = |path: &Path| {
+            fs::read(path).map_err(|source| ProfileError {
+                path: path.to_owned(),
+                source,
+            })
+        };
+        let mut sources = vec![
+            (
+                "coraza.conf-recommended".to_owned(),
+                read(&root.join("third_party/coraza.conf-recommended"))?,
+            ),
+            (
+                "crs-setup.conf.example".to_owned(),
+                read(&crs.join("crs-setup.conf.example"))?,
+            ),
+            ("overrides.conf".to_owned(), OVERRIDES.as_bytes().to_vec()),
+        ];
+        let rules = crs.join("rules");
+        let mut names: Vec<PathBuf> = fs::read_dir(&rules)
+            .map_err(|source| ProfileError {
+                path: rules.clone(),
+                source,
+            })?
+            .map(|entry| {
+                entry.map(|e| e.path()).map_err(|source| ProfileError {
+                    path: rules.clone(),
+                    source,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        names.retain(|path| path.extension().is_some_and(|ext| ext == "conf"));
+        names.sort();
+        for path in names {
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            sources.push((name, read(&path)?));
+        }
+        Ok(Self { sources })
+    }
+
+    /// The sources, for [`foulwaf_engine::Program::compile`].
+    #[must_use]
+    pub fn sources(&self) -> Vec<Source<'_>> {
+        self.sources
+            .iter()
+            .map(|(name, text)| Source { name, text })
+            .collect()
+    }
+}
+
+/// Resolves the data files (`@pmFromFile`, `@ipMatchFromFile`) of the rules from `rules/`.
+#[derive(Debug)]
+pub struct RulesDir(PathBuf);
+
+impl RulesDir {
+    /// The `rules/` directory of the CRS checkout under the workspace root `root`.
+    #[must_use]
+    pub fn new(root: &Path) -> Self {
+        Self(root.join("third_party/coreruleset/rules"))
+    }
+}
+
+impl Resolver for RulesDir {
+    fn resolve(&self, path: &str) -> Option<Vec<u8>> {
+        // Only a file name: a rule cannot reach out of the directory.
+        if path.is_empty() || path.contains(['/', '\\']) || path == ".." {
+            return None;
+        }
+        fs::read(self.0.join(path)).ok()
+    }
+}
