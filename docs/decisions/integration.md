@@ -6,7 +6,7 @@ Index: `docs/decisions/README.md`. How the engine meets proxies: the integration
 
 - **Decision:** the first integration, and the main target, is an SPOE agent (SPOA) binary on a unix socket or loopback next to HAProxy. Others follow through the layers of D29.
 - **Because:** it is the only isolated HAProxy option without a second HTTP hop. The cheaper options (Rust in-process through Lua `lua-load`, a C filter compiled into HAProxy) run CRS evaluation, about 0.1–1 ms, on HAProxy's event loop and let a WAF crash take HAProxy down. A Lua `httpclient` bridge is slower and adds a Lua layer; a reverse-proxy hop needs a full HTTP stack and doubles the hops.
-- **Cost:** the body is limited to what fits in one HAProxy buffer (open question in `docs/TODECIDE.md`); the status code of a deny cannot come from a variable, so there is one `deny` rule per status.
+- **Cost:** the body is limited to what fits in one HAProxy buffer (D35); the status code of a deny cannot come from a variable, so there is one `deny` rule per status.
 - **Revisit when:** large bodies must be fully inspected: then the reverse-proxy hop is the only HAProxy option.
 
 ## D15: The agent speaks coraza-spoa's wire contract
@@ -78,3 +78,17 @@ Index: `docs/decisions/README.md`. How the engine meets proxies: the integration
 - **Because:** the user wants the SPOE agent as the main target but not the only one. The contract-specific part of an integration is small; loading, pooling, logging and verdict mapping are the same everywhere and must not be written twice.
 - **Cost:** a second crate, and an engine API kept stable across integrations.
 - **Revisit when:** the second integration lands: check that the runtime fits it unchanged.
+
+
+## D37: Fail closed once enforcing
+
+- **Decision:** wherever `waf-mode` is `deny`, the SPOE config sets `option set-on-error error`, denies when `txn.coraza.error` is greater than 0, and sets `timeout processing 200ms`. HAProxy then rejects the request when the agent errors, times out, is unreachable, or the message is too big. In detect mode HAProxy keeps its default, fail open (D19). Through n42-gateway, this needs the new SPOE error key of D20; its deny-mode 504 rule on `txn.coraza.error` already exists.
+- **Because:** a WAF that enforces but lets every request through when it is down or overloaded protects nothing at the moments that matter. The runtime's bounded queue fails fast with `error` set (D29), so overload turns into a quick reject rather than a timeout.
+- **Cost:** an agent outage becomes an outage of the WAF-enabled routes. 200 ms bounds the latency an evaluation can add.
+- **Revisit when:** the agent's availability in production says otherwise, or a route needs to stay up rather than stay protected; that is the per-route `detect` mode.
+
+## D38: 403 by default, 400 for body and protocol errors
+
+- **Decision:** HAProxy cannot take the status of a deny from a variable (D14), so our own HAProxy config has one deny rule per status: 403 by default, 400 for rules 200002–200009, and one rule for each other `status:` value CRS uses. The agent sets `txn.coraza.status` to the rule's status, and each rule matches its value. Through n42-gateway's template, every deny is 403 until it supports more (D19).
+- **Because:** 403 is what n42-gateway's template returns. A malformed body (200002–200009) is a client error, and 400 says so to the client.
+- **Revisit when:** a client depends on another status, or n42-gateway's template supports a status from the agent.

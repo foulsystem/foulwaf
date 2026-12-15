@@ -48,7 +48,7 @@ Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluati
 - **Because:** requests are not UTF-8. A `&str` model needs zentinel's stand-in hack, and Unicode-aware matching opens a bypass class (D8).
 - **Revisit when:** never without a measured reason.
 
-## D8: Regexes on the `regex` crate in byte mode
+## D8: Regexes on the `regex` crate in byte mode (amended by D36)
 
 - **Decision:** `regex::bytes` with `unicode(false)` and `dot_matches_new_line(true)`, after rewriting `\x{HH}` to `\xHH`. Patterns are compiled eagerly and deduplicated. Set `dfa_size_limit` after measuring.
 - **Because:**
@@ -56,7 +56,7 @@ Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluati
   - ModSecurity, the reference, uses PCRE without UTF: byte semantics. Go's `regexp` (Coraza) has ASCII-only `\w\d\s\b`, which byte mode matches too.
   - In Unicode mode `\d` matches Arabic digits, and `.`/`[^x]` don't match invalid UTF-8, so a `0xFF` byte breaks `.{0,100}`: a bypass risk.
   - **Measured:** one pass of the 336 patterns over 3.8 KB: about 0.55–0.9 ms against 36–64 ms for Go `regexp` (`docs/research/regex.md`).
-- **Revisit when:** a regression test fails only because of byte semantics. `(?m)` is open in `docs/TODECIDE.md`.
+- **Revisit when:** a regression test fails only because of byte semantics. Multi-line mode is D36.
 
 ## D9: A flat compiled program, partially evaluated against the config
 
@@ -112,3 +112,25 @@ Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluati
 - **Decision:** one JSON line per logged transaction: HAProxy `unique-id`, client, request line, matched rules (id, msg, data, tags, severity), anomaly scores and the verdict. `SecAuditEngine`, `SecAuditLogRelevantStatus` and `SecAuditLogParts` are honoured; the other `SecAuditLog*` directives are parsed and ignored with a warning. No ModSecurity native format.
 - **Because:** the user asked for JSON; the native format is a subsystem of its own.
 - **Revisit when:** a consumer needs another format.
+
+
+## D35: A truncated body is inspected as far as it goes
+
+- **Decision:** the engine's request carries a truncation flag (D29), set when the integration knows the body was cut; over SPOE, when `body-len` is less than `body-size`, or when a chunked body fills the buffer (D18). With the flag set:
+  - the engine sets `INBOUND_DATA_ERROR=1`, as Coraza does when the body reaches `SecRequestBodyLimit` with `ProcessPartial` (`internal/corazawaf/transaction.go:992-1012`);
+  - every body processor parses what it received and accepts a cut tail without setting `REQBODY_ERROR` or `MULTIPART_STRICT_ERROR`, so rules 200002/200003 do not deny the request. JSON is included, unlike Coraza.
+
+  The engine does not deny on truncation itself. Once enforcing, a deployment either denies on `INBOUND_DATA_ERROR` with a rule of its own, or raises HAProxy's `tune.bufsize` to fit its bodies.
+- **Because:** a SPOE message holds at most one HAProxy buffer (16 KB by default), against CRS's 13 MB body limit. Measured (`docs/research/haproxy-spoe.md`, "Truncated bodies in Coraza and coraza-spoa"):
+  - Coraza already tolerates a cut multipart, urlencoded or XML body at its limit;
+  - it denies every cut JSON body with 400, which would block every JSON request over about 16 KB;
+  - coraza-spoa never sets the flag, so it also denies cut multipart uploads.
+- **Cost:** a documented difference from Coraza on truncated JSON: the score differential (D22) leaves those requests out. The bytes past the cut are never inspected, so padding hides an attack there unless the deployment denies on `INBOUND_DATA_ERROR`.
+- **Revisit when:** Coraza tolerates truncated JSON (then the difference disappears), or large bodies must be fully inspected (D14).
+
+## D36: `@rx` adds `(?sm)`, like Coraza (amends D8)
+
+- **Decision:** every `@rx` pattern is compiled with dot-matches-newline and multi-line mode, the equivalent of Coraza's default `(?sm)` prefix (`internal/operators/rx.go:66-78`). In multi-line mode, `^` and `$` match at each `\n`, as in Go's `regexp`. The byte mode of D8 is unchanged.
+- **Because:** we follow Coraza rather than ModSecurity (no `m`) here. Coraza is the engine production runs today and the oracle of D22, so verdicts and scores stay comparable with a default Coraza build and with coraza-spoa during the A/B (D19). CRS passes both ways: Coraza's CI also runs it with the `coraza.rule.no_regex_multiline` tag.
+- **Cost:** `m` is a Coraza legacy with a TODO to drop it in Coraza v4: it costs some speed, and `$` can match before a newline inside a value, which can cause false positives.
+- **Revisit when:** Coraza drops the default `m`: follow it.

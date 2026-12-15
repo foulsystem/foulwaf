@@ -15,7 +15,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D5 [engine](engine.md): the stock `coraza.conf-recommended` loads unmodified; we ship a trimmed one too
 - D6 [engine](engine.md): paranoia level is a deployment setting (PL1–2); the engine implements PL4
 - D7 [engine](engine.md): `&[u8]` values, typed variables, TX value ADT
-- D8 [engine](engine.md): `regex::bytes` in byte mode with the `\x{HH}` rewrite
+- D8 [engine](engine.md) (amended by D36): `regex::bytes` in byte mode with the `\x{HH}` rewrite
 - D9 [engine](engine.md): flat per-phase program, partially evaluated against the CRS setup
 - D10 [engine](engine.md): interpreter, per-match actions, transformation cache, regex prefilter, no unsafe
 - D11 [engine](engine.md): `barbacane-libinjection` behind a two-function seam; C through `cc` as fallback
@@ -41,3 +41,8 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D31 [operations](operations.md) (amends D13): reload on SIGHUP or when the config's SHA-256 changes; atomic swap, old program kept on failure
 - D32 [operations](operations.md): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md): performance targets relative to coraza-spoa, measured by `bench/`
+- D34 [conformance](conformance.md): compatible means the engine check, the HAProxy check and score parity with Coraza
+- D35 [engine](engine.md): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
+- D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
+- D37 [integration](integration.md): fail closed in deny mode, open in detect mode
+- D38 [integration](integration.md): 403 by default, 400 for rules 200002–200009, one HAProxy rule per status

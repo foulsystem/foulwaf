@@ -30,8 +30,8 @@ The remaining question is semantics, not syntax:
     padding byte would then break patterns like `.{0,100}`, which is a bypass
     risk.
   - parapet left Unicode on; zentinel uses byte mode.
-- Decide `(?m)`: ModSecurity does not set it; Coraza does. Byte mode without
-  `m` matches the reference engine. Verify against the suite.
+- `(?m)`: ModSecurity does not set it; Coraza does. Decided in D36: follow
+  Coraza.
 
 ## Raw regex throughput: Rust vs Go
 

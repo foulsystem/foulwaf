@@ -33,7 +33,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *verdict* | The engine's output (interruption, matched rules, anomaly scores), summarised by the runtime as action (`deny`, `redirect`, `drop` or none), status, rule ids, score and error, which each integration encodes; over SPOE as `txn.coraza.*` variables (D15, D29). |
 | *detect mode* | HAProxy logs the verdict but never enforces it (`waf-mode: detect` in n42-gateway, D19). |
 | *deny mode* | HAProxy enforces the verdict with its own `deny` rules (D18). |
-| *fail open / fail closed* | What HAProxy does when the agent errors or times out: pass the request, or reject it. Open in `docs/TODECIDE.md`. |
+| *fail open / fail closed* | What HAProxy does when the agent errors or times out: pass the request, or reject it. Open in detect mode, closed in deny mode (D37). |
 | *truncated body* | A body HAProxy did not fully send, because it exceeds the buffer or the message cap (D18). |
 | *oracle* | An existing implementation the code is compared against: Coraza, C libinjection, the CRS regression suite (D21, D22). |
 
@@ -69,7 +69,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 
 1. HAProxy buffers the body (`option http-buffer-request`) and sends one `coraza-req` NOTIFY with the client address, method, path, query, version, headers (`req.hdrs_bin`), the body capped to fit the frame, and its lengths (D18).
 2. The agent decodes the arguments into a request and submits it to the runtime; a full queue answers with `error` set, and HAProxy's `set-on-error` applies.
-3. A runtime thread creates a transaction on the shared program and runs phase 1, then phase 2 if there is no interruption. A truncated body is parsed as partial (open in `docs/TODECIDE.md`).
+3. A runtime thread creates a transaction on the shared program and runs phase 1, then phase 2 if there is no interruption. A truncated body is inspected as far as it goes and sets `INBOUND_DATA_ERROR` (D35).
 4. The agent ACKs with at least one `set-var`, even on pass (D15). The runtime thread sends the audit line to the writer thread when the rules ask for logging.
 5. HAProxy logs `txn.coraza.anomaly_score` and `txn.coraza.rule_ids`. In deny mode, a rule per supported status denies on `txn.coraza.action`.
 

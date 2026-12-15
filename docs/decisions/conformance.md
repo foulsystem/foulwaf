@@ -1,6 +1,6 @@
 # Decisions: conformance and testing
 
-Index: `docs/decisions/README.md`. What proves foulwaf is CRS-compatible, the oracles the code is checked against, and the performance bar. Evidence: `docs/research/crs-inventory.md`, `docs/research/prior-art.md`. The bar itself is open in `docs/TODECIDE.md`.
+Index: `docs/decisions/README.md`. What proves foulwaf is CRS-compatible, the oracles the code is checked against, and the performance bar. Evidence: `docs/research/crs-inventory.md`, `docs/research/prior-art.md`. The bar itself is D34.
 
 ## D21: The CRS regression suite gates CI from the first commit of code
 
@@ -42,3 +42,12 @@ Index: `docs/decisions/README.md`. What proves foulwaf is CRS-compatible, the or
   The first `bench/` run records coraza-spoa's absolute numbers in `docs/research/`. From then on, every release runs `bench/`, and a regression of more than 10% on any target blocks it.
 - **Because:** the user asked for small and fast, and coraza-spoa is what foulwaf replaces in production (D19). A target relative to it is meaningful before either is measured; absolute numbers would be guesses. The ratios were chosen before measuring: they state the ambition, not a prediction.
 - **Revisit when:** the first baseline exists: confirm or adjust the ratios once, then replace them with absolute numbers.
+
+## D34: "Compatible" means three checks at a pinned CRS tag
+
+- **Decision:** foulwaf is CRS-compatible when three checks pass, each at the CRS tag the binary embeds (D30), each with a reviewed skip list where every entry gives its reason:
+  1. **Engine check** (every pull request, in-process, about 1 s, D21): the 5,238 request-side regression tests at PL4 pass, minus the tests the in-process runner cannot express (about 10). The pass count never goes down.
+  2. **HAProxy check** (nightly, go-ftw through HAProxy and the agent, D23): the same tests, minus the requests HAProxy rejects or normalises first (coraza-spoa skips about 13).
+  3. **Score parity** (D22): no unexplained difference from Coraza's inbound anomaly score over every regression request, with Coraza in its default build (D36). Truncated JSON bodies are left out (D35).
+- **Because:** each check covers a blind spot of the others. The engine check is fast enough to gate every change. The HAProxy check proves the agent and HAProxy's own parsing do not change the result. Score parity catches what go-ftw misses, because go-ftw only checks which rule ids fire (parapet passes tests while under-scoring).
+- **Revisit when:** a CRS release adds tests the runner cannot express, or the skip lists grow past a few dozen entries.

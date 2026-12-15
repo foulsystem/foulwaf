@@ -70,8 +70,8 @@ itself ([`prior-art.md`](prior-art.md)), so keep the agent on a unix socket on t
   - parsers must accept a truncated tail without raising strict-error flags;
   - the engine sets `INBOUND_DATA_ERROR=1`, as Coraza does when the limit
     is reached (`internal/corazawaf/transaction.go:992-1012`);
-  - alternatively, reject the request, depending on policy (open in
-    `docs/TODECIDE.md`).
+  - alternatively, reject the request, depending on policy (decided in
+    D35).
 
 ### Truncated bodies in Coraza and coraza-spoa (measured)
 

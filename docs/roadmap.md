@@ -139,7 +139,7 @@ Conditions for this to hold:
   2.3M inputs. The crate has a single maintainer and is at version 0.1.x, so
   keep the differential test in our CI and keep a swap seam.
 - **SPOE body cap.** HAProxy sends at most `tune.bufsize` worth of body, and
-  a NOTIFY that is too big fails open. D18 and `TODECIDE.md` cover the handling.
+  a NOTIFY that is too big fails open. D18, D35 and D37 cover the handling.
 - **"Minimal" erosion.** Every user request ("support `@rbl`", "support
   `SESSION`") pushes toward full SecLang. The fail-closed scope list is the
   defence, so write it down as an ADR.
