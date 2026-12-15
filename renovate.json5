@@ -1,0 +1,28 @@
+// The shared preset brings cargo, GitHub Actions, Dockerfile digests, rust-toolchain.toml and the `# renovate:`
+// comments of workflows. Rules from spnngl/speculaire `renovate.json5` (D27).
+{
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    // The shared preset at HEAD of main.
+    "extends": ["github>spnngl/.github:renovate.default.json5"],
+    // The research experiments pin the versions their measurements were taken with.
+    "ignorePaths": ["docs/research/experiments/**"],
+    "packageRules": [
+        {
+            "description": "Digest, patch and minor updates merge themselves once the ruleset's checks pass: GitHub merges, Renovate only asks.",
+            "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+            "automerge": true,
+            "platformAutomerge": true,
+        },
+        {
+            "description": "A person merges majors, the shared preset's action majors included.",
+            "matchUpdateTypes": ["major"],
+            "automerge": false,
+        },
+        {
+            "description": "Every crate of Cargo.lock and Cargo.toml in one pull request a week; a major gets its own.",
+            "matchManagers": ["cargo"],
+            "groupName": "crates",
+            "schedule": ["before 6am on monday"],
+        },
+    ],
+}

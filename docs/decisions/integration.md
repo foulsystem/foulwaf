@@ -1,0 +1,73 @@
+# Decisions: integrations
+
+Index: `docs/decisions/README.md`. How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE agent (the first integration), its wire contract, the HAProxy versions it serves and the production rollout. Evidence: `docs/research/haproxy-spoe.md`, `docs/research/haproxy-2.8-n42.md`.
+
+## D14: The first integration is an HAProxy SPOE agent
+
+- **Decision:** the first integration, and the main target, is an SPOE agent (SPOA) binary on a unix socket or loopback next to HAProxy. Others follow through the layers of D29.
+- **Because:** it is the only isolated HAProxy option without a second HTTP hop. The cheaper options (Rust in-process through Lua `lua-load`, a C filter compiled into HAProxy) run CRS evaluation, about 0.1–1 ms, on HAProxy's event loop and let a WAF crash take HAProxy down. A Lua `httpclient` bridge is slower and adds a Lua layer; a reverse-proxy hop needs a full HTTP stack and doubles the hops.
+- **Cost:** the body is limited to what fits in one HAProxy buffer (open question in `docs/TODECIDE.md`); the status code of a deny cannot come from a variable, so there is one `deny` rule per status.
+- **Revisit when:** large bodies must be fully inspected: then the reverse-proxy hop is the only HAProxy option.
+
+## D15: The agent speaks coraza-spoa's wire contract
+
+- **Decision:**
+  - message `coraza-req`, variable prefix `coraza`;
+  - the ACK sets `action` (`deny|redirect|drop`), `data`, `status`, `error`, `id`, `rule_ids` and `anomaly_score`, and always at least one `set-var`, even on pass;
+  - arguments accepted under coraza-spoa's names (`app`, `id`, `src-ip`, `src-port`, `dst-ip`, `dst-port`, `method`, `path`, `query`, `version`, `headers`, `body`) plus our optional `url`, `body-len`, `body-size`;
+  - `headers` accepted as `req.hdrs` (string) or `req.hdrs_bin` (binary), told apart by the argument's type. Our own configs send `url` and `req.hdrs_bin`.
+- **Because:** n42-gateway (v0.16.4, v0.17.0) already generates a Coraza SPOE config (`modsecurity-*` keys, `waf`/`waf-mode` annotations). Speaking the same contract means production needs config only, and coraza-spoa and foulwaf swap behind the same config for A/B. An empty ACK stalled until the processing timeout on 3.1 (fixed in HAProxy `851e52b55`).
+- **Revisit when:** n42-gateway changes its template contract.
+
+## D16: HAProxy 3.2 and later only
+
+- **Decision:** the agent serves HAProxy 3.2 and later. It answers HAPROXY-HELLO with `version=2.0`, `capabilities=pipelining` and `max-frame-size` = HAProxy's value, ignores unknown capabilities, and on a health-check HELLO replies and closes. It never announces `async` or `fragmentation`; a frame without FIN is fatal (AGENT-DISCONNECT status 10). It ACKs pipelined frames out of order on the same connection. Our configs declare the agent backend `mode spop` and use no pre-3.1 SPOE option. n42-gateway's template still emits `mode tcp` and `timeout hello/idle`, which 3.2 converts and ignores (`v3.2.0:src/flt_spoe.c:1281-1284`, `:1615-1622`).
+- **Because:** the user chose simplicity: 3.2 is an LTS release and runs the SPOE engine rewritten in 3.1 (an applet over a real SPOP multiplexer), so there is one behaviour to match. It drops 2.8's oversized-message stall (a reconnect loop until `timeout processing`, then the request passes) and the fragment question. The `spop` crate's CI covers 3.2 and 3.4.
+- **Cost:** production, n42-gateway v0.16.4 with HAProxy 2.8.32, cannot run foulwaf until it runs HAProxy 3.2 (D19).
+- **Revisit when:** a deployment must stay on an older HAProxy.
+
+## D17: The SPOE agent on tokio and `spop`
+
+- **Decision:** the agent reads and writes frames on tokio with the `spop` crate (call `set_max_frame_size` after negotiation; the codec default is 1 MiB), decodes each NOTIFY into the engine's request type, submits it to `foulwaf-runtime`'s evaluation pool (D29) and ACKs through the connection's writer task.
+- **Because:** `spop` handles the handshake correctly by inspection and is tested against the HAProxy versions of D16. Evaluation, 0.1–1 ms of CPU, stays off tokio's I/O workers.
+- **Revisit when:** `spop` falls behind; a hand-written codec is about 1k lines.
+
+## D18: HAProxy-side rules every config follows
+
+- **Decision:**
+  - cap the body in the message: `req.body,bytes(0,N)`, N leaving room for headers under `max-frame-size` (`tune.bufsize - 4`); 8192 with the default 16 KB buffer;
+  - buffer the body before the agent runs: `option http-buffer-request` or `http-request wait-for-body`;
+  - send `req.body_len` and `req.body_size`, and treat `body_len < body_size`, or chunked with a full buffer, as truncated;
+  - enforce with ordinary rules on `txn.coraza.action`, one `deny` per supported status;
+  - log `txn.coraza.anomaly_score` and `txn.coraza.rule_ids` in HAProxy's access log.
+- **Because:** an oversized NOTIFY fails the whole message (error 3), and the request passes unless `set-on-error` and a deny rule say otherwise. Without buffering, coraza-spoa #377 sees partial JSON bodies in 10–15% of requests.
+- **Revisit when:** D14's body limit is lifted.
+
+## D19: Roll out through n42-gateway with an external HAProxy 3.2, in detect mode
+
+- **Decision:** production moves to n42-gateway v0.17 in external-HAProxy mode: `--master-socket`, with an HAProxy 3.2 sidecar sharing `/etc/haproxy`, `/var/lib/haproxy` and `/var/run/haproxy` (`v0.17.0:docs/content/en/docs/configuration/command-line.md:450-462`); rebuilding n42-gateway's image on `haproxy:3.2` is the fallback. The first rollout then uses n42-gateway's keys as they are:
+  - `waf: modsecurity` and `waf-mode: detect` on the chosen routes, so the template's fail-open is acceptable;
+  - `modsecurity-args` with a capped body (`body=req.body,bytes(0,8192)`) and the URL sent once (`url`, or `path`+`query`);
+  - `option http-buffer-request` through the `config-backend` annotation on WAF-enabled backends;
+  - coraza-spoa and foulwaf swapped behind the same config, comparing verdicts, scores and latency.
+
+  `waf-mode: deny` waits for D20's fix to be released.
+- **Because:** v0.17.0 embeds HAProxy 3.0.31 (`v0.17.0:rootfs/Dockerfile:15`), below D16's floor. The user chose "detect and upstream fix" over our own SPOE file through n42-gateway's raw snippets, which would lose the per-path `waf-mode` wiring.
+- **Cost:** `waf` on any path of a backend runs the filter for the whole backend (`v0.16.4:pkg/haproxy/types/backend.go:228-235`). Only the SPOE part of n42-gateway's config is checked on 3.2; D23 checks the rest before rollout.
+- **Revisit when:** n42-gateway embeds HAProxy 3.2 or later: drop the sidecar. Or D20 is released, or verdicts and latency match coraza-spoa's well enough to enforce.
+
+## D20: Upstream the SPOE template fix to n42-gateway
+
+- **Decision:** a pull request to n42-gateway's `rootfs/etc/templates/modsecurity/modsecurity.tmpl` and `haproxy/haproxy.tmpl` adding `option set-on-error error` with a configurable fail-open / fail-closed key, and optionally a body-buffering key.
+- **Because:** with today's template, agent errors and oversized messages always fail open: `txn.coraza.error` is only set by the agent, so nothing denies when the agent cannot answer.
+- **Revisit when:** merged and released.
+
+## D29: Integration-neutral engine, shared runtime, thin integrations
+
+- **Decision:** three layers, each depending only on the one below:
+  - **`foulwaf-engine`** knows no proxy. A normalised request goes in (connection, request line, headers, body with a truncation flag) and a verdict comes out (interruption, matched rules, anomaly scores). Response phases can be added later without breaking callers (D4).
+  - **`foulwaf-runtime`** holds what every out-of-process integration needs: config and rule loading, the bounded pool of evaluation threads fed by a bounded queue (a full queue fails the request fast), the audit-log writer thread, and the verdict summary every contract encodes (action, status, rule ids, score). It has no async runtime dependency: results come back through a runtime-agnostic one-shot channel.
+  - **`apps/<integration>`** is one thin binary per integration: decode its wire contract into the engine's request, encode the summary into its answer. `apps/spoa` is the first (D14–D18). Candidates: Envoy ext_proc or ext_authz, nginx, Traefik. An in-process embedding (tower, pingora) uses the engine directly.
+- **Because:** the user wants the SPOE agent as the main target but not the only one. The contract-specific part of an integration is small; loading, pooling, logging and verdict mapping are the same everywhere and must not be written twice.
+- **Cost:** a second crate, and an engine API kept stable across integrations.
+- **Revisit when:** the second integration lands: check that the runtime fits it unchanged.

@@ -1,0 +1,26 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/foulsystem/foulwaf/security/advisories/new). Do not open a public issue.
+
+Include the version or commit, the HAProxy version, the CRS version and paranoia level, and the request or rule file that triggers the problem. You will get a reply on the advisory, and credit in it unless you ask otherwise.
+
+In scope:
+
+- a request that Coraza with the same CRS version, configuration and paranoia level detects, and foulwaf does not: a decoding, parsing or evaluation difference is a bypass;
+- a request that crashes the agent, hangs it, or makes its memory or CPU use grow out of proportion to the request;
+- a rule file that loads without error but is not evaluated as written (D2 makes unsupported features a load error);
+- a way to read request data that the audit log should not contain.
+
+Out of scope: a payload that CRS itself misses, in Coraza and ModSecurity as well; report it to the [Core Rule Set](https://github.com/coreruleset/coreruleset/security).
+
+## Response times
+
+- **Acknowledgement** on the advisory within 7 days.
+- **A fix, or a plan with its date,** within 30 days of the acknowledgement.
+- **Disclosure:** a GitHub security advisory, with a CVE that GitHub assigns, once the fix is released.
+
+## Supported versions
+
+Nothing is released yet. Until 1.0, only the latest release gets fixes.

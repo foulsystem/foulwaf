@@ -1,0 +1,39 @@
+# Decisions
+
+Each decision has three parts: the choice (**Decision**), its reasons (**Because**) and the condition for reopening it (**Revisit when**); it may add what it costs (**Cost**) and what was **Measured**. A new decision goes in its topic's file under the number after the highest below, and gets a line below. Numbers are never reused, and gaps stay unfilled.
+
+- **Replacing a decision:** mark the old one `superseded by Dn` in its header.
+- **Amending a decision:** name the amendment in both headers (`amends Dn` in the new one, `amended by Dn` in the old one).
+- **Index line:** each line below gives the topic file, a gist, and the same header note.
+
+Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
+
+- D1 [engine](engine.md): our own engine from scratch; no fork of zentinel-modsec or parapet, no Coraza or libmodsecurity bindings
+- D2 [engine](engine.md): scope is a CRS profile plus the exclusion surface; anything else fails at load
+- D3 [engine](engine.md): custom rules use the same subset, as general SecLang semantics
+- D4 [engine](engine.md): request side only; phase 3–4 rules load, warn and never run; response phases addable without breaking the API
+- D5 [engine](engine.md): the stock `coraza.conf-recommended` loads unmodified; we ship a trimmed one too
+- D6 [engine](engine.md): paranoia level is a deployment setting (PL1–2); the engine implements PL4
+- D7 [engine](engine.md): `&[u8]` values, typed variables, TX value ADT
+- D8 [engine](engine.md): `regex::bytes` in byte mode with the `\x{HH}` rewrite
+- D9 [engine](engine.md): flat per-phase program, partially evaluated against the CRS setup
+- D10 [engine](engine.md): interpreter, per-match actions, transformation cache, regex prefilter, no unsafe
+- D11 [engine](engine.md): `barbacane-libinjection` behind a two-function seam; C through `cc` as fallback
+- D12 [engine](engine.md): at most 6 engine dependencies; no I/O, threads or global state in the engine; WASM not a goal but kept possible
+- D13 [engine](engine.md): JSON-lines audit log
+- D14 [integration](integration.md): HAProxy SPOE agent, the first integration
+- D15 [integration](integration.md): coraza-spoa's wire contract
+- D16 [integration](integration.md): HAProxy 3.2 and later only
+- D17 [integration](integration.md): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
+- D18 [integration](integration.md): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
+- D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
+- D20 [integration](integration.md): upstream n42-gateway's SPOE template fix
+- D21 [conformance](conformance.md): CRS regression suite at PL4 gates CI, in-process and over HTTP
+- D22 [conformance](conformance.md): Coraza and C libinjection differentials, and fuzzing, before the code
+- D23 [conformance](conformance.md): e2e on HAProxy 3.2 and the newest release, including n42-gateway's rendered templates
+- D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
+- D25 [build](build.md): `crates/` and `apps/` workspace layout
+- D26 [build](build.md): documentation conventions from speculaire
+- D27 [build](build.md): CI grows with the code; shared workflows first
+- D28 [build](build.md): coding agents work against oracles, in small reviewed increments
+- D29 [integration](integration.md): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration

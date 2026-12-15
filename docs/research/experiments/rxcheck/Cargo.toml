@@ -1,0 +1,11 @@
+[package]
+name = "rxcheck"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+regex = "1.13.2"
+regex-syntax = "0.8.12"

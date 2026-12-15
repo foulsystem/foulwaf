@@ -1,0 +1,13 @@
+[package]
+name = "linj"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+barbacane-libinjection = "=0.1.4"
+
+[build-dependencies]
+cc = "1.14.0"
