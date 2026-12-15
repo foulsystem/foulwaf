@@ -159,7 +159,7 @@ impl Program {
 
     /// Opens the transaction of one request on this program.
     #[must_use]
-    pub fn transaction(&self, conn: Connection) -> Transaction<'_> {
+    pub fn transaction<'r>(&self, conn: Connection) -> Transaction<'_, 'r> {
         Transaction::new(self, conn)
     }
 }

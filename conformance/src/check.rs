@@ -170,7 +170,10 @@ fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
 ///
 /// The profile sets `SecRuleEngine DetectionOnly` (D52), where an interruption does not stop the evaluation, so the
 /// feed does not stop on one either. M0.8 revisits this for blocking mode.
-fn drive(transaction: &mut Transaction<'_>, request: &RawRequest) -> Result<(), BodyError> {
+fn drive<'r>(
+    transaction: &mut Transaction<'_, 'r>,
+    request: &'r RawRequest,
+) -> Result<(), BodyError> {
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
         transaction.request_header(name, value);

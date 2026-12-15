@@ -1,0 +1,390 @@
+//! `Matcher::evaluate` and `Link::bind` on hand-built tables. The operators have their own tests, each
+//! beside its code.
+
+use std::sync::Arc;
+
+use regex::bytes::Regex;
+
+use super::expand::stub::{Stub, literal, template, tx};
+use super::*;
+use crate::compile::ir::{
+    NumericOperator, RegexId, Site, TemplateId, TextOperator, TransformationChainId,
+};
+use crate::compile::regexes::{Flavor, build};
+use crate::seclang::{Operator, Template};
+
+fn tables(templates: Vec<Template>, patterns: &[&str]) -> TableParts {
+    TableParts {
+        chains: Box::default(),
+        templates: templates.into_boxed_slice(),
+        regexes: patterns
+            .iter()
+            .map(|pattern| build(pattern, Flavor::Operator).expect("a valid pattern"))
+            .collect::<Vec<Regex>>()
+            .into_boxed_slice(),
+    }
+}
+
+fn link(matcher: Matcher, negated: bool, capture: bool) -> Link {
+    Link {
+        site: Site {
+            file: Arc::from("t.conf"),
+            line: 1,
+        },
+        targets: Box::default(),
+        negated,
+        matcher,
+        transformations: TransformationChainId(0),
+        multi_match: false,
+        capture,
+        effects: Box::default(),
+    }
+}
+
+fn run(matcher: &Matcher, value: &[u8], tables: &TableParts, macros: &Stub) -> bool {
+    let env = Env { tables, macros };
+    matcher.evaluate(value, &env, &mut Scratch::default(), None)
+}
+
+fn numeric(operator: NumericOperator) -> Matcher {
+    Matcher::Numeric {
+        operator,
+        operand: TemplateId(0),
+    }
+}
+
+fn text(operator: TextOperator) -> Matcher {
+    Matcher::Text {
+        operator,
+        operand: TemplateId(0),
+    }
+}
+
+#[test]
+fn a_numeric_operand_expands_its_macro() {
+    let tables = tables(vec![template(vec![tx("limit")])], &[]);
+    let macros = Stub::default().tx("limit", "5");
+    let gt = numeric(NumericOperator::Gt);
+    assert!(run(&gt, b"6", &tables, &macros));
+    assert!(!run(&gt, b"5", &tables, &macros));
+}
+
+/// An unset macro is the empty string, which is 0.
+#[test]
+fn an_unset_numeric_operand_is_zero() {
+    let tables = tables(vec![template(vec![tx("nope")])], &[]);
+    let none = Stub::default();
+    assert!(run(&numeric(NumericOperator::Eq), b"0", &tables, &none));
+    assert!(run(&numeric(NumericOperator::Gt), b"1", &tables, &none));
+    assert!(!run(&numeric(NumericOperator::Lt), b"0", &tables, &none));
+}
+
+#[test]
+fn a_literal_operand_needs_no_macro_source() {
+    let tables = tables(vec![template(vec![literal("GET HEAD POST")])], &[]);
+    let none = Stub::default();
+    assert!(run(&text(TextOperator::Within), b"HEAD", &tables, &none));
+    assert!(!run(&text(TextOperator::Within), b"PUT", &tables, &none));
+    assert!(!run(&text(TextOperator::Streq), b"GET", &tables, &none));
+}
+
+#[test]
+fn a_text_operand_expands_its_macro() {
+    let tables = tables(
+        vec![template(vec![literal("/"), tx("base"), literal("/")])],
+        &[],
+    );
+    let macros = Stub::default().tx("base", "admin");
+    assert!(run(
+        &text(TextOperator::Streq),
+        b"/admin/",
+        &tables,
+        &macros
+    ));
+    assert!(run(
+        &text(TextOperator::Contains),
+        b"x/admin/y",
+        &tables,
+        &macros
+    ));
+    assert!(run(
+        &text(TextOperator::BeginsWith),
+        b"/admin/y",
+        &tables,
+        &macros
+    ));
+    assert!(run(
+        &text(TextOperator::EndsWith),
+        b"y/admin/",
+        &tables,
+        &macros
+    ));
+    assert!(run(&text(TextOperator::Within), b"admin", &tables, &macros));
+    assert!(!run(
+        &text(TextOperator::Streq),
+        b"/other/",
+        &tables,
+        &macros
+    ));
+}
+
+/// An unset macro empties the operand: `@contains %{tx.nope}` matches everything, `@streq` only an empty value.
+#[test]
+fn an_unset_text_operand_is_empty() {
+    let tables = tables(vec![template(vec![tx("nope")])], &[]);
+    let none = Stub::default();
+    assert!(run(
+        &text(TextOperator::Contains),
+        b"anything",
+        &tables,
+        &none
+    ));
+    assert!(!run(
+        &text(TextOperator::Streq),
+        b"anything",
+        &tables,
+        &none
+    ));
+    assert!(run(&text(TextOperator::Streq), b"", &tables, &none));
+}
+
+#[test]
+fn byte_range_matches_a_byte_outside_it() {
+    let matcher = Matcher::ByteRange(ByteRange::parse("32-126").expect("valid"));
+    let tables = tables(vec![], &[]);
+    let none = Stub::default();
+    assert!(!run(&matcher, b"plain", &tables, &none));
+    assert!(run(&matcher, b"nul\0", &tables, &none));
+}
+
+#[test]
+fn always_matches_and_the_m1_operators_do_not_yet() {
+    let tables = tables(vec![], &[]);
+    let none = Stub::default();
+    assert!(run(&Matcher::Always, b"", &tables, &none));
+    assert!(!run(
+        &Matcher::Deferred(Operator::DetectSqli),
+        b"1' or 1=1--",
+        &tables,
+        &none
+    ));
+    assert!(!run(
+        &Matcher::PmFromFile {
+            name: "x.data".into(),
+            text: Arc::from(&b"a\n"[..]),
+        },
+        b"a",
+        &tables,
+        &none
+    ));
+}
+
+#[test]
+fn an_id_the_tables_lack_matches_nothing() {
+    let tables = tables(vec![], &[]);
+    let none = Stub::default();
+    assert!(!run(&numeric(NumericOperator::Eq), b"0", &tables, &none));
+    assert!(!run(
+        &Matcher::Rx {
+            regex: RegexId(3),
+            required_literal: None
+        },
+        b"",
+        &tables,
+        &none
+    ));
+}
+
+fn rx() -> Matcher {
+    Matcher::Rx {
+        regex: RegexId(0),
+        required_literal: None,
+    }
+}
+
+#[test]
+fn rx_fills_captures_only_when_asked() {
+    let tables = tables(vec![], &["(a)(b)"]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let mut captures = Captures::default();
+    let mut scratch = Scratch::default();
+    assert!(rx().evaluate(b"xab", &env, &mut scratch, None));
+    assert!(captures.is_empty());
+    assert!(rx().evaluate(b"xab", &env, &mut scratch, Some(&mut captures)));
+    let got: Vec<&[u8]> = captures.iter().collect();
+    assert_eq!(got, [&b"ab"[..], b"a", b"b"]);
+}
+
+#[test]
+fn the_other_operators_leave_captures_alone() {
+    let tables = tables(vec![], &["(a)"]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let mut captures = Captures::default();
+    let mut scratch = Scratch::default();
+    assert!(rx().evaluate(b"a", &env, &mut scratch, Some(&mut captures)));
+    assert!(Matcher::Always.evaluate(b"zzz", &env, &mut scratch, Some(&mut captures)));
+    assert_eq!(captures.len(), 2);
+}
+
+#[test]
+fn negation_truth_table() {
+    assert!(!negate(false, false));
+    assert!(negate(true, false));
+    assert!(negate(false, true));
+    assert!(!negate(true, true));
+}
+
+/// `!@op` matches the values the operator does not: one answer per value, not one for the whole target.
+#[test]
+fn a_negated_link_matches_each_value_the_operator_rejects() {
+    let tables = tables(vec![template(vec![literal("GET HEAD POST")])], &[]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let negated = link(text(TextOperator::Within), true, false);
+    let plain = link(text(TextOperator::Within), false, false);
+    let mut scratch = Scratch::default();
+    let mut captures = Captures::default();
+    for (value, within) in [(&b"GET"[..], true), (b"PUT", false), (b"", true)] {
+        assert_eq!(
+            plain.bind(&env, &mut scratch).matches(value, &mut captures),
+            within,
+            "{value:?}"
+        );
+        assert_eq!(
+            negated
+                .bind(&env, &mut scratch)
+                .matches(value, &mut captures),
+            !within,
+            "!{value:?}"
+        );
+    }
+}
+
+#[test]
+fn negation_applies_to_every_operator() {
+    let tables = tables(vec![template(vec![literal("5")])], &["^a"]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let mut scratch = Scratch::default();
+    let mut captures = Captures::default();
+    for (matcher, value, matched) in [
+        (rx(), &b"abc"[..], true),
+        (rx(), b"xbc", false),
+        (numeric(NumericOperator::Ge), b"5", true),
+        (numeric(NumericOperator::Ge), b"4", false),
+        (
+            Matcher::ByteRange(ByteRange::parse("97-99").expect("valid")),
+            b"abc",
+            false,
+        ),
+        (Matcher::Always, b"", true),
+    ] {
+        let negated = link(matcher, true, false);
+        assert_eq!(
+            negated
+                .bind(&env, &mut scratch)
+                .matches(value, &mut captures),
+            !matched,
+            "{negated:?} on {value:?}"
+        );
+    }
+}
+
+/// `coraza 4e7f9751:internal/corazawaf/rule.go:740-746`: the operator captures, then the result is negated.
+#[test]
+fn a_negated_rx_that_matches_still_captures() {
+    let tables = tables(vec![], &["(b)"]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let negated = link(rx(), true, true);
+    let mut captures = Captures::default();
+    assert!(
+        !negated
+            .bind(&env, &mut Scratch::default())
+            .matches(b"abc", &mut captures)
+    );
+    let got: Vec<&[u8]> = captures.iter().collect();
+    assert_eq!(got, [&b"b"[..], b"b"]);
+}
+
+#[test]
+fn a_link_without_the_capture_action_does_not_capture() {
+    let tables = tables(vec![], &["(b)"]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let plain = link(rx(), false, false);
+    let mut captures = Captures::default();
+    assert!(
+        plain
+            .bind(&env, &mut Scratch::default())
+            .matches(b"abc", &mut captures)
+    );
+    assert!(captures.is_empty());
+}
+
+/// Coraza's exact-match bypass (`rx.go:139-147`) exists only under `SecRxPreFilter On`; the profile is `Off` (D46,
+/// D56), so a bare `^literal$` captures `TX:0` like any other pattern.
+#[test]
+fn a_literal_pattern_still_captures() {
+    let tables = tables(vec![], &["^abc$"]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let mut captures = Captures::default();
+    assert!(rx().evaluate(b"abc", &env, &mut Scratch::default(), Some(&mut captures)));
+    assert_eq!(captures.owned(), [b"abc".to_vec()]);
+}
+
+/// One `Captures` serves a whole rule: the next value's match replaces the last one's.
+#[test]
+fn captures_are_reused_across_values() {
+    let tables = tables(vec![], &["(\\d)"]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let capturing = link(rx(), false, true);
+    let mut scratch = Scratch::default();
+    let mut captures = Captures::default();
+    assert!(
+        capturing
+            .bind(&env, &mut scratch)
+            .matches(b"a1", &mut captures)
+    );
+    assert_eq!(captures.get(1), Some(&b"1"[..]));
+    assert!(
+        capturing
+            .bind(&env, &mut scratch)
+            .matches(b"b2", &mut captures)
+    );
+    assert_eq!(captures.get(1), Some(&b"2"[..]));
+    assert!(
+        !capturing
+            .bind(&env, &mut scratch)
+            .matches(b"none", &mut captures)
+    );
+    assert!(captures.is_empty());
+}

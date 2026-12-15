@@ -1,0 +1,165 @@
+//! The operators of the CRS profile, evaluated on transformed bytes (D56).
+//!
+//! The closed set of operators is [`Matcher`], which the compiler builds (D2); this module gives it [`Matcher::evaluate`]
+//! and gives [`Link`] [`Link::bind`], which expands the operand once and applies `!`. Nothing here is wired to a transaction: the
+//! evaluator (M0.8) owns that, through two seams:
+//!
+//! - [`Captures`], what `@rx` hands the transaction for `TX:0`..`TX:8`;
+//! - [`MacroSource`], what an operand's `%{tx.x}` reads.
+//!
+//! Every operator follows its Go twin at `coraza 4e7f9751:internal/operators/` (behaviour only, D24); each file cites
+//! its lines. Nothing here panics (D10) and the match path allocates only where its documentation says.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "M0.8, the evaluator, is the first caller")
+)]
+
+mod byte_range;
+mod captures;
+mod expand;
+mod number;
+mod rx;
+mod text;
+
+pub(crate) use byte_range::ByteRange;
+pub(crate) use captures::Captures;
+pub(crate) use expand::MacroSource;
+pub(crate) use number::atoi;
+
+use crate::compile::TableParts;
+use crate::compile::ir::{Link, Matcher};
+
+/// What an evaluation reads besides the value: the interned operands and the transaction behind `%{...}`.
+///
+/// `macros` is a shared borrow of the collections (D57), so an `Env` is built per link, after the selection and before
+/// the writes the match calls for, and dropped before them; see [`Selected`](crate::state::select::Selected).
+pub(crate) struct Env<'a> {
+    /// The program's tables: `Matcher` holds ids into them.
+    pub(crate) tables: &'a TableParts,
+    pub(crate) macros: &'a dyn MacroSource,
+}
+
+/// The scratch space an evaluation expands operands into; keep one per transaction and it stops allocating.
+#[derive(Debug, Default)]
+pub(crate) struct Scratch(Vec<u8>);
+
+impl Matcher {
+    /// Whether the operator matches `value`, the value as the link's transformations left it.
+    ///
+    /// This expands the operand on each call; a link that inspects several values binds once instead
+    /// ([`Link::bind`]).
+    ///
+    /// With `captures`, an `@rx` that matches fills them and one that does not clears them; the other operators
+    /// leave them alone. The result is the operator's own: `!` is not applied here, see [`Bound::matches`].
+    ///
+    /// `@pmFromFile` and the operators of M1 ([`Matcher::Deferred`]) match nothing yet. So does an id the tables do not
+    /// hold, which the compiler never produces.
+    pub(crate) fn evaluate<'v>(
+        &self,
+        value: &'v [u8],
+        env: &Env<'_>,
+        scratch: &mut Scratch,
+        captures: Option<&mut Captures<'v>>,
+    ) -> bool {
+        let operand = self.operand(env, scratch);
+        self.run(value, env.tables, operand, captures)
+    }
+
+    /// The operand of `@eq`, `@streq` and the like, macros expanded; `None` for the operators with none, and for an
+    /// id the tables do not hold.
+    fn operand<'o>(&self, env: &'o Env<'_>, scratch: &'o mut Scratch) -> Option<&'o [u8]> {
+        match self {
+            Self::Numeric { operand, .. } | Self::Text { operand, .. } => {
+                let template = env.tables.templates.get(operand.0)?;
+                Some(expand::expand(template, env.macros, &mut scratch.0))
+            }
+            Self::Rx { .. }
+            | Self::ByteRange(_)
+            | Self::Always
+            | Self::PmFromFile { .. }
+            | Self::Deferred(_) => None,
+        }
+    }
+
+    fn run<'v>(
+        &self,
+        value: &'v [u8],
+        tables: &TableParts,
+        operand: Option<&[u8]>,
+        captures: Option<&mut Captures<'v>>,
+    ) -> bool {
+        match self {
+            Self::Rx { regex, .. } => tables
+                .regexes
+                .get(regex.0)
+                .is_some_and(|regex| rx::matches(regex, value, captures)),
+            Self::Numeric { operator, .. } => {
+                operand.is_some_and(|operand| number::compare(*operator, value, operand))
+            }
+            Self::Text { operator, .. } => {
+                operand.is_some_and(|operand| text::compare(*operator, value, operand))
+            }
+            Self::ByteRange(range) => range.matches(value),
+            Self::Always => true,
+            Self::PmFromFile { .. } | Self::Deferred(_) => false,
+        }
+    }
+}
+
+/// A link's operator with its operand expanded, ready to run on each value the link inspects ([`Link::bind`]).
+///
+/// The operand does not depend on the value, so a link expands it once for its whole selection, where Coraza
+/// expands it per value (`coraza 4e7f9751:internal/operators/`, each `Evaluate` calls `Expand`): the result is the
+/// same as long as nothing writes the collections in between, which holds because the evaluator writes only after
+/// the selection (D57).
+pub(crate) struct Bound<'o> {
+    link: &'o Link,
+    tables: &'o TableParts,
+    operand: Option<&'o [u8]>,
+}
+
+impl Link {
+    /// Expands the operand once, for every value the link will inspect. `env` and `scratch` stay borrowed while the
+    /// result is alive.
+    pub(crate) fn bind<'o>(&'o self, env: &'o Env<'_>, scratch: &'o mut Scratch) -> Bound<'o> {
+        Bound {
+            link: self,
+            tables: env.tables,
+            operand: self.matcher.operand(env, scratch),
+        }
+    }
+}
+
+impl Bound<'_> {
+    /// Whether the link's operator matches one inspected value, `!` applied.
+    ///
+    /// `ModSecurity` runs the operator once per value, and a negated operator matches the values the operator does not
+    /// match (`coraza 4e7f9751:internal/corazawaf/rule.go:740-746`). A target with no value runs it zero times, so
+    /// a negated link does not match it; that is the evaluator's, not this function's.
+    ///
+    /// `captures` is used only when the link captures, and an `@rx` fills it whenever the regex matches, even when
+    /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating. They borrow
+    /// `value`, so the evaluator copies what it needs on a match before the next value (see [`Captures`]).
+    pub(crate) fn matches<'v>(&self, value: &'v [u8], captures: &mut Captures<'v>) -> bool {
+        let captures = self.link.capture.then_some(captures);
+        negate(
+            self.link
+                .matcher
+                .run(value, self.tables, self.operand, captures),
+            self.link.negated,
+        )
+    }
+}
+
+/// `!` applied: a negated operator matches when the operator does not.
+pub(crate) const fn negate(matched: bool, negated: bool) -> bool {
+    matched != negated
+}
+
+#[cfg(test)]
+mod tests;

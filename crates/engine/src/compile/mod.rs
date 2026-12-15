@@ -17,7 +17,7 @@ mod draft;
 mod exclusions;
 pub(crate) mod ir;
 mod lower;
-mod regexes;
+pub(crate) mod regexes;
 mod setup;
 mod tables;
 #[cfg(test)]

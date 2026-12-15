@@ -689,3 +689,38 @@ fn rx_prefilter_is_accepted_and_ignored() {
     build("SecRxPreFilter On\nSecRule ARGS \"@rx a\" \"id:1,phase:2,pass\"\n").expect("compiles");
     build("SecRxPreFilter Off\n").expect("compiles");
 }
+
+// Operators lowered by M0.7.
+
+fn first_matcher(program: &Program) -> &Matcher {
+    &ops(program, 2)
+        .first()
+        .and_then(|op| op.links.first())
+        .expect("a link")
+        .matcher
+}
+
+#[test]
+fn validate_byte_range_compiles_its_operand_to_a_table() {
+    let program =
+        build("SecRule ARGS \"@validateByteRange 38,44-46,48-58\" \"id:1,phase:2,pass\"\n")
+            .expect("compiles");
+    assert!(matches!(first_matcher(&program), Matcher::ByteRange(_)));
+}
+
+/// `coraza 4e7f9751:internal/operators/validate_byte_range.go:45-47`: no operand is `@unconditionalMatch`.
+#[test]
+fn validate_byte_range_without_an_operand_always_matches() {
+    let program =
+        build("SecRule ARGS \"@validateByteRange\" \"id:1,phase:2,pass\"\n").expect("compiles");
+    assert!(matches!(first_matcher(&program), Matcher::Always));
+}
+
+#[test]
+fn a_bad_byte_range_names_its_rule_place() {
+    let (reason, line) =
+        invalid("\nSecRule ARGS \"@validateByteRange 1-256\" \"id:1,phase:2,pass\"\n");
+    assert!(reason.contains("validateByteRange"), "{reason}");
+    assert!(reason.contains("256"), "{reason}");
+    assert_eq!(line, 2);
+}

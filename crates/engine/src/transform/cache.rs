@@ -4,8 +4,8 @@
 //! each (chain, value) pair is transformed once per transaction. It is lazy: a pair is stored when a rule first asks
 //! for it. A rule with `t:none` has an empty chain and does not go through the cache.
 //!
-//! The chain is M0.5's [`TransformationChainId`]. [`ValueId`] is still a placeholder for M0.6 (the transaction's
-//! value store), whose constructor is the only thing that changes when it lands.
+//! The chain is M0.5's [`TransformationChainId`]. The value is M0.6's [`ValueId`]: the transaction state
+//! (`crate::state`) gives every value it stores a new one, and a write to `TX` a new one for the key.
 //!
 //! # Two steps, so a rule can hold several values
 //!
@@ -26,9 +26,8 @@ use std::collections::HashMap;
 
 use crate::compile::ir::TransformationChainId;
 
-/// Names one value of the transaction (a variable's value, as the transaction stores it).
-///
-/// Placeholder: M0.6 gives each stored value its identity.
+/// Names one value of the transaction (a variable's value, as the transaction stores it): the state of M0.6 hands
+/// out a new one for every value it stores, so two values never share one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ValueId(pub(crate) u32);
 

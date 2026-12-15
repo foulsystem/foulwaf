@@ -31,7 +31,9 @@ use super::ir::{
 };
 use super::lower::Placed;
 use super::tables::Tables;
+use crate::operator::atoi;
 use crate::seclang::{Ctl, Macro, RulePhase, Segment, Template, Variable};
+use crate::transform::Transformation;
 
 /// The `TX` collection as the setup rules leave it: lowercase key to value.
 pub(crate) type Snapshot = BTreeMap<String, String>;
@@ -203,18 +205,31 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
                 NumericOperator::Lt => value < operand,
             }
         }
-        Matcher::Text { .. } | Matcher::PmFromFile { .. } | Matcher::Deferred(_) => return None,
+        Matcher::Text { .. }
+        | Matcher::ByteRange(_)
+        | Matcher::PmFromFile { .. }
+        | Matcher::Deferred(_) => return None,
     };
     Some(found != link.negated)
 }
 
-/// An empty text is 0, as Coraza's `Atoi` leaves it; text that is not a number is not evaluated here.
+/// An empty text is 0, as `setvar.go:160-185` leaves it; text that is not a number (`strconv.Atoi` fails, or is out of
+/// range) is not evaluated here.
+///
+/// It reads with the same `atoi` as the runtime TX (`state/tx.rs`) and the numeric operators; M0.8 should make this
+/// reader and the runtime one a single function.
 fn number(text: &str) -> Option<i64> {
     if text.is_empty() {
         Some(0)
     } else {
-        text.parse().ok()
+        atoi(text.as_bytes()).ok()
     }
+}
+
+/// A `TX` key as the collections store it: lowercased the way Go does (`internal/collections/map.go:47-62`), which is
+/// not `str::to_lowercase`.
+fn fold(key: &str) -> String {
+    String::from_utf8_lossy(&Transformation::Lowercase.apply(key.as_bytes()).value).into_owned()
 }
 
 /// Expands a template that holds literals and `TX` macros only.
@@ -226,7 +241,7 @@ fn expand(template: &Template, tx: &Snapshot) -> Option<String> {
             Segment::Macro(Macro {
                 variable: Variable::Tx,
                 key: Some(key),
-            }) => out.push_str(tx.get(&key.to_lowercase()).map_or("", String::as_str)),
+            }) => out.push_str(tx.get(&fold(key)).map_or("", String::as_str)),
             Segment::Macro(_) => return None,
         }
     }
@@ -238,7 +253,7 @@ fn expand(template: &Template, tx: &Snapshot) -> Option<String> {
 /// and saturate. A plain value that starts with `+` or `-` is not evaluated here, as the two spellings read it
 /// differently.
 fn set_var(key: TemplateId, operation: SetVar, tx: &mut Snapshot, tables: &Tables) -> Option<()> {
-    let key = expand(tables.template_of(key)?, tx)?.to_lowercase();
+    let key = fold(&expand(tables.template_of(key)?, tx)?);
     if key.is_empty() {
         return Some(());
     }

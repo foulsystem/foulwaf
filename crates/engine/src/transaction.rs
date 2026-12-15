@@ -67,27 +67,33 @@ pub enum BodyError {
 }
 
 /// One request's evaluation state, owned by one thread. Call the methods in the order of the phases.
+///
+/// `'p` is the [`Program`] and `'r` the request: the request line and the headers are not copied, so the buffers
+/// handed to [`Transaction::request_line`] and [`Transaction::request_header`] must outlive the transaction (D57).
+/// Values derived from the body (M0.11) are owned, because chunks arrive across calls and none outlives its call.
 #[derive(Debug)]
-pub struct Transaction<'p> {
+pub struct Transaction<'p, 'r> {
     program: PhantomData<&'p Program>,
+    request: PhantomData<&'r [u8]>,
 }
 
 #[expect(
     unused_variables,
     reason = "M0.3 stub: the transaction matches nothing until M0.4"
 )]
-impl<'p> Transaction<'p> {
+impl<'p, 'r> Transaction<'p, 'r> {
     pub(crate) fn new(program: &'p Program, conn: Connection) -> Self {
         Self {
             program: PhantomData,
+            request: PhantomData,
         }
     }
 
     /// Records the request line: method, request target as sent, and protocol (`HTTP/1.1`; empty if absent).
-    pub fn request_line(&mut self, method: &[u8], uri: &[u8], proto: &[u8]) {}
+    pub fn request_line(&mut self, method: &'r [u8], uri: &'r [u8], proto: &'r [u8]) {}
 
     /// Records one request header, in the order received.
-    pub fn request_header(&mut self, name: &[u8], value: &[u8]) {}
+    pub fn request_header(&mut self, name: &'r [u8], value: &'r [u8]) {}
 
     /// Runs phase 1. Returns the interruption, if a rule interrupts.
     #[must_use]

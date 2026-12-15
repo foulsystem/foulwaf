@@ -7,6 +7,7 @@
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
+use crate::operator::ByteRange;
 use crate::seclang::{Ctl, Operator, RuleId, RulePhase, Severity, Variable};
 
 /// Where a rule or one of its chain links was written, for errors and logs.
@@ -75,7 +76,7 @@ pub(crate) struct Link {
     pub(crate) matcher: Matcher,
     pub(crate) transformations: TransformationChainId,
     pub(crate) multi_match: bool,
-    /// The link writes the operator's capture groups to `TX:0`..`TX:9`.
+    /// The link writes the operator's capture groups to `TX:0`..`TX:8` ([`Captures`](crate::operator::Captures)).
     pub(crate) capture: bool,
     /// The link's non-disruptive actions, in source order; each runs once per matched value (D10).
     pub(crate) effects: Box<[Effect]>,
@@ -121,7 +122,9 @@ pub(crate) enum Matcher {
         operator: TextOperator,
         operand: TemplateId,
     },
-    /// `@unconditionalMatch`, and what `SecAction` is.
+    /// `@validateByteRange`: matches a value that holds a byte outside the table (D56).
+    ByteRange(ByteRange),
+    /// `@unconditionalMatch`, `@validateByteRange` with no operand, and what `SecAction` is.
     Always,
     /// `@pmFromFile`: the file the resolver found at compile time, as it is. M1 parses the phrases; the engine does
     /// no I/O at run time (D10), so the bytes are kept here, shared by the rules that name the same file.

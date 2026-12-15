@@ -11,7 +11,9 @@
 //! conformance runner drives the final API before the engine's logic lands (D22, D28). The evaluator replaces the
 //! bodies, not the signatures.
 //!
-//! Every method takes bytes: the request is whatever the client sent, not necessarily UTF-8.
+//! Every method takes bytes: the request is whatever the client sent, not necessarily UTF-8. A `Transaction<'p, 'r>`
+//! borrows the [`Program`] for `'p` and the request bytes it is given for `'r`: the buffers must outlive the
+//! transaction (D57).
 
 #![forbid(unsafe_code)]
 
@@ -20,12 +22,14 @@
     reason = "M0.6-M0.8, the evaluator, is the first reader of the ops"
 )]
 mod compile;
+mod operator;
 mod program;
 #[expect(
     dead_code,
     reason = "M0.5, the compiler, is the first reader of the AST"
 )]
 mod seclang;
+mod state;
 mod transaction;
 // Public, and hidden, for the differential tests and the fuzz target; it is not the engine API.
 #[doc(hidden)]

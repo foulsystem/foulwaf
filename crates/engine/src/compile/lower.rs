@@ -14,6 +14,7 @@ use super::ir::{
 };
 use super::regexes::Flavor;
 use super::tables::Tables;
+use crate::operator::ByteRange;
 use crate::program::{CompileError, Resolver};
 use crate::seclang::{
     Action, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, Variable,
@@ -215,9 +216,14 @@ impl Lowering<'_> {
                 name: name.as_str().into(),
                 text: self.file(name, site)?,
             },
+            // `coraza 4e7f9751:internal/operators/validate_byte_range.go:45-47`: no operand, no restriction.
+            Operator::ValidateByteRange(operand) if operand.is_empty() => Matcher::Always,
+            Operator::ValidateByteRange(operand) => Matcher::ByteRange(
+                ByteRange::parse(operand)
+                    .map_err(|error| invalid(&format!("@validateByteRange: {error}"), site))?,
+            ),
             Operator::Pm(_)
             | Operator::IpMatch(_)
-            | Operator::ValidateByteRange(_)
             | Operator::DetectXss
             | Operator::DetectSqli
             | Operator::ValidateUtf8Encoding

@@ -129,6 +129,14 @@ impl Variable {
     pub(super) fn parse(name: &str) -> Result<Self, Fault> {
         lookup(name).map(|(variable, _)| variable)
     }
+
+    /// The variable's SecLang name, in upper case: the form `MATCHED_VAR_NAME` shows.
+    pub(crate) fn name(self) -> &'static str {
+        VARIABLES
+            .iter()
+            .find(|(_, variable, _)| *variable == self)
+            .map_or("", |(name, ..)| name)
+    }
 }
 
 fn lookup(name: &str) -> Result<(Variable, Shape), Fault> {
