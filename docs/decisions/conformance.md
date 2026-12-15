@@ -1,6 +1,6 @@
 # Decisions: conformance and testing
 
-Index: `docs/decisions/README.md`. What proves foulwaf is CRS-compatible, and the oracles the code is checked against. Evidence: `docs/research/crs-inventory.md`, `docs/research/prior-art.md`. The bar itself is open in `docs/TODECIDE.md`.
+Index: `docs/decisions/README.md`. What proves foulwaf is CRS-compatible, the oracles the code is checked against, and the performance bar. Evidence: `docs/research/crs-inventory.md`, `docs/research/prior-art.md`. The bar itself is open in `docs/TODECIDE.md`.
 
 ## D21: The CRS regression suite gates CI from the first commit of code
 
@@ -23,6 +23,22 @@ Index: `docs/decisions/README.md`. What proves foulwaf is CRS-compatible, and th
 
 ## D23: HAProxy integration tests on 3.2 and the newest release
 
-- **Decision:** `e2e/` runs go-ftw through the agent and HAProxy 3.2 (D16's floor) and the newest HAProxy release (3.5 today), in containers. At least one configuration is n42-gateway v0.17's *rendered* SPOE and backend templates with our D19 settings, on HAProxy 3.2, not only our hand-written config. HAProxy-side rejections (HTTP/0.9, invalid request lines, duplicate `Content-Length`; coraza-spoa skips about 13 for this in `ftw/ftw.yml`) go in a second skip list.
-- **Because:** the template is what production runs, and only its SPOE part is checked on 3.2 so far (D19). The floor and the newest release bound the versions in between. A request HAProxy rejects is not a security gap; it only fails the test because the WAF never logs the rule id.
+- **Decision:** `e2e/` runs go-ftw through the agent and HAProxy 3.2 (D16's floor) and the newest HAProxy release (3.5 today), in containers. At least one configuration is n42-gateway v0.17's *rendered* SPOE and backend templates with our D19 settings, on HAProxy 3.2, not only our hand-written config; `docs/research/experiments/n42-haproxy32/run.sh` already renders them. HAProxy-side rejections (HTTP/0.9, invalid request lines, duplicate `Content-Length`; coraza-spoa skips about 13 for this in `ftw/ftw.yml`) go in a second skip list.
+- **Because:** the template is what production runs. The full config has passed `haproxy -c` and a smoke test on 3.2, but no real SPOP exchange has been tested yet (D19). The floor and the newest release bound the versions in between. A request HAProxy rejects is not a security gap; it only fails the test because the WAF never logs the rule id.
 - **Revisit when:** D16's floor moves, or a second integration lands: it gets its own e2e target.
+
+## D33: Performance targets are relative to coraza-spoa
+
+- **Decision:** `bench/` measures foulwaf and coraza-spoa on the same host, with the same CRS tag, the same HAProxy (3.2) and the same load, at PL1 (the production setting) and PL4 (the worst case). It runs two corpora: a benign one (realistic requests, no rule should fire) and the CRS regression requests (mostly attacks). The targets apply to the benign corpus at PL1; the rest is reported.
+
+  | Metric | Target |
+  |---|---|
+  | added latency at HAProxy, p50 and p99 (with the WAF minus without), at a fixed request rate | at most half of coraza-spoa's |
+  | requests per second per evaluation core, at saturation | at least twice coraza-spoa's |
+  | resident memory after loading one application with CRS, idle | at most half of coraza-spoa's |
+  | stripped release binary, CRS embedded (D30) | at most half of coraza-spoa's |
+  | time to load and compile CRS (startup and D31 reloads) | no more than coraza-spoa's |
+
+  The first `bench/` run records coraza-spoa's absolute numbers in `docs/research/`. From then on, every release runs `bench/`, and a regression of more than 10% on any target blocks it.
+- **Because:** the user asked for small and fast, and coraza-spoa is what foulwaf replaces in production (D19). A target relative to it is meaningful before either is measured; absolute numbers would be guesses. The ratios were chosen before measuring: they state the ambition, not a prediction.
+- **Revisit when:** the first baseline exists: confirm or adjust the ratios once, then replace them with absolute numbers.

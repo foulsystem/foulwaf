@@ -1,0 +1,6 @@
+[NOTICE]   (1) : haproxy version is 3.2.28-4a1fa39
+[NOTICE]   (1) : path to executable is /usr/local/sbin/haproxy
+[WARNING]  (1) : config : hlua: please set "tune.lua.bool-sample-conversion" tunable to either "normal" or "pre-3.1-bug" explicitly to avoid ambiguities. This must be set before any "lua-load" or "lua-load-per-thread" directive. Defaulting to "pre-3.1-bug".
+Warnings were found.
+# HAProxy version 3.2.28-4a1fa39 2026/11/26 - https://haproxy.org/
+# exit=0

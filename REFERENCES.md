@@ -25,7 +25,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `coreruleset/website` | `8a2e3d3` | project context only |
 | `corazawaf/coraza` | v3.8.1+50 (`4e7f9751`) | reference semantics: transformations, body processors, operators, `coraza.conf-recommended`; the differential oracle (D22) |
 | `corazawaf/coraza.io` | `d2ffe17` | Coraza's documentation |
-| `corazawaf/coraza-spoa` | v0.9.1+15 (`381ab07`) | the SPOE wire contract (D15), its go-ftw skip list (`ftw/ftw.yml`) |
+| `corazawaf/coraza-spoa` | v0.9.1+15 (`381ab07`) | the SPOE wire contract (D15), its go-ftw skip list (`ftw/ftw.yml`), config keys (`example/coraza-spoa.yaml`, D30), SIGHUP reload (`main.go:180-198`, D31), metric names (`internal/metrics.go`, D32), the D33 baseline |
 | `haproxy/haproxy` | v3.2.0, v3.5.0 | SPOE and SPOP on 3.1+ (`src/flt_spoe.c`, `src/mux_spop.c`, `doc/SPOE.txt`, `doc/configuration.txt`) |
 | `git.haproxy.org/git/haproxy-2.8` | v2.8.0, branch at v2.8.31 | SPOE on 2.8, evidence for D16 only (`src/flt_spoe.c`, `include/haproxy/channel-t.h`) |
 | `n42-gateway/n42-gateway` | v0.16.4 (production), v0.17.0 | the Coraza SPOE templates (`rootfs/etc/templates/modsecurity/`), WAF annotations, HAProxy version per release, external HAProxy mode (D19) |

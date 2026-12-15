@@ -1,0 +1,22 @@
+# HAProxy version 3.5.0-cf7df90 2026/12/02 - https://haproxy.org/
+# running=true
+healthz -> 200 
+http app1 / (ssl-redirect) -> 302 https://app1.example.com/
+https app1 / (waf deny, spoa unreachable) -> 503 
+https app1 /api (waf detect, spoa unreachable) -> 503 
+http app2 / (no waf, no tls) -> 503 
+http unknown host (default backend) -> 503 
+# logs:
+[NOTICE]   (1) : Initializing new worker (8)
+[NOTICE]   (8) : haproxy version is 3.5.0-cf7df90
+[NOTICE]   (8) : path to executable is /usr/local/sbin/haproxy
+[WARNING]  (8) : config : hlua: please set "tune.lua.bool-sample-conversion" tunable to either "normal" or "pre-3.1-bug" explicitly to avoid ambiguities. This must be set before any "lua-load" or "lua-load-per-thread" directive. Defaulting to "pre-3.1-bug".
+[WARNING]  (8) : [haproxy.main()] HAProxy was started as the root user and does not make use of 'user' nor 'uid' global options to drop the privileges. This is generally considered as a bad practice security-wise. If running as root is intentional, please make it explicit using 'uid 0' or 'user root', and also please consider using the 'chroot' directive to isolate the process into a totally empty and read-only directory if possible. Also, since your operating system supports it, always prefer relying on capabilities with unprivileged users than running with full privileges (look for 'setcap' in the configurationmanual).
+[NOTICE]   (1) : Loading success.
+[WARNING]  (8) : Server n42-test_app1_8080/srv001 is DOWN, reason: Layer4 timeout, check duration: 2003ms. 1 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+[WARNING]  (8) : Server n42-test_app1_8080/srv002 is DOWN, reason: Layer4 timeout, check duration: 2004ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+[ALERT]    (8) : backend 'n42-test_app1_8080' has no server available!
+[WARNING]  (8) : Server n42-test_app2_8080/srv001 is DOWN, reason: Layer4 timeout, check duration: 2000ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+[ALERT]    (8) : backend 'n42-test_app2_8080' has no server available!
+[WARNING]  (8) : Server n42-test_default-backend_8080/srv001 is DOWN, reason: Layer4 timeout, check duration: 2000ms. 0 active and 0 backup servers left. 0 sessions active, 0 requeued, 0 remaining in queue.
+[ALERT]    (8) : backend 'n42-test_default-backend_8080' has no server available!

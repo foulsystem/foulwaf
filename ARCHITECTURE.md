@@ -60,7 +60,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 - **Compiler:** applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains, resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode (D8) and pre-evaluates the CRS setup (D9).
 - **Transaction:** fills the collections from the request line, headers and body, runs a phase's program, and returns an interruption and the matched rules. Body processors: urlencoded, multipart, JSON, XML (two pseudo-XPaths only).
 - **Detectors:** `@detectSQLi` and `@detectXSS` through `barbacane-libinjection` behind a two-function seam (D11).
-- **Runtime:** loads the config and rules into a shared program, runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread, and summarises verdicts (D13, D29).
+- **Runtime:** reads the YAML config (D30) and compiles one program per application, reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread, summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades (D13, D29, D32).
 - **SPOE agent:** negotiates the HELLO, decodes NOTIFY arguments under coraza-spoa's names into a request, submits it to the runtime, and encodes the verdict summary as `set-var` actions (D14–D18).
 
 ## Flows
@@ -95,13 +95,13 @@ The engine has no HTTP, async or file-writing dependency, spawns no threads and 
 | Path | Contents |
 |---|---|
 | `crates/engine` | `foulwaf-engine`: parser, compiler, program, transaction, body processors, detectors (planned, D25) |
-| `crates/runtime` | `foulwaf-runtime`: loading, evaluation pool, audit-log writer, verdict summary (planned, D29) |
+| `crates/runtime` | `foulwaf-runtime`: config, loading and reload, evaluation pool, audit-log writer, verdict summary, metrics (planned, D29–D32) |
 | `apps/spoa` | `foulwaf-spoa`: the SPOE agent (planned, D14–D18) |
 | `conformance/` | in-process CRS regression runner and its skip list (planned, D21) |
 | `oracle/` | Go module running Coraza for differential tests, test-only (planned, D22) |
 | `fuzz/` | cargo-fuzz targets, a workspace of its own (planned, D22) |
 | `e2e/` | go-ftw through HAProxy 3.2 and the newest release and the agent (planned, D23) |
-| `bench/` | latency and throughput against coraza-spoa (planned) |
+| `bench/` | latency, throughput, memory and size against coraza-spoa (planned, D33) |
 | `docs/research/experiments/` | the throwaway programs behind the research measurements |
 
 ## Documents

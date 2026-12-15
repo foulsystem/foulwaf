@@ -1,0 +1,2 @@
+# HAProxy version 3.0.31-f286fee 2026/11/18 - https://haproxy.org/
+# exit=0

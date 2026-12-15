@@ -107,7 +107,7 @@ Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluati
 - **Because:** the user asked for small, simple and fast, and "easiest, simplest, most efficient" over WASM.
 - **Revisit when:** a dependency would replace more of our code than it adds review burden, or a proxy-wasm integration is requested.
 
-## D13: The audit log is JSON lines
+## D13: The audit log is JSON lines (amended by D31)
 
 - **Decision:** one JSON line per logged transaction: HAProxy `unique-id`, client, request line, matched rules (id, msg, data, tags, severity), anomaly scores and the verdict. `SecAuditEngine`, `SecAuditLogRelevantStatus` and `SecAuditLogParts` are honoured; the other `SecAuditLog*` directives are parsed and ignored with a warning. No ModSecurity native format.
 - **Because:** the user asked for JSON; the native format is a subsystem of its own.

@@ -1,0 +1,8 @@
+[NOTICE]   (1) : haproxy version is 3.5.0-cf7df90
+[NOTICE]   (1) : path to executable is /usr/local/sbin/haproxy
+[ALERT]    (1) : config : parsing [/tmp/n42-haproxy32/fs/etc/haproxy/haproxy.cfg:10] : support for 'master-worker' was removed in version 3.5. Use -W or -Ws in the startup script instead.
+
+[ALERT]    (1) : config : Error(s) found in configuration file : /tmp/n42-haproxy32/fs/etc/haproxy/haproxy.cfg
+[ALERT]    (1) : config : Fatal errors found in configuration.
+# HAProxy version 3.5.0-cf7df90 2026/12/02 - https://haproxy.org/
+# exit=1

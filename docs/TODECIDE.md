@@ -14,7 +14,13 @@ Open questions, each with a proposed default. Once a question is answered, recor
 
 The body that fits in a SPOE message is bounded by `tune.bufsize` (16 KB by default); CRS's default `SecRequestBodyLimit` is 13 MB.
 
-**Proposed:** inspect partially, with `SecRequestBodyLimitAction ProcessPartial` semantics: parsers accept a truncated tail without raising `REQBODY_ERROR` or `MULTIPART_STRICT_ERROR` (otherwise rules 200002/200003 deny legitimate uploads), and the engine sets `INBOUND_DATA_ERROR=1`, as Coraza does at the limit (`internal/corazawaf/transaction.go:993`). Per deployment, raise `tune.bufsize` to 64 KB (memory on every HAProxy buffer) or reject oversized bodies. Unchecked: whether Coraza's parsers tolerate a truncated tail.
+**Measured** (`docs/research/haproxy-spoe.md`, "Truncated bodies in Coraza and coraza-spoa"): at its own limit with `ProcessPartial`, Coraza tolerates a truncated multipart, urlencoded or XML body but denies every truncated JSON body (rule 200002). coraza-spoa never tells Coraza the body was cut, so it also denies truncated multipart uploads (200003).
+
+**Proposed:** inspect partially, with `SecRequestBodyLimitAction ProcessPartial` semantics:
+- the request carries a truncation flag (D29), and the engine sets `INBOUND_DATA_ERROR=1`, as Coraza does at the limit (`internal/corazawaf/transaction.go:992-1012`);
+- with the flag set, every parser accepts a truncated tail without raising `REQBODY_ERROR` or `MULTIPART_STRICT_ERROR`. JSON included: this is a deliberate deviation from Coraza, which would deny every JSON body over about 16 KB. The score differential (D22) leaves truncated JSON out.
+
+Per deployment, raise `tune.bufsize` to 64 KB (memory on every HAProxy buffer), or deny on `INBOUND_DATA_ERROR` once enforcing: the tail past the cut is never inspected, so padding hides an attack in it.
 
 ## Fail mode once enforcing
 

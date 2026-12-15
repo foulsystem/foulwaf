@@ -1,0 +1,15 @@
+./etc/haproxy/haproxy.cfg
+./etc/haproxy/lua/auth-request.lua
+./etc/haproxy/lua/haproxy-lua-http.lua
+./etc/haproxy/lua/responses.lua
+./etc/haproxy/lua/send-response.lua
+./etc/haproxy/lua/services.lua
+./etc/haproxy/maps/_back_n42-test_app1_8080_front_http_req__prefix.map
+./etc/haproxy/maps/_back_n42-test_app1_8080_front_https_req__prefix.map
+./etc/haproxy/maps/_front_http_host__prefix.map
+./etc/haproxy/maps/_front_https_bind_crt.list
+./etc/haproxy/maps/_front_https_host__prefix.map
+./etc/haproxy/spoe-modsecurity.conf
+./var/lib/haproxy/cacerts/ca__fake-default.pem
+./var/lib/haproxy/crt/_fake-default.pem
+./var/lib/haproxy/crt/n42-test_app1-tls.pem

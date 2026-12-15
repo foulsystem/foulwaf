@@ -49,17 +49,24 @@ Index: `docs/decisions/README.md`. How the engine meets proxies: the integration
   - `waf: modsecurity` and `waf-mode: detect` on the chosen routes, so the template's fail-open is acceptable;
   - `modsecurity-args` with a capped body (`body=req.body,bytes(0,8192)`) and the URL sent once (`url`, or `path`+`query`);
   - `option http-buffer-request` through the `config-backend` annotation on WAF-enabled backends;
-  - coraza-spoa and foulwaf swapped behind the same config, comparing verdicts, scores and latency.
+  - coraza-spoa and foulwaf swapped behind the same config, comparing verdicts, scores and latency. Requests whose body was cut are left out of the comparison: coraza-spoa flags truncated multipart and JSON bodies with 200002/200003 (`docs/research/haproxy-spoe.md`, "Truncated bodies in Coraza and coraza-spoa").
 
   `waf-mode: deny` waits for D20's fix to be released.
 - **Because:** v0.17.0 embeds HAProxy 3.0.31 (`v0.17.0:rootfs/Dockerfile:15`), below D16's floor. The user chose "detect and upstream fix" over our own SPOE file through n42-gateway's raw snippets, which would lose the per-path `waf-mode` wiring.
-- **Cost:** `waf` on any path of a backend runs the filter for the whole backend (`v0.16.4:pkg/haproxy/types/backend.go:228-235`). Only the SPOE part of n42-gateway's config is checked on 3.2; D23 checks the rest before rollout.
+- **Measured:** v0.17.0's full generated config runs on HAProxy 3.2.28 with one harmless Lua warning. HAProxy 3.5 refuses it, because external mode always writes `master-worker` (`docs/research/haproxy-2.8-n42.md`, "Measured: n42-gateway v0.17.0's generated config"). The sidecar is therefore pinned to the 3.2 branch.
+- **Cost:** `waf` on any path of a backend runs the filter for the whole backend (`v0.16.4:pkg/haproxy/types/backend.go:228-235`). In Coraza mode, one `deny` path makes the deny rules apply to the backend's `detect` paths as well (`v0.17.0:rootfs/etc/templates/haproxy/haproxy.tmpl:694-705`), so every path of a backend must use the same `waf-mode` until D20 lands.
 - **Revisit when:** n42-gateway embeds HAProxy 3.2 or later: drop the sidecar. Or D20 is released, or verdicts and latency match coraza-spoa's well enough to enforce.
 
 ## D20: Upstream the SPOE template fix to n42-gateway
 
-- **Decision:** a pull request to n42-gateway's `rootfs/etc/templates/modsecurity/modsecurity.tmpl` and `haproxy/haproxy.tmpl` adding `option set-on-error error` with a configurable fail-open / fail-closed key, and optionally a body-buffering key.
-- **Because:** with today's template, agent errors and oversized messages always fail open: `txn.coraza.error` is only set by the agent, so nothing denies when the agent cannot answer.
+- **Decision:** pull requests to n42-gateway's `rootfs/etc/templates/modsecurity/modsecurity.tmpl` and `haproxy/haproxy.tmpl`:
+  - add `option set-on-error error` with a configurable fail-open / fail-closed key, and optionally a body-buffering key;
+  - apply the `txn.pathID` condition to each of the eight Coraza rules, not only the last (`v0.17.0:haproxy.tmpl:694-705`);
+  - stop writing the `master-worker` keyword in external mode on HAProxy 3.3 and later, where `-W` replaces it and 3.5 rejects it (`v0.17.0:haproxy.tmpl:68-69`).
+- **Because:** with today's template:
+  - agent errors and oversized messages always fail open: `txn.coraza.error` is only set by the agent, so nothing denies when the agent cannot answer (confirmed by the run in D19);
+  - a `detect` path is blocked as soon as another path of its backend is in `deny` mode;
+  - external mode cannot run HAProxy 3.5.
 - **Revisit when:** merged and released.
 
 ## D29: Integration-neutral engine, shared runtime, thin integrations

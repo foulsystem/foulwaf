@@ -1,0 +1,130 @@
+# Objects consumed by run.sh. Services have no selector: endpoints are declared
+# statically through EndpointSlices, no workload pods are needed.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: n42-test
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: n42
+  namespace: n42-test
+data:
+  # Coraza setup as documented in n42-gateway docs/content/en/examples/modsecurity.md
+  modsecurity-endpoints: "10.96.200.10:12345,10.96.200.11:12345"
+  modsecurity-use-coraza: "true"
+  modsecurity-args: "app=hdr(host) id=unique-id src-ip=src src-port=src_port dst-ip=dst dst-port=dst_port method=method path=path query=query version=req.ver headers=req.hdrs body=req.body"
+---
+apiVersion: v1
+kind: Service
+metadata: {name: app1, namespace: n42-test}
+spec:
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: app1-1
+  namespace: n42-test
+  labels: {kubernetes.io/service-name: app1}
+addressType: IPv4
+ports: [{name: http, port: 8080, protocol: TCP}]
+endpoints:
+- addresses: ["10.244.0.101"]
+  conditions: {ready: true}
+- addresses: ["10.244.0.102"]
+  conditions: {ready: true}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: app2, namespace: n42-test}
+spec:
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: app2-1
+  namespace: n42-test
+  labels: {kubernetes.io/service-name: app2}
+addressType: IPv4
+ports: [{name: http, port: 8080, protocol: TCP}]
+endpoints:
+- addresses: ["10.244.0.201"]
+  conditions: {ready: true}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: default-backend, namespace: n42-test}
+spec:
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: default-backend-1
+  namespace: n42-test
+  labels: {kubernetes.io/service-name: default-backend}
+addressType: IPv4
+ports: [{name: http, port: 8080, protocol: TCP}]
+endpoints:
+- addresses: ["10.244.0.250"]
+  conditions: {ready: true}
+---
+# WAF in deny mode for the whole host (TLS + default ssl-redirect).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app1
+  namespace: n42-test
+  annotations:
+    n42-gateway.github.io/waf: modsecurity
+    n42-gateway.github.io/waf-mode: deny
+spec:
+  tls:
+  - hosts: [app1.example.com]
+    secretName: app1-tls
+  rules:
+  - host: app1.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: app1, port: {number: 8080}}}
+---
+# Same host and backend, one path in detect mode: forces per-path (pathID) WAF rules.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app1-api
+  namespace: n42-test
+  annotations:
+    n42-gateway.github.io/waf: modsecurity
+    n42-gateway.github.io/waf-mode: detect
+spec:
+  tls:
+  - hosts: [app1.example.com]
+    secretName: app1-tls
+  rules:
+  - host: app1.example.com
+    http:
+      paths:
+      - path: /api
+        pathType: Prefix
+        backend: {service: {name: app1, port: {number: 8080}}}
+---
+# Plain HTTP host without WAF.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app2
+  namespace: n42-test
+spec:
+  rules:
+  - host: app2.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: app2, port: {number: 8080}}}

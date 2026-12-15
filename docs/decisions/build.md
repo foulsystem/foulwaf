@@ -15,13 +15,13 @@ Index: `docs/decisions/README.md`. Repository conventions, ported from spnngl/sp
   | Path | Package | Role |
   |---|---|---|
   | `crates/engine` | `foulwaf-engine` | SecLang subset parser, compiler, evaluator (D2–D13) |
-  | `crates/runtime` | `foulwaf-runtime` | config and rule loading, evaluation pool, audit-log writer, verdict summary (D29) |
+  | `crates/runtime` | `foulwaf-runtime` | config, rule loading and reload, evaluation pool, audit-log writer, verdict summary, metrics and logs (D29–D32) |
   | `apps/spoa` | `foulwaf-spoa` | the SPOE agent (D14–D18) |
   | `conformance/` | — | in-process CRS regression runner and skip list (D21) |
   | `oracle/` | — | Go module running Coraza for differential tests, never shipped (D22) |
   | `fuzz/` | `foulwaf-fuzz` | its own workspace, one target per parser (D22) |
   | `e2e/` | — | go-ftw through HAProxy 3.2 and the newest release (D23) |
-  | `bench/` | — | latency and throughput against coraza-spoa |
+  | `bench/` | — | latency, throughput, memory and size against coraza-spoa (D33) |
 
 - **Because:** the same split as speculaire's D62; it keeps the engine free of I/O (D12).
 - **Revisit when:** an integration needs code that fits neither its app nor `foulwaf-runtime`.

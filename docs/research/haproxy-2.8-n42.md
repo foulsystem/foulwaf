@@ -154,7 +154,22 @@ FIN. But its CI only tests HAProxy 3.2 and 3.4, and its example uses
 - v0.17.0 still embeds HAProxy 3.0.31 (`v0.17.0:rootfs/Dockerfile:15`, `builder/Dockerfile:42`); master at the time of reading embeds 3.0.27.
 - **External HAProxy mode** (`--master-socket`, since v0.12) drives an HAProxy in master-worker mode in another container. `/etc/haproxy`, `/var/lib/haproxy` and `/var/run/haproxy` must be shared, n42-gateway needs write access to all three (`v0.17.0:docs/content/en/docs/configuration/command-line.md:450-462`). v0.17 supports external HAProxy 2.6 and later in that mode (`v0.17.0:README.md:25`, footnote at `:33`). This is how v0.17 runs HAProxy 3.2; rebuilding the image `FROM haproxy:3.2` is the alternative.
 - **The SPOE template parses on 3.2:** `timeout hello` and `timeout idle` are ignored (`v3.2.0:src/flt_spoe.c:1615-1622`), and a `mode tcp` agent backend is converted to `mode spop` (`v3.2.0:src/flt_spoe.c:1281-1284`).
-- **Not checked:** the rest of n42-gateway's rendered `haproxy.cfg` on 3.2. n42-gateway already tracks newer HAProxy features (comments about 3.5-dev in `v0.17.0:pkg/haproxy/dynupdate.go:666`), but it is tested against its embedded 3.0.
+
+### Measured: n42-gateway v0.17.0's generated config on 3.0, 3.2 and 3.5
+
+`experiments/n42-haproxy32/run.sh` runs the real v0.17.0 controller in external mode against a throwaway kind cluster, with Coraza enabled. The Ingresses mix `waf-mode: deny` and `detect` paths, plus TLS, ssl-redirect and a default backend. The script checks the rendered files with `haproxy -c -W -S …` and starts HAProxy for a smoke test. The rendered configs and outputs are in `experiments/n42-haproxy32/out/`.
+
+| HAProxy | Result |
+|---|---|
+| 3.0.31 (embedded) | clean |
+| 3.2.28 | **works**, one harmless warning: set `tune.lua.bool-sample-conversion` explicitly. It comes from `lua-load-per-thread` (`v0.17.0:rootfs/etc/templates/haproxy/haproxy.tmpl:111-112`); the default keeps 3.0's behaviour. |
+| 3.5.0 | **does not start**: `support for 'master-worker' was removed in version 3.5`. External mode always writes the keyword (`haproxy.tmpl:68-69`, `pkg/converters/ingress/annotations/updater.go:184`). Setting `master-exit-on-failure: "false"` makes it start, but then the master no longer exits when a worker crashes, a mode HAProxy documents as for debugging only. |
+
+Not run: 3.3 and 3.4 (expected: the 3.2 result plus a `master-worker` deprecation warning), a real SPOP exchange with coraza-spoa, reloads through the master socket.
+
+Two n42-gateway bugs, the same on every HAProxy version:
+- **Per-path `waf-mode` is wrong in Coraza mode.** The `{ var(txn.pathID) … }` condition is appended only to the last of the eight Coraza rules (`haproxy.tmpl:694-705`). So when one path of a backend is in `deny` mode, the redirect, deny and drop rules apply to that backend's `detect` paths too.
+- **The template fails open when the agent is unreachable.** There is no `option set-on-error`, so the 504 rule on `txn.coraza.error` only fires when the agent itself sets the variable. In the test, a deny-mode request against a dead agent reached the (also dead) backend and got 503. This confirms D20's premise.
 
 ## Effect on the plan (as first written, for 2.8/3.0)
 

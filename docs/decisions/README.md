@@ -20,14 +20,14 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D10 [engine](engine.md): interpreter, per-match actions, transformation cache, regex prefilter, no unsafe
 - D11 [engine](engine.md): `barbacane-libinjection` behind a two-function seam; C through `cc` as fallback
 - D12 [engine](engine.md): at most 6 engine dependencies; no I/O, threads or global state in the engine; WASM not a goal but kept possible
-- D13 [engine](engine.md): JSON-lines audit log
+- D13 [engine](engine.md) (amended by D31): JSON-lines audit log
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
 - D15 [integration](integration.md): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
 - D17 [integration](integration.md): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
 - D18 [integration](integration.md): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
-- D20 [integration](integration.md): upstream n42-gateway's SPOE template fix
+- D20 [integration](integration.md): upstream n42-gateway template fixes: fail-closed option, per-path `waf-mode` in Coraza mode, no `master-worker` on 3.3+
 - D21 [conformance](conformance.md): CRS regression suite at PL4 gates CI, in-process and over HTTP
 - D22 [conformance](conformance.md): Coraza and C libinjection differentials, and fuzzing, before the code
 - D23 [conformance](conformance.md): e2e on HAProxy 3.2 and the newest release, including n42-gateway's rendered templates
@@ -37,3 +37,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D27 [build](build.md): CI grows with the code; shared workflows first
 - D28 [build](build.md): coding agents work against oracles, in small reviewed increments
 - D29 [integration](integration.md): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
+- D30 [operations](operations.md): one YAML file, a superset of coraza-spoa's; pinned CRS embedded
+- D31 [operations](operations.md) (amends D13): reload on SIGHUP or when the config's SHA-256 changes; atomic swap, old program kept on failure
+- D32 [operations](operations.md): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
+- D33 [conformance](conformance.md): performance targets relative to coraza-spoa, measured by `bench/`

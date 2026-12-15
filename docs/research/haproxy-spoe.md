@@ -69,10 +69,49 @@ itself ([`prior-art.md`](prior-art.md)), so keep the agent on a unix socket on t
   ProcessPartial`:
   - parsers must accept a truncated tail without raising strict-error flags;
   - the engine sets `INBOUND_DATA_ERROR=1`, as Coraza does when the limit
-    is reached (`internal/corazawaf/transaction.go:993`). Whether Coraza's
-    parsers tolerate a truncated tail was not checked.
-  - Alternatively, reject the request, depending on policy (open in
+    is reached (`internal/corazawaf/transaction.go:992-1012`);
+  - alternatively, reject the request, depending on policy (open in
     `docs/TODECIDE.md`).
+
+### Truncated bodies in Coraza and coraza-spoa (measured)
+
+`experiments/truncbody/` cuts valid ~40 KB bodies at several points and
+runs Coraza v3.8.1+50 with rules 200000–200006 from
+`coraza.conf-recommended`, in two scenarios:
+
+- **A, Coraza at its own limit:** `SecRequestBodyLimit` at the cut,
+  `ProcessPartial`.
+- **B, what coraza-spoa does:** the cut bytes fed as a complete body.
+  coraza-spoa passes HAProxy's `body` with no length
+  (coraza-spoa `internal/application.go:136-147`, `:235`, `:242`) and keeps
+  the 13 MB `Reject` default, so `INBOUND_DATA_ERROR` is never set.
+
+The parsed prefix is inspected in every case. What differs is whether
+rules 200002/200003 deny the request with 400:
+
+| Body | A: limit plus `ProcessPartial` | B: truncated, flag unset |
+|---|---|---|
+| urlencoded | pass | pass |
+| multipart | pass: strict errors are suppressed when the flag is set (`internal/bodyprocessors/multipart.go:56`, `:192-208`, since `fbb3f13b`) | **400**, 200003 at almost any cut (200002 when the final `--` is missing) |
+| multipart cut inside a part header | pass; that part is dropped silently | pass, the same |
+| JSON | **400**, 200002: the parser fills `ARGS_POST`, then returns `invalid JSON` and never checks the flag (`internal/bodyprocessors/json.go:34-47`, `:173-174`) | **400**, 200002 |
+| XML | pass: an unexpected EOF is always ignored (`internal/bodyprocessors/xml.go:42`) | pass |
+
+Consequences:
+
+- coraza-spoa behind a default `tune.bufsize` denies or flags legitimate
+  multipart uploads and JSON bodies over about 16 KB. In detect mode these
+  show up as 200002/200003 hits, so the D19 A/B comparison must leave them
+  out.
+- The same Coraza run in a third scenario, the cut bytes with
+  `SecRequestBodyLimit` set to their exact length, behaves like A: a body
+  that ends exactly at the limit counts as reaching it.
+- Bytes past the cut are never inspected. Without a flag only multipart and
+  JSON show it. Padding past the frame hides the tail of urlencoded and XML
+  bodies silently; coraza-spoa lists this as a known limit (`ftw/ftw.yml:71-74`).
+- Not checked: real HAProxy framing (the usable body size under
+  `tune.bufsize` 16384), `ReadRequestBodyFrom`, uploaded file contents, the
+  multiphase build tag.
 
 ## Verdict
 
