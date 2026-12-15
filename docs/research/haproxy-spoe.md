@@ -1,6 +1,5 @@
 # Research: HAProxy integration through SPOE
 
-
 Sources: HAProxy v3.5.0 source (`doc/SPOE.txt`, `src/flt_spoe.c`,
 `src/mux_spop.c`, `doc/configuration.txt`) and coraza-spoa at its
 2026-12 HEAD. Latencies marked *(inferred)* were not measured. This note
@@ -13,7 +12,7 @@ covers the older versions and the n42-gateway integration.
 | --- | --- | --- | --- | --- | --- |
 | **SPOE + Rust agent (SPOA)** | separate process | about 30–150 µs over a unix socket *(inferred)* | up to about `tune.bufsize`, no streaming | `set-var`, then HAProxy rules | **chosen** |
 | Lua action + `core.httpclient` to the WAF over HTTP | separate process | about 100–300 µs *(inferred)* | same buffer limit | `txn:reply`, any status | slower, plus a Lua layer to maintain |
-| Rust loaded in-process (mlua `cdylib` via `lua-load`) | none | µs | same buffer limit | any | CRS evaluation (about 0.1–1 ms) blocks HAProxy's event loop and watchdog unless we add our own thread pool and async bridge. A WAF crash takes down HAProxy. Rejected. |
+| Rust loaded in-process (mlua `cdylib` via `lua-load`) | none | µs | same buffer limit | any | CRS evaluation (about 0.1–1 ms *(inferred)*) blocks HAProxy's event loop and watchdog unless we add our own thread pool and async bridge. A WAF crash takes down HAProxy. Rejected. |
 | C filter compiled into HAProxy, with Rust over FFI | none | lowest | full streaming | any | requires building our own HAProxy (no dynamic modules; only static addons like `addons/promex`), and has the same blocking problem. Rejected. |
 | WAF as an HTTP reverse-proxy hop (`server waf`) | separate process | about 100–500 µs plus a body copy *(inferred)* | unlimited, streaming | any | needs a full HTTP stack in the WAF and doubles the hops. Only worth it if large bodies must be fully inspected. |
 
@@ -41,7 +40,7 @@ itself ([`prior-art.md`](prior-art.md)), so keep the agent on a unix socket on t
     by `set-on-error` (1=timeout, 3=too big, 256+N=SPOP error;
     `doc/SPOE.txt:306-343`).
   - The default is **fail-open**: variables stay unset. Fail closed
-    explicitly with `deny if { var(txn.waf.error) -m int gt 0 }`.
+    explicitly with `deny if { var(txn.coraza.error) -m int gt 0 }`.
 - **Timeouts:** `timeout processing` covers the whole exchange and defaults
   to infinite. The idle timeout of a SPOP connection is the backend's
   `timeout server`.
@@ -100,7 +99,8 @@ rules 200002/200003 deny the request with 400:
 Consequences:
 
 - coraza-spoa behind a default `tune.bufsize` denies or flags legitimate
-  multipart uploads and JSON bodies over about 16 KB. In detect mode these
+  multipart uploads and JSON bodies over the message cap (8 KB with D18's
+  default). In detect mode these
   show up as 200002/200003 hits, so the D19 A/B comparison must leave them
   out.
 - The same Coraza run in a third scenario, the cut bytes with
@@ -117,60 +117,24 @@ Consequences:
 
 - The agent ACKs with `set-var` actions. HAProxy enforces the verdict with
   ordinary rules, as coraza-spoa does (`example/haproxy/haproxy.cfg:25-41`):
-  - `deny deny_status 403 if { var(txn.waf.action) -m str deny }`
-  - `silent-drop if { var(txn.waf.action) -m str drop }`
-  - `redirect code 302 location %[var(txn.waf.data)] if { var(txn.waf.action) -m str redirect }`
-- The status code can't come from a variable. Use one `deny` rule per status
-  we support, which is a short list (403, 400 for rules 200002–200009, and
-  the CRS `status:` values). Alternatively use one Lua `txn:reply` action;
-  not worth it.
+  - `deny deny_status 403 if { var(txn.coraza.action) -m str deny }`
+  - `silent-drop if { var(txn.coraza.action) -m str drop }`
+  - `redirect code 302 location %[var(txn.coraza.data)] if { var(txn.coraza.action) -m str redirect }`
+
+  foulwaf only ever sets `deny` (D15).
+- The status code can't come from a variable, so there is one `deny` rule
+  per status (D38). A Lua `txn:reply` action could avoid that; not worth it.
 - The body and headers of the reply *can* be dynamic (`return ...
   lf-string`).
-- Also export `txn.waf.anomaly_score` and `txn.waf.rule_ids` so HAProxy can
+- Also export `txn.coraza.anomaly_score` and `txn.coraza.rule_ids` so HAProxy can
   log them in its access log.
 
-## Sketch of the HAProxy config
+## What the message carries
 
-```haproxy
-global
-    tune.bufsize 65536            # body budget; costs memory per buffer
-
-frontend fe
-    unique-id-format %{+X}o\ %ci:%cp_%fi:%fp_%Ts_%rt:%pid
-    filter spoe engine waf config /etc/haproxy/waf.spoe.conf
-    http-request wait-for-body time 1s at-least 64k
-    http-request send-spoe-group waf req
-    http-request deny deny_status 500 if { var(txn.waf.error) -m int gt 0 }   # fail closed
-    http-request deny deny_status 403 if { var(txn.waf.action) -m str deny }
-    http-request silent-drop          if { var(txn.waf.action) -m str drop }
-
-backend waf-agents
-    mode spop
-    timeout connect 100ms
-    timeout server 30s
-    option spop-check
-    server agent unix@/run/waf.sock
-```
-
-```haproxy
-# waf.spoe.conf
-[waf]
-spoe-agent waf-agent
-    groups req
-    option var-prefix waf
-    option set-on-error error
-    timeout processing 200ms
-    use-backend waf-agents
-    log global
-
-spoe-message waf-req
-    args id=unique-id src=src src-port=src_port dst=dst dst-port=dst_port \
-         method=method url=url version=req.ver headers=req.hdrs_bin \
-         body=req.body,bytes(0,60000) body-len=req.body_len body-size=req.body_size
-
-spoe-group req
-    messages waf-req
-```
+The HAProxy-side configuration is D18, with coraza-spoa's names from D15
+(message `coraza-req`, `var-prefix coraza`, `src-ip`/`dst-ip`), the body
+capped by `req.body,bytes(0,8192)` under the default buffer, and fail-closed
+rules from D37. Within it:
 
 - Send `url`, not `path`/`query`: `REQUEST_URI` and `REQUEST_LINE` need the
   raw form, and the engine splits it itself.
@@ -191,21 +155,14 @@ spoe-group req
   - pipelining;
   - integration tests against HAProxy containers.
 - What the agent itself must do:
-  - Answer HAPROXY-HELLO with `version=2.0`, `max-frame-size=min(theirs, ours)`
-    and `capabilities=pipelining`. On a health-check HELLO, reply and close.
-  - Map each NOTIFY to `Waf::transaction`, then run phases 1 and 2, then ACK
-    with the same stream-id and frame-id. The ACK sets `action`, `status`,
-    `data`, `rule_ids`, `anomaly_score` and `id`.
+  - Answer HAPROXY-HELLO and frames without FIN as D16 says.
+  - Map each NOTIFY to `program.transaction`, then run phases 1 and 2, then
+    ACK with the same stream-id and frame-id, setting D15's variables.
   - Answer HAPROXY-DISCONNECT with AGENT-DISCONNECT.
-  - Reject a frame without the FIN flag (error 10); no fragmentation is
-    needed.
-  - Write the JSON audit log line off the hot path: a channel to one writer
-    thread.
-- **Threading:** CRS evaluation takes 0.1–1 ms of CPU per request, which is
-  too long to run on a tokio I/O worker. Read frames on tokio and evaluate on
-  a fixed pool of N CPU threads (a bounded channel, so a full queue fails
-  fast and HAProxy's `set-on-error` takes over). ACKs go back through the
-  connection's writer task, out of order, which pipelining allows.
+- **Threading:** CRS evaluation takes about 0.1–1 ms of CPU per request
+  *(inferred)*, too long for a tokio I/O worker, so it runs on the runtime's
+  bounded pool and the audit line goes to one writer thread (D29, D40). ACKs
+  go back out of order, which pipelining allows.
 - Size: about 300–500 lines with the `spop` crate, or about 1k with a
   hand-written codec *(inferred)*.
 - No response phase means no request/response correlation cache, which removes

@@ -9,7 +9,7 @@ Each decision has three parts: the choice (**Decision**), its reasons (**Because
 Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 
 - D1 [engine](engine.md): our own engine from scratch; no fork of zentinel-modsec or parapet, no Coraza or libmodsecurity bindings
-- D2 [engine](engine.md): scope is a CRS profile plus the exclusion surface; anything else fails at load
+- D2 [engine](engine.md): scope is a CRS profile plus the exclusion surface; anything else fails at load; `initcol` compiles and errors only if reached
 - D3 [engine](engine.md): custom rules use the same subset, as general SecLang semantics
 - D4 [engine](engine.md): request side only; phase 3–4 rules load, warn and never run; response phases addable without breaking the API
 - D5 [engine](engine.md): the stock `coraza.conf-recommended` loads unmodified; we ship a trimmed one too
@@ -17,10 +17,10 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D7 [engine](engine.md): `&[u8]` values, typed variables, TX value ADT
 - D8 [engine](engine.md) (amended by D36): `regex::bytes` in byte mode with the `\x{HH}` rewrite
 - D9 [engine](engine.md): flat per-phase program, partially evaluated against the CRS setup
-- D10 [engine](engine.md): interpreter, per-match actions, transformation cache, regex prefilter, no unsafe
-- D11 [engine](engine.md): `barbacane-libinjection` behind a two-function seam; C through `cc` as fallback
-- D12 [engine](engine.md): at most 6 engine dependencies; no I/O, threads or global state in the engine; WASM not a goal but kept possible
-- D13 [engine](engine.md) (amended by D31): JSON-lines audit log
+- D10 [engine](engine.md): interpreter, per-match actions, transformation cache, regex prefilter; no I/O, threads, global state, `unsafe` or panics in the engine
+- D11 [engine](engine.md): `barbacane-libinjection` pinned and audited behind a two-function seam
+- D12 [engine](engine.md): a closed list of engine dependencies; WASM not a goal but kept possible
+- D13 [operations](operations.md) (amended by D31): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
 - D15 [integration](integration.md): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
@@ -33,12 +33,12 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D23 [conformance](conformance.md): e2e on HAProxy 3.2 and the newest release, including n42-gateway's rendered templates
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
 - D25 [build](build.md): `crates/` and `apps/` workspace layout
-- D26 [build](build.md): documentation conventions from speculaire
+- D26 [build](build.md): where each kind of document lives
 - D27 [build](build.md): CI grows with the code; shared workflows first
-- D28 [build](build.md): coding agents work against oracles, in small reviewed increments
-- D29 [integration](integration.md): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
-- D30 [operations](operations.md): one YAML file, a superset of coraza-spoa's; pinned CRS embedded
-- D31 [operations](operations.md) (amends D13): reload on SIGHUP or when the config's SHA-256 changes; atomic swap, old program kept on failure
+- D28 [build](build.md): how agent-written changes are scoped and reviewed
+- D29 [integration](integration.md) (amended by D40): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
+- D30 [operations](operations.md): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
+- D31 [operations](operations.md) (amends D13): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
 - D32 [operations](operations.md): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md): performance targets relative to coraza-spoa, measured by `bench/`
 - D34 [conformance](conformance.md): compatible means the engine check, the HAProxy check and score parity with Coraza
@@ -46,3 +46,5 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md): fail closed in deny mode, open in detect mode
 - D38 [integration](integration.md): 403 by default, 400 for rules 200002–200009, one HAProxy rule per status
+- D39 [build](build.md): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
+- D40 [integration](integration.md) (amends D29): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies

@@ -1,21 +1,21 @@
 # Decisions: engine
 
-Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluation of the `foulwaf` engine crate. Evidence: `docs/research/crs-inventory.md`, `docs/research/regex.md`, `docs/research/prior-art.md`, `docs/research/libinjection.md`.
+Scope, data model, compile model and evaluation of the `foulwaf` engine crate. Evidence: `docs/research/crs-inventory.md`, `docs/research/regex.md`, `docs/research/prior-art.md`, `docs/research/libinjection.md`.
 
 ## D1: Our own engine, from scratch
 
-- **Decision:** write a new engine. Do not fork zentinel-modsec or parapet, and do not bind Coraza (`coraza-sys`) or libmodsecurity. Lift ideas only: zentinel's regex prefilter (`src/operators/requirements.rs`), the in-process FTW runner, the setup-TX snapshot (`src/engine/transaction/initial.rs`), and zentinel's README fix-history table as a list of CRS gotchas.
+- **Decision:** write a new engine. Do not fork zentinel-modsec or parapet, and do not bind Coraza (`coraza-sys`) or libmodsecurity. Lift ideas only: zentinel's regex prefilter (`zentinel-modsec v0.19.0:src/operators/requirements.rs`), the in-process FTW runner, the setup-TX snapshot (`zentinel-modsec v0.19.0:src/engine/transaction/initial.rs`), and zentinel's README fix-history table as a list of CRS gotchas.
 - **Because:**
-  - zentinel-modsec targets libmodsecurity v3 quirk-for-quirk: per-phase `SecDefaultAction` merging, a `&str` data model with a U+F700 byte stand-in (`src/bytes.rs`), `Mutex::lock().unwrap()` on the hot path, about 17k lines. The opposite of minimal.
+  - zentinel-modsec targets libmodsecurity v3 quirk-for-quirk: per-phase `SecDefaultAction` merging, a `&str` data model with a U+F700 byte stand-in (`zentinel-modsec v0.19.0:src/bytes.rs`), `Mutex::lock().unwrap()` on the hot path, about 17k lines. The opposite of minimal.
   - parapet is close in philosophy but cannot load current CRS (no `SecRuleUpdateTargetById`, no `@beginsWith`), runs actions once per rule instead of once per match, and uses Unicode-mode regex without `(?s)`. Fixing that is close to rewriting its 5k lines.
-  - Bindings embed a Go runtime or C++ plus PCRE: not small, not simple.
-- **Revisit when:** never for the bindings. Reconsider lifting a whole module (multipart, libinjection port) if writing ours costs more than reviewing theirs.
+  - Bindings embed Go and its garbage collector, or C++ plus PCRE: not small, not simple.
+- **Revisit when:** never for the bindings. Reconsider lifting a whole module (multipart) if writing ours costs more than reviewing theirs.
 
 ## D2: Scope is a CRS profile, and loading is fail-closed
 
-- **Decision:** implement exactly what CRS v4 uses (5 directives, 19 operators, 20 transformations, 33 variables, about 23 actions, 6 `ctl:` forms; inventory in `docs/research/crs-inventory.md`), plus the exclusion surface users write (`SecRuleRemoveById`, `SecRuleRemoveByTag`, `SecRuleUpdateTargetById`/`ByTag`, `SecRuleUpdateActionById`, `SecDefaultAction`, `ctl:ruleRemoveById`, `ctl:ruleRemoveByTag`, `ctl:ruleRemoveByMsg`, `ctl:ruleRemoveTargetById`, `ctl:ruleRemoveTargetByTag`, `ctl:ruleEngine`), `Include` with globs for CRS plugins, and the engine knobs of D5. Anything else is a load-time error naming the directive, operator, action or variable.
-- **Out of scope:** persistent collections (`initcol`, `IP:`, `GLOBAL:`, `SESSION:`); `exec`, Lua, `@rbl`, `@geoLookup`, `@inspectFile`; real XPath (`XML` only ever takes `XML:/*` and `XML://@*`); `SecUnicodeMapFile` (hard-code ModSecurity's default code page if a test needs it).
-- **Because:** a security product that silently ignores a rule is worse than one that refuses to start. Fail-closed loading also surfaces CRS drift immediately (CRS 4.9 → 4.31 broke parapet). `initcol` appears only in rule 901320, disabled by default, so no persistent collections are needed.
+- **Decision:** implement exactly what CRS v4 uses (inventory and counts in `docs/research/crs-inventory.md`), plus the exclusion surface users write (`SecRuleRemoveById`, `SecRuleRemoveByTag`, `SecRuleUpdateTargetById`/`ByTag`, `SecRuleUpdateActionById`, `SecDefaultAction`, `ctl:ruleRemoveById`, `ctl:ruleRemoveByTag`, `ctl:ruleRemoveByMsg`, `ctl:ruleRemoveTargetById`, `ctl:ruleRemoveTargetByTag`, `ctl:ruleEngine`), `Include` with globs for CRS plugins, and the engine knobs of D5. Anything else is a load-time error naming the directive, operator, action or variable. `initcol` is the one exception: it is parsed and compiled, and a transaction that reaches it ends with an error.
+- **Out of scope:** persistent collections (`IP:`, `GLOBAL:`, `SESSION:`, and so `initcol` at run time); `exec`, Lua, `@rbl`, `@geoLookup`, `@inspectFile`; real XPath (`XML` only ever takes `XML:/*` and `XML://@*`); `SecUnicodeMapFile` (hard-code ModSecurity's default code page if a test needs it).
+- **Because:** a security product that silently ignores a rule is worse than one that refuses to start. Fail-closed loading also surfaces CRS drift immediately (CRS 4.9 → 4.31 broke parapet). `initcol` appears only in rule 901320 (`coreruleset v4.31.0:rules/REQUEST-901-INITIALIZATION.conf:453-454`), which CRS gates off with `TX:ENABLE_DEFAULT_COLLECTIONS`: a load error would make stock CRS fail to load (D4, D5), while no persistent collections are needed at run time.
 - **Revisit when:** a CRS release uses a feature outside the list. Each addition is a new decision; "for completeness" is not a reason.
 
 ## D3: Custom rules use the same subset
@@ -44,18 +44,18 @@ Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluati
 
 ## D7: Bytes, not strings
 
-- **Decision:** every value is `&[u8]` borrowed from the request buffer; transformations return `Cow<[u8]>`. Variables are a typed enum of the 33, with selectors parsed at load (all, exact key, regex key, exclusion, count). Keys are lowercased at load where the collection is case-insensitive (headers, ARGS, TX). TX maps an interned key to a value ADT (int or bytes) that keeps ModSecurity's "a string that parses as an int" semantics for `=+`.
+- **Decision:** every value is `&[u8]` borrowed from the request buffer; transformations return `Cow<[u8]>`. Variables are a typed enum of the 33, with selectors parsed at load (all, exact key, regex key, exclusion, count). Keys are lowercased at load where the collection is case-insensitive (headers, ARGS, TX). TX maps an interned key to a value ADT (int or bytes) that keeps ModSecurity's "a string that parses as an int" semantics for `=+`; TX ints are `i64` with saturating arithmetic. Domain values are newtypes: `RuleId(u32)`, `Paranoia` as an enum of PL1–PL4, and a status type over `NonZeroU16`.
 - **Because:** requests are not UTF-8. A `&str` model needs zentinel's stand-in hack, and Unicode-aware matching opens a bypass class (D8).
 - **Revisit when:** never without a measured reason.
 
 ## D8: Regexes on the `regex` crate in byte mode (amended by D36)
 
-- **Decision:** `regex::bytes` with `unicode(false)` and `dot_matches_new_line(true)`, after rewriting `\x{HH}` to `\xHH`. Patterns are compiled eagerly and deduplicated. Set `dfa_size_limit` after measuring.
+- **Decision:** `regex::bytes` with `unicode(false)` and `dot_matches_new_line(true)`, after rewriting `\x{HH}` to `\xHH`. Patterns are compiled eagerly and deduplicated. `dfa_size_limit` is open (`docs/TODECIDE.md`).
 - **Because:**
   - CRS forbids lookaround, backreferences, possessive quantifiers and atomic groups for RE2 compatibility; all 336 `@rx` patterns compile on the `regex` crate.
   - ModSecurity, the reference, uses PCRE without UTF: byte semantics. Go's `regexp` (Coraza) has ASCII-only `\w\d\s\b`, which byte mode matches too.
   - In Unicode mode `\d` matches Arabic digits, and `.`/`[^x]` don't match invalid UTF-8, so a `0xFF` byte breaks `.{0,100}`: a bypass risk.
-  - **Measured:** one pass of the 336 patterns over 3.8 KB: about 0.55–0.9 ms against 36–64 ms for Go `regexp` (`docs/research/regex.md`).
+  - **Measured:** one pass of the 336 patterns is far faster than on Go `regexp` (`docs/research/regex.md`), measured without multi-line mode; re-measure with D36's `m`.
 - **Revisit when:** a regression test fails only because of byte semantics. Multi-line mode is D36.
 
 ## D9: A flat compiled program, partially evaluated against the config
@@ -78,41 +78,36 @@ Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluati
   - an interpreter over the flat program; no JIT and no `RegexSet` merging (rules differ in targets, transformations and side effects);
   - actions run **per matched value**, not per rule;
   - a per-transaction transformation cache keyed by (value id, chain-prefix id);
-  - a regex prefilter from `regex-syntax` (required literals, minimum length), as zentinel's `requirements.rs` and Coraza's `SecRxPreFilter`;
+  - a regex prefilter from `regex-syntax` (required literals, minimum length), as zentinel's `requirements.rs` and Coraza's `SecRxPreFilter` (what `SecRxPreFilter Off` does: `docs/TODECIDE.md`);
   - `@pm`/`@pmFromFile` on `aho-corasick`, built once and shared;
-  - buffer reuse per transaction; no global mutable state. The compiled ruleset is `Send + Sync` behind an `Arc`; a transaction is owned by one thread;
-  - `#![forbid(unsafe_code)]`, and no panic on request data.
-- **Because:** with 50 chains mostly prefixed `t:none,t:urlDecodeUni`, the cache is the biggest algorithmic win; Coraza has it, neither Rust engine does. Per-rule actions under-score whenever several values match (parapet's bug).
+  - buffer reuse per transaction. The program is `Send + Sync` behind an `Arc`; a transaction is owned by one thread;
+  - the engine does no I/O, spawns no threads, holds no global mutable state, has `#![forbid(unsafe_code)]`, and never panics on request data or rule files. The runtime and the integrations own all I/O and threads (D29).
+- **Because:** with 50 chains mostly prefixed `t:none,t:urlDecodeUni`, the cache is the biggest algorithmic win; Coraza has it, neither Rust engine does. Per-rule actions under-score whenever several values match (parapet, `docs/research/prior-art.md`).
 - **Revisit when:** a profile shows a different bottleneck.
 
 ## D11: libinjection from `barbacane-libinjection`, behind a two-function seam
 
-- **Decision:** depend on `barbacane-libinjection` (pure Rust, BSD-3, only dependency `bitflags`) through
+- **Decision:** depend on `barbacane-libinjection` (pure Rust, BSD-3, library name `libinjectionrs`; dependencies `bitflags` and `smallvec` (default feature), and an offline build script with a `serde_json` build-dependency) through
 
   ```rust
-  fn detect_sqli(input: &[u8]) -> Option<[u8; 8]>;
+  fn detect_sqli(input: &[u8]) -> Option<Fingerprint>; // Fingerprint::as_bytes() -> &[u8]
   fn detect_xss(input: &[u8]) -> bool;
   ```
 
-  Keep a differential test against C libinjection at a pinned tag in CI (D22). Upstream the keyword-lookup allocation fix (`generated_data.rs:9642`).
+  Keep a differential test against C libinjection at a pinned tag in CI (D22). Upstream the keyword-lookup allocation fix (`barbacane-libinjection 0.1.4:src/generated_data.rs:9642`).
+
+  **Exception to dependency vetting:** the crate has a single maintainer and is at 0.1.x. It is pinned `=0.1.4`, audited with cargo-vet in `supply-chain/`, and used with `default-features = false, features = ["std"]` unless `smallvec` is measured to help.
 - **Because:**
   - **Measured:** 0 differences against C v4.0.3 in SQLi verdict, fingerprint and XSS verdict over 2,319,447 inputs (`docs/research/libinjection.md`).
   - Writing our own is porting about 4.5k lines of byte-exact C for no gain. The FFI crates run git, make, bindgen or python at build time.
-  - **Cost:** SQLi is about 3x slower than C (3.6 µs against 0.9 µs per call; 2.7 µs with the patch): about 65 µs per request with 20 values, against about 25 µs in C.
-- **Revisit when:** libinjection still dominates the profile after the patch: switch to the vendored C through `cc` behind the seam (one file, C enters the trust boundary). Or when the crate goes unmaintained.
+  - **Cost:** SQLi is about 4x slower than C (3x with the patch). SQLi plus XSS on 20 values costs about 86 µs (65 µs patched) against about 25 µs in C (`docs/research/libinjection.md`).
+- **Revisit when:** libinjection still dominates the profile after the patch, or the crate goes unmaintained: fix or fork the Rust crate. Binding C libinjection would need its own `-sys` crate outside the engine's `forbid(unsafe_code)` (D10), and a new decision.
 
-## D12: A small engine crate, with no I/O
+## D12: A closed list of engine dependencies
 
-- **Decision:** the engine depends on at most 6 crates: `regex`, `regex-syntax`, `aho-corasick`, `memchr`, `barbacane-libinjection`, `sha1`; XML through `quick-xml` with no entity expansion or a hand-rolled tokenizer for the two pseudo-XPaths; JSON through a hand-rolled streaming tokenizer (flattening to `json.a.b`, with a depth limit) or `serde_json`. It has no HTTP, async or file-watching dependency, spawns no threads and holds no global mutable state; integrations are separate crates (D29). WASM and `no_std` are not goals, but those constraints keep a WASM build (proxy-wasm) possible; FFI is allowed in principle, but pure Rust is preferred where it costs little.
+- **Decision:** the engine depends on `regex`, `regex-syntax`, `aho-corasick`, `memchr`, `barbacane-libinjection` and `sha1`, plus the XML and JSON parsers `docs/TODECIDE.md` picks, if any. Any other crate needs a decision. It has no HTTP, async or file-watching dependency, and follows D10's no-I/O, no-threads, no-`unsafe` rule; integrations are separate crates (D29). WASM and `no_std` are not goals, but those constraints keep a WASM build (proxy-wasm) possible.
 - **Because:** the user asked for small, simple and fast, and "easiest, simplest, most efficient" over WASM.
 - **Revisit when:** a dependency would replace more of our code than it adds review burden, or a proxy-wasm integration is requested.
-
-## D13: The audit log is JSON lines (amended by D31)
-
-- **Decision:** one JSON line per logged transaction: HAProxy `unique-id`, client, request line, matched rules (id, msg, data, tags, severity), anomaly scores and the verdict. `SecAuditEngine`, `SecAuditLogRelevantStatus` and `SecAuditLogParts` are honoured; the other `SecAuditLog*` directives are parsed and ignored with a warning. No ModSecurity native format.
-- **Because:** the user asked for JSON; the native format is a subsystem of its own.
-- **Revisit when:** a consumer needs another format.
-
 
 ## D35: A truncated body is inspected as far as it goes
 
@@ -123,7 +118,7 @@ Index: `docs/decisions/README.md`. Scope, data model, compile model and evaluati
   The engine does not deny on truncation itself. Once enforcing, a deployment either denies on `INBOUND_DATA_ERROR` with a rule of its own, or raises HAProxy's `tune.bufsize` to fit its bodies.
 - **Because:** a SPOE message holds at most one HAProxy buffer (16 KB by default), against CRS's 13 MB body limit. Measured (`docs/research/haproxy-spoe.md`, "Truncated bodies in Coraza and coraza-spoa"):
   - Coraza already tolerates a cut multipart, urlencoded or XML body at its limit;
-  - it denies every cut JSON body with 400, which would block every JSON request over about 16 KB;
+  - it denies every cut JSON body with 400, which would block every JSON request over the message cap (8 KB with the default 16 KB buffer, D18);
   - coraza-spoa never sets the flag, so it also denies cut multipart uploads.
 - **Cost:** a documented difference from Coraza on truncated JSON: the score differential (D22) leaves those requests out. The bytes past the cut are never inspected, so padding hides an attack there unless the deployment denies on `INBOUND_DATA_ERROR`.
 - **Revisit when:** Coraza tolerates truncated JSON (then the difference disappears), or large bodies must be fully inspected (D14).

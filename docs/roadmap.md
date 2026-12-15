@@ -8,8 +8,7 @@
      `normalizePath(Win)` each have ModSecurity-specific edge cases (`%u`
      encoding, partial entities, invalid sequences).
    - Port them line by line from Coraza (`internal/transformations`, about
-     2.2k lines with docs). Diff-test them against Coraza; parapet did that and
-     found 2 Coraza bugs.
+     2.2k lines with docs). Diff-test them against Coraza (D22).
 2. **Body processors.**
    - urlencoded with ModSec semantics: `+`, a parameter without `=`, duplicate
      keys, `%` errors setting `URLENCODED_ERROR`.
@@ -18,7 +17,8 @@
      `FILES_NAMES`, `MULTIPART_PART_HEADERS`. This is consistently the
      biggest long-tail item in both Rust projects.
    - JSON: flatten to `json.a.b` keys and enforce a depth limit.
-   - XML: two pseudo-XPaths only. Use quick-xml with no entity expansion.
+   - XML: two pseudo-XPaths only, no entity expansion (the parser is open:
+     `docs/TODECIDE.md`).
 3. **Collection semantics.**
    - Case-insensitive keys for headers, ARGS and TX.
    - Regex key selectors, exclusions and `&count`.
@@ -26,7 +26,7 @@
    - `capture` into `TX:0..9`.
    - Actions executed **per matched value**, not per rule.
 4. **Flow.**
-   - Phases 1–5 and `SecDefaultAction` resolving `block`.
+   - Phases 1, 2 and 5, and `SecDefaultAction` resolving `block`.
    - `skipAfter`/`SecMarker`, chains, `multiMatch`.
    - DetectionOnly vs On.
    - Interruption semantics.
@@ -34,21 +34,19 @@
    usable in production.
    - Config time: `SecRuleRemoveById`, `SecRuleRemoveByTag` and
      `SecRuleUpdateTargetById`/`ByTag`.
-   - Runtime: `ctl:ruleRemove*` and `ctl:ruleEngine`.
+   - Per-request (`ctl:`): `ctl:ruleRemove*` and `ctl:ruleEngine`.
    - CRS plugins (`Include` of `plugins/*-before.conf`, `*-config.conf`,
      `*-after.conf`).
 6. **libinjection** (`@detectSQLi`, `@detectXSS`).
    - Only 4 rules use it, but they are the flagship PL1 SQLi/XSS rules (942100,
      941100 family).
-   - Decided: reuse `barbacane-libinjection` behind a two-function seam.
-     `research/libinjection.md` has the measurements.
+   - Decided in D11; `research/libinjection.md` has the measurements.
 7. **HTTP edge cases** around the WAF: HTTP/0.9, CONNECT, raw fragments,
    duplicate headers. These depend on the integration, not the engine. Budget a
    documented overrides list like Coraza's.
 8. **Response phases** (950–956, 959, 980). These need response body buffering,
    MIME-type gating and limits. Both Rust projects mostly skipped them in their
-   harness. **Deferred**: they are out of scope for the first releases (114 of
-   the 5,352 tests).
+   harness. **Deferred** (D4).
 
 Items 1–4 get you to about 90%. Items 2, 5, 7 and 8 are where the months go.
 
@@ -70,10 +68,10 @@ commit (heavily AI-assisted), and stalled around 96%. zentinel took about
 
 Dropping response phases saves about 1–2 weeks; the SPOA adds about 1. That
 is roughly 3–4 months to something we would put in front of production
-traffic. A first prototype behind HAProxy comes in about 5–6 weeks. The code target is
-6–9k lines of engine (excluding libinjection data). That is about a third of
-Coraza, mainly because we skip general SecLang, the audit-log subsystem,
-persistent collections and the plugin registries.
+traffic. A first prototype behind HAProxy comes in about 5–6 weeks. The code
+target is 6–9k lines of engine (excluding libinjection data). That is about a
+third of Coraza, mainly because we skip general SecLang, the ModSecurity
+audit-log formats, persistent collections and the plugin registries.
 
 ### With coding agents
 
@@ -110,40 +108,29 @@ overlapping M3), instead of 5–6 weeks and
 3–4 months. The total shrinks less than the coding phases because review,
 the long tail and validation don't compress.
 
-Conditions for this to hold:
-- **The oracles exist before the code:**
-  - the CRS regression runner;
-  - the transformation and body-processor differential tests against
-    Coraza;
-  - the score-parity check;
-  - the libinjection differential test.
-
-  Agents converge fast against a machine-checkable target and drift without
-  one.
-- **Small reviewed increments,** each tied to tests that now pass. This
-  avoids a 17k-line codebase nobody fully understands, which is the zentinel
-  failure mode.
-- **The fail-closed scope list** (D2) is the boundary agents must not
-  cross. Agents tend to add features "for completeness".
+Conditions for this to hold are D28's: the oracles exist before the code
+(D22), changes come in small reviewed increments, and D2's scope list is the
+boundary.
 
 ## Risks
 
 - **Silent semantic divergence.** FTW passes but scores differ, or a decoding
   edge case becomes a bypass. Mitigate with differential testing against
-  Coraza and ModSecurity plus fuzzing.
+  Coraza (D22) plus fuzzing.
 - **CRS drift.** CRS evolves (CRS 4.9 → 4.31 broke parapet). Fail-closed
-  loading surfaces this immediately. Pin the CRS version and track upstream
-  in CI.
+  loading surfaces this immediately (D2). Pin the CRS version and track
+  upstream in CI.
 - **libinjection quality.** All Rust ports are young and partly AI-generated.
-  We re-ran the differential test ourselves (`research/libinjection.md`): no differences on
-  2.3M inputs. The crate has a single maintainer and is at version 0.1.x, so
-  keep the differential test in our CI and keep a swap seam.
+  The crate has a single maintainer and is at version 0.1.x: D11 pins and
+  audits it behind a seam, and D22 keeps the differential test in CI.
 - **SPOE body cap.** HAProxy sends at most `tune.bufsize` worth of body, and
-  a NOTIFY that is too big fails open. D18, D35 and D37 cover the handling.
+  a NOTIFY that is too big fails the message; D37 makes that a reject in
+  deny mode. D18 and D35 cover the rest.
 - **"Minimal" erosion.** Every user request ("support `@rbl`", "support
-  `SESSION`") pushes toward full SecLang. The fail-closed scope list is the
-  defence, so write it down as an ADR.
-- **Regex memory.** Lazy-DFA caches per thread across about 330 regexes can
-  grow under load. Measure, and set `dfa_size_limit`.
-- **CRSLang may replace SecLang** as the CRS source format in a few years.
-  Keep the parser a thin front end over our own IR.
+  `SESSION`") pushes toward full SecLang. The fail-closed scope list (D2) is
+  the defence.
+- **Regex memory.** Lazy-DFA caches per thread across 336 regexes can grow
+  under load (D33; `dfa_size_limit` is open in `docs/TODECIDE.md`). The regex
+  numbers predate D36's `m` and must be re-measured (`research/regex.md`).
+- **CRSLang may replace SecLang** as the CRS source format in a few years
+  (D9).

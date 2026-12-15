@@ -1,8 +1,8 @@
 # Architecture
 
-foulwaf is a small, fast web application firewall in Rust that runs the OWASP Core Rule Set (CRS) v4 behind a proxy, HAProxy first. It has three layers (D29):
+foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layers (D29):
 
-1. **Engine.** A library that loads the slice of SecLang that CRS uses, compiles it into a flat program per phase, and evaluates requests against it. It knows no proxy (D1–D13).
+1. **Engine.** A library that loads the slice of SecLang that CRS uses, compiles it into a flat program per phase, and evaluates requests against it. It knows no proxy and does no I/O (D1–D12).
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
@@ -21,16 +21,17 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 
 | Word | Meaning |
 |---|---|
-| *CRS profile* | The closed subset of SecLang foulwaf implements: 5 directives, 19 operators, 20 transformations, 33 variables, about 23 actions and 6 `ctl:` forms, plus the exclusion directives (D2). |
+| *CRS profile* | The closed subset of SecLang foulwaf implements, plus the exclusion directives (D2; counts in `docs/research/crs-inventory.md`). `initcol` is in it as a parse-only action: it compiles, and reaching it fails the transaction. |
 | *exclusion surface* | `SecRuleRemoveById`/`ByTag`, `SecRuleUpdateTargetById`/`ByTag`, `SecRuleUpdateActionById`, and the `ctl:` forms a CRS plugin or exclusion rule uses (D2). |
 | *program* | A compiled rule set: one flat list of operations per phase, with chains folded, `skipAfter` resolved to an index and constant setup `setvar`s pre-evaluated (D9). Immutable and shared by all transactions. |
 | *transaction* | One request's evaluation state: collections, `TX`, the transformation cache and the matched rules. Owned by one thread. |
 | *transformation chain* | The ordered `t:` list of a rule; interned at compile time and the key of the per-transaction cache (D10). |
 | *anomaly score* | The sum CRS keeps in `TX:inbound_anomaly_score_pl*`; rule 949110 blocks when it reaches the threshold. |
+| *runtime* | The `foulwaf-runtime` layer: config, loading and reload, evaluation pool, audit log, verdict summary, metrics (D29). Say *async executor* for tokio and the like, and *per-request (`ctl:`)* for rule changes made during a transaction. |
 | *integration* | A binary in `apps/` that connects one proxy to the runtime by translating that proxy's *wire contract* (D29). |
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
 | *request* | The engine's normalised input: connection, request line, headers, body and whether it is truncated. Every integration decodes into it. |
-| *verdict* | The engine's output (interruption, matched rules, anomaly scores), summarised by the runtime as action (`deny`, `redirect`, `drop` or none), status, rule ids, score and error, which each integration encodes; over SPOE as `txn.coraza.*` variables (D15, D29). |
+| *verdict* | The engine's output (interruption, matched rules, anomaly scores), summarised by the runtime as action (`deny` or none; the wire contract's `redirect` and `drop` are never produced), status, rule ids, score and error, which each integration encodes; over SPOE as `txn.coraza.*` variables (D15, D29). |
 | *detect mode* | HAProxy logs the verdict but never enforces it (`waf-mode: detect` in n42-gateway, D19). |
 | *deny mode* | HAProxy enforces the verdict with its own `deny` rules (D18). |
 | *fail open / fail closed* | What HAProxy does when the agent errors or times out: pass the request, or reject it. Open in detect mode, closed in deny mode (D37). |
@@ -56,11 +57,11 @@ These words have one meaning everywhere: in code, docs, logs and commits.
                    (load time: unsupported feature = error)        (request time: no I/O)
 ```
 
-- **Parser:** reads the SecLang files, handles `Include`, continuations and quoting, and produces an AST. Anything outside the CRS profile is an error naming the feature and its file and line.
+- **Parser:** reads SecLang sources, handles continuations and quoting, and produces an AST. `Include` goes through a resolver the runtime supplies (path in, bytes out); the parser never touches the file system. Anything outside the CRS profile is an error naming the feature and its file and line.
 - **Compiler:** applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains, resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode (D8) and pre-evaluates the CRS setup (D9).
 - **Transaction:** fills the collections from the request line, headers and body, runs a phase's program, and returns an interruption and the matched rules. Body processors: urlencoded, multipart, JSON, XML (two pseudo-XPaths only).
 - **Detectors:** `@detectSQLi` and `@detectXSS` through `barbacane-libinjection` behind a two-function seam (D11).
-- **Runtime:** reads the YAML config (D30) and compiles one program per application, reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread, summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades (D13, D29, D32).
+- **Runtime:** reads the YAML config (D30) and compiles one program per application, reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread, summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades. A panic or an expired job fails only its own request (D13, D29–D32, D40).
 - **SPOE agent:** negotiates the HELLO, decodes NOTIFY arguments under coraza-spoa's names into a request, submits it to the runtime, and encodes the verdict summary as `set-var` actions (D14–D18).
 
 ## Flows
@@ -78,36 +79,18 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 The engine mirrors Coraza's phase API, which integrations already understand:
 
 ```rust
-let waf = Waf::from_files(["coraza.conf", "crs-setup.conf", "rules/*.conf"])?; // Arc-able, immutable
-let mut tx = waf.transaction(conn);
+let program = Program::compile(&sources, &resolver)?; // the runtime supplies the sources and the Include resolver; immutable, Arc-able
+let mut tx = program.transaction(conn);
 tx.request_line(method, uri, proto);
 tx.request_header(k, v); /* ... */
 if let Some(i) = tx.process_request_headers() { return deny(i) }
 tx.request_body_chunk(bytes)?; /* respects limits and limit actions */
 if let Some(i) = tx.process_request_body()? { return deny(i) }
-tx.process_logging(); // the callback receives the matched rules
+let verdict = tx.process_logging(); // matched rules and anomaly scores, for the runtime's audit line
 ```
 
-The engine has no HTTP, async or file-writing dependency, spawns no threads and holds no global state (D12); the runtime and the integrations own all I/O and threads. An in-process embedding (tower, pingora) calls this API directly.
+The engine does no I/O and spawns no threads (D10, D12); the runtime and the integrations own both. An in-process embedding (tower, pingora) calls this API directly.
 
 ## Layout
 
-| Path | Contents |
-|---|---|
-| `crates/engine` | `foulwaf-engine`: parser, compiler, program, transaction, body processors, detectors (planned, D25) |
-| `crates/runtime` | `foulwaf-runtime`: config, loading and reload, evaluation pool, audit-log writer, verdict summary, metrics (planned, D29–D32) |
-| `apps/spoa` | `foulwaf-spoa`: the SPOE agent (planned, D14–D18) |
-| `conformance/` | in-process CRS regression runner and its skip list (planned, D21) |
-| `oracle/` | Go module running Coraza for differential tests, test-only (planned, D22) |
-| `fuzz/` | cargo-fuzz targets, a workspace of its own (planned, D22) |
-| `e2e/` | go-ftw through HAProxy 3.2 and the newest release and the agent (planned, D23) |
-| `bench/` | latency, throughput, memory and size against coraza-spoa (planned, D33) |
-| `docs/research/experiments/` | the throwaway programs behind the research measurements |
-
-## Documents
-
-- [`README.md`](README.md): what foulwaf is and its status.
-- [`docs/decisions/`](docs/decisions/README.md): every design choice and its reason (`Dn`), one file per topic, plus an index.
-- [`docs/TODECIDE.md`](docs/TODECIDE.md): open questions, each with a proposed default.
-- [`docs/roadmap.md`](docs/roadmap.md): where the effort goes, estimates and risks.
-- [`REFERENCES.md`](REFERENCES.md): the research notes in `docs/research/` and the upstream sources they cite.
+The workspace layout is D25. `docs/research/experiments/` holds the throwaway programs behind the research measurements.

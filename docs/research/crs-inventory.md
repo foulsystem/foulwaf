@@ -1,6 +1,5 @@
 # Research: what CRS uses, and what "compatible" means
 
-
 There is one objective contract: the **CRS regression suite**.
 
 - It contains **5,352 test cases** in 336 YAML files under
@@ -23,16 +22,9 @@ Where existing engines stand, according to the CRS docs
     (HTTP/0.9, CONNECT, `#` in the path) before the WAF sees them.
   - Expect the same class of overrides for any Rust HTTP stack.
 
-So "compatible" in practice means passing go-ftw against our engine, minus a
-short, documented list of HTTP-stack overrides.
-
-Note that FTW checks **rule IDs fired**, not anomaly scores.
-
-- An engine can pass FTW and still score differently.
-- Example: parapet runs `setvar` once per rule instead of once per matched
-  value, so it under-scores whenever several arguments match the same rule.
-- We need a second check for blocking decisions and scores. Coraza or
-  ModSecurity can serve as a differential oracle for that.
+FTW checks **rule IDs fired**, not anomaly scores, so an engine can pass it
+and still score differently (parapet does, [`prior-art.md`](prior-art.md)). Coraza serves as
+the score oracle (D22). The definition foulwaf adopts is D34.
 
 ## What CRS actually uses
 
@@ -189,7 +181,8 @@ transformation caching very effective.
 - All 702 `setvar` uses target **TX**: 617 are `=+` and 85 are `=`.
 - `initcol` (IP and GLOBAL collections) appears only in rule 901320, which is
   disabled by default (`TX:ENABLE_DEFAULT_COLLECTIONS`). So **no persistent
-  collections are needed.**
+  collections are needed.** The rule still has to load, so `initcol` compiles
+  and fails only a transaction that reaches it (D2).
 
 **`ctl:` forms**
 

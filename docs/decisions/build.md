@@ -1,6 +1,6 @@
 # Decisions: repository, build and CI
 
-Index: `docs/decisions/README.md`. Repository conventions, ported from spnngl/speculaire, and how the work is done.
+Repository conventions, Rust conventions, and how the work is done.
 
 ## D24: Rust, Apache-2.0, ported code credited
 
@@ -14,8 +14,8 @@ Index: `docs/decisions/README.md`. Repository conventions, ported from spnngl/sp
 
   | Path | Package | Role |
   |---|---|---|
-  | `crates/engine` | `foulwaf-engine` | SecLang subset parser, compiler, evaluator (D2–D13) |
-  | `crates/runtime` | `foulwaf-runtime` | config, rule loading and reload, evaluation pool, audit-log writer, verdict summary, metrics and logs (D29–D32) |
+  | `crates/engine` | `foulwaf-engine` | SecLang subset parser, compiler, evaluator (D2–D12) |
+  | `crates/runtime` | `foulwaf-runtime` | config, rule loading and reload, evaluation pool, audit-log writer, verdict summary, metrics and logs (D13, D29–D32, D40) |
   | `apps/spoa` | `foulwaf-spoa` | the SPOE agent (D14–D18) |
   | `conformance/` | — | in-process CRS regression runner and skip list (D21) |
   | `oracle/` | — | Go module running Coraza for differential tests, never shipped (D22) |
@@ -23,14 +23,14 @@ Index: `docs/decisions/README.md`. Repository conventions, ported from spnngl/sp
   | `e2e/` | — | go-ftw through HAProxy 3.2 and the newest release (D23) |
   | `bench/` | — | latency, throughput, memory and size against coraza-spoa (D33) |
 
-- **Because:** the same split as speculaire's D62; it keeps the engine free of I/O (D12).
+- **Because:** it keeps the engine free of I/O (D10) and each integration thin (D29).
 - **Revisit when:** an integration needs code that fits neither its app nor `foulwaf-runtime`.
 
 ## D26: Documentation conventions
 
-- **Decision:** as in speculaire:
-  - `ARCHITECTURE.md`: scope, vocabulary, components, flows, layout;
-  - `docs/decisions/`: numbered decisions by topic, with this index; a changed decision changes in the same change as the code;
+- **Decision:**
+  - `ARCHITECTURE.md`: scope, vocabulary, components, flows (the layout is D25);
+  - `docs/decisions/`: numbered decisions by topic, with an index (`docs/decisions/README.md`);
   - `docs/TODECIDE.md`: open questions with proposed defaults;
   - `docs/research/`: notes with file:line citations at named versions; `REFERENCES.md` lists them and the upstream clones;
   - `docs/roadmap.md`: milestones, estimates and risks;
@@ -41,13 +41,30 @@ Index: `docs/decisions/README.md`. Repository conventions, ported from spnngl/sp
 
 ## D27: CI grows with the code
 
-- **Decision:** the docs-only repository runs the shared workflows of `spnngl/.github` at `@main`: Conventional Commits (`commit.yml`), actionlint and zizmor (`lint.yml`), betterleaks (`betterleaks.yml`), Renovate config validation (`renovate.yml`), with speculaire's hardening rules (`.github/AGENTS.md`). The first crate brings the Cargo tooling and workflows from speculaire, adapted: `justfile` with `just check`, `ci.yml` with a single `required` job, `rustfmt.toml`, `clippy.toml`, `[workspace.lints]`, `deny.toml`, `taplo.toml`, `_typos.toml`, `.config/nextest.toml`, `advisories.yml`, cargo-vet; `fuzz.yml` comes with the first fuzz target, `mutants.yml` and `deep.yml` (cargo-careful) after that, and a musl release workflow with the first release.
+- **Decision:** CI is added in this order:
+  1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
+  2. with the first crate: the Cargo tooling and workflows of spnngl/speculaire, adapted, behind `just check` and a single required `ci.yml` job;
+  3. with the first fuzz target: the fuzz workflow;
+  4. after that: mutation testing and cargo-careful;
+  5. with the first release: a musl release workflow.
 - **Because:** those workflows fail without a workspace, `Cargo.lock`, `fuzz/` or `supply-chain/`.
 - **Cost:** until `ci.yml` exists, no check is required, so Renovate's automerge only waits for the shared checks.
 - **Revisit when:** the first crate lands.
 
 ## D28: Working with coding agents
 
-- **Decision:** agents write code only against an existing oracle (D21, D22), in small reviewed increments, each tied to tests that now pass. A human reads every decoder and parser. The scope list of D2 is the boundary: no feature lands "for completeness".
+- **Decision:** agents write code only against an existing oracle (D21, D22), in small reviewed increments, each tied to tests that now pass. A human reads every decoder and parser. The scope list of D2 is the boundary.
 - **Because:** agents converge fast against a machine-checkable target and drift without one. Both prior-art engines were AI-assisted: parapet reached about 94% in days and stalled; zentinel needed about 11 months and 17k lines for 97.7%. Review, not typing, is the bottleneck (`docs/roadmap.md`).
 - **Revisit when:** the long tail is done.
+
+## D39: Rust conventions
+
+- **Decision:** following the rs-coding skill (`spnngl/agent-skills:skills/rust/rs-coding`):
+  - **Toolchain:** edition 2024 and the `rust-toolchain.toml` pin of D24; a virtual workspace root with `resolver = "3"`.
+  - **MSRV:** `rust-version` in `[workspace.package]`, inherited by every crate, set to the pinned stable when the first crate lands. It is at least the highest MSRV of the dependencies (today 1.89, for `serde-saphyr` 3.1.0; `sha2` 0.11 needs 1.88, `quick-xml` 0.42 needs 1.86). CI checks it with `cargo +<msrv> check`.
+  - **Errors:** the engine and the runtime return `thiserror` enums, one per operation; a load error carries the file path and line. Only `apps/` use `anyhow`, with `.context()` at each boundary. An error is returned or logged, never both.
+  - **Lints:** `[workspace.lints]` warns on `clippy::pedantic` and denies `unwrap_used`, `panic` and `allow_attributes_without_reason`. Parser, transformation and body-processor modules also deny `indexing_slicing` and `arithmetic_side_effects`. A lint is suppressed only with `#[expect(lint, reason = "...")]`.
+  - **Release profile:** decided in its own decision before D33's first measurement (`docs/TODECIDE.md`).
+- **Because:** these code paths read attacker-controlled bytes, and D10 forbids panics on them: the lints turn a panic path into a compile error. Typed errors let the runtime report a bad rule file with its location; `anyhow` belongs where an error is only shown.
+- **Cost:** pedantic lints and checked indexing make parser code longer. The MSRV follows the newest dependency rather than the users' toolchains.
+- **Revisit when:** a dependency raises its MSRV past the pin, or a lint costs more than it catches.

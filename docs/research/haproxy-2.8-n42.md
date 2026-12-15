@@ -1,7 +1,5 @@
 # Research: HAProxy 2.8 and n42-gateway
 
-> **Scope change:** D16 now targets HAProxy 3.2 and later only. The 2.8/3.0 sections below are kept as evidence for that choice; the n42-gateway hook section and "n42-gateway with HAProxy 3.2" still apply.
-
 Production runs n42-gateway v0.16.4, which embeds `haproxy:2.8.32-alpine`
 (`n42-gateway v0.16.4:rootfs/Dockerfile:15`). Sources:
 - n42-gateway at tags v0.16.4 and v0.17.0;
@@ -124,30 +122,20 @@ stalled until the processing timeout (fixed in `851e52b55`).
     (`v2.8.0:include/haproxy/channel-t.h:122-127`).
   - It buffers at most one buffer, which is the same truncation story as in
     [`haproxy-spoe.md`](haproxy-spoe.md).
-- **Fail mode with n42 defaults is fail-open** (no `set-on-error`). Decide
-  whether that is acceptable in the first rollout (detect mode first is the
-  usual path anyway).
+- **Fail mode with n42 defaults is fail-open** (no `set-on-error`); D37
+  decides it.
 - **2.8 backports worth having:** six SPOE BUG/MEDIUM fixes after 2.8.0, for
   example `5bacdae3f` "always retry on send failure" and `22878427f`
   "create an applet if the thread has none". 2.8.32 has all of them. 2.8 is
   maintained "till around Q2 2028" (`INSTALL:4-5` in haproxy-2.8).
 
-## One agent for 2.8, 3.0 and 3.1+
+## The `spop` crate's handshake
 
-| Concern | 2.8 / 3.0 (old engine) | 3.1+ (mux) | What the agent does |
-| --- | --- | --- | --- |
-| HELLO | announces `pipelining,async` | announces `pipelining` | reply `version=2.0`, `capabilities=pipelining`, `max-frame-size` = HAProxy's value, ignore unknown capabilities |
-| Health check | `option spop-check` (HELLO with `healthcheck=true`) | same, re-added as a tcp-check | reply AGENT-HELLO, then close |
-| Fragments | possible unless `no option send-frag-payload`, but never sent to us | removed | treat non-FIN or UNSET frames as fatal: AGENT-DISCONNECT status 10 |
-| Pipelining | up to `max-waiting-frames` (20) | 20 per connection, hardcoded | ACK out of order on the same connection |
-| Backend | `mode tcp` | `mode tcp` is auto-converted to `mode spop`; `mode spop` is a parse error before 3.1 | template `mode tcp` for both |
-| SPOE file options | `timeout hello/idle`, `no option send-frag-payload`, `max-waiting-frames` | accepted and ignored | keep them in one template |
-
-The Rust `spop` crate handles this handshake correctly by inspection: it
-drops unknown capabilities, negotiates the minimum frame size and always sets
-FIN. But its CI only tests HAProxy 3.2 and 3.4, and its example uses
-`mode spop`. **We add our own HAProxy 2.8 integration test.** Also call
-`set_max_frame_size` after negotiation; the codec default is 1 MiB.
+On 2.8 and 3.0 HAProxy announces `pipelining,async`; from 3.1 it announces
+`pipelining` only. The Rust `spop`
+crate handles either handshake correctly by inspection: it drops unknown
+capabilities, negotiates the minimum frame size and always sets FIN (D16,
+D17).
 
 ## n42-gateway with HAProxy 3.2
 
@@ -170,17 +158,3 @@ Not run: 3.3 and 3.4 (expected: the 3.2 result plus a `master-worker` deprecatio
 Two n42-gateway bugs, the same on every HAProxy version:
 - **Per-path `waf-mode` is wrong in Coraza mode.** The `{ var(txn.pathID) … }` condition is appended only to the last of the eight Coraza rules (`haproxy.tmpl:694-705`). So when one path of a backend is in `deny` mode, the redirect, deny and drop rules apply to that backend's `detect` paths too.
 - **The template fails open when the agent is unreachable.** There is no `option set-on-error`, so the 504 rule on `txn.coraza.error` only fires when the agent itself sets the variable. In the test, a deny-mode request against a dead agent reached the (also dead) backend and got 503. This confirms D20's premise.
-
-## Effect on the plan (as first written, for 2.8/3.0)
-
-- No change to the engine. The agent gains one requirement: the coraza-spoa
-  wire contract. The integration test matrix becomes HAProxy 2.8, 3.0 and
-  3.2 (n42 v0.16 / v0.17 / v0.18), like coraza-spoa's.
-- Go-ftw through HAProxy should run against n42-gateway's *generated*
-  config (a kind cluster, or the rendered templates in plain HAProxy
-  containers), not only our own hand-written config, because the template is
-  what production runs.
-- **Drop-in comparison:** since both agents speak the same contract, coraza-spoa
-  can replace ours (and the reverse) behind the same n42 config. That gives a
-  free A/B setup: same traffic, compare verdicts, scores and latency before
-  switching.

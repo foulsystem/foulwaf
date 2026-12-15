@@ -8,7 +8,7 @@ Include the version or commit, the HAProxy version, the CRS version and paranoia
 
 In scope:
 
-- a request that Coraza with the same CRS version, configuration and paranoia level detects, and foulwaf does not: a decoding, parsing or evaluation difference is a bypass;
+- a request that Coraza with the same CRS version, configuration and paranoia level detects, and foulwaf does not: a decoding, parsing or evaluation difference is a bypass, except the documented differences (D4 response phases, D35 truncated bodies);
 - a request that crashes the agent, hangs it, or makes its memory or CPU use grow out of proportion to the request;
 - a rule file that loads without error but is not evaluated as written (D2 makes unsupported features a load error);
 - a way to read request data that the audit log should not contain.
