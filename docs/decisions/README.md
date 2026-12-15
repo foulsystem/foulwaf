@@ -19,7 +19,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D9 [engine](engine.md): flat per-phase program, partially evaluated against the CRS setup
 - D10 [engine](engine.md) (amended by D46): interpreter, per-match actions, transformation cache, regex prefilter; no I/O, threads, global state, `unsafe` or panics in the engine
 - D11 [engine](engine.md): `barbacane-libinjection` pinned and audited behind a two-function seam
-- D12 [engine](engine.md) (amended by D39, D43): a closed list of engine dependencies; WASM not a goal but kept possible
+- D12 [engine](engine.md) (amended by D39, D43, D51): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
 - D15 [integration](integration.md): coraza-spoa's wire contract
@@ -58,3 +58,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D48 [build](build.md): lld until mold measures 10% faster on our builds
 - D49 [build](build.md) (amends D23, D27, D33): targets are `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` only; no glibc build ships
 - D50 [engine](engine.md): SecLang is the only rule input; the compiled program stays internal, unstable and never serialized; the frontend seam stays pluggable
+- D51 [engine](engine.md) (amends D12): borrow, don't copy, on the request path; `zerocopy` byte views where a copy disappears; optimisation only against a profile
