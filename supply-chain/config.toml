@@ -46,12 +46,28 @@ criteria = "safe-to-deploy"
 version = "2.13.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.block-buffer]]
+version = "0.12.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.cc]]
 version = "1.14.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cfg-if]]
 version = "1.0.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.cpufeatures]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.crypto-common]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.digest]]
+version = "0.11.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.encoding_rs_io]]
@@ -64,6 +80,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.granit-parser]]
 version = "3.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.hybrid-array]]
+version = "0.4.16"
 criteria = "safe-to-deploy"
 
 [[exemptions.itoa]]
@@ -134,6 +154,10 @@ criteria = "safe-to-deploy"
 version = "1.0.149"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha1]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.smallvec]]
 version = "1.16.6"
 criteria = "safe-to-deploy"
@@ -148,6 +172,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.thiserror-impl]]
 version = "2.0.21"
+criteria = "safe-to-deploy"
+
+[[exemptions.typenum]]
+version = "1.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.unicode-ident]]

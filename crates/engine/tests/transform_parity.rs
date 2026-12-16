@@ -1,4 +1,4 @@
-//! The ten core transformations against Coraza's, through the oracle (D22, D28; plan M0.10 task 4).
+//! The transformations against Coraza's, through the oracle (D22, D28; plan M0.10 task 4, M1 item 1).
 //!
 //! Each test feeds one transformation three corpora and requires our bytes to be Coraza's:
 //!
@@ -6,7 +6,9 @@
 //!    query and the body, the header values), and what `urlDecodeUni` and `urlDecode` make of each, since the CRS
 //!    chains them;
 //! 2. a seeded random corpus of bytes mixed with the tokens each decoder reads (invalid UTF-8, NUL, high bytes);
-//! 3. hand seeds: every byte, every Unicode scalar value, the edge cases of each port.
+//! 3. hand seeds: every byte, every Unicode scalar value, the edge cases of each port;
+//! 4. the pathologies of the one transformation, which `pathologies` generates: the shapes its Go function has a
+//!    branch for, enumerated rather than left to the random corpus.
 //!
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it the tests skip
 //! locally and fail when `CI` is set (`foulwaf_oracle_client`).
@@ -100,6 +102,48 @@ const TOKENS: &[&[u8]] = &[
     b"f",
     b"F",
     b"g",
+    // The escapes of `jsDecode`, `cssDecode` and `escapeSeqDecode`.
+    b"\\u",
+    b"\\u{",
+    b"\\u00",
+    b"\\ud83d\\ude00",
+    b"\\x",
+    b"\\X4",
+    b"\\0",
+    b"\\12",
+    b"\\123",
+    b"\\777",
+    b"\\8",
+    b"\\ff01",
+    b"\\1234567",
+    b"\\n",
+    b"\\\n",
+    b"{",
+    b"}",
+    // The comments of `replaceComments` and `removeCommentsChar`.
+    b"/*",
+    b"*/",
+    b"*",
+    b"/*/",
+    b"<!--",
+    b"-->",
+    b"--",
+    b"-",
+    b"#",
+    // `cmdLine`.
+    b",",
+    b"\"",
+    b"'",
+    b"^",
+    b"(",
+    // `base64Decode`.
+    b"=",
+    b"==",
+    b"QUJD",
+    b"QQ==",
+    b"_",
+    b"\r",
+    b"\n",
 ];
 
 /// Whether the oracle can answer; the helper prints why not, and fails in CI.
@@ -249,6 +293,238 @@ fn regression_values() -> Option<BTreeSet<Vec<u8>>> {
     Some(values)
 }
 
+/// Every `prefix`, then each of `bytes`, then each of `suffixes`, as one value.
+fn shapes(
+    prefixes: &[&[u8]],
+    bytes: std::ops::RangeInclusive<u8>,
+    suffixes: &[&[u8]],
+) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for prefix in prefixes {
+        for byte in bytes.clone() {
+            for suffix in suffixes {
+                let mut value = prefix.to_vec();
+                value.push(byte);
+                value.extend_from_slice(suffix);
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+/// A seeded random string over `alphabet`, `count` of them, up to `max` bytes each.
+fn over_alphabet(alphabet: &[u8], count: usize, max: usize) -> Vec<Vec<u8>> {
+    let mut rng = Rng(SEED ^ 0xA1FA);
+    (0..count)
+        .map(|_| {
+            (0..rng.below(max.saturating_add(1)))
+                .map(|_| {
+                    alphabet
+                        .get(rng.below(alphabet.len()))
+                        .copied()
+                        .unwrap_or(0)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The shapes the Go function of `transformation` has a branch for. The M0.10 ports kept to the three corpora; each
+/// decoder added since has its pathologies here.
+fn pathologies(transformation: Transformation) -> Vec<Vec<u8>> {
+    match transformation {
+        Transformation::JsDecode => js_decode_pathologies(),
+        Transformation::CssDecode => css_decode_pathologies(),
+        Transformation::CmdLine => cmd_line_pathologies(),
+        Transformation::EscapeSeqDecode => escape_seq_decode_pathologies(),
+        Transformation::ReplaceComments | Transformation::RemoveCommentsChar => {
+            comments_pathologies()
+        }
+        Transformation::HexEncode | Transformation::Length => sizes_pathologies(),
+        _ => Vec::new(),
+    }
+}
+
+/// The pathologies of `js_decode`; see `pathologies`.
+fn js_decode_pathologies() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    // `\uXXXX`: every 16-bit value (the high half's `ff` fold, `%u`-style halves, the low byte).
+    for code in 0..=0xffff_u32 {
+        out.push(format!("\\u{code:04x}").into_bytes());
+    }
+    for code in [0xff01_u32, 0xff5e, 0xff00, 0xff5f, 0xfeff, 0xd83d, 0xde00] {
+        out.push(format!("a\\u{code:04X}b").into_bytes());
+    }
+    // Partial and over-long escapes, with and without the braces of the extended form.
+    for digits in 0..=6 {
+        for tail in ["", "g", "}", "}}", " "] {
+            out.push(format!("\\u{}{tail}", "1".repeat(digits)).into_bytes());
+            out.push(format!("\\u{{{}{tail}", "a".repeat(digits)).into_bytes());
+            out.push(format!("\\x{}{tail}", "f".repeat(digits)).into_bytes());
+            out.push(format!("\\{}{tail}", "7".repeat(digits)).into_bytes());
+        }
+    }
+    for byte in 0..=u8::MAX {
+        out.push(format!("\\x{byte:02x}").into_bytes());
+        out.push(format!("\\x{byte:02X}").into_bytes());
+        out.push(vec![b'\\', byte]);
+        out.push(vec![b'\\', byte, b'0']);
+        out.push(format!("\\{byte:o}").into_bytes());
+    }
+    out.push(b"\\ud83d\\ude00".to_vec());
+    out.push(b"\\u{1234567}".to_vec());
+    out.push(b"\\u\\u0\\u01\\u012\0".to_vec());
+    out.push(b"abc\\".to_vec());
+    out.push(b"\\\\".to_vec());
+    out.extend(over_alphabet(b"\\\\ux{}0123fF9ga ", 4_000, 20));
+    out
+}
+
+/// The pathologies of `css_decode`; see `pathologies`.
+fn css_decode_pathologies() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let hex = b"0123456789abcdefABCDEF";
+    for digits in 1..=7 {
+        for after in [
+            &b""[..],
+            b" ",
+            b"\t",
+            b"\n",
+            b"\r",
+            b"\x0c",
+            b"\r\n",
+            b"g",
+            b"7",
+        ] {
+            for digit in hex {
+                let mut value = b"\\".to_vec();
+                value.extend(std::iter::repeat_n(*digit, digits));
+                value.extend_from_slice(after);
+                out.push(value);
+            }
+        }
+    }
+    // Every value of four digits, and the edges of the fold, the surrogates and the planes.
+    for code in 0..=0xffff_u32 {
+        out.push(format!("\\{code:x}").into_bytes());
+        out.push(format!("\\{code:04x} z").into_bytes());
+    }
+    for code in [
+        "d800", "dfff", "110000", "10ffff", "0", "000000", "ff00", "ff01", "ff5e", "ff5f", "fffd",
+    ] {
+        out.push(format!("\\{code}").into_bytes());
+        out.push(format!("\\{code} \\{code}").into_bytes());
+    }
+    out.extend(shapes(&[b"\\", b"a\\"], 0..=u8::MAX, &[b"", b"1", b"\n"]));
+    out.push(b"test\\".to_vec());
+    out.push(b"\\\n".to_vec());
+    out.push(b"\\\r\n".to_vec());
+    out.extend(over_alphabet(b"\\ 0123456789abcdefFg\n\t", 4_000, 20));
+    out
+}
+
+/// The pathologies of `cmd_line`; see `pathologies`.
+fn cmd_line_pathologies() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let alphabet = [
+        b' ', b',', b';', b'\t', b'\r', b'\n', b'"', b'\'', b'\\', b'^', b'/', b'(', b'A', b'z',
+        0x80,
+    ];
+    for &a in &alphabet {
+        for &b in &alphabet {
+            for &c in &alphabet {
+                out.push(vec![a, b, c]);
+                out.push(vec![b'x', a, b, c, b'Y']);
+            }
+        }
+    }
+    for byte in 0..=u8::MAX {
+        out.push(vec![b'c', byte, b'm', byte, b'd']);
+        out.push(vec![byte, b' ', b'/', b' ', byte]);
+    }
+    out.push(b"C:\\Windows\\System32\\cmd.exe /c \"net user\" , ; ^ ( ".to_vec());
+    out.push(b"/bin/sh -c 'id'; ls  -la ,  /".to_vec());
+    out
+}
+
+/// The pathologies of `escape_seq_decode`; see `pathologies`.
+fn escape_seq_decode_pathologies() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for byte in 0..=u8::MAX {
+        out.push(vec![b'\\', byte]);
+        out.push(vec![b'a', b'\\', byte, b'b']);
+        out.push(vec![b'\\', b'x', byte]);
+        out.push(vec![b'\\', b'x', b'4', byte]);
+        out.push(vec![b'\\', b'x', byte, b'4']);
+        out.push(format!("\\x{byte:02x}").into_bytes());
+        out.push(format!("\\{byte:o}").into_bytes());
+        out.push(format!("\\{byte:o}7").into_bytes());
+    }
+    for value in 0..=0o777_u32 {
+        out.push(format!("\\{value:o}").into_bytes());
+        out.push(format!("\\{value:o}9").into_bytes());
+    }
+    for tail in [
+        "\\", "\\x", "\\x4", "\\1", "\\18", "\\400", "\\\\", "\\\\\\",
+    ] {
+        out.push(format!("abc{tail}").into_bytes());
+    }
+    out.extend(over_alphabet(b"\\xX0123456789aAfFgn", 4_000, 20));
+    out
+}
+
+/// The pathologies of `comments`; see `pathologies`.
+fn comments_pathologies() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for value in [
+        "/*",
+        "*/",
+        "/**/",
+        "/*/",
+        "/*/*/",
+        "/* /* */ */",
+        "*/ /*",
+        "/*/**/*/",
+        "a/*b",
+        "a*/b",
+        "/* a */ b /* c",
+        "/*\0*/",
+        "--",
+        "---",
+        "-->",
+        "--->",
+        "<!--",
+        "<!-",
+        "<!---->",
+        "<!-->",
+        "#",
+        "##",
+        "/#*",
+        "/-*",
+        "*-/",
+        "- -",
+        "a--b#c",
+        "/*!50000select*/",
+        "1/**/union/**/select",
+        "/**/*/**/",
+        "\u{e9}/*\u{e9}*/\u{e9}",
+    ] {
+        out.push(value.as_bytes().to_vec());
+    }
+    out.extend(over_alphabet(b"/*-<!>#a \n", 6_000, 16));
+    out
+}
+
+/// The pathologies of `sizes`; see `pathologies`.
+fn sizes_pathologies() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for len in [0, 1, 9, 10, 99, 100, 999, 1000, 1023, 1024] {
+        out.push(vec![0xa5; len]);
+    }
+    out
+}
+
 /// Compares `transformation` with Coraza's on every input, and returns how many it compared.
 fn compare(
     transformation: Transformation,
@@ -272,13 +548,14 @@ fn parity(transformation: Transformation, scalars: bool) {
     let regression = regression_values().map(|values| compare(transformation, values));
     let random = compare(transformation, random_corpus());
     let hand = compare(transformation, hand_seeds());
+    let pathological = compare(transformation, pathologies(transformation));
     let scalar = if scalars {
         compare(transformation, every_scalar())
     } else {
         0
     };
     eprintln!(
-        "{}: {} regression values, {random} random, {hand} hand seeds, {scalar} scalar chunks: identical to Coraza",
+        "{}: {} regression values, {random} random, {hand} hand seeds, {pathological} pathologies, {scalar} scalar chunks: identical to Coraza",
         transformation.name(),
         regression.map_or_else(|| "no".to_owned(), |count| count.to_string()),
     );
@@ -332,6 +609,61 @@ fn normalize_path_win_matches_coraza() {
 #[test]
 fn html_entity_decode_matches_coraza() {
     parity(Transformation::HtmlEntityDecode, false);
+}
+
+#[test]
+fn js_decode_matches_coraza() {
+    parity(Transformation::JsDecode, true);
+}
+
+#[test]
+fn utf8_to_unicode_matches_coraza() {
+    parity(Transformation::Utf8ToUnicode, true);
+}
+
+#[test]
+fn css_decode_matches_coraza() {
+    parity(Transformation::CssDecode, true);
+}
+
+#[test]
+fn cmd_line_matches_coraza() {
+    parity(Transformation::CmdLine, false);
+}
+
+#[test]
+fn replace_comments_matches_coraza() {
+    parity(Transformation::ReplaceComments, false);
+}
+
+#[test]
+fn escape_seq_decode_matches_coraza() {
+    parity(Transformation::EscapeSeqDecode, false);
+}
+
+#[test]
+fn hex_encode_matches_coraza() {
+    parity(Transformation::HexEncode, false);
+}
+
+#[test]
+fn length_matches_coraza() {
+    parity(Transformation::Length, false);
+}
+
+#[test]
+fn base64_decode_matches_coraza() {
+    parity(Transformation::Base64Decode, false);
+}
+
+#[test]
+fn sha1_matches_coraza() {
+    parity(Transformation::Sha1, false);
+}
+
+#[test]
+fn remove_comments_char_matches_coraza() {
+    parity(Transformation::RemoveCommentsChar, false);
 }
 
 /// The steps of a typical CRS chain, each fed what the one before made: the inputs the later steps meet in a rule.

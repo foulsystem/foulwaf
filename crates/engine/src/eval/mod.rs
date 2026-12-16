@@ -31,7 +31,7 @@
 //! # Not here
 //!
 //! No scoring: `TX:blocking_inbound_anomaly_score` is written by CRS's `setvar` and read by 949110's `@ge` (D9).
-//! `multiMatch`, the `ctl:` forms that remove rules and the response phases are later milestones (D58).
+//! The `ctl:` forms that remove rules and the response phases are later milestones (D58).
 
 #![cfg_attr(
     not(test),

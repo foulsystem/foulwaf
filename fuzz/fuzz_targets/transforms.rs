@@ -1,4 +1,4 @@
-//! Arbitrary bytes through each core transformation must never panic.
+//! Arbitrary bytes through each transformation must never panic.
 
 #![no_main]
 

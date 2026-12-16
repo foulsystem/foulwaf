@@ -9,7 +9,7 @@ use crate::operator::{Captures, Env};
 use crate::seclang::{Ctl, Variable};
 use crate::state::State;
 use crate::transaction::Error;
-use crate::transform::apply_chain;
+use crate::transform::{apply_chain, changed_steps};
 
 /// A value the operator matched, copied out of the selection so that the writes it calls for can borrow the
 /// collections mutably (D57).
@@ -99,7 +99,8 @@ fn collect(
     } = &mut flow.buffers;
     cached.clear();
     cached.extend(selected.iter().map(|value| match value.id {
-        Some(id) if !chain.is_empty() => Some(cache.ensure(
+        // `multiMatch` does not use the cache (`rule.go:427-431`).
+        Some(id) if !chain.is_empty() && !link.multi_match => Some(cache.ensure(
             link.transformations,
             id,
             &value.value,
@@ -115,6 +116,27 @@ fn collect(
     let bound = link.bind(&env, operand);
     for (value, idx) in selected.iter().zip(cached.iter().copied()) {
         let input: &[u8] = &value.value;
+        if link.multi_match {
+            // The value as it is, then each value a step of the chain changed (`rule.go:748-765`), each tried on its
+            // own: a rule that matches several of them runs its actions for each (`rule.go:287-303`).
+            let steps = changed_steps(chain, input);
+            for candidate in std::iter::once(input).chain(steps.iter().map(Vec::as_slice)) {
+                let mut captures = Captures::default();
+                if bound.matches(candidate, &mut captures) {
+                    hits.push(Hit {
+                        variable: target.variable,
+                        key: value.key.to_vec(),
+                        value: candidate.to_vec(),
+                        captures: if link.capture {
+                            captures.owned()
+                        } else {
+                            Vec::new()
+                        },
+                    });
+                }
+            }
+            continue;
+        }
         let transformed: Cow<'_, [u8]> = match idx {
             Some(idx) => Cow::Borrowed(cache.get(idx, input)),
             None if chain.is_empty() => Cow::Borrowed(input),

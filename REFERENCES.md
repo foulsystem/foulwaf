@@ -50,11 +50,13 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `barbacane-libinjection` | 0.1.4 | the libinjection port we use (D11) |
 | crate `spop` | 0.14.0 | SPOP framing for the agent (D17) |
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching and the prefilter's literal extraction (D8, D10) |
+| crate `aho-corasick` | 1.1.5 | `@pm` / `@pmFromFile`: ASCII-case-insensitive leftmost-longest search (D12, D61); Coraza's twin is `petar-dambovaliev/aho-corasick` |
 | crate `regex-automata` | 0.4.19 | the lazy-DFA cache limit (D45) |
 | crate `quick-xml` | 0.42 | XML bodies (D43) |
 | crate `serde-saphyr` | 3.1.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |
 | crate `anyhow` | 1.0.105 | error reporting of binaries, here the conformance runner's `main` (D39) |
 | crate `arc-swap` | 1.9.5 | the reload swap (D31) |
 | crate `sha2` | 0.11 | the config hash (D31, D39) |
+| crate `sha1` | 0.11.0 | `t:sha1` (D12, D55): the digest Coraza takes from Go's `crypto/sha1` |
 | crate `ureq` / `prefix-trie` / `ipnet` | 3.6.0 / 0.10.2 / 2.12.3 | the LAPI client and the ban-list ranges (D41) |
 | crate `mimalloc` / `nix` | 0.1.52 / 0.32.0 (speculaire's pins at `397c06bd`) | the musl allocator and the `prctl` call (D47) |

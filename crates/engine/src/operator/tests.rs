@@ -158,22 +158,13 @@ fn byte_range_matches_a_byte_outside_it() {
 }
 
 #[test]
-fn always_matches_and_the_m1_operators_do_not_yet() {
+fn always_matches_and_the_deferred_operators_do_not_yet() {
     let tables = tables(vec![], &[]);
     let none = Stub::default();
     assert!(run(&Matcher::Always, b"", &tables, &none));
     assert!(!run(
         &Matcher::Deferred(Operator::DetectSqli),
         b"1' or 1=1--",
-        &tables,
-        &none
-    ));
-    assert!(!run(
-        &Matcher::PmFromFile {
-            name: "x.data".into(),
-            text: Arc::from(&b"a\n"[..]),
-        },
-        b"a",
         &tables,
         &none
     ));
@@ -292,6 +283,8 @@ fn negation_applies_to_every_operator() {
             false,
         ),
         (Matcher::Always, b"", true),
+        (pm("applewebkit android"), b"Mozilla AppleWebKit/537", true),
+        (pm("applewebkit android"), b"curl/8", false),
     ] {
         let negated = link(matcher, true, false);
         assert_eq!(
@@ -302,6 +295,68 @@ fn negation_applies_to_every_operator() {
             "{negated:?} on {value:?}"
         );
     }
+}
+
+fn pm(operand: &str) -> Matcher {
+    Matcher::Pm(Arc::new(PhraseSet::from_operand(operand).expect("builds")))
+}
+
+/// CRS 920300's `!@pm AppleWebKit Android`, which a never-matching `@pm` made fire on every request: a value with a
+/// phrase fails it, a value without one passes it.
+#[test]
+fn a_negated_pm_matches_the_values_without_a_phrase() {
+    let tables = tables(vec![], &[]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let negated = link(pm("AppleWebKit Android"), true, false);
+    let mut scratch = Scratch::default();
+    let mut captures = Captures::default();
+    for (value, matched) in [
+        (
+            &b"Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"[..],
+            false,
+        ),
+        (b"Dalvik/2.1.0 (Linux; U; android 13)", false),
+        (b"curl/8.7.1", true),
+        (b"", true),
+    ] {
+        assert_eq!(
+            negated
+                .bind(&env, &mut scratch)
+                .matches(value, &mut captures),
+            matched,
+            "{value:?}"
+        );
+    }
+}
+
+/// `coraza 4e7f9751:internal/operators/pm.go:87-110`: `@pm` captures like `@rx`, before `!`.
+#[test]
+fn pm_captures_the_matches_as_written_in_the_value() {
+    let tables = tables(vec![], &[]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let capturing = link(pm("select union"), false, true);
+    let mut captures = Captures::default();
+    assert!(
+        capturing
+            .bind(&env, &mut Scratch::default())
+            .matches(b"1 UNION SELECT 2", &mut captures)
+    );
+    assert_eq!(captures.owned(), [b"UNION".to_vec(), b"SELECT".to_vec()]);
+    let negated = link(pm("select union"), true, true);
+    assert!(
+        !negated
+            .bind(&env, &mut Scratch::default())
+            .matches(b"1 union 2", &mut captures)
+    );
+    assert_eq!(captures.owned(), [b"union".to_vec()]);
 }
 
 /// `coraza 4e7f9751:internal/corazawaf/rule.go:740-746`: the operator captures, then the result is negated.

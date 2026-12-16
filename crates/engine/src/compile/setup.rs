@@ -205,10 +205,9 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
                 NumericOperator::Lt => value < operand,
             }
         }
-        Matcher::Text { .. }
-        | Matcher::ByteRange(_)
-        | Matcher::PmFromFile { .. }
-        | Matcher::Deferred(_) => return None,
+        Matcher::Text { .. } | Matcher::ByteRange(_) | Matcher::Pm(_) | Matcher::Deferred(_) => {
+            return None;
+        }
     };
     Some(found != link.negated)
 }

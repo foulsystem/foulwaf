@@ -1,0 +1,6 @@
+# Words, one per line, as CRS's .data files
+union select
+
+  Padded Word  
+#commented
+last without newline

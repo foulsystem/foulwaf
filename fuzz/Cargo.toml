@@ -61,3 +61,10 @@ path = "fuzz_targets/urlencoded.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pmfile"
+path = "fuzz_targets/pmfile.rs"
+test = false
+doc = false
+bench = false

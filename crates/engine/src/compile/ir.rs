@@ -7,7 +7,7 @@
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
-use crate::operator::ByteRange;
+use crate::operator::{ByteRange, PhraseSet};
 use crate::seclang::{Ctl, Operator, RuleId, RulePhase, Severity, Variable};
 
 /// Where a rule or one of its chain links was written, for errors and logs.
@@ -126,9 +126,9 @@ pub(crate) enum Matcher {
     ByteRange(ByteRange),
     /// `@unconditionalMatch`, `@validateByteRange` with no operand, and what `SecAction` is.
     Always,
-    /// `@pmFromFile`: the file the resolver found at compile time, as it is. M1 parses the phrases; the engine does
-    /// no I/O at run time (D10), so the bytes are kept here, shared by the rules that name the same file.
-    PmFromFile { name: Box<str>, text: Arc<[u8]> },
+    /// `@pm` and `@pmFromFile`: the automaton of the phrases, built at load (D61). The engine does no I/O at run
+    /// time (D10); the rules that name the same file share one.
+    Pm(Arc<PhraseSet>),
     /// An operator a later milestone evaluates (M1), kept as parsed.
     Deferred(Operator),
 }

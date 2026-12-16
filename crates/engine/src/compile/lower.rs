@@ -1,6 +1,6 @@
 //! The second pass: a [`Draft`] becomes an [`Op`]. It resolves what a rule inherits from its `SecDefaultAction`,
-//! compiles its regexes, interns its transformation chains and templates, and reads `@pmFromFile` through the
-//! resolver (D9).
+//! compiles its regexes and phrase sets, interns its transformation chains and templates, and reads `@pmFromFile`
+//! through the resolver (D9).
 //!
 //! Compile-time code: it allocates freely, it is not the request path (D51).
 
@@ -14,7 +14,7 @@ use super::ir::{
 };
 use super::regexes::Flavor;
 use super::tables::Tables;
-use crate::operator::ByteRange;
+use crate::operator::{ByteRange, PhraseSet};
 use crate::program::{CompileError, Resolver};
 use crate::seclang::{
     Action, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, Variable,
@@ -36,12 +36,12 @@ pub(super) struct Lowered {
     pub(super) skip_after: Option<Box<str>>,
 }
 
-/// What lowering reads from outside the rule: the tables it interns into, the resolver and the files it already
-/// read (`@pmFromFile` names repeat across rules).
+/// What lowering reads from outside the rule: the tables it interns into, the resolver and the phrase sets of the
+/// files it already read, by resolved name (`@pmFromFile` names repeat across rules, D61).
 pub(super) struct Lowering<'a> {
     pub(super) tables: &'a mut Tables,
     pub(super) resolver: &'a dyn Resolver,
-    pub(super) files: HashMap<String, Arc<[u8]>>,
+    pub(super) files: HashMap<String, Arc<PhraseSet>>,
 }
 
 impl Lowering<'_> {
@@ -49,7 +49,7 @@ impl Lowering<'_> {
     ///
     /// # Errors
     ///
-    /// [`CompileError::Invalid`] for a regex the `regex` crate rejects, [`CompileError::Unresolved`] for an
+    /// [`CompileError::Invalid`] for a regex the `regex` crate rejects or a phrase set too large, [`CompileError::Unresolved`] for an
     /// `@pmFromFile` file the resolver does not have.
     pub(super) fn rule(&mut self, draft: Draft) -> Result<Lowered, CompileError> {
         let Draft {
@@ -212,18 +212,18 @@ impl Lowering<'_> {
             Operator::EndsWith(operand) => self.text(TextOperator::EndsWith, operand),
             Operator::Contains(operand) => self.text(TextOperator::Contains, operand),
             Operator::UnconditionalMatch => Matcher::Always,
-            Operator::PmFromFile(name) => Matcher::PmFromFile {
-                name: name.as_str().into(),
-                text: self.file(name, site)?,
-            },
+            Operator::Pm(operand) => Matcher::Pm(Arc::new(
+                PhraseSet::from_operand(operand)
+                    .map_err(|error| invalid(&format!("@pm: {error}"), site))?,
+            )),
+            Operator::PmFromFile(name) => Matcher::Pm(self.phrases(name, site)?),
             // `coraza 4e7f9751:internal/operators/validate_byte_range.go:45-47`: no operand, no restriction.
             Operator::ValidateByteRange(operand) if operand.is_empty() => Matcher::Always,
             Operator::ValidateByteRange(operand) => Matcher::ByteRange(
                 ByteRange::parse(operand)
                     .map_err(|error| invalid(&format!("@validateByteRange: {error}"), site))?,
             ),
-            Operator::Pm(_)
-            | Operator::IpMatch(_)
+            Operator::IpMatch(_)
             | Operator::DetectXss
             | Operator::DetectSqli
             | Operator::ValidateUtf8Encoding
@@ -249,30 +249,29 @@ impl Lowering<'_> {
         }
     }
 
-    /// The bytes of `name`, relative to the file that names it, read once.
-    fn file(&mut self, name: &str, site: &Site) -> Result<Arc<[u8]>, CompileError> {
-        let found = self
+    /// The phrases of the file `name`, relative to the file that names it, read and built once.
+    fn phrases(&mut self, name: &str, site: &Site) -> Result<Arc<PhraseSet>, CompileError> {
+        let unresolved = || CompileError::Unresolved {
+            path: name.to_owned(),
+            file: site.file.to_string(),
+            line: site.line,
+        };
+        let resolved = self
             .resolver
             .expand(&site.file, name)
             .into_iter()
             .next()
-            .and_then(|resolved| {
-                self.resolver
-                    .resolve(&resolved)
-                    .map(|bytes| (resolved, bytes))
-            });
-        let Some((resolved, bytes)) = found else {
-            return Err(CompileError::Unresolved {
-                path: name.to_owned(),
-                file: site.file.to_string(),
-                line: site.line,
-            });
-        };
-        Ok(Arc::clone(
-            self.files
-                .entry(resolved)
-                .or_insert_with(|| Arc::from(bytes)),
-        ))
+            .ok_or_else(unresolved)?;
+        if let Some(phrases) = self.files.get(&resolved) {
+            return Ok(Arc::clone(phrases));
+        }
+        let bytes = self.resolver.resolve(&resolved).ok_or_else(unresolved)?;
+        let phrases = Arc::new(
+            PhraseSet::from_file(&bytes)
+                .map_err(|error| invalid(&format!("@pmFromFile {name}: {error}"), site))?,
+        );
+        self.files.insert(resolved, Arc::clone(&phrases));
+        Ok(phrases)
     }
 }
 

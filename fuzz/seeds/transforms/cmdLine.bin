@@ -1,0 +1,1 @@
+C:\Windows\System32\cmd.exe /c "net user" ,  ^i^d ; /bin/sh -c 'id' (

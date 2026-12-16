@@ -12,7 +12,7 @@
 
 use regex::bytes::Regex;
 
-use super::captures::Captures;
+use super::captures::{Captures, MAX_GROUPS};
 
 /// Whether `regex` matches `value`. With `captures`, a match also fills them; no match clears them.
 ///
@@ -31,7 +31,9 @@ pub(crate) fn matches<'v>(
         captures.clear();
         return false;
     }
-    captures.fill(value, locations.len(), |index| locations.get(index));
+    captures.fill(value, locations.len().min(MAX_GROUPS), |index| {
+        locations.get(index)
+    });
     true
 }
 

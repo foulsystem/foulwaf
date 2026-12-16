@@ -42,7 +42,7 @@ macro_rules! targets {
     };
 }
 
-targets!(seclang, transforms, urlencoded);
+targets!(seclang, transforms, urlencoded, pmfile);
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
 struct Canned;
@@ -66,7 +66,30 @@ pub fn seclang(data: &[u8]) {
     drop(Program::compile(&[source], &Canned));
 }
 
-/// Arbitrary bytes through one of the ten core transformations: the first byte picks it (modulo their number), the
+/// The one rule of the `pmfile` target: the file it names is the fuzz input.
+const PM_RULE: &[u8] = b"SecRule ARGS \"@pmFromFile phrases.data\" \"id:1,phase:2,pass\"\n";
+
+/// Serves the fuzz input as the one file the rule names.
+struct PhraseFile<'a>(&'a [u8]);
+
+impl Resolver for PhraseFile<'_> {
+    fn resolve(&self, _name: &str) -> Option<Vec<u8>> {
+        Some(self.0.to_vec())
+    }
+}
+
+/// Arbitrary bytes as a `@pmFromFile` file: it builds an automaton or fails with an error, and never panics (D10).
+///
+/// The seeds (`seeds/pmfile/`) hold a CRS-shaped file, comments, CRLF and bytes that are not UTF-8.
+pub fn pmfile(data: &[u8]) {
+    let source = Source {
+        name: "fuzz.conf",
+        text: PM_RULE,
+    };
+    drop(Program::compile(&[source], &PhraseFile(data)));
+}
+
+/// Arbitrary bytes through one of the transformations: the first byte picks it (modulo their number), the
 /// rest is the value. It transforms or leaves the value alone, and never panics (D10).
 ///
 /// The seeds (`seeds/transforms/`) hold one file per transformation, so the first byte of each is its index in

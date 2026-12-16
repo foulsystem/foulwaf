@@ -1,4 +1,4 @@
-//! The ten core transformations, ported byte for byte from Coraza (D55).
+//! The transformations, ported byte for byte from Coraza (D55).
 //!
 //! Each port is the Rust twin of one Go function of Coraza's `internal/transformations` at v3.8.1+50 (`4e7f9751`);
 //! its file cites the Go file and lines. A port does not improve on the Go: where Coraza's behaviour is odd, ours is
@@ -13,7 +13,7 @@
 //! [`Transformed`] holds the output and Coraza's `changed` flag. The two are separate because Coraza's flag is not
 //! "the bytes differ": `urlDecode` sets it whenever the input holds a `%` or a `+`, `htmlEntityDecode` compares
 //! lengths, and `removeWhitespace` leaves it unset when it only turns an invalid byte into `U+FFFD`. `multiMatch`
-//! (M1) reads the flag, so it is kept as Coraza computes it. The output borrows from the input when no copy was
+//! reads the flag ([`changed_steps`]), so it is kept as Coraza computes it. The output borrows from the input when no copy was
 //! needed (D7, D51).
 //!
 //! # No panics
@@ -26,21 +26,31 @@
     deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
 )]
 
+mod base64_decode;
 mod best_fit;
 mod cache;
+mod cmd_line;
 mod compress_whitespace;
+mod css_decode;
+mod digest;
+mod escape_seq_decode;
 mod go;
 mod go_case;
 mod go_path;
 mod html_entities;
 mod html_entity_decode;
+mod js_decode;
 mod lowercase;
 mod normalise_path;
 mod normalise_path_win;
 mod nulls;
+mod octal;
+mod remove_comments_char;
 mod remove_whitespace;
+mod replace_comments;
 mod url_decode;
 mod url_decode_uni;
+mod utf8_to_unicode;
 
 use std::borrow::Cow;
 
@@ -71,7 +81,7 @@ impl<'a> Transformed<'a> {
     }
 }
 
-/// The transformations ported so far: the ten the CRS uses most (M0.10).
+/// The transformations ported: the nineteen the CRS uses plus `urlDecode` and `replaceNulls`, `t:none` aside (M0.10, M1, D55).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Transformation {
     /// `lowercase`
@@ -94,11 +104,33 @@ pub enum Transformation {
     NormalizePathWin,
     /// `htmlEntityDecode`
     HtmlEntityDecode,
+    /// `jsDecode`
+    JsDecode,
+    /// `utf8toUnicode`
+    Utf8ToUnicode,
+    /// `cssDecode`
+    CssDecode,
+    /// `cmdLine`
+    CmdLine,
+    /// `replaceComments`
+    ReplaceComments,
+    /// `escapeSeqDecode`
+    EscapeSeqDecode,
+    /// `hexEncode`
+    HexEncode,
+    /// `length`
+    Length,
+    /// `base64Decode`
+    Base64Decode,
+    /// `sha1`
+    Sha1,
+    /// `removeCommentsChar`
+    RemoveCommentsChar,
 }
 
 impl Transformation {
     /// Every ported transformation.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 21] = [
         Self::Lowercase,
         Self::UrlDecodeUni,
         Self::UrlDecode,
@@ -109,6 +141,17 @@ impl Transformation {
         Self::NormalizePath,
         Self::NormalizePathWin,
         Self::HtmlEntityDecode,
+        Self::JsDecode,
+        Self::Utf8ToUnicode,
+        Self::CssDecode,
+        Self::CmdLine,
+        Self::ReplaceComments,
+        Self::EscapeSeqDecode,
+        Self::HexEncode,
+        Self::Length,
+        Self::Base64Decode,
+        Self::Sha1,
+        Self::RemoveCommentsChar,
     ];
 
     /// The name Coraza registers (`internal/transformations/transformations.go:30-65`), in its spelling. The oracle
@@ -126,6 +169,17 @@ impl Transformation {
             Self::NormalizePath => "normalizePath",
             Self::NormalizePathWin => "normalizePathWin",
             Self::HtmlEntityDecode => "htmlEntityDecode",
+            Self::JsDecode => "jsDecode",
+            Self::Utf8ToUnicode => "utf8toUnicode",
+            Self::CssDecode => "cssDecode",
+            Self::CmdLine => "cmdLine",
+            Self::ReplaceComments => "replaceComments",
+            Self::EscapeSeqDecode => "escapeSeqDecode",
+            Self::HexEncode => "hexEncode",
+            Self::Length => "length",
+            Self::Base64Decode => "base64Decode",
+            Self::Sha1 => "sha1",
+            Self::RemoveCommentsChar => "removeCommentsChar",
         }
     }
 
@@ -144,7 +198,7 @@ impl Transformation {
             .find(|transformation| name.eq_ignore_ascii_case(transformation.name()))
     }
 
-    /// The transformation of a parsed `t:` action, `None` for `t:none` and for those not ported yet.
+    /// The transformation of a parsed `t:` action, `None` for `t:none`.
     pub(crate) const fn from_parsed(parsed: crate::seclang::Transformation) -> Option<Self> {
         use crate::seclang::Transformation as Parsed;
         match parsed {
@@ -156,18 +210,18 @@ impl Transformation {
             Parsed::NormalizePath => Some(Self::NormalizePath),
             Parsed::NormalizePathWin => Some(Self::NormalizePathWin),
             Parsed::HtmlEntityDecode => Some(Self::HtmlEntityDecode),
-            Parsed::None
-            | Parsed::Base64Decode
-            | Parsed::CmdLine
-            | Parsed::CssDecode
-            | Parsed::EscapeSeqDecode
-            | Parsed::HexEncode
-            | Parsed::JsDecode
-            | Parsed::Length
-            | Parsed::RemoveCommentsChar
-            | Parsed::ReplaceComments
-            | Parsed::Sha1
-            | Parsed::Utf8ToUnicode => None,
+            Parsed::JsDecode => Some(Self::JsDecode),
+            Parsed::Utf8ToUnicode => Some(Self::Utf8ToUnicode),
+            Parsed::CssDecode => Some(Self::CssDecode),
+            Parsed::CmdLine => Some(Self::CmdLine),
+            Parsed::ReplaceComments => Some(Self::ReplaceComments),
+            Parsed::EscapeSeqDecode => Some(Self::EscapeSeqDecode),
+            Parsed::HexEncode => Some(Self::HexEncode),
+            Parsed::Length => Some(Self::Length),
+            Parsed::Base64Decode => Some(Self::Base64Decode),
+            Parsed::Sha1 => Some(Self::Sha1),
+            Parsed::RemoveCommentsChar => Some(Self::RemoveCommentsChar),
+            Parsed::None => None,
         }
     }
 
@@ -185,6 +239,17 @@ impl Transformation {
             Self::NormalizePath => normalise_path::normalise_path(input),
             Self::NormalizePathWin => normalise_path_win::normalise_path_win(input),
             Self::HtmlEntityDecode => html_entity_decode::html_entity_decode(input),
+            Self::JsDecode => js_decode::js_decode(input),
+            Self::Utf8ToUnicode => utf8_to_unicode::utf8_to_unicode(input),
+            Self::CssDecode => css_decode::css_decode(input),
+            Self::CmdLine => cmd_line::cmd_line(input),
+            Self::ReplaceComments => replace_comments::replace_comments(input),
+            Self::EscapeSeqDecode => escape_seq_decode::escape_seq_decode(input),
+            Self::HexEncode => digest::hex_encode(input),
+            Self::Length => digest::length(input),
+            Self::Base64Decode => base64_decode::base64_decode(input),
+            Self::Sha1 => digest::sha1(input),
+            Self::RemoveCommentsChar => remove_comments_char::remove_comments_char(input),
         }
     }
 }
@@ -207,6 +272,24 @@ pub(crate) fn apply_chain<'a>(chain: &[Transformation], input: &'a [u8]) -> Cow<
         };
     }
     value
+}
+
+/// What `multiMatch` tries after the input: the value each step of `chain` changed, in order
+/// (`coraza 4e7f9751:internal/corazawaf/rule.go:748-765`). A step runs on the last value a step changed, or on the
+/// input; one that leaves its flag unset is not collected, even if its bytes differ, and the next step does not see
+/// them.
+#[must_use]
+pub(crate) fn changed_steps(chain: &[Transformation], input: &[u8]) -> Vec<Vec<u8>> {
+    let mut steps: Vec<Vec<u8>> = Vec::new();
+    for step in chain {
+        let current = steps.last().map_or(input, Vec::as_slice);
+        let out = step.apply(current);
+        if out.changed {
+            let next = out.value.into_owned();
+            steps.push(next);
+        }
+    }
+    steps
 }
 
 /// The value of a hex digit.

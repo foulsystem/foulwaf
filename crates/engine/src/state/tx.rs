@@ -144,7 +144,7 @@ impl<'a> Tx<'a> {
     }
 
     /// `CaptureField`: `TX:index` gets the capture (`coraza 4e7f9751:internal/corazawaf/transaction.go:465`). An
-    /// index above 10 is ignored; `@rx` stops at 8 (D56).
+    /// index above 10 is ignored; `@rx` stops at 8 (D56), `@pm` at 9 (D61).
     pub(super) fn capture(&mut self, ids: &mut Ids, index: u8, value: Vec<u8>) {
         if let Some(key) = INDEX_KEYS.get(usize::from(index)) {
             self.set(ids, key, Cow::Owned(value));

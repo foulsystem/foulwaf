@@ -1,13 +1,16 @@
-//! The capture groups of `@rx`, as ranges into the value it matched.
+//! The captures of `@rx` and `@pm`, as ranges into the value they matched.
 
-/// How many groups a match hands out: 0 to 8.
+/// How many captures a match can hand out: `TX:0` to `TX:9`, the most `@pm` writes (`pm.rs`).
+pub(crate) const CAPACITY: usize = 10;
+
+/// How many groups an `@rx` hands out: 0 to 8.
 ///
 /// Coraza stops before group 9 (`coraza 4e7f9751:internal/operators/rx.go:161-163` and `:203-205`: `if i == 9 {
 /// return true }` runs before the write), so `TX:9` is never set by an `@rx`. `ModSecurity` sets it; CRS reads none
 /// above `TX:2`. Ours is Coraza's.
 pub(crate) const MAX_GROUPS: usize = 9;
 
-/// The groups of the last matching `@rx`, borrowed from the value it ran on.
+/// The groups of the last matching `@rx` (or the matches of an `@pm`), borrowed from the value it ran on.
 ///
 /// # The seam with the evaluator (M0.8)
 ///
@@ -37,7 +40,7 @@ pub(crate) const MAX_GROUPS: usize = 9;
 pub(crate) struct Captures<'v> {
     value: &'v [u8],
     /// `(start, end)` of each group in `value`; `None` for a group that did not take part.
-    spans: [Option<(usize, usize)>; MAX_GROUPS],
+    spans: [Option<(usize, usize)>; CAPACITY],
     len: usize,
 }
 
@@ -45,14 +48,14 @@ impl Default for Captures<'_> {
     fn default() -> Self {
         Self {
             value: &[],
-            spans: [None; MAX_GROUPS],
+            spans: [None; CAPACITY],
             len: 0,
         }
     }
 }
 
 impl<'v> Captures<'v> {
-    /// The number of groups to write: the regex's groups including group 0, at most [`MAX_GROUPS`].
+    /// The number of captures to write: the groups of an `@rx` including group 0, or the matches of an `@pm`.
     #[cfg(test)]
     pub(crate) const fn len(&self) -> usize {
         self.len
@@ -100,7 +103,7 @@ impl<'v> Captures<'v> {
         groups: impl Fn(usize) -> Option<(usize, usize)>,
     ) {
         self.value = value;
-        self.len = group_count.min(MAX_GROUPS);
+        self.len = group_count.min(CAPACITY);
         for (index, slot) in self.spans.iter_mut().enumerate() {
             *slot = groups(index);
         }
@@ -123,11 +126,11 @@ mod tests {
     }
 
     #[test]
-    fn at_most_nine_groups() {
+    fn at_most_ten_captures() {
         let mut captures = Captures::default();
         captures.fill(b"x", 12, |_| Some((0, 1)));
-        assert_eq!(captures.len(), MAX_GROUPS);
-        assert_eq!(captures.iter().count(), MAX_GROUPS);
+        assert_eq!(captures.len(), CAPACITY);
+        assert_eq!(captures.iter().count(), CAPACITY);
     }
 
     #[test]
