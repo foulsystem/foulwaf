@@ -152,3 +152,172 @@ fn the_empty_input_stays_empty_except_for_those_that_make_a_new_value() {
         }
     }
 }
+
+/// Properties over any input (D73): what holds for every value, where the examples above and the oracle's corpus
+/// (`tests/transform_parity.rs`) hold for chosen ones.
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Bytes, mostly the ones the decoders read, so that an input reaches their branches.
+    fn input() -> impl Strategy<Value = Vec<u8>> {
+        const READ: &[u8] = b"%+uU0aAfF9&#;xX\\/.*-<>\"' \t\r\n\0";
+        prop::collection::vec(
+            prop_oneof![1 => any::<u8>(), 2 => prop::sample::select(READ)],
+            0..48,
+        )
+    }
+
+    fn transformation() -> impl Strategy<Value = Transformation> {
+        prop::sample::select(&Transformation::ALL[..])
+    }
+
+    /// `%XX` for each byte, the hex digits in either case.
+    fn percent_encoded(bytes: &[u8], upper: &[bool]) -> Vec<u8> {
+        bytes
+            .iter()
+            .zip(upper.iter().cycle())
+            .flat_map(|(byte, &upper)| {
+                let hex = if upper {
+                    format!("%{byte:02X}")
+                } else {
+                    format!("%{byte:02x}")
+                };
+                hex.into_bytes()
+            })
+            .collect()
+    }
+
+    /// Standard base64 with its padding, a `\r\n` after each `wrap` characters when `wrap` is set.
+    fn base64(bytes: &[u8], wrap: Option<usize>) -> Vec<u8> {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut text = Vec::new();
+        for group in bytes.chunks(3) {
+            let bits = group.iter().enumerate().fold(0_u32, |bits, (at, &byte)| {
+                bits | u32::from(byte) << (16 - 8 * at)
+            });
+            for at in 0..4 {
+                text.push(if at <= group.len() {
+                    ALPHABET[usize::try_from(bits >> (18 - 6 * at) & 63).expect("six bits")]
+                } else {
+                    b'='
+                });
+            }
+        }
+        match wrap {
+            Some(width) => text
+                .chunks(width)
+                .flat_map(|line| [line, b"\r\n"].concat())
+                .collect(),
+            None => text,
+        }
+    }
+
+    proptest! {
+        /// A borrowed output is the input or a prefix of it, never another slice (`Transformed::value`).
+        #[test]
+        fn a_borrowed_output_is_a_prefix_of_the_input(
+            transformation in transformation(),
+            input in input(),
+        ) {
+            if let Cow::Borrowed(value) = transformation.apply(&input).value {
+                prop_assert_eq!(value.as_ptr(), input.as_ptr());
+                prop_assert!(value.len() <= input.len());
+            }
+        }
+
+        /// `apply_chain`'s borrowing is invisible: its value is each step applied to the copy the step before made.
+        #[test]
+        fn a_chain_is_its_steps_one_after_another(
+            chain in prop::collection::vec(transformation(), 0..5),
+            input in input(),
+        ) {
+            let stepwise = chain
+                .iter()
+                .fold(input.clone(), |value, step| step.apply(&value).value.into_owned());
+            prop_assert_eq!(apply_chain(&chain, &input).into_owned(), stepwise);
+        }
+
+        /// The decoders Go runs in place (`url_decode.go`, `url_decode_uni.go`, `escape_seq_decode.go`,
+        /// `replace_comments.go`, `js_decode.go`, and `html.UnescapeString` under `htmlEntityDecode`) cannot give more
+        /// bytes than they read: nor can their ports. `just kani` proves it of `urlDecode` up to 4 bytes.
+        #[test]
+        fn the_decoders_go_runs_in_place_never_grow(input in input()) {
+            for transformation in [
+                Transformation::UrlDecode,
+                Transformation::UrlDecodeUni,
+                Transformation::EscapeSeqDecode,
+                Transformation::ReplaceComments,
+                Transformation::JsDecode,
+                Transformation::HtmlEntityDecode,
+            ] {
+                let out = transformation.apply(&input);
+                prop_assert!(out.value.len() <= input.len(), "{}", transformation.name());
+            }
+        }
+
+        /// `urlDecode`'s flag is "holds a `%` or a `+`", decoded or not (`url_decode.go:12-14`).
+        #[test]
+        fn url_decode_flags_a_percent_or_a_plus(input in input()) {
+            let changed = Transformation::UrlDecode.apply(&input).changed;
+            prop_assert_eq!(changed, input.iter().any(|&byte| byte == b'%' || byte == b'+'));
+        }
+
+        /// The normalisations give a normal form: applied again, one changes nothing.
+        #[test]
+        fn a_normalised_value_stays_as_it_is(input in input()) {
+            for transformation in [
+                Transformation::Lowercase,
+                Transformation::RemoveNulls,
+                Transformation::ReplaceNulls,
+                Transformation::CompressWhitespace,
+                Transformation::RemoveWhitespace,
+                Transformation::NormalizePath,
+                Transformation::CmdLine,
+                Transformation::ReplaceComments,
+            ] {
+                let once = transformation.apply(&input).value.into_owned();
+                let twice = transformation.apply(&once).value.into_owned();
+                prop_assert_eq!(once, twice, "{}", transformation.name());
+            }
+        }
+
+        /// Both URL decoders give back any bytes percent-encoded.
+        #[test]
+        fn percent_encoded_bytes_decode_to_themselves(
+            bytes in prop::collection::vec(any::<u8>(), 0..32),
+            upper in prop::collection::vec(any::<bool>(), 1..4),
+        ) {
+            let encoded = percent_encoded(&bytes, &upper);
+            for decoder in [Transformation::UrlDecode, Transformation::UrlDecodeUni] {
+                prop_assert_eq!(decoder.apply(&encoded).value.into_owned(), bytes.clone());
+            }
+        }
+
+        /// `base64Decode` gives back any bytes base64-encoded, padded and wrapped or not (`base64decode.go:11-124`:
+        /// line breaks are skipped).
+        #[test]
+        fn base64_encoded_bytes_decode_to_themselves(
+            bytes in prop::collection::vec(any::<u8>(), 0..48),
+            wrap in prop::option::of(1..80_usize),
+        ) {
+            let encoded = base64(&bytes, wrap);
+            prop_assert_eq!(Transformation::Base64Decode.apply(&encoded).value.into_owned(), bytes);
+        }
+
+        /// The digests are what their names say: `hexEncode` the lower-case hex of every byte, `length` the decimal
+        /// count of bytes, `sha1` twenty bytes.
+        #[test]
+        fn the_digests_are_what_they_say(input in input()) {
+            let hex: Vec<u8> = input.iter().flat_map(|byte| format!("{byte:02x}").into_bytes()).collect();
+            prop_assert_eq!(Transformation::HexEncode.apply(&input).value.into_owned(), hex);
+            prop_assert_eq!(
+                Transformation::Length.apply(&input).value.into_owned(),
+                input.len().to_string().into_bytes()
+            );
+            prop_assert_eq!(Transformation::Sha1.apply(&input).value.len(), 20);
+        }
+    }
+}

@@ -1,8 +1,8 @@
 name: fuzz
 
 # libFuzzer on the pinned nightly (D22, D72), every night and by hand: each target of fuzz/fuzz_targets/ in a job of
-# its own, five minutes on every core, from the corpus the last run kept. Pull requests run the stable smoke tests in
-# ci.yml (`just check`).
+# its own, five minutes on every core, from the corpus the last run kept; and the property tests at length (D73). Pull
+# requests run the stable smoke tests in ci.yml (`just check`).
 # Ported from speculaire `.github/workflows/fuzz.yml` at 397c06bd (D24).
 on:
   schedule:
@@ -20,6 +20,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The property tests with 65536 cases each instead of the 256 of `just check` (D73).
+  properties:
+    runs-on: ubuntu-26.04
+    # About 8 minutes on a laptop.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The runtime embeds the CRS.
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: just toolchains
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # A failure prints the shrunk case and its seed: add the seed to the test's proptest-regressions/ file.
+      - run: just properties
+
   # The targets, one per file of fuzz/fuzz_targets/, as a JSON list for the matrix.
   targets:
     runs-on: ubuntu-26.04

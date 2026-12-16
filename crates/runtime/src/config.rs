@@ -615,3 +615,193 @@ mod tests {
         assert!(parse_interval("1.5s").is_err());
     }
 }
+
+/// Properties over any config (D73): a typed config written as YAML parses back to itself.
+#[cfg(test)]
+mod properties {
+    use std::fmt::Write as _;
+    use std::net::IpAddr;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// `text` as a YAML double-quoted scalar: every byte outside printable ASCII escaped, so that no character of
+    /// any string is read as YAML.
+    fn quoted(text: &str) -> String {
+        let mut out = String::from("\"");
+        for c in text.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                ' '..='~' => out.push(c),
+                c => {
+                    let _ = write!(out, "\\U{:08X}", u32::from(c));
+                }
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    const UNITS: [(&str, u64); 4] = [("ms", 0), ("s", 1), ("m", 60), ("h", 3600)];
+
+    /// A duration as `Interval` writes it, and its value.
+    fn interval() -> impl Strategy<Value = (String, Duration)> {
+        (1..100_000_u64, prop::sample::select(&UNITS[..])).prop_map(|(count, (unit, seconds))| {
+            let duration = if seconds == 0 {
+                Duration::from_millis(count)
+            } else {
+                Duration::from_secs(count * seconds)
+            };
+            (format!("{count}{unit}"), duration)
+        })
+    }
+
+    fn address() -> impl Strategy<Value = SocketAddr> {
+        (any::<IpAddr>(), any::<u16>()).prop_map(SocketAddr::from)
+    }
+
+    fn bind() -> impl Strategy<Value = (String, Bind)> {
+        prop_oneof![
+            (address(), any::<bool>()).prop_map(|(address, scheme)| {
+                let text = if scheme {
+                    format!("tcp://{address}")
+                } else {
+                    address.to_string()
+                };
+                (text, Bind::Tcp(address))
+            }),
+            "(/[^/\0]{1,12}){1,4}"
+                .prop_map(|path| (format!("unix://{path}"), Bind::Unix(path.into()))),
+        ]
+    }
+
+    /// The coraza-spoa keys of an application that mean nothing here (D30).
+    const IGNORED: [&str; 5] = [
+        "response_check",
+        "transaction_ttl_ms",
+        "log_level",
+        "log_file",
+        "log_format",
+    ];
+
+    fn applications() -> impl Strategy<Value = Vec<(Application, Vec<&'static str>)>> {
+        prop::collection::btree_map(
+            ".{1,12}",
+            (
+                ".{0,40}",
+                prop::sample::subsequence(&IGNORED[..], 0..=IGNORED.len()),
+            ),
+            0..4,
+        )
+        .prop_map(|applications| {
+            applications
+                .into_iter()
+                .map(|(name, (directives, ignored))| (Application { name, directives }, ignored))
+                .collect()
+        })
+    }
+
+    prop_compose! {
+        fn config()(
+            bind in bind(),
+            log_level in prop::sample::select(&[("trace", LogLevel::Trace), ("warning", LogLevel::Warn), ("panic", LogLevel::Error)][..]),
+            log_format in prop::sample::select(&[("console", LogFormat::Console), ("json", LogFormat::Json)][..]),
+            log_file in any::<bool>(),
+            applications in applications(),
+            default in any::<prop::sample::Index>(),
+            has_default in any::<bool>(),
+            workers in 1..512_usize,
+            queue_size in 1..65_536_usize,
+            queue_timeout in interval(),
+            audit_log in prop::option::of(prop_oneof![
+                Just("/dev/stdout".to_owned()),
+                Just("/dev/stderr".to_owned()),
+                "[^\0]{1,24}",
+            ]),
+            metrics_bind in prop::option::of(address()),
+            reload in prop::option::of(interval()),
+        ) -> (String, Config) {
+            let mut text = String::new();
+            let mut line = |line: String| {
+                text.push_str(&line);
+                text.push('\n');
+            };
+            line(format!("bind: {}", quoted(&bind.0)));
+            line(format!("log_level: {}", log_level.0));
+            line(format!("log_format: {}", log_format.0));
+            let mut ignored = Vec::new();
+            if log_file {
+                line("log_file: /dev/stdout".to_owned());
+                ignored.push("log_file".to_owned());
+            }
+            let default_application = (has_default && !applications.is_empty())
+                .then(|| applications[default.index(applications.len())].0.name.clone());
+            if let Some(default) = &default_application {
+                line(format!("default_application: {}", quoted(default)));
+            }
+            line(if applications.is_empty() { "applications: []" } else { "applications:" }.to_owned());
+            for (application, keys) in &applications {
+                line(format!("  - name: {}", quoted(&application.name)));
+                line(format!("    directives: {}", quoted(&application.directives)));
+                for key in keys {
+                    line(format!("    {key}: 1"));
+                    ignored.push(format!("applications.{}.{key}", application.name));
+                }
+            }
+            line(format!("workers: {workers}"));
+            line(format!("queue_size: {queue_size}"));
+            line(format!("queue_timeout: {}", queue_timeout.0));
+            if let Some(path) = &audit_log {
+                line(format!("audit_log: {}", quoted(path)));
+            }
+            if let Some(address) = metrics_bind {
+                line(format!("metrics:\n  bind: {}", quoted(&address.to_string())));
+            }
+            if let Some((interval, _)) = &reload {
+                line(format!("reload:\n  check_interval: {interval}"));
+            }
+            let config = Config {
+                bind: bind.1,
+                log_level: log_level.1,
+                log_format: log_format.1,
+                default_application,
+                applications: applications.into_iter().map(|(application, _)| application).collect(),
+                workers: NonZeroUsize::new(workers).expect("one or more"),
+                queue_size: NonZeroUsize::new(queue_size).expect("one or more"),
+                queue_timeout: queue_timeout.1,
+                audit_log: audit_log.map(|path| match path.as_str() {
+                    "/dev/stdout" => AuditTarget::Stdout,
+                    "/dev/stderr" => AuditTarget::Stderr,
+                    _ => AuditTarget::File(path.into()),
+                }),
+                metrics_bind,
+                reload_check_interval: reload.map(|(_, duration)| duration),
+                ignored,
+            };
+            (text, config)
+        }
+    }
+
+    proptest! {
+        /// Any config written as YAML parses back to itself, and warns of exactly the keys it ignores.
+        #[test]
+        fn a_written_config_parses_back(config in config()) {
+            let (text, config) = config;
+            let parsed = Config::from_yaml(&text, Path::new("test.yaml"));
+            prop_assert_eq!(parsed.map_err(|error| error.to_string()), Ok(config), "{}", text);
+        }
+
+        /// An interval is its count of its unit, and is refused when that is zero or more than a `u64` of seconds.
+        #[test]
+        fn an_interval_is_its_count_of_its_unit(count in any::<u64>(), (unit, seconds) in prop::sample::select(&UNITS[..])) {
+            let expected = match (seconds, count) {
+                (_, 0) => None,
+                (0, count) => Some(Duration::from_millis(count)),
+                (seconds, count) => count.checked_mul(seconds).map(Duration::from_secs),
+            };
+            prop_assert_eq!(parse_interval(&format!("{count}{unit}")).ok(), expected);
+        }
+    }
+}

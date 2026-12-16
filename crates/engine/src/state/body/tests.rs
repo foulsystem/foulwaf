@@ -557,3 +557,528 @@ fn the_first_content_type_header_wins() {
     c.process_body();
     assert_eq!(post(&c), [pair("a", "1")]);
 }
+
+/// Properties over any body (D73): a body built from parts gives back those parts, whatever the parts and however the
+/// body is cut into chunks. The examples above and the oracle's corpora (`parity.rs`) hold for chosen bodies.
+mod properties {
+    use std::fmt::Write as _;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// `xml/tables.rs`: the elements that close themselves at the next token.
+    const AUTO_CLOSE: [&str; 13] = [
+        "basefont", "br", "area", "link", "img", "param", "hr", "input", "col", "frame", "isindex",
+        "base", "meta",
+    ];
+
+    /// Where `body` is cut into the chunks `write_body` is given.
+    fn cuts() -> impl Strategy<Value = Vec<prop::sample::Index>> {
+        prop::collection::vec(any::<prop::sample::Index>(), 0..4)
+    }
+
+    /// `body` processed as `processor` (named by `Content-Type`, or by `ctl` when it is `None`), written in the
+    /// chunks `cuts` makes.
+    fn processed<'s>(
+        snapshot: &'s Snapshot,
+        content_type: Option<&'s [u8]>,
+        processor: &str,
+        body: &[u8],
+        cuts: &[prop::sample::Index],
+    ) -> Collections<'s> {
+        let mut c = collections(snapshot, on());
+        match content_type {
+            Some(content_type) => c.add_header(b"Content-Type", content_type),
+            None => c.set_body_processor(processor),
+        }
+        let mut at: Vec<usize> = cuts.iter().map(|cut| cut.index(body.len() + 1)).collect();
+        at.sort_unstable();
+        let mut start = 0;
+        for end in at.into_iter().chain([body.len()]) {
+            c.write_body(&body[start..end]).expect("under the limit");
+            start = end;
+        }
+        c.process_body();
+        c
+    }
+
+    fn post_bytes(c: &Collections<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {
+        c.args_post
+            .iter()
+            .map(|entry| (entry.name.to_vec(), entry.value.to_vec()))
+            .collect()
+    }
+
+    fn values(entries: &Entries<'_>) -> Vec<Vec<u8>> {
+        entries.iter().map(|entry| entry.value.to_vec()).collect()
+    }
+
+    // --- urlencoded ---
+
+    /// `name=value` pairs joined by `&`, each byte other than `A-Za-z0-9-._~` percent-encoded in either case, a
+    /// space sometimes as `+`.
+    fn form_encoded(pairs: &[(Vec<u8>, Vec<u8>)], choices: &[bool]) -> Vec<u8> {
+        let mut choice = choices.iter().cycle();
+        let mut encode = |bytes: &[u8], out: &mut Vec<u8>| {
+            for &byte in bytes {
+                let pick = *choice.next().expect("a cycle never ends");
+                if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                    out.push(byte);
+                } else if byte == b' ' && pick {
+                    out.push(b'+');
+                } else if pick {
+                    out.extend(format!("%{byte:02X}").bytes());
+                } else {
+                    out.extend(format!("%{byte:02x}").bytes());
+                }
+            }
+        };
+        let mut body = Vec::new();
+        for (index, (name, value)) in pairs.iter().enumerate() {
+            if index > 0 {
+                body.push(b'&');
+            }
+            encode(name, &mut body);
+            body.push(b'=');
+            encode(value, &mut body);
+        }
+        body
+    }
+
+    // --- multipart ---
+
+    #[derive(Clone, Debug)]
+    struct Part {
+        name: String,
+        file: Option<String>,
+        content_type: bool,
+        content: Vec<u8>,
+    }
+
+    impl Part {
+        fn disposition(&self) -> String {
+            match &self.file {
+                Some(file) => format!(
+                    "Content-Disposition: form-data; name=\"{}\"; filename=\"{file}\"",
+                    self.name
+                ),
+                None => format!("Content-Disposition: form-data; name=\"{}\"", self.name),
+            }
+        }
+    }
+
+    const DELIMITING: &[&[u8]] = &[b"\r\n", b"--", b"\n", b"\r", b"-"];
+
+    fn part() -> impl Strategy<Value = Part> {
+        // Bytes, with the ones a delimiter is made of often, and contents both side of the reader's 4096-byte window.
+        let piece = prop_oneof![
+            3 => any::<u8>().prop_map(|byte| vec![byte]),
+            1 => prop::sample::select(DELIMITING).prop_map(<[u8]>::to_vec),
+        ];
+        let content = prop_oneof![
+            prop::collection::vec(piece.clone(), 0..48),
+            prop::collection::vec(piece, 2000..3000),
+        ]
+        .prop_map(|pieces| pieces.concat());
+        (
+            "[a-zA-Z0-9_]{1,8}",
+            prop::option::of("[a-z0-9_]{1,6}\\.[a-z]{1,3}"),
+            any::<bool>(),
+            content,
+        )
+            .prop_map(|(name, file, content_type, content)| Part {
+                name,
+                content_type: content_type && file.is_some(),
+                file,
+                content,
+            })
+    }
+
+    fn multipart_body(boundary: &str, parts: &[Part]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for part in parts {
+            body.extend(format!("--{boundary}\r\n{}\r\n", part.disposition()).bytes());
+            if part.content_type {
+                body.extend(b"Content-Type: application/octet-stream\r\n");
+            }
+            body.extend(b"\r\n");
+            body.extend(&part.content);
+            body.extend(b"\r\n");
+        }
+        body.extend(format!("--{boundary}--\r\n").bytes());
+        body
+    }
+
+    // --- JSON ---
+
+    #[derive(Clone, Debug)]
+    enum Json {
+        Object(Vec<(Text, Json)>),
+        Array(Vec<Json>),
+        String(Text),
+        /// As written.
+        Number(String),
+        Bool(bool),
+        Null,
+    }
+
+    /// A string, and for each of its characters whether to write it as a `\u` escape.
+    #[derive(Clone, Debug)]
+    struct Text(Vec<(char, bool)>);
+
+    impl Text {
+        fn value(&self) -> Vec<u8> {
+            self.0
+                .iter()
+                .map(|&(c, _)| c)
+                .collect::<String>()
+                .into_bytes()
+        }
+
+        fn write(&self, out: &mut String) {
+            out.push('"');
+            for &(c, escaped) in &self.0 {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\t' if !escaped => out.push_str("\\t"),
+                    c if escaped || u32::from(c) < 0x20 => {
+                        let mut units = [0_u16; 2];
+                        for unit in c.encode_utf16(&mut units) {
+                            let _ = write!(out, "\\u{unit:04x}");
+                        }
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+    }
+
+    fn text() -> impl Strategy<Value = Text> {
+        prop::collection::vec((any::<char>(), prop::bool::weighted(0.2)), 0..8).prop_map(Text)
+    }
+
+    fn json() -> impl Strategy<Value = Json> {
+        let leaf = prop_oneof![
+            text().prop_map(Json::String),
+            "-?(0|[1-9][0-9]{0,5})(\\.[0-9]{1,3})?([eE][+-]?[0-9]{1,2})?".prop_map(Json::Number),
+            any::<bool>().prop_map(Json::Bool),
+            Just(Json::Null),
+        ];
+        let container = |inner: BoxedStrategy<Json>| {
+            prop_oneof![
+                prop::collection::vec((text(), inner.clone()), 0..5).prop_map(Json::Object),
+                prop::collection::vec(inner, 0..5).prop_map(Json::Array),
+            ]
+        };
+        let tree = leaf.prop_recursive(4, 48, 5, move |inner| container(inner.boxed()));
+        // The root is a container: a scalar root is no form a client posts.
+        tree.prop_filter("a container", |json| {
+            matches!(json, Json::Object(_) | Json::Array(_))
+        })
+    }
+
+    impl Json {
+        /// The text, with `space` (cycled) between the tokens.
+        fn write(&self, out: &mut String, space: &mut impl Iterator<Item = &'static str>) {
+            match self {
+                Self::Object(members) => {
+                    out.push('{');
+                    for (index, (name, value)) in members.iter().enumerate() {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        out.push_str(space.next().expect("a cycle never ends"));
+                        name.write(out);
+                        out.push_str(space.next().expect("a cycle never ends"));
+                        out.push(':');
+                        value.write(out, space);
+                    }
+                    out.push('}');
+                }
+                Self::Array(items) => {
+                    out.push('[');
+                    for (index, item) in items.iter().enumerate() {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        out.push_str(space.next().expect("a cycle never ends"));
+                        item.write(out, space);
+                    }
+                    out.push(']');
+                }
+                Self::String(text) => text.write(out),
+                Self::Number(number) => out.push_str(number),
+                Self::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+                Self::Null => out.push_str("null"),
+            }
+        }
+
+        /// The entries `json.rs` documents: the path as the name, a string unescaped, `null` as nothing, the rest as
+        /// written, and after the elements of an array that has some, its length under its own path.
+        fn flattened(&self, name: &mut Vec<u8>, out: &mut Vec<(Vec<u8>, Vec<u8>)>) {
+            let base = name.len();
+            match self {
+                Self::Object(members) => {
+                    for (key, value) in members {
+                        name.push(b'.');
+                        name.extend(key.value());
+                        value.flattened(name, out);
+                        name.truncate(base);
+                    }
+                }
+                Self::Array(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        name.extend(format!(".{index}").bytes());
+                        item.flattened(name, out);
+                        name.truncate(base);
+                    }
+                    if !items.is_empty() {
+                        out.push((name.clone(), items.len().to_string().into_bytes()));
+                    }
+                }
+                Self::String(text) => out.push((name.clone(), text.value())),
+                Self::Number(number) => out.push((name.clone(), number.clone().into_bytes())),
+                Self::Bool(value) => out.push((name.clone(), value.to_string().into_bytes())),
+                Self::Null => out.push((name.clone(), Vec::new())),
+            }
+        }
+    }
+
+    // --- XML ---
+
+    /// Text between tags: white space around a run of characters that neither starts nor ends with white space.
+    #[derive(Clone, Debug)]
+    struct Run {
+        before: String,
+        core: String,
+        after: String,
+    }
+
+    fn run() -> impl Strategy<Value = Run> {
+        (
+            "[ \t\n]{0,2}",
+            "([^\\s\\p{C}]([^\\p{C}]{0,10}[^\\s\\p{C}])?)?",
+            "[ \t\n]{0,2}",
+        )
+            .prop_map(|(before, core, after)| Run {
+                before,
+                core,
+                after,
+            })
+    }
+
+    #[derive(Clone, Debug)]
+    struct Element {
+        name: String,
+        attributes: Vec<(String, String)>,
+        /// The text before each child, and the child.
+        children: Vec<(Option<Run>, Element)>,
+        tail: Option<Run>,
+    }
+
+    fn element() -> impl Strategy<Value = Element> {
+        // An element of `AUTO_CLOSE` closes itself at the next token: not the shape built here.
+        let name = "[a-z]{1,6}".prop_filter("not self-closing", |name| {
+            !AUTO_CLOSE.contains(&name.as_str())
+        });
+        let attributes = prop::collection::btree_map("[a-z]{1,4}", "[^\\p{C}]{0,8}", 0..3)
+            .prop_map(|attributes| attributes.into_iter().collect::<Vec<_>>());
+        let leaf = (name.clone(), attributes.clone(), prop::option::of(run())).prop_map(
+            |(name, attributes, tail)| Element {
+                name,
+                attributes,
+                children: Vec::new(),
+                tail,
+            },
+        );
+        leaf.prop_recursive(4, 32, 4, move |inner| {
+            (
+                name.clone(),
+                attributes.clone(),
+                prop::collection::vec((prop::option::of(run()), inner), 0..4),
+                prop::option::of(run()),
+            )
+                .prop_map(|(name, attributes, children, tail)| Element {
+                    name,
+                    attributes,
+                    children,
+                    tail,
+                })
+        })
+    }
+
+    fn escaped(text: &str, quote: bool) -> String {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' if quote => out.push_str("&quot;"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    impl Run {
+        fn write(&self, out: &mut String) {
+            out.push_str(&self.before);
+            out.push_str(&escaped(&self.core, false));
+            out.push_str(&self.after);
+        }
+
+        fn content(&self, out: &mut Vec<Vec<u8>>) {
+            if !self.core.is_empty() {
+                out.push(self.core.clone().into_bytes());
+            }
+        }
+    }
+
+    impl Element {
+        fn write(&self, out: &mut String) {
+            out.push('<');
+            out.push_str(&self.name);
+            for (name, value) in &self.attributes {
+                let _ = write!(out, " {name}=\"{}\"", escaped(value, true));
+            }
+            out.push('>');
+            for (run, child) in &self.children {
+                if let Some(run) = run {
+                    run.write(out);
+                }
+                child.write(out);
+            }
+            if let Some(run) = &self.tail {
+                run.write(out);
+            }
+            let _ = write!(out, "</{}>", self.name);
+        }
+
+        /// `XML://@*` and `XML:/*` as `xml.rs` documents them: every attribute value, then every run of text
+        /// trimmed, unless nothing is left, both in document order.
+        fn read(&self, attributes: &mut Vec<Vec<u8>>, content: &mut Vec<Vec<u8>>) {
+            attributes.extend(
+                self.attributes
+                    .iter()
+                    .map(|(_, value)| value.clone().into_bytes()),
+            );
+            for (run, child) in &self.children {
+                if let Some(run) = run {
+                    run.content(content);
+                }
+                child.read(attributes, content);
+            }
+            if let Some(run) = &self.tail {
+                run.content(content);
+            }
+        }
+    }
+
+    proptest! {
+        /// `urlencoded` gives back the pairs it was sent, in order, and keeps the body as `REQUEST_BODY` (which an empty
+        /// body leaves unset).
+        #[test]
+        fn a_form_gives_back_its_pairs(
+            pairs in prop::collection::vec(
+                (prop::collection::vec(any::<u8>(), 0..8), prop::collection::vec(any::<u8>(), 0..8)),
+                1..12,
+            ),
+            choices in prop::collection::vec(any::<bool>(), 1..5),
+            cuts in cuts(),
+        ) {
+            let body = form_encoded(&pairs, &choices);
+            let snap = Snapshot::new();
+            let c = processed(&snap, Some(b"application/x-www-form-urlencoded"), "", &body, &cuts);
+            prop_assert_eq!(post_bytes(&c), pairs);
+            prop_assert_eq!(c.scalar(Variable::RequestBody).map(|stored| stored.value.to_vec()), Some(body));
+            prop_assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+        }
+
+        /// `multipart` gives back its fields, its files and their part headers, and counts every part's bytes in
+        /// `FILES_COMBINED_SIZE` (`multipart.go:22-203`).
+        #[test]
+        fn a_multipart_body_gives_back_its_parts(
+            boundary in "[a-zA-Z0-9]{8,24}",
+            parts in prop::collection::vec(part(), 1..5),
+            cuts in cuts(),
+        ) {
+            let delimiter = format!("--{boundary}").into_bytes();
+            prop_assume!(parts.iter().all(|part| !part.content.windows(delimiter.len()).any(|w| w == delimiter.as_slice())));
+            let body = multipart_body(&boundary, &parts);
+            let content_type = format!("multipart/form-data; boundary={boundary}").into_bytes();
+            let snap = Snapshot::new();
+            let c = processed(&snap, Some(&content_type), "", &body, &cuts);
+            prop_assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+            prop_assert_eq!(scalar(&c, Variable::MultipartStrictError), "");
+            let fields: Vec<(Vec<u8>, Vec<u8>)> = parts
+                .iter()
+                .filter(|part| part.file.is_none())
+                .map(|part| (part.name.clone().into_bytes(), part.content.clone()))
+                .collect();
+            prop_assert_eq!(post_bytes(&c), fields);
+            let files: Vec<Vec<u8>> = parts.iter().filter_map(|part| part.file.clone()).map(String::into_bytes).collect();
+            prop_assert_eq!(values(&c.files), files);
+            let files_names: Vec<Vec<u8>> = parts
+                .iter()
+                .filter(|part| part.file.is_some())
+                .map(|part| part.name.clone().into_bytes())
+                .collect();
+            prop_assert_eq!(values(&c.files_names), files_names);
+            let headers: Vec<Vec<u8>> = parts
+                .iter()
+                .flat_map(|part| {
+                    let mut headers = vec![part.disposition().into_bytes()];
+                    if part.content_type {
+                        headers.push(b"Content-Type: application/octet-stream".to_vec());
+                    }
+                    headers
+                })
+                .collect();
+            prop_assert_eq!(values(&c.part_headers), headers);
+            let size: usize = parts.iter().map(|part| part.content.len()).sum();
+            prop_assert_eq!(scalar(&c, Variable::FilesCombinedSize), size.to_string());
+        }
+
+        /// `json` flattens any document as `json.rs` documents it, white space and `\u` escapes aside.
+        #[test]
+        fn a_json_document_flattens_to_its_paths(
+            document in json(),
+            spaces in prop::collection::vec(prop::sample::select(&["", " ", "\n", "\t", "\r\n  "][..]), 1..5),
+            cuts in cuts(),
+        ) {
+            let mut text = String::new();
+            document.write(&mut text, &mut spaces.into_iter().cycle());
+            let mut expected = Vec::new();
+            document.flattened(&mut b"json".to_vec(), &mut expected);
+            let snap = Snapshot::new();
+            let c = processed(&snap, None, "JSON", text.as_bytes(), &cuts);
+            prop_assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+            prop_assert_eq!(post_bytes(&c), expected);
+        }
+
+        /// `xml` gives back every attribute value and every run of text of any document, in order.
+        #[test]
+        fn an_xml_document_gives_back_its_attributes_and_text(document in element(), cuts in cuts()) {
+            let mut text = String::new();
+            document.write(&mut text);
+            let (mut attributes, mut content) = (Vec::new(), Vec::new());
+            document.read(&mut attributes, &mut content);
+            let expected: Vec<(Vec<u8>, Vec<u8>)> = attributes
+                .into_iter()
+                .map(|value| (b"//@*".to_vec(), value))
+                .chain(content.into_iter().map(|value| (b"/*".to_vec(), value)))
+                .collect();
+            let snap = Snapshot::new();
+            let c = processed(&snap, None, "XML", text.as_bytes(), &cuts);
+            prop_assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+            let xml: Vec<(Vec<u8>, Vec<u8>)> =
+                c.xml.iter().map(|entry| (entry.name.to_vec(), entry.value.to_vec())).collect();
+            prop_assert_eq!(xml, expected);
+        }
+    }
+}
