@@ -1,11 +1,11 @@
 name: alert
 
-# Keeps one issue open per scheduled workflow that fails (D72): a failed scheduled run of `fuzz`, `oracle`, `rapx` or
-# `advisories` opens it, or comments on it, and the next passing scheduled run closes it. The run's page links its
+# Keeps one issue open per scheduled workflow that fails (D72, D76): a failed scheduled run of `fuzz`, `oracle`, `rapx`,
+# `advisories` or `scorecard` opens it, or comments on it, and the next passing scheduled run closes it. The run's page links its
 # artifacts, the crashing inputs of `fuzz` among them. It reads the run's metadata only and checks out nothing.
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] runs no code and reads no artifact of the run it follows
-    workflows: [fuzz, oracle, rapx, advisories]
+    workflows: [fuzz, oracle, rapx, advisories, scorecard]
     types: [completed]
 
 # One update at a time per workflow, so two runs never open two issues; none is cancelled.

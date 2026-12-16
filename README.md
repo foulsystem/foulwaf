@@ -1,5 +1,7 @@
 # foulwaf
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/foulsystem/foulwaf/badge)](https://scorecard.dev/viewer/?uri=github.com/foulsystem/foulwaf)
+
 A small, fast web application firewall in Rust that runs the [OWASP Core Rule Set](https://github.com/coreruleset/coreruleset) v4 behind a proxy: first HAProxy 3.2+, as an SPOE agent; other proxies later, on the same engine.
 
 - **Small:** it implements only the slice of SecLang that CRS uses, and rejects anything else at load (D2), apart from the documented no-ops (D4, D5, D13, D46).

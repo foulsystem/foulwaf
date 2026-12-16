@@ -104,7 +104,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -166,3 +166,20 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured (2026-12-16, macOS arm64, warm build):** `cargo test --workspace` 165 s, `cargo nextest run --workspace` 71 s, 692 tests passing under both; the instrumented run of `just cov` 177 s under `cargo llvm-cov`, 74 s under `cargo llvm-cov nextest`, at 95.56 % of lines both times. The slowest test, a multipart parity test, takes 37 s.
 - **Cost:** two more tools to install in CI, pinned and bumped by Renovate.
 - **Revisit when:** a doctest appears (`just test` then runs `cargo test --doc` too), or a test needs the shared process of `cargo test`.
+
+## D76: OpenSSF Scorecard runs on main and publishes its score (amends D72)
+
+- **Decision:**
+  - `scorecard.yml` runs ossf/scorecard-action (v2.6.0) after each push to `main`, every Monday and when a branch protection rule changes, publishes the results to api.scorecard.dev and uploads them to code scanning. The README shows the published score.
+  - The workflow follows the restrictions the Scorecard API sets on a publishing workflow, which its header lists; `actionlint.yaml` lets through the `cache-mode: none` it sets. `alert.yml` opens an issue when its scheduled run fails.
+  - Its alerts are not part of the `main` ruleset's `code_scanning` rule: most are findings about the repository's settings and history, not about a pull request's change.
+- **Because:**
+  - Its checks overlap the ones CI already runs but read them from outside, as a user evaluating the project does: pinned actions, token permissions, SAST, fuzzing, dependency updates, security policy, branch protection.
+  - The weekly run keeps the Maintained check current when nothing is pushed.
+- **Measured (2026-12-16, ossf/scorecard at `315fcf48` (v5.7.0+) run locally on `4eb9612`):** 7.1 of 10. At 10: Binary-Artifacts, CI-Tests, Dangerous-Workflow, Dependency-Update-Tool, Fuzzing, License, SAST, Security-Policy, Token-Permissions, Vulnerabilities. Below:
+  - Pinned-Dependencies 9: the four `spnngl/.github` workflows called at `@main`, which D27 chose.
+  - Branch-Protection 1, Code-Review 0, Contributors 3: one maintainer, so no required approval and no second organisation. Branch-Protection also counts the ruleset's missing `deletion` rule, its admin bypass (D72) and its status checks not required up to date.
+  - Maintained 0: the repository is under 90 days old.
+  - CII-Best-Practices 0: no OpenSSF Best Practices badge.
+  - Packaging and Signed-Releases: not scored until the first release (D72's stage 5).
+- **Revisit when:** the first release, for Packaging and Signed-Releases; a second maintainer, for the review checks.

@@ -16,7 +16,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 - [`docs/research/crowdsec.md`](docs/research/crowdsec.md): the CrowdSec LAPI stream, the bouncer's contract, the ban-list data structure and effort. **Read before** touching `foulwaf-crowdsec` or revisiting D41.
 - [`docs/research/waf-checker.md`](docs/research/waf-checker.md): waf-checker and GoTestWAF as oracles, and why neither runs in CI. **Read before** revisiting D42 or building the corpora of D22, D23 and D33.
 - [`docs/research/linker.md`](docs/research/linker.md): mold against lld on the musl targets, the measurement behind D48.
-- [`docs/research/checkers.md`](docs/research/checkers.md): checkers proposed for CI (RustSec, `cargo fmt`, rustqual, code-buster, Kani, Creusot, Verus, MIRAI, Shuttle, loom, Miri, cargo-shear, cargo-machete, cargo-hack, cargo-nextest, GCC `-fanalyzer`): which run already and why the others do not.
+- [`docs/research/checkers.md`](docs/research/checkers.md): checkers proposed for CI (RustSec, `cargo fmt`, rustqual, code-buster, Kani, Creusot, Verus, MIRAI, Shuttle, loom, Miri, cargo-shear, cargo-machete, cargo-hack, cargo-nextest, OpenSSF Scorecard, Semgrep, Bearer, lockbud, Dylint, GCC `-fanalyzer`): which run already and why the others do not.
 - [`docs/research/experiments/`](docs/research/experiments/README.md): the programs behind the measurements, and how to rerun them.
 
 ## Upstream
@@ -47,6 +47,12 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `verus-lang/verus` | 0.2026.12.13+ (`6e62e815b`) | a checker weighed in `docs/research/checkers.md` |
 | `endorlabs/mirai` | v1.1.12 (`aae0a56`) | a checker weighed in `docs/research/checkers.md` |
 | `tokio-rs/loom` | 0.7.3 (`d450c26`) | a checker weighed in `docs/research/checkers.md` |
+| `ossf/scorecard-action` | v2.6.0 (`23f22cd`) | `scorecard.yml` and the restrictions on a publishing workflow (D76) |
+| `ossf/scorecard` | v5.7.0+ (`315fcf48`) | the checks D76 measured |
+| `semgrep/semgrep` | v1.165.0+ (`b311e7bbe`) | a checker weighed in `docs/research/checkers.md` |
+| `bearer/bearer` | v2.1.3+ (`fe001dfa`) | a checker weighed in `docs/research/checkers.md` |
+| `BurtonQin/lockbud` | `aa38408` | a checker weighed in `docs/research/checkers.md` |
+| `trailofbits/dylint` | v6.7.0+ (`6b20b33e`) | a checker weighed in `docs/research/checkers.md` |
 | `spnngl/dedens` | `7d9feca0` | the allocator measurements behind speculaire's D46 (D47) |
 | Go (`golang/go`) | go1.26.1 | the standard-library code the transformation ports copy (D55): `path.Clean` (`src/path/path.go`), the case tables and `ToLower` (`src/unicode/tables.go`, `letter.go`), `utf8` decoding (`src/unicode/utf8/utf8.go`), `strings.Map`; `encoding/xml` (`src/encoding/xml/xml.go`: the `Decoder`'s `rawToken`, `Token`, `text`, `nsname`, `HTMLEntity` `:1607-1868`, `HTMLAutoClose` `:1876-1894`) ported in `crates/engine/src/state/xml.rs` (D65); the reader of `mime/multipart` (`src/mime/multipart/multipart.go`, `:74-86`, `:119-128`, `:194-477`), with `net/textproto` (`src/net/textproto/reader.go`: `readMIMEHeader` `:516-603`, `canonicalMIMEHeaderKey` `:748-795`), `bufio` (`src/bufio/bufio.go`), `mime.ParseMediaType` (`src/mime/mediatype.go:98-378`, `grammar.go`) and `mime/quotedprintable` (`src/mime/quotedprintable/reader.go`) ported in `crates/engine/src/state/multipart/` (D68); `regexp/syntax/perl_groups.go:13-17` (`\s` is `[\t\n\f\r ]`, no vertical tab, D67); the oracle is built with it (D22). Its Unicode version is `unicode.Version`, 15.0.0 (`src/unicode/tables.go:6`) |
 | `golang.org/x/net` | v0.64.0 | the HTML entity tables and `html.UnescapeString` that `htmlEntityDecode` ports (D55): `html/entity.go`, `html/escape.go` |
