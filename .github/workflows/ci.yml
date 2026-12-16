@@ -23,6 +23,10 @@ env:
   CARGO_DENY_VERSION: "0.22.3"
   # renovate: datasource=crate depName=cargo-vet
   CARGO_VET_VERSION: "0.10.3"
+  # renovate: datasource=crate depName=cargo-nextest
+  CARGO_NEXTEST_VERSION: "0.9.154"
+  # renovate: datasource=crate depName=cargo-shear
+  CARGO_SHEAR_VERSION: "1.14.1"
 
 jobs:
   check:
@@ -55,7 +59,7 @@ jobs:
           cache-dependency-path: oracle/go.sum
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-vet@${{ env.CARGO_VET_VERSION }}
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-vet@${{ env.CARGO_VET_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }},cargo-shear@${{ env.CARGO_SHEAR_VERSION }}
       - run: just check
       # The report of `just conformance` (D21): the pass counts per test file, and every failure with its reason. It
       # exists once the conformance step of `just check` ran, whether it passed or not; before that there is none to
@@ -131,7 +135,7 @@ jobs:
           cache-dependency-path: oracle/go.sum
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }}
+          tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       - run: just cov --cobertura --output-path target/cobertura.xml
       # Pull requests from forks get no upload: the action skips them.
       - uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4

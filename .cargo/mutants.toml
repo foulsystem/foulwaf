@@ -2,3 +2,5 @@
 
 # Each mutant against every package's tests: the engine is exercised by the conformance and runtime crates too.
 test_workspace = true
+# nextest, as `just test` (D75): each test in a process of its own, about twice as fast as `cargo test` here.
+test_tool = "nextest"
