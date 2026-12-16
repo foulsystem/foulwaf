@@ -44,7 +44,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** one source of truth per fact, readable by humans and coding agents.
 - **Revisit when:** the decisions outgrow one file per topic.
 
-## D27: CI grows with the code (amended by D49)
+## D27: CI grows with the code (amended by D49, D72)
 
 - **Decision:** CI is added in this order:
   1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
@@ -62,11 +62,11 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** agents converge fast against a machine-checkable target and drift without one. Both prior-art engines were AI-assisted: parapet reached about 94% in days and stalled; zentinel needed about 11 months and 17k lines for 97.7%. Review, not typing, is the bottleneck (`docs/roadmap.md`).
 - **Revisit when:** the long tail is done.
 
-## D39: Rust conventions (amends D12)
+## D39: Rust conventions (amends D12; amended by D72)
 
 - **Decision:** following the rs-coding skill (`spnngl/agent-skills:skills/rust/rs-coding`):
   - **Toolchain:** edition 2024 and the `rust-toolchain.toml` pin of D24; a virtual workspace root with `resolver = "3"`.
-  - **MSRV:** `rust-version` in `[workspace.package]`, inherited by every crate, set to the pinned stable when the first crate lands. It is at least the highest MSRV of the dependencies (today 1.89, for `serde-saphyr` 3.1.0; `sha2` 0.11 needs 1.88). CI checks it with `cargo +<msrv> check`.
+  - **MSRV:** `rust-version` in `[workspace.package]`, inherited by every crate, set to the minor version of the pinned stable (`1.100`, not `1.100.1`, D72) when the first crate lands. It is at least the highest MSRV of the dependencies (today 1.89, for `serde-saphyr` 3.1.0; `sha2` 0.11 needs 1.88). CI checks it with `cargo +<msrv> check`.
   - **Errors:** the engine and the runtime return `thiserror` enums, one per operation; a load error carries the file path and line. Only `apps/` use `anyhow`, with `.context()` at each boundary. An error is returned or logged, never both.
   - **Lints:** `[workspace.lints]` warns on `clippy::pedantic` and denies `unwrap_used`, `panic` and `allow_attributes_without_reason`. Parser, transformation and body-processor modules also deny `indexing_slicing` and `arithmetic_side_effects`. A lint is suppressed only with `#[expect(lint, reason = "...")]`.
   - **Release profile:** D47.
@@ -102,3 +102,19 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Decision:** foulwaf targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, nothing else: no glibc build ships. Releases ship static binaries for both (D27, D47), CI builds and tests both targets on runners of each architecture, and `e2e/` and `bench/` (D23, D33) run on both. Code may use Linux-only APIs without a fallback (D47's `prctl`). Other operating systems and architectures are neither tested nor supported.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
+
+## D72: CI stages 3 and 4 (amends D27, D39)
+
+- **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
+  - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
+  - `mutants.yml`, on each pull request: cargo-mutants on the diff only (`just mutants-diff`), in up to four shards, each mutant first against its own package's tests, then the survivors against the workspace's. Whole-tree runs stay local (`just mutants`).
+  - `deep.yml`, on each pull request that changes Rust: cargo-careful under AddressSanitizer (`just careful`); the runtime's pool and audit writer under Shuttle's random schedules (`just shuttle`, `--cfg shuttle`, through `crates/runtime/src/sync.rs`); Kani's proofs of the engine's byte-level decoders (`just kani`, `--cfg kani`, starting with `urlDecode` and `hex_nibble`); the conformance run and the runtime's CRS test under Valgrind's memcheck, and the conformance run under DHAT (`just valgrind`).
+  - `rapx.yml`, weekly and on each pull request: RAPx's memory-safety and optimisation checks, into the job summary.
+  - `oracle.yml`, every night: the differentials at full size, `just score-full` and `just libinjection-full` on the `data/` of libinjection v4.0.3 (`40946c5c`).
+  - Toolchains: one pinned nightly for cargo-fuzz and cargo-careful (`nightly-2026-11-17`), RAPx's own (`nightly-2026-10-26`, RAPx `8d9d0a2f`), speculaire's pins; Kani brings its own. `shuttle` is a dev-dependency of `foulwaf-runtime` under `cfg(shuttle)`; no build ships it, so D12 does not apply.
+  - Every job, the existing ones included, runs on `ubuntu-26.04`, or `ubuntu-26.04-arm` for aarch64.
+  - `rust-version` is the pinned stable's minor version: Kani's nightly reports `1.100.0`, which a `1.100.1` MSRV refuses. `rustup` resolves `1.100` to the newest patch release, so `just msrv` checks the same compiler.
+  - Stage 5, the release workflow, waits for a real `apps/spoa`; `e2e.yml`, `e2e-nightly.yml` and `bench.yml` wait for M2 and M3.
+- **Because:** the parsers of outside data (D22) and the runtime's threads (D40) are where a bug is a crash or a hang in production, and each of these tools finds a class the tests do not: libFuzzer the inputs nobody wrote, cargo-mutants the tests that assert nothing, careful and Valgrind undefined behaviour and leaks under the tests, Shuttle the interleavings a test run never hits, Kani every input of a bounded decoder. Diff-only mutants keep a pull request's run in minutes. None is required, because each is slow or depends on a nightly that can break on its own.
+- **Cost:** about an hour of runner time per pull request that changes Rust, and two nightly toolchains to bump by hand.
+- **Revisit when:** a tool's run on a pull request passes 30 minutes, a nightly pin stops building, or `apps/spoa` ships its first release (stage 5).

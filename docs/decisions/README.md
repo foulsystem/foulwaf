@@ -34,7 +34,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
 - D25 [build](build.md): `crates/` and `apps/` workspace layout
 - D26 [build](build.md): where each kind of document lives
-- D27 [build](build.md) (amended by D49): CI grows with the code; shared workflows first
+- D27 [build](build.md) (amended by D49, D72): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
 - D30 [operations](operations.md) (amended by D40, D41): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
@@ -46,7 +46,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md): fail closed in deny mode (the `modsecurity-on-error` key through n42-gateway), open in detect mode
 - D38 [integration](integration.md): 403 by default, 400 for rules 200002–200009, one HAProxy rule per status
-- D39 [build](build.md) (amends D12): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
+- D39 [build](build.md) (amends D12; amended by D72): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
 - D40 [integration](integration.md) (amends D29, D30, D32; amended by D69): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
 - D41 [integration](integration.md) (amends D29, D30, D32): `foulwaf-crowdsec` pulls the CrowdSec ban list and denies banned `src-ip` before CRS runs
 - D42 [conformance](conformance.md) (amends D22, D23, D33; amended by D67): no waf-checker in CI; its four ideas (benign near-misses, encoding mutations, placement matrix, payload past the cap) built into D22, D23 and D33
@@ -79,3 +79,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D69 [operations](operations.md) (amends D29, D31, D40): `Runtime` as one handle (`submit`, `reload`, `poll`); a `std` `sync_channel` pool with immediate `QueueFull`; the program bound at submission; reload on the caller's thread, serialised, config and programs swapped together
 - D70 [operations](operations.md): the CRS embedded by `build.rs` as a generated `include_bytes!` table; embedded files hash by name and digest; globs expand in lexical order
 - D71 [operations](operations.md) (amends D13): the audit line: one JSON object per transaction that matched, was or would have been interrupted, with the content hash, the rules and the timings; drop-and-count on a full channel or a failed write
+- D72 [build](build.md) (amends D27, D39): stages 3–4 of CI: nightly fuzzing, mutation testing of each pull request's diff, careful, Shuttle, Kani, Valgrind, RAPx, nightly full-size differentials; runners on Ubuntu 26.04; MSRV at the pinned stable's minor

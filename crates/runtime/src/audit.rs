@@ -7,14 +7,14 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use foulwaf_engine::{Interruption, Verdict};
 use serde::Serialize;
 
 use crate::request::{Evaluation, Request};
+use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use crate::sync::thread::{self, JoinHandle};
 use crate::telemetry::{Counters, severity_name};
 
 /// The sending end of the audit channel; cheap to clone, one per evaluation thread.

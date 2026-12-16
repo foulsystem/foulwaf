@@ -7,8 +7,8 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-# The pinned stable of rust-toolchain.toml (D39); at least the highest MSRV of a dependency.
-rust-version = "1.100.1"
+# The minor version of rust-toolchain.toml's pinned stable (D39, D72); at least the highest MSRV of a dependency.
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/foulsystem/foulwaf"
 publish = false
@@ -39,6 +39,9 @@ oneshot = { version = "0.2.1", default-features = false, features = ["std", "asy
 sha2 = { version = "0.11", default-features = false }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
+# D72: the pool's and the audit writer's threads and queues under Shuttle's randomised schedules, in the tests of
+# `--cfg shuttle` only (`just shuttle`). Not an engine dependency (D12): no build ships it.
+shuttle = "0.9.12"
 
 # Ported from speculaire `Cargo.toml` at 397c06bd (D24), itself from dedens; the `unwrap_used`, `panic` and
 # `allow_attributes_without_reason` levels are D39's.
@@ -52,8 +55,8 @@ trivial_numeric_casts = "warn"
 unnameable_types = "warn"
 unreachable_pub = "warn"
 unused_lifetimes = "warn"
-# One entry per custom cfg the code tests; none yet.
-unexpected_cfgs = { level = "warn", check-cfg = [] }
+# `just shuttle` builds with `--cfg shuttle`, `just kani` with `--cfg kani` (D72).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)', 'cfg(kani)'] }
 # The engine forbids it outright (D10); `#[expect]` lifts it where an app needs it.
 unsafe_code = "deny"
 

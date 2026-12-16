@@ -13,6 +13,15 @@ channel := `grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2`
 # rust-toolchain.toml: `docker buildx imagetools inspect rust:<channel>-alpine`.
 alpine_digest := "sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b"
 
+# The one pinned nightly (D72): cargo-fuzz and cargo-careful, which need `-Z` flags. Stable is pinned in
+# rust-toolchain.toml. Speculaire's pin at 397c06bd.
+nightly := "nightly-2026-11-17"
+
+# RAPx builds on rustc internals: its own nightly, which moves with `rapx_rev`, by hand (D72). Speculaire's pins at
+# 397c06bd: a commit of RAPx's main with its fix for async closures (safer-rust/RAPx#319).
+rapx_nightly := "nightly-2026-10-26"
+rapx_rev := "8d9d0a2f0389f48891b9e8bd3321a70a932e2e90"
+
 # List recipes.
 default:
     @just --list
@@ -135,3 +144,147 @@ score-full:
 # Install the pinned toolchain of rust-toolchain.toml.
 toolchains:
     rustup toolchain install
+
+# Install the pinned nightly with the standard library sources, for `just fuzz` and `just careful` (D72).
+nightly-toolchain:
+    rustup toolchain install {{ nightly }} --profile minimal --component rust-src
+
+# Fuzz one target with libFuzzer (D22, D72), in `fork` processes when given: just fuzz seclang 60
+# The pinned nightly's cargo and rustc go first in PATH: cargo-fuzz needs `-Z` flags, and rustup's proxies would pick
+# the stable of rust-toolchain.toml. The host's target is named: cargo-fuzz defaults to the one it was built for.
+# libFuzzer writes to fuzz/corpus/<target>; fuzz/seeds/<target>, and for `seclang` the CRS rules, only seed it.
+# Ported from speculaire `justfile` at 397c06bd (D24).
+fuzz target seconds="300" fork="0": nightly-toolchain
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rustc="$(rustup which --toolchain {{ nightly }} rustc)"
+    export PATH="$(dirname "$rustc"):$PATH"
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    cd fuzz
+    mkdir -p "corpus/{{ target }}"
+    seeds=("seeds/{{ target }}")
+    [[ "{{ target }}" != seclang ]] || seeds+=(../third_party/coreruleset/rules)
+    cargo fuzz run --target "$host" {{ target }} "corpus/{{ target }}" "${seeds[@]}" \
+        -- -max_total_time={{ seconds }} -fork={{ fork }}
+
+# Shrink a target's corpus to the inputs that add coverage (libFuzzer's `-merge=1`).
+fuzz-cmin target: nightly-toolchain
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rustc="$(rustup which --toolchain {{ nightly }} rustc)"
+    export PATH="$(dirname "$rustc"):$PATH"
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    cd fuzz
+    cargo fuzz cmin --target "$host" {{ target }} "corpus/{{ target }}"
+
+# The workspace's tests on a standard library built with its debug assertions and UB checks, under AddressSanitizer
+# (cargo-careful, pinned nightly, D72). On glibc Linux only: macOS cannot link the sanitized builds. Own target dir.
+# Ported from speculaire `justfile` at 397c06bd (D24).
+careful: nightly-toolchain
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The pinned nightly's own cargo and rustc first: cargo-careful builds the standard library with them. The host's
+    # target is named: cargo-careful defaults to the one it was built for.
+    rustc="$(rustup which --toolchain {{ nightly }} rustc)"
+    export PATH="$(dirname "$rustc"):$PATH" CARGO_TARGET_DIR=target/careful
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    # No leak check: a leak is no memory error, and the threads still alive at exit would report.
+    export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
+    cargo careful test --target "$host" -Zcareful-sanitizer=address --workspace --locked
+
+# The runtime's pool and audit writer under Shuttle's randomised schedules (D72), in their own target directory:
+# `--cfg shuttle` rebuilds every crate.
+shuttle:
+    RUSTFLAGS='--cfg shuttle' CARGO_TARGET_DIR=target/shuttle cargo test -p foulwaf-runtime --lib --locked schedules
+
+# Kani's proofs (D72) of the engine's byte-level decoders. Needs `cargo install --locked kani-verifier@0.68.0` then
+# `cargo kani setup`, whose bundle is Linux's only: the `kani` job of `deep.yml` runs it.
+kani:
+    cargo kani -p foulwaf-engine
+
+# The conformance run and the runtime's CRS test under Valgrind's memcheck, failing on a definite leak or a memory
+# error, then the conformance run under DHAT, whose profile lands in target/valgrind/dhat (D72). Linux only, needs
+# valgrind. A release build that keeps its line tables, in its own target dir.
+valgrind:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_TARGET_DIR=target/valgrind CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
+    memcheck=(valgrind --leak-check=full --show-leak-kinds=definite --errors-for-leak-kinds=definite --error-exitcode=1)
+    cargo build --release --locked -p foulwaf-conformance
+    "${memcheck[@]}" target/valgrind/release/foulwaf-conformance
+    test="$(cargo test --release --locked -p foulwaf-runtime --test crs --no-run --message-format=json \
+        | jq -r 'select(.profile.test == true and .executable != null) | .executable')"
+    "${memcheck[@]}" "$test"
+    mkdir -p target/valgrind/dhat
+    valgrind --tool=dhat --dhat-out-file=target/valgrind/dhat/conformance.json target/valgrind/release/foulwaf-conformance
+
+# Mutation testing (D72) in a worktree of HEAD at target/mutants/tree, so that the checkout stays free to edit; results
+# in target/mutants/mutants.out. Arguments go to cargo-mutants: just mutants -f crates/engine/src/transform/mod.rs
+# Ported from speculaire `justfile` at 397c06bd (D24).
+[positional-arguments]
+mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(pwd)/target/mutants"
+    build="${CARGO_TARGET_DIR:-$(pwd)/target}/mutants/target"
+    tree="$out/tree"
+    mkdir -p "$out"
+    if ! mkdir "$out/lock" 2>/dev/null; then
+        echo "another run holds $out/lock: wait for it, or remove the lock if none runs" >&2
+        exit 1
+    fi
+    trap 'rmdir "$out/lock"' EXIT
+    head="$(git rev-parse HEAD)"
+    if [[ -e "$tree/.git" ]]; then
+        git -C "$tree" checkout --quiet --force --detach "$head"
+    else
+        git worktree add --quiet --force --detach "$tree" "$head"
+    fi
+    # A worktree has no submodules: the CRS the build embeds is the checkout's.
+    rm -rf "$tree/third_party/coreruleset"
+    ln -s "$(pwd)/third_party/coreruleset" "$tree/third_party/coreruleset"
+    cd "$tree"
+    CARGO_TARGET_DIR="$build" cargo mutants --in-place --timeout 300 --output "$out" "$@"
+
+# Mutation testing of the code changed since the branch left `base` (`--in-diff`). Two passes: each mutant against its
+# own package's tests, then those it missed or timed out on against every package's. Exit 2 is missed mutants, 3
+# timeouts. Ported from speculaire `justfile` at 397c06bd (D24).
+[positional-arguments]
+mutants-diff base="origin/main" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shift
+    mkdir -p target/mutants
+    git diff "{{ base }}...HEAD" > target/mutants/branch.diff
+    diff="$(pwd)/target/mutants/branch.diff"
+    status=0
+    {{ just_executable() }} mutants --in-diff "$diff" --test-workspace=false "$@" || status=$?
+    case $status in
+    0) ;;
+    2 | 3) {{ just_executable() }} mutants --in-diff "$diff" --iterate "$@" ;;
+    *) exit "$status" ;;
+    esac
+
+# Install RAPx at `rapx_rev` and what it builds on: `rapx_nightly`'s rustc-dev, rust-src and llvm-tools, and Z3 (on
+# macOS from Homebrew, `brew install z3`; on Linux, libz3-dev). Ported from speculaire `justfile` at 397c06bd (D24).
+rapx-install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v brew >/dev/null; then
+        z3="$(brew --prefix z3)"
+        export Z3_SYS_Z3_HEADER="$z3/include/z3.h" LIBRARY_PATH="$z3/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    fi
+    rustup toolchain install {{ rapx_nightly }} --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
+    rustc="$(rustup which --toolchain {{ rapx_nightly }} rustc)"
+    RUSTC="$rustc" rustup run {{ rapx_nightly }} cargo install --git https://github.com/safer-rust/RAPx --rev {{ rapx_rev }} rapx --locked
+
+# RAPx static analysis (D72), outside the gate: use-after-free, double free and leaks by default; `just rapx opt` for
+# optimization hints. Own target dir: RAPx runs `cargo clean --workspace` before each analysis.
+rapx *args="check -f -m":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The nightly's own cargo first in PATH: RAPx calls `cargo`, which `rustup run` leaves to another cargo ahead in
+    # PATH, and the dependencies it builds don't load in RAPx's rustc.
+    rustc="$(rustup which --toolchain {{ rapx_nightly }} rustc)"
+    export PATH="$(dirname "$rustc"):$PATH"
+    CARGO_TARGET_DIR=target/rapx RUSTC="$rustc" rustup run {{ rapx_nightly }} cargo rapx {{ args }}

@@ -7,15 +7,16 @@
 use std::any::Any;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use foulwaf_engine::Program;
 
 use crate::audit::{self, AuditQueue};
 use crate::request::{Evaluation, Failure, Request, Summary};
+use crate::sync::Mutex;
+use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use crate::sync::thread::{self, JoinHandle};
 use crate::telemetry::{self, Counters};
 
 /// What a submitted request comes back through. It can be awaited by any executor or blocked on (`recv`).
@@ -231,4 +232,163 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("not a string")
+}
+
+/// The pool and the audit writer under Shuttle's schedules (D72): `just shuttle`.
+#[cfg(all(test, shuttle))]
+mod schedules {
+    use std::io::Write;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use foulwaf_engine::{Connection, Interruption, Phase, Resolver, Source, Verdict};
+
+    use super::*;
+
+    struct NoIncludes;
+
+    impl Resolver for NoIncludes {
+        fn resolve(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// A sink that keeps what it is given.
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Kept {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn request(id: String) -> Request {
+        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        Request {
+            application: None,
+            id,
+            connection: Connection {
+                client_addr: localhost,
+                client_port: 40_000,
+                server_addr: localhost,
+                server_port: 80,
+            },
+            method: b"GET".to_vec(),
+            uri: b"/".to_vec(),
+            proto: b"HTTP/1.1".to_vec(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            body_truncated: false,
+        }
+    }
+
+    /// Submitters racing two workers over a queue of two, every evaluation logged through an audit channel of two:
+    /// each request gets exactly one answer, the counters account for every refusal and every dropped line, and
+    /// dropping the pool and the writer ends every thread.
+    #[test]
+    fn schedules() {
+        let source = Source {
+            name: "empty.conf",
+            text: b"",
+        };
+        let program =
+            Arc::new(Program::compile(&[source], &NoIncludes).expect("an empty program compiles"));
+        shuttle::check_random(
+            move || {
+                let evaluator: Arc<Evaluator> = Arc::new(|_: &Program, _: &Request| {
+                    Ok(Evaluation {
+                        verdict: Verdict {
+                            would_interrupt: Some(Interruption {
+                                rule_id: 949_110,
+                                status: 403,
+                                phase: Phase::RequestHeaders,
+                            }),
+                            ..Verdict::default()
+                        },
+                        ..Evaluation::default()
+                    })
+                });
+                let counters = Arc::new(Counters::default());
+                let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let (queue, writer) =
+                    audit::spawn(Box::new(Kept(Arc::clone(&kept))), 2, Arc::clone(&counters))
+                        .expect("the writer starts");
+                let pool = Arc::new(
+                    Pool::start(2, 2, &evaluator, Some(&queue), Arc::clone(&counters))
+                        .expect("the pool starts"),
+                );
+                let selected = Selected {
+                    application: Arc::from("main"),
+                    program: Arc::clone(&program),
+                    sha256: Arc::from("h"),
+                };
+                let submitters: Vec<_> = (0..3)
+                    .map(|submitter| {
+                        let pool = Arc::clone(&pool);
+                        let selected = selected.clone();
+                        thread::spawn(move || {
+                            (0..2)
+                                .map(|index| {
+                                    let id = format!("{submitter}-{index}");
+                                    pool.submit(
+                                        selected.clone(),
+                                        request(id),
+                                        Duration::from_secs(3600),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                let replies: Vec<Reply> = submitters
+                    .into_iter()
+                    .flat_map(|submitter| submitter.join().expect("a submitter ends"))
+                    .collect();
+                let (mut answered, mut refused) = (0_u64, 0_u64);
+                for reply in replies {
+                    // A blocking receive would stall Shuttle's scheduler: poll and yield to the workers.
+                    let answer = loop {
+                        match reply.try_recv() {
+                            Ok(answer) => break answer,
+                            Err(oneshot::TryRecvError::Empty) => thread::yield_now(),
+                            Err(oneshot::TryRecvError::Disconnected) => {
+                                panic!("a job was lost unanswered")
+                            }
+                        }
+                    };
+                    match answer {
+                        Ok(_) => answered += 1,
+                        Err(Failure::QueueFull) => refused += 1,
+                        Err(failure) => panic!("unexpected failure: {failure:?}"),
+                    }
+                }
+                drop(pool);
+                drop(queue);
+                drop(writer);
+                let stats = counters.stats();
+                assert_eq!(answered + refused, 6);
+                assert!(answered >= 2, "the queue holds two jobs");
+                assert_eq!(stats.queue_rejected, refused);
+                #[expect(clippy::naive_bytecount, reason = "a few short lines")]
+                let lines = kept
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .filter(|byte| **byte == b'\n')
+                    .count();
+                assert_eq!(
+                    u64::try_from(lines).expect("a few lines") + stats.audit_dropped,
+                    answered
+                );
+            },
+            1_000,
+        );
+    }
 }

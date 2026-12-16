@@ -1,0 +1,4 @@
+# cargo-mutants (D72): `just mutants`, `just mutants-diff`, `mutants.yml`.
+
+# Each mutant against every package's tests: the engine is exercised by the conformance and runtime crates too.
+test_workspace = true

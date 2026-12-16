@@ -1,0 +1,142 @@
+name: deep
+
+# The slow checks of each pull request, informational and outside `required` as `mutants.yml` is (D72): `careful` runs
+# the tests on a checked standard library under AddressSanitizer (`just careful`); `shuttle` runs the runtime's pool
+# and audit writer under Shuttle's random schedules (`just shuttle`); `kani` proves the engine's byte-level decoders
+# (`just kani`); `valgrind` runs the conformance run and the runtime's CRS test in memcheck, then the conformance run
+# in DHAT (`just valgrind`).
+# Ported from speculaire `.github/workflows/deep.yml` at 397c06bd (D24).
+on:
+  pull_request:
+    # Only what can change what the tests do.
+    paths:
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - rust-toolchain.toml
+      - justfile
+      - third_party/**
+      - .github/workflows/deep.yml
+  workflow_dispatch:
+
+# A new push cancels the running check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  careful:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # renovate: datasource=crate depName=cargo-careful
+      CARGO_CAREFUL_VERSION: "0.4.10"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: just nightly-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/careful
+      # The parity tests of foulwaf-oracle-client build and ask the Go oracle; `CI` makes a missing Go fail them.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: oracle/go.mod
+          cache: true
+          cache-dependency-path: oracle/go.sum
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-careful@${{ env.CARGO_CAREFUL_VERSION }}
+      - run: just careful
+
+  shuttle:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: just toolchains
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/shuttle
+      - run: just shuttle
+
+  kani:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Its bundle pins its own nightly, which `cargo kani setup` installs.
+      # renovate: datasource=crate depName=kani-verifier
+      KANI_VERSION: "0.68.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      # The stable of rust-toolchain.toml, which builds Kani's driver.
+      - run: just toolchains
+      # Kani's driver compiles from source for minutes; later runs restore it.
+      - id: kani-driver
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/*kani
+          key: kani-${{ env.KANI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - if: steps.kani-driver.outputs.cache-hit != 'true'
+        run: cargo install --locked kani-verifier@"$KANI_VERSION"
+      - run: cargo kani setup
+      - run: just kani
+
+  valgrind:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: just toolchains
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/valgrind
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      - run: just valgrind
+      # DHAT's heap profile, for https://nnethercote.github.io/dh_view/dh_view.html.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dhat
+          path: target/valgrind/dhat
+          if-no-files-found: error
+          retention-days: 30

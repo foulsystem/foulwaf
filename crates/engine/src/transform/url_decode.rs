@@ -42,6 +42,41 @@ pub(super) fn url_decode(input: &[u8]) -> Transformed<'_> {
     }
 }
 
+/// Kani's proofs (D72): `just kani`.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Every input of up to 4 bytes: no panic, the value never grows, and the flag is Coraza's.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn bounded_and_flagged_as_coraza() {
+        let bytes: [u8; 4] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let input = &bytes[..len];
+        let out = url_decode(input);
+        assert!(out.value.len() <= input.len());
+        assert_eq!(
+            out.changed,
+            input.iter().any(|&byte| byte == b'%' || byte == b'+')
+        );
+    }
+
+    /// Every byte: a hex digit's value, nothing else.
+    #[kani::proof]
+    fn hex_nibble_is_the_hex_digits() {
+        let byte: u8 = kani::any();
+        let expected = match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        };
+        assert_eq!(hex_nibble(byte), expected);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

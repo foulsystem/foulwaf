@@ -11,6 +11,7 @@ mod loader;
 mod pool;
 mod request;
 mod runtime;
+mod sync;
 mod telemetry;
 
 pub use config::{

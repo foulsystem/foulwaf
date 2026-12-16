@@ -27,3 +27,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# D72: the pool's and the audit writer's threads and queues in the tests of `just shuttle`.
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle.workspace = true
