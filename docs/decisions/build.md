@@ -44,7 +44,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** one source of truth per fact, readable by humans and coding agents.
 - **Revisit when:** the decisions outgrow one file per topic.
 
-## D27: CI grows with the code (amended by D49, D72)
+## D27: CI grows with the code (amended by D49, D72, D74)
 
 - **Decision:** CI is added in this order:
   1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
@@ -135,3 +135,18 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the examples and the oracle's corpora hold for the inputs someone chose; a property holds for those a generator builds, at any length, and proptest shrinks a failure to a minimal case. Round trips (encode then parse) check the parsers against their own spec without the Go oracle, in `cargo test`.
 - **Measured:** `just properties` takes 7 min 42 s on an Apple M-series laptop, 444 s of it the engine's.
 - **Revisit when:** the nightly job passes 30 minutes, or a parser gains a generator the fuzz targets could share.
+
+## D74: Line coverage gates pull requests (amends D27)
+
+- **Decision:**
+  - `just cov` runs the workspace's tests under `cargo llvm-cov` (0.9.4), prints a summary, fails under 90 % of lines, and writes the report its arguments ask for. `rust-toolchain.toml` lists `llvm-tools`.
+  - `ci.yml`'s `coverage` job writes `just cov --cobertura --output-path target/cobertura.xml` and uploads it with `actions/upload-code-coverage` (label `code-coverage/llvm-cov`) to GitHub Code Quality. It runs on pull requests, checked out at their head commit, and on pushes to `main`, which give the baseline. It is the only job with `code-quality: write`, and `required` needs it.
+  - The `main` ruleset's `code_coverage` rule blocks a pull request under 90 % of lines or more than 1 point below `main`.
+- **Because:**
+  - Each guards what the other misses: the floor a slow slide, the rule a pull request that drops coverage in one go while staying above the floor.
+  - The rule does not wait for an upload: unless `required` waits for `coverage`, a pull request could merge before its coverage is known.
+  - The rule compares the pull request's head with `main`, so the report's lines must be the head's, not the merge commit's.
+  - A job of its own keeps `code-quality: write` away from the tools `check` installs. spnngl/speculaire's D72 and D289 at 397c06bd do the same; its uploads get a 404 on a personal account's repository.
+- **Measured (2026-12-16, macOS arm64, at `7835cb5`):** 95.56 % of lines and 94.14 % of regions. Below 90 % of lines: `crates/oracle-client/src/lib.rs` (71.6 %), `oracle.rs` (75.7 %), `crates/engine/src/seclang/ctl.rs` (85.7 %), `crates/engine/src/program.rs` (84.8 %), `crates/runtime/src/runtime.rs` (85.9 %), `crates/engine/src/eval/setvar.rs` (86.5 %).
+- **Cost:** the job runs every test a second time, instrumented.
+- **Revisit when:** the upload fails, or coverage comes within 2 points of 90 %.

@@ -1,8 +1,8 @@
 name: ci
 
 # The required check of every pull request and push to main (D27): `just check` on the pinned stable, the musl
-# builds, tests and checks in an Alpine container on a native runner of each architecture (D49), and `cargo check` on
-# the MSRV (D39). The `required` job is the one status the branch ruleset names; it fails when any job it needs does
+# builds, tests and checks in an Alpine container on a native runner of each architecture (D49), line coverage (D74),
+# and `cargo check` on the MSRV (D39). The `required` job is the one status the branch ruleset names; it fails when any job it needs does
 # not succeed.
 # Ported from speculaire `.github/workflows/ci.yml` at 397c06bd (D24).
 on:
@@ -95,6 +95,51 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
 
+  # Line coverage, in the log and for the ruleset's `code_coverage` rule: pushes to main upload the baseline, pull
+  # requests the coverage it compares. The rule does not wait for an upload, so `required` needs this job; under 90 %
+  # of lines `just cov` fails (D74). Ported from speculaire `.github/workflows/ci.yml` at 397c06bd (D24).
+  coverage:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      code-quality: write
+    env:
+      # renovate: datasource=crate depName=cargo-llvm-cov
+      CARGO_LLVM_COV_VERSION: "0.9.4"
+    steps:
+      # The pull request's head, not the merge commit: the report's lines must be the head's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The parity tests of foulwaf-oracle-client run on the Go oracle, as in `check`.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: oracle/go.mod
+          cache: true
+          cache-dependency-path: oracle/go.sum
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }}
+      - run: just cov --cobertura --output-path target/cobertura.xml
+      # Pull requests from forks get no upload: the action skips them.
+      - uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4
+        with:
+          file: target/cobertura.xml
+          language: Rust
+          label: code-coverage/llvm-cov
+
   msrv:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -117,7 +162,7 @@ jobs:
 
   required:
     if: always()
-    needs: [check, musl, msrv]
+    needs: [check, musl, coverage, msrv]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
