@@ -28,7 +28,7 @@ default:
 
 # Everything `ci.yml`'s required job runs. Advisories stay out: a new advisory must not fail an unrelated pull
 # request, so `advisories.yml` runs them on a schedule.
-check: fmt-check clippy test (conformance '--report' 'target/conformance-report.json') oracle fuzz-smoke (deny 'licenses' 'bans' 'sources') vet
+check: fmt-check clippy shear test (conformance '--report' 'target/conformance-report.json') oracle fuzz-smoke (deny 'licenses' 'bans' 'sources') vet
 
 # Format the code.
 fmt:
@@ -45,9 +45,16 @@ clippy:
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
 
-# Run the tests of the workspace.
+# Fail on a dependency the workspace or the fuzz crate declares and does not use. Ported from speculaire `justfile` at
+# 397c06bd (D24, D75).
+shear:
+    cargo shear --locked --deny-warnings
+    cargo shear --locked --deny-warnings fuzz
+
+# Run the tests of the workspace, under cargo-nextest (D75, settings in .config/nextest.toml). The workspace has no
+# doctest, which nextest does not run.
 test:
-    cargo test --workspace --locked
+    cargo nextest run --workspace --locked
 
 # Ported from speculaire `justfile` at 397c06bd (D24). `ci.yml`'s `coverage` job writes `just cov --cobertura
 # --output-path target/cobertura.xml`. Under 90 % of lines, the ruleset's minimum, it fails (D74).
@@ -59,7 +66,7 @@ cov *report:
     # PATH (Homebrew's) runs a rustc without it.
     rustc="$(rustup which rustc)"
     export PATH="$(dirname "$rustc"):$PATH"
-    cargo llvm-cov --no-report --workspace --locked
+    cargo llvm-cov nextest --no-report --workspace --locked
     cargo llvm-cov report --summary-only --fail-under-lines 90
     if [[ -n "{{ report }}" ]]; then
         cargo llvm-cov report {{ report }}
@@ -68,7 +75,7 @@ cov *report:
 # The property tests, each `mod properties` of a crate, with `cases` cases instead of the 256 of `check` (D73): the
 # nightly run of fuzz.yml.
 properties cases="65536":
-    PROPTEST_CASES={{ cases }} cargo test --workspace --lib --locked properties::
+    PROPTEST_CASES={{ cases }} cargo nextest run --profile properties --workspace --lib --locked properties::
 
 # Run the CRS regression tests through the engine in process, and fail on a count below or above conformance/baseline.json
 # (D21, D34, D52). `just conformance --report target/conformance-report.json` writes the JSON report;

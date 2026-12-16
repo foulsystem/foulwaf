@@ -18,6 +18,8 @@ permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
+  # renovate: datasource=crate depName=cargo-nextest
+  CARGO_NEXTEST_VERSION: "0.9.154"
 
 jobs:
   # The property tests with 65536 cases each instead of the 256 of `just check` (D73).
@@ -39,6 +41,9 @@ jobs:
           just-version: "1.59.0"
       - run: just toolchains
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       # A failure prints the shrunk case and its seed: add the seed to the test's proptest-regressions/ file.
       - run: just properties
 

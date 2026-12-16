@@ -44,7 +44,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** one source of truth per fact, readable by humans and coding agents.
 - **Revisit when:** the decisions outgrow one file per topic.
 
-## D27: CI grows with the code (amended by D49, D72, D74)
+## D27: CI grows with the code (amended by D49, D72, D74, D75)
 
 - **Decision:** CI is added in this order:
   1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
@@ -104,7 +104,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -136,7 +136,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured:** `just properties` takes 7 min 42 s on an Apple M-series laptop, 444 s of it the engine's.
 - **Revisit when:** the nightly job passes 30 minutes, or a parser gains a generator the fuzz targets could share.
 
-## D74: Line coverage gates pull requests (amends D27)
+## D74: Line coverage gates pull requests (amends D27; amended by D75)
 
 - **Decision:**
   - `just cov` runs the workspace's tests under `cargo llvm-cov` (0.9.4), prints a summary, fails under 90 % of lines, and writes the report its arguments ask for. `rust-toolchain.toml` lists `llvm-tools`.
@@ -151,3 +151,18 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured (2026-12-16, macOS arm64, at `7835cb5`):** 95.56 % of lines and 94.14 % of regions. Below 90 % of lines: `crates/oracle-client/src/lib.rs` (71.6 %), `oracle.rs` (75.7 %), `crates/engine/src/seclang/ctl.rs` (85.7 %), `crates/engine/src/program.rs` (84.8 %), `crates/runtime/src/runtime.rs` (85.9 %), `crates/engine/src/eval/setvar.rs` (86.5 %).
 - **Cost:** the job runs every test a second time, instrumented.
 - **Revisit when:** the upload fails, or coverage comes within 2 points of 90 %.
+
+## D75: cargo-nextest runs the tests; cargo-shear checks the dependencies (amends D27, D72, D74)
+
+- **Decision:**
+  - cargo-nextest (0.9.154) runs the workspace's tests: `just test`, so `just check`; `just cov`, through `cargo llvm-cov nextest`; `just properties`; cargo-mutants (`test_tool = "nextest"` in `.cargo/mutants.toml`). `.config/nextest.toml` fails a test still running after 5 minutes (20 under `just properties`'s profile), and one whose child holds its stdout or stderr 500 ms after it ends. Ported from spnngl/speculaire's D72 at 397c06bd.
+  - `just shear`, in `just check`, runs cargo-shear (1.14.1) with `--deny-warnings` on the workspace and on `fuzz/`: a dependency declared and not used fails.
+  - `cargo test` stays where nextest would add nothing or does not run: `just fuzz-smoke`, `just careful`, `just shuttle`, the musl container of `just musl` (no nextest in the image), the full-size differentials `just score-full` and `just libinjection-full`, and `oracle.yml`'s client tests.
+- **Because:**
+  - nextest runs each test in a process of its own and the tests of every binary in one pool, where `cargo test` runs the binaries one after another: the run takes less than half the time. A hung test fails with its name instead of running into the job's timeout.
+  - The workspace has no doctest, which nextest does not run.
+  - cargo-machete, the other unused-dependency check, reports `barbacane-libinjection` unused because the engine imports it as `libinjection`; cargo-shear matches the library name a package exports and reports nothing.
+  - `docs/research/checkers.md` weighs the alternatives (loom, Miri, cargo-hack).
+- **Measured (2026-12-16, macOS arm64, warm build):** `cargo test --workspace` 165 s, `cargo nextest run --workspace` 71 s, 692 tests passing under both; the instrumented run of `just cov` 177 s under `cargo llvm-cov`, 74 s under `cargo llvm-cov nextest`, at 95.56 % of lines both times. The slowest test, a multipart parity test, takes 37 s.
+- **Cost:** two more tools to install in CI, pinned and bumped by Renovate.
+- **Revisit when:** a doctest appears (`just test` then runs `cargo test --doc` too), or a test needs the shared process of `cargo test`.

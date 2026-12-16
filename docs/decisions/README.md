@@ -34,7 +34,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
 - D25 [build](build.md): `crates/` and `apps/` workspace layout
 - D26 [build](build.md): where each kind of document lives
-- D27 [build](build.md) (amended by D49, D72, D74): CI grows with the code; shared workflows first
+- D27 [build](build.md) (amended by D49, D72, D74, D75): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
 - D30 [operations](operations.md) (amended by D40, D41): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
@@ -79,6 +79,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D69 [operations](operations.md) (amends D29, D31, D40): `Runtime` as one handle (`submit`, `reload`, `poll`); a `std` `sync_channel` pool with immediate `QueueFull`; the program bound at submission; reload on the caller's thread, serialised, config and programs swapped together
 - D70 [operations](operations.md): the CRS embedded by `build.rs` as a generated `include_bytes!` table; embedded files hash by name and digest; globs expand in lexical order
 - D71 [operations](operations.md) (amends D13): the audit line: one JSON object per transaction that matched, was or would have been interrupted, with the content hash, the rules and the timings; drop-and-count on a full channel or a failed write
-- D72 [build](build.md) (amends D27, D39): stages 3–4 of CI: nightly fuzzing, mutation testing of each pull request's diff, careful, Shuttle, Kani, Valgrind, RAPx, nightly full-size differentials, an issue per failing schedule, changes through pull requests; runners on Ubuntu 26.04; MSRV at the pinned stable's minor
+- D72 [build](build.md) (amends D27, D39; amended by D75): stages 3–4 of CI: nightly fuzzing, mutation testing of each pull request's diff, careful, Shuttle, Kani, Valgrind, RAPx, nightly full-size differentials, an issue per failing schedule, changes through pull requests; runners on Ubuntu 26.04; MSRV at the pinned stable's minor
 - D73 [build](build.md): property tests with proptest (dev-dependency) for transformations, body processors, config and pool; 256 cases in `just check`, 4096 per pull request, 65536 nightly
-- D74 [build](build.md) (amends D27): `just cov` and the required `coverage` job: cargo-llvm-cov, at least 90 % of lines, the report uploaded to Code Quality for the ruleset's `code_coverage` rule (at most 1 point below `main`)
+- D74 [build](build.md) (amends D27; amended by D75): `just cov` and the required `coverage` job: cargo-llvm-cov, at least 90 % of lines, the report uploaded to Code Quality for the ruleset's `code_coverage` rule (at most 1 point below `main`)
+- D75 [build](build.md) (amends D27, D72, D74): cargo-nextest runs the tests of `just test`, `just cov`, `just properties` and cargo-mutants, with a 5-minute hang limit; `just shear` (cargo-shear) in `just check`

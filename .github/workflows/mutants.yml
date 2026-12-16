@@ -11,6 +11,7 @@ on:
       - "**/Cargo.toml"
       - Cargo.lock
       - .cargo/mutants.toml
+      - .config/nextest.toml
       - .github/workflows/mutants.yml
       - justfile
 
@@ -25,6 +26,8 @@ env:
   CARGO_TERM_COLOR: always
   # renovate: datasource=crate depName=cargo-mutants
   CARGO_MUTANTS_VERSION: "27.1.0"
+  # renovate: datasource=crate depName=cargo-nextest
+  CARGO_NEXTEST_VERSION: "0.9.154"
 
 jobs:
   # Counts the diff's mutants, without building, and splits them in shards of about 40, up to 4. Each shard reads this
@@ -107,7 +110,7 @@ jobs:
           cache-dependency-path: oracle/go.sum
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-mutants@${{ env.CARGO_MUTANTS_VERSION }}
+          tool: cargo-mutants@${{ env.CARGO_MUTANTS_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       # No baseline: ci.yml's `just check` runs the unmutated tests of the same commit.
       - env:
           SHARD: ${{ matrix.shard }}

@@ -16,6 +16,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - justfile
+      - .config/nextest.toml
       - third_party/**
       - .github/workflows/deep.yml
   workflow_dispatch:
@@ -29,6 +30,8 @@ permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
+  # renovate: datasource=crate depName=cargo-nextest
+  CARGO_NEXTEST_VERSION: "0.9.154"
 
 jobs:
   careful:
@@ -96,6 +99,9 @@ jobs:
           just-version: "1.59.0"
       - run: just toolchains
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       # Sixteen times `just check`'s cases; the nightly `properties` job of `fuzz.yml` runs 65536.
       - run: just properties 4096
 

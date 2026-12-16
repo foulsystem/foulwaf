@@ -1,0 +1,12 @@
+# cargo-nextest (D75), for `just test`, `just cov`, `just properties` and cargo-mutants. Ported from speculaire
+# `.config/nextest.toml` at 397c06bd (D24).
+[profile.default]
+# A hung test fails with its name after 5 minutes, and its process group dies with it. The slowest test, a multipart
+# parity test, takes about 40 s on a laptop.
+slow-timeout = { period = "60s", terminate-after = 5 }
+# A test whose child still holds the test's stdout or stderr 500 ms after it ends fails.
+leak-timeout = { period = "500ms", result = "fail" }
+
+# `just properties`: the nightly run at 65536 cases takes about 8 minutes on a laptop, so a hung test fails after 20.
+[profile.properties]
+slow-timeout = { period = "60s", terminate-after = 20 }
