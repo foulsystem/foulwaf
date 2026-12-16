@@ -1,0 +1,469 @@
+//! Compiles every application of a config into a [`Program`] and hashes what the compile read (D30, D31).
+
+use std::cell::RefCell;
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use foulwaf_engine::{CompileError, Program, Resolver, Source};
+use sha2::{Digest, Sha256};
+
+use crate::config::{ConfigError, ConfigFile};
+use crate::embedded;
+
+/// The prefix of the source name of an application's inline directives: `config:<application>`. A relative
+/// `Include` in them is read from the config file's directory.
+const INLINE_PREFIX: &str = "config:";
+
+/// A SHA-256: of the config file and of every file the load read (D31).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ContentHash([u8; 32]);
+
+impl ContentHash {
+    /// The 32 bytes of the digest.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Display for ContentHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for ContentHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ContentHash({self})")
+    }
+}
+
+/// Why a config could not be loaded.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum LoadError {
+    /// The config file could not be read or parsed.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// An application's directives did not compile. The error names the file and line.
+    #[error("application {application:?}: {source}")]
+    Compile {
+        /// The application.
+        application: String,
+        /// The engine's error.
+        source: CompileError,
+    },
+}
+
+/// The name prefix of a glob input: `glob:<dir>/<pattern>`, whose digest covers the names the glob matched.
+const GLOB_PREFIX: &str = "glob:";
+
+/// An input the load depends on: a file it read (the SHA-256 of its contents), or a glob it expanded (the
+/// SHA-256 of the matched names, so that a file appearing under an `Include *` moves the hash, D31).
+#[derive(Clone, Debug)]
+pub(crate) struct Input {
+    name: String,
+    digest: [u8; 32],
+}
+
+impl Input {
+    /// Whether a poll can take the digest as it stands: the embedded table never changes under a running binary.
+    fn is_embedded(&self) -> bool {
+        self.name.starts_with('@') || self.name.starts_with(&format!("{GLOB_PREFIX}@"))
+    }
+
+    /// The `<dir>/<pattern>` of a glob input, or `None` for a file.
+    fn glob_pattern(&self) -> Option<&str> {
+        self.name.strip_prefix(GLOB_PREFIX)
+    }
+}
+
+/// The digest of a glob's answer: every matched name, length-prefixed, in the order the glob gives.
+fn listing_digest(names: &[String]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for name in names {
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+/// One compiled application.
+#[derive(Debug)]
+pub(crate) struct LoadedApplication {
+    pub(crate) name: Arc<str>,
+    pub(crate) program: Arc<Program>,
+}
+
+/// Every program of a config, and the hash that identifies them.
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    pub(crate) hash: ContentHash,
+    pub(crate) hex: Arc<str>,
+    pub(crate) applications: Vec<LoadedApplication>,
+    pub(crate) inputs: Vec<Input>,
+}
+
+/// Compiles the applications of `file`.
+///
+/// # Errors
+///
+/// Returns the first application that does not compile.
+pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
+    let resolver = DiskAndEmbedded::new(file.dir());
+    let mut applications = Vec::with_capacity(file.config().applications.len());
+    for app in &file.config().applications {
+        let name = format!("{INLINE_PREFIX}{}", app.name);
+        let source = Source {
+            name: &name,
+            text: app.directives.as_bytes(),
+        };
+        let program =
+            Program::compile(&[source], &resolver).map_err(|source| LoadError::Compile {
+                application: app.name.clone(),
+                source,
+            })?;
+        let never_run = program.warnings();
+        if !never_run.is_empty() {
+            tracing::warn!(
+                application = %app.name,
+                rules = never_run.len(),
+                "rules of phase 3 and 4 never run: the runtime inspects requests only"
+            );
+            for warning in &never_run {
+                tracing::debug!(application = %app.name, %warning, "rule never runs");
+            }
+        }
+        applications.push(LoadedApplication {
+            name: Arc::from(app.name.as_str()),
+            program: Arc::new(program),
+        });
+    }
+    let inputs = resolver.into_inputs();
+    let hash = content_hash(
+        file.path(),
+        file.bytes(),
+        inputs
+            .iter()
+            .map(|input| (input.name.as_str(), input.digest)),
+    );
+    Ok(Loaded {
+        hash,
+        hex: Arc::from(hash.to_string()),
+        applications,
+        inputs,
+    })
+}
+
+/// The hash a load of `config` with `inputs` would give now: the config file is read again and so is every file
+/// from disk; an embedded file keeps the digest it had. `None` when a file cannot be read, which a reload then
+/// reports with its real error.
+pub(crate) fn current_hash(config_path: &Path, inputs: &[Input]) -> Option<ContentHash> {
+    let config_bytes = std::fs::read(config_path).ok()?;
+    let mut digests = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let digest = if input.is_embedded() {
+            input.digest
+        } else if let Some(pattern) = input.glob_pattern() {
+            let (dir, wanted) = pattern.rsplit_once('/')?;
+            listing_digest(&glob(dir, wanted))
+        } else {
+            Sha256::digest(std::fs::read(&input.name).ok()?).into()
+        };
+        digests.push((input.name.as_str(), digest));
+    }
+    Some(content_hash(
+        config_path,
+        &config_bytes,
+        digests.into_iter(),
+    ))
+}
+
+/// D31's hash: the config file, then every input in load order, each as its length-prefixed name and
+/// length-prefixed contents (here the contents' own digest, so that a poll hashes an embedded file never).
+fn content_hash<'a>(
+    config_path: &Path,
+    config_bytes: &[u8],
+    inputs: impl Iterator<Item = (&'a str, [u8; 32])>,
+) -> ContentHash {
+    let mut hasher = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    field(config_path.as_os_str().as_encoded_bytes());
+    field(config_bytes);
+    for (name, digest) in inputs {
+        field(name.as_bytes());
+        field(&digest);
+    }
+    ContentHash(hasher.finalize().into())
+}
+
+/// Resolves `@…` names from the embedded CRS (D30) and every other name from disk, and records each file it supplies.
+struct DiskAndEmbedded<'a> {
+    config_dir: &'a Path,
+    inputs: RefCell<Vec<Input>>,
+}
+
+impl<'a> DiskAndEmbedded<'a> {
+    fn new(config_dir: &'a Path) -> Self {
+        Self {
+            config_dir,
+            inputs: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn into_inputs(self) -> Vec<Input> {
+        self.inputs.into_inner()
+    }
+
+    /// The directory a relative name in the file `from` is relative to.
+    fn base(&self, from: &str) -> String {
+        if (from.starts_with('@') || from.starts_with('/'))
+            && let Some((dir, _)) = from.rsplit_once('/')
+        {
+            return dir.to_owned();
+        }
+        self.config_dir.to_string_lossy().into_owned()
+    }
+
+    fn record(&self, name: &str, bytes: &[u8]) {
+        self.push(name.to_owned(), Sha256::digest(bytes).into());
+    }
+
+    fn record_glob(&self, pattern: &str, found: &[String]) {
+        self.push(format!("{GLOB_PREFIX}{pattern}"), listing_digest(found));
+    }
+
+    fn push(&self, name: String, digest: [u8; 32]) {
+        let mut inputs = self.inputs.borrow_mut();
+        if inputs.iter().all(|input| input.name != name) {
+            inputs.push(Input { name, digest });
+        }
+    }
+}
+
+impl Resolver for DiskAndEmbedded<'_> {
+    /// Joins a relative `pattern` to the directory of `from`, then expands a `*` in its last component in lexical
+    /// order (the order of Go's `fs.Glob`, which Coraza uses). Only `*` is a wildcard, and only in the last
+    /// component: it is all CRS and its exclusion mechanisms write.
+    fn expand(&self, from: &str, pattern: &str) -> Vec<String> {
+        let full = if pattern.starts_with('@') || pattern.starts_with('/') {
+            pattern.to_owned()
+        } else {
+            format!("{}/{pattern}", self.base(from))
+        };
+        if !full.contains('*') {
+            return vec![full];
+        }
+        let found = match full.rsplit_once('/') {
+            Some((dir, wanted)) if !dir.contains('*') => {
+                let found = glob(dir, wanted);
+                self.record_glob(&full, &found);
+                found
+            }
+            _ => Vec::new(),
+        };
+        if found.is_empty() {
+            tracing::warn!(%pattern, %from, "an Include pattern matches no file: nothing is loaded for it");
+        }
+        found
+    }
+
+    fn resolve(&self, name: &str) -> Option<Vec<u8>> {
+        let bytes = if name.starts_with('@') {
+            embedded::get(name)?.to_vec()
+        } else {
+            match std::fs::read(name) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::warn!(path = %name, %error, "cannot read an included file");
+                    return None;
+                }
+            }
+        };
+        self.record(name, &bytes);
+        Some(bytes)
+    }
+}
+
+/// The files of `dir` whose name matches `wanted`, as `dir/name`, in byte order of the name.
+fn glob(dir: &str, wanted: &str) -> Vec<String> {
+    let mut names: Vec<String> = if dir.starts_with('@') {
+        let prefix = format!("{dir}/");
+        embedded::names_with_prefix(&prefix)
+            .filter_map(|name| name.strip_prefix(&prefix))
+            .filter(|rest| !rest.contains('/') && wildcard(wanted, rest))
+            .map(str::to_owned)
+            .collect()
+    } else {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| wildcard(wanted, name))
+            .collect()
+    };
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| format!("{dir}/{name}"))
+        .collect()
+}
+
+/// Whether `name` matches `pattern`, where `*` stands for any run of characters.
+fn wildcard(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let mut middle: Vec<&str> = parts.collect();
+    let Some(last) = middle.pop() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        let Some((_, after)) = rest.split_once(part) else {
+            return false;
+        };
+        rest = after;
+    }
+    rest.ends_with(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_matches_like_a_glob() {
+        assert!(wildcard("*.conf", "a.conf"));
+        assert!(wildcard("*.conf", ".conf"));
+        assert!(!wildcard("*.conf", "a.conf.bak"));
+        assert!(wildcard("*-before.conf", "x-before.conf"));
+        assert!(wildcard("a*b*c", "aXbYc"));
+        assert!(wildcard("a*b*c", "abc"));
+        assert!(!wildcard("a*b*c", "acb"));
+        assert!(wildcard("exact", "exact"));
+        assert!(!wildcard("exact", "exact2"));
+        assert!(wildcard("*", ""));
+        assert!(!wildcard("a*a", "a"));
+    }
+
+    #[test]
+    fn embedded_glob_is_lexical_and_anchored() {
+        let resolver = DiskAndEmbedded::new(Path::new("/etc/foulwaf"));
+        let all = resolver.expand("config:app", "@owasp_crs/*.conf");
+        assert!(all.len() > 20);
+        assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(all.iter().all(|name| name.starts_with("@owasp_crs/")
+            && name.rsplit_once('.').is_some_and(|(_, ext)| ext == "conf")));
+        // A bare name in an embedded file is relative to its directory (`@pmFromFile`).
+        assert_eq!(
+            resolver.expand(
+                "@owasp_crs/REQUEST-913-SCANNER-DETECTION.conf",
+                "unix-shell.data"
+            ),
+            ["@owasp_crs/unix-shell.data"]
+        );
+        // A glob over a directory the binary does not hold finds nothing.
+        let nothing = Vec::<String>::new();
+        assert_eq!(
+            resolver.expand("@owasp_crs/x.conf", "plugins/*-before.conf"),
+            nothing
+        );
+        assert_eq!(resolver.expand("config:app", "@owasp_crs/*.nope"), nothing);
+    }
+
+    #[test]
+    fn disk_names_are_relative_to_the_including_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::create_dir(dir.path().join("rules")).unwrap();
+        for name in ["b.conf", "a.conf", "c.txt"] {
+            std::fs::write(dir.path().join("rules").join(name), "x").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("rules/sub.conf")).unwrap();
+        let resolver = DiskAndEmbedded::new(dir.path());
+        assert_eq!(
+            resolver.expand("config:app", "rules/*.conf"),
+            [
+                format!("{root}/rules/a.conf"),
+                format!("{root}/rules/b.conf")
+            ]
+        );
+        assert_eq!(
+            resolver.expand(&format!("{root}/rules/a.conf"), "b.conf"),
+            [format!("{root}/rules/b.conf")]
+        );
+        assert_eq!(
+            resolver.expand("config:app", "/abs/x.conf"),
+            ["/abs/x.conf"]
+        );
+        assert_eq!(
+            resolver.expand("config:app", "nothing/*.conf"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn resolve_records_each_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.conf");
+        std::fs::write(&file, "x").unwrap();
+        let resolver = DiskAndEmbedded::new(dir.path());
+        let name = file.to_str().unwrap();
+        assert_eq!(resolver.resolve(name), Some(b"x".to_vec()));
+        assert_eq!(resolver.resolve(name), Some(b"x".to_vec()));
+        assert!(resolver.resolve("@coraza.conf-recommended").is_some());
+        assert_eq!(resolver.resolve("@nope"), None);
+        assert_eq!(resolver.resolve(&format!("{name}.missing")), None);
+        let inputs = resolver.into_inputs();
+        assert_eq!(inputs.len(), 2);
+        assert!(inputs[1].is_embedded());
+    }
+
+    #[test]
+    fn a_new_file_matching_a_glob_moves_the_poll_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("rules")).unwrap();
+        std::fs::write(dir.path().join("rules/a.conf"), "x").unwrap();
+        let resolver = DiskAndEmbedded::new(dir.path());
+        resolver.expand("config:app", "rules/*.conf");
+        let inputs = resolver.into_inputs();
+        assert_eq!(inputs.len(), 1);
+        assert!(inputs[0].glob_pattern().is_some());
+        let config = dir.path().join("c.yaml");
+        std::fs::write(&config, "y").unwrap();
+        let before = current_hash(&config, &inputs).unwrap();
+        assert_eq!(current_hash(&config, &inputs), Some(before));
+        std::fs::write(dir.path().join("rules/b.conf"), "x").unwrap();
+        let after = current_hash(&config, &inputs).unwrap();
+        assert_ne!(after, before);
+    }
+
+    #[test]
+    fn hash_is_stable_and_covers_every_input() {
+        let path = Path::new("/c.yaml");
+        let digest = |byte: u8| [byte; 32];
+        let hash = |config: &[u8], inputs: &[(&str, u8)]| {
+            content_hash(
+                path,
+                config,
+                inputs.iter().map(|(name, byte)| (*name, digest(*byte))),
+            )
+        };
+        let base = hash(b"a", &[("x", 1), ("y", 2)]);
+        assert_eq!(base, hash(b"a", &[("x", 1), ("y", 2)]));
+        assert_ne!(base, hash(b"b", &[("x", 1), ("y", 2)]));
+        assert_ne!(base, hash(b"a", &[("x", 1), ("y", 3)]));
+        assert_ne!(base, hash(b"a", &[("y", 2), ("x", 1)]));
+        assert_ne!(base, hash(b"a", &[("x", 1)]));
+        assert_eq!(base.to_string().len(), 64);
+    }
+}

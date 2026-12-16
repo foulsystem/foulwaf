@@ -1,0 +1,246 @@
+//! The `multipart` processor. Expectations cite Coraza (`coraza 4e7f9751:path:line`) or Go (`go1.26.1:path:line`);
+//! `body/parity/multipart.rs` holds the rest of them against Coraza itself (D28).
+
+use super::*;
+
+const NOT_CUT: Cut = Cut {
+    flagged: false,
+    by_integration: false,
+};
+const FORM: &[u8] = b"multipart/form-data; boundary=B";
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn parse(body: &[u8]) -> Parsed {
+    read(body, FORM, NOT_CUT)
+}
+
+fn error(parsed: &Parsed) -> String {
+    parsed.error.as_deref().map_or_default(text)
+}
+
+fn fields(parsed: &Parsed) -> Vec<(String, String)> {
+    parsed
+        .fields
+        .iter()
+        .map(|(name, value)| (text(name), text(value)))
+        .collect()
+}
+
+fn files(parsed: &Parsed) -> Vec<String> {
+    parsed.files.iter().map(|name| text(name)).collect()
+}
+
+/// `multipart.go:62-66`, `:180-189`: a part with no file name is a field, its content is the value.
+#[test]
+fn a_part_without_a_file_name_is_a_field() {
+    let parsed = parse(
+        b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n2\r\n--B--\r\n",
+    );
+    assert_eq!(
+        fields(&parsed),
+        [
+            ("a".to_owned(), "1".to_owned()),
+            ("a".to_owned(), "2".to_owned())
+        ]
+    );
+    assert_eq!(parsed.error, None);
+    assert!(!parsed.strict_error);
+    assert_eq!(parsed.combined_size, Some(2));
+}
+
+/// `multipart.go:134-171`: a part with a file name is a file; its content counts in `FILES_COMBINED_SIZE` and is
+/// not kept.
+#[test]
+fn a_part_with_a_file_name_is_a_file_and_only_its_size_counts() {
+    let parsed = parse(
+        b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nhello\r\n--B\r\nContent-Disposition: form-data; name=\"g\"\r\n\r\nxy\r\n--B--\r\n",
+    );
+    assert_eq!(files(&parsed), ["a.txt"]);
+    assert_eq!(parsed.files_names, [b"f".to_vec()]);
+    assert_eq!(fields(&parsed), [("g".to_owned(), "xy".to_owned())]);
+    assert_eq!(parsed.combined_size, Some(7));
+}
+
+/// `multipart.go:160-166`: `filename*` that decodes to another name adds the second reading beside the first.
+#[test]
+fn both_readings_of_a_file_name_are_files() {
+    let parsed = parse(
+        b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"; filename*=UTF-8''b.txt\r\n\r\nx\r\n--B--\r\n",
+    );
+    assert_eq!(files(&parsed).len(), 2);
+    assert_eq!(parsed.files_names.len(), 1);
+}
+
+/// `multipart.go:79-97`: every header of every part is recorded under the part's form name.
+#[test]
+fn the_headers_of_a_part_are_listed_under_its_name() {
+    let parsed = parse(
+        b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\nx-a: 1\r\nX-A: 2\r\n\r\nv\r\n--B--\r\n",
+    );
+    let lines: Vec<String> = parsed
+        .part_headers
+        .iter()
+        .map(|(_, line)| text(line))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Content-Disposition: form-data; name=\"a\"",
+            "X-A: 1",
+            "X-A: 2"
+        ]
+    );
+    assert!(parsed.part_headers.iter().all(|(name, _)| name == b"a"));
+    // A header sent twice is `MULTIPART_DUPLICATE_PART_HEADER`, which is a strict error (`:83-90`).
+    assert!(parsed.duplicate_part_header);
+    assert!(parsed.strict_error);
+}
+
+/// `mime.ParseMediaType` fails: `MULTIPART_STRICT_ERROR` and the library's message (`multipart.go:26-30`).
+#[test]
+fn a_content_type_that_does_not_parse_is_a_strict_error() {
+    let parsed = read(b"x", b"", NOT_CUT);
+    assert!(parsed.strict_error);
+    assert_eq!(error(&parsed), "mime: no media type");
+}
+
+/// `multipart.go:31-33`: no flag for a media type that is not `multipart/*`.
+#[test]
+fn a_media_type_that_is_not_multipart_is_an_error_without_a_flag() {
+    let parsed = read(b"x", b"text/plain", NOT_CUT);
+    assert!(!parsed.strict_error);
+    assert_eq!(error(&parsed), "not a multipart body");
+}
+
+/// `multipart.go:35` with `mime/multipart/multipart.go:384-386`: no boundary, no reader.
+#[test]
+fn a_missing_boundary_is_an_error() {
+    let parsed = read(b"--B\r\n", b"multipart/form-data", NOT_CUT);
+    assert!(parsed.strict_error);
+    assert_eq!(error(&parsed), "multipart: boundary is empty");
+}
+
+/// `mime/multipart/multipart.go:410-415`: the body ends between parts.
+#[test]
+fn a_body_that_ends_between_parts_is_an_error_unless_it_was_cut() {
+    let body = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r";
+    let parsed = parse(body);
+    assert!(parsed.strict_error);
+    assert_eq!(error(&parsed), "multipart: NextPart: EOF");
+    // `multipart.go:50-55`: a body cut by the limit ends the reading, with no error.
+    let parsed = read(
+        body,
+        FORM,
+        Cut {
+            flagged: true,
+            by_integration: false,
+        },
+    );
+    assert_eq!(parsed.error, None);
+    assert!(!parsed.strict_error);
+    assert_eq!(fields(&parsed), [("a".to_owned(), "1".to_owned())]);
+}
+
+/// `multipart.go:178-189`: content that ends without its boundary is read to its end and flagged, unless the body
+/// was cut (`flagUnexpectedEOF`, `:206-211`).
+#[test]
+fn content_that_ends_without_a_boundary_is_flagged_unless_the_body_was_cut() {
+    let body = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\npartial";
+    let parsed = parse(body);
+    assert_eq!(fields(&parsed), [("a".to_owned(), "partial".to_owned())]);
+    assert!(parsed.strict_error);
+    assert_eq!(parsed.error, None);
+    let parsed = read(
+        body,
+        FORM,
+        Cut {
+            flagged: true,
+            by_integration: false,
+        },
+    );
+    assert_eq!(fields(&parsed), [("a".to_owned(), "partial".to_owned())]);
+    assert!(!parsed.strict_error);
+}
+
+/// D35: the integration cut a header in the middle of its last line, which is left with no colon: that is the cut's
+/// doing and is not reported. A header that is malformed some other way is, cut or not (`multipart.go:50-58`). A body
+/// that ends inside a header with a colon is `io.EOF`, the end, cut or not.
+#[test]
+fn only_a_header_cut_mid_line_is_forgiven_on_a_body_the_integration_cut() {
+    let cut = Cut {
+        flagged: true,
+        by_integration: true,
+    };
+    let parsed = read(b"--B\r\nContent-Disp", FORM, cut);
+    assert_eq!(parsed.error, None);
+    let parsed = read(b"--B\r\nContent-Disp", FORM, NOT_CUT);
+    assert_eq!(
+        error(&parsed),
+        "malformed MIME header: missing colon: \"Content-Disp\""
+    );
+    let parsed = read(b"--B\r\nno colon\r\n\r\nx", FORM, cut);
+    assert_eq!(
+        error(&parsed),
+        "malformed MIME header: missing colon: \"no colon\""
+    );
+    let parsed = read(b"--B\r\nContent-Disposition: form-da", FORM, NOT_CUT);
+    assert_eq!(parsed.error, None);
+}
+
+/// `net/textproto/reader.go:556-566`: the key in the message is the canonical one when the value is what is wrong.
+#[test]
+fn a_malformed_header_is_quoted_with_its_key_canonicalised() {
+    let parsed = parse(b"--B\r\ncontent-disposition: form\0data\r\n\r\n1\r\n--B--\r\n");
+    assert_eq!(
+        error(&parsed),
+        "malformed MIME header line: Content-Disposition: form\0data"
+    );
+}
+
+/// `mime/multipart/multipart.go:469-475`: a bare line feed after the first boundary line makes every line end one.
+#[test]
+fn bare_line_feeds_end_the_lines_of_a_body_that_starts_with_one() {
+    let parsed = parse(b"--B\nContent-Disposition: form-data; name=\"a\"\n\n1\n--B--\n");
+    assert_eq!(fields(&parsed), [("a".to_owned(), "1".to_owned())]);
+    assert_eq!(parsed.error, None);
+}
+
+/// Go's `multipart.go:159-165`: the header is deleted before the part is read, so the part comes out decoded.
+#[test]
+fn a_quoted_printable_part_is_decoded() {
+    let parsed = parse(
+        b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nhello=20world=\r\n!\r\n--B--\r\n",
+    );
+    assert_eq!(
+        fields(&parsed),
+        [("a".to_owned(), "hello world!".to_owned())]
+    );
+    let lines: Vec<String> = parsed
+        .part_headers
+        .iter()
+        .map(|(_, line)| text(line))
+        .collect();
+    assert_eq!(lines, ["Content-Disposition: form-data; name=\"a\""]);
+}
+
+/// `multipart.go:35`: `Content-Type` parameters are read as `mime.ParseMediaType` reads them.
+#[test]
+fn the_boundary_may_be_quoted() {
+    let parsed = read(
+        b"--B B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B B--\r\n",
+        b"multipart/form-data; boundary=\"B B\"",
+        NOT_CUT,
+    );
+    assert_eq!(fields(&parsed), [("a".to_owned(), "1".to_owned())]);
+}
+
+/// A boundary in a part's content that is not followed by a line end is content.
+#[test]
+fn a_boundary_prefix_in_the_content_is_content() {
+    let parsed =
+        parse(b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--BB\r\n--B--\r\n");
+    assert_eq!(fields(&parsed), [("a".to_owned(), "x\r\n--BB".to_owned())]);
+}

@@ -1,4 +1,5 @@
-//! The request body: what the transaction keeps of it, and the `urlencoded`, `json` and `xml` processors (D59, D65).
+//! The request body: what the transaction keeps of it, and the `urlencoded`, `json`, `xml` and `multipart` processors
+//! (D59, D65, D68).
 //!
 //! Intake mirrors `WriteRequestBody` and `ProcessRequestBody` of Coraza
 //! (`coraza 4e7f9751:internal/corazawaf/transaction.go:960-1015`, `:1104-1194`). The buffer is the transaction's own
@@ -47,9 +48,7 @@ enum Processor {
     Urlencoded,
     Json,
     Xml,
-    /// A processor Coraza has and this engine has not yet: `multipart` (M2). The body flows through unparsed, with
-    /// no error (D59).
-    NotYet,
+    Multipart,
     /// A name Coraza has no processor for. `RAW` is one on purpose: Coraza has it, CRS never selects it, and a
     /// `ctl:requestBodyProcessor=RAW` here is `REQBODY_ERROR` (D59).
     Unknown,
@@ -69,7 +68,7 @@ impl Processor {
         } else if is(b"xml") {
             Self::Xml
         } else if is(b"multipart") {
-            Self::NotYet
+            Self::Multipart
         } else {
             Self::Unknown
         }
@@ -170,10 +169,11 @@ impl Collections<'_> {
             processor = Processor::Urlencoded;
         }
         match processor {
-            Processor::None | Processor::NotYet => {}
+            Processor::None => {}
             Processor::Urlencoded => self.parse_urlencoded(),
             Processor::Json => self.parse_json(),
             Processor::Xml => self.parse_xml(),
+            Processor::Multipart => self.parse_multipart(),
             Processor::Unknown => self.fail_body(b"invalid body processor"),
         }
     }
@@ -277,6 +277,70 @@ impl Collections<'_> {
                 }
             }
             Err(error) => self.fail_body(&error.message),
+        }
+    }
+
+    /// The `multipart` processor (`internal/bodyprocessors/multipart.go:22-203`): the fields go to `ARGS_POST`, the
+    /// file names to `FILES`, and the rest to the variables [`super::multipart`] lists.
+    ///
+    /// What was read before a failure is kept, as in Coraza, and the failure is [`Self::fail_body`], with the error
+    /// Go gives. The `Content-Type` is the first the request sent, as Coraza passes it. **`REQUEST_BODY` and
+    /// `REQUEST_BODY_LENGTH` stay unset.** The entries bypass [`Self::add_post_argument`]: Coraza's `Add` has no
+    /// limit, so `SecArgumentsLimit` does not cut a multipart body.
+    ///
+    /// On a body the integration cut (D35), a header cut in the middle of its last line is not reported
+    /// ([`super::multipart::read`]); the rest of what a cut causes Coraza itself tolerates once `INBOUND_DATA_ERROR`
+    /// is set.
+    fn parse_multipart(&mut self) {
+        let body = std::mem::take(&mut self.body.buffer);
+        let content_type = self
+            .headers
+            .iter()
+            .find(|entry| entry.folded() == b"content-type")
+            .map_or_default(|entry| entry.value.to_vec());
+        let cut = super::multipart::Cut {
+            flagged: self
+                .scalar(Variable::InboundDataError)
+                .is_some_and(|stored| &*stored.value == b"1"),
+            by_integration: self.body.truncated,
+        };
+        let parsed = super::multipart::read(&body, &content_type, cut);
+        for (name, value) in parsed.fields {
+            self.args_post
+                .push(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
+        }
+        for name in parsed.files {
+            self.files
+                .push(&mut self.ids, Cow::Borrowed(b""), Cow::Owned(name));
+        }
+        for name in parsed.files_names {
+            self.files_names
+                .push(&mut self.ids, Cow::Borrowed(b""), Cow::Owned(name));
+        }
+        for (name, line) in parsed.part_headers {
+            self.part_headers
+                .push(&mut self.ids, Cow::Owned(name), Cow::Owned(line));
+        }
+        if let Some(size) = parsed.combined_size {
+            self.set_scalar(
+                Variable::FilesCombinedSize,
+                Cow::Owned(size.to_string().into_bytes()),
+            );
+        }
+        for (flag, variable) in [
+            (parsed.strict_error, Variable::MultipartStrictError),
+            (
+                parsed.duplicate_part_header,
+                Variable::MultipartDuplicatePartHeader,
+            ),
+            (parsed.invalid_quoting, Variable::MultipartInvalidQuoting),
+        ] {
+            if flag {
+                self.set_scalar(variable, Cow::Borrowed(b"1"));
+            }
+        }
+        if let Some(message) = parsed.error {
+            self.fail_body(&message);
         }
     }
 }

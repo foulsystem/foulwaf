@@ -1,0 +1,163 @@
+//! The metric names and labels D32 promises, seen through a recorder this test installs globally (hence one test in
+//! this binary).
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use common::{crs_directives, request, write_config};
+use foulwaf_runtime::{ConfigFile, Runtime};
+use metrics::{
+    Counter, CounterFn, Gauge, GaugeFn, Histogram, HistogramFn, Key, KeyName, Metadata, Recorder,
+    SharedString, Unit,
+};
+
+/// Counts increments and histogram samples per `name{label="value",…}`.
+#[derive(Default)]
+struct Tally(Mutex<BTreeMap<String, Arc<AtomicU64>>>);
+
+impl Tally {
+    fn cell(&self, key: &Key) -> Arc<AtomicU64> {
+        let mut labels: Vec<String> = key
+            .labels()
+            .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
+            .collect();
+        labels.sort();
+        let name = format!("{}{{{}}}", key.name(), labels.join(","));
+        let mut cells = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(cells.entry(name).or_default())
+    }
+
+    fn snapshot(&self) -> BTreeMap<String, u64> {
+        let cells = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cells
+            .iter()
+            .map(|(name, cell)| (name.clone(), cell.load(Ordering::Relaxed)))
+            .collect()
+    }
+}
+
+struct Cell(Arc<AtomicU64>);
+
+impl CounterFn for Cell {
+    fn increment(&self, value: u64) {
+        self.0.fetch_add(value, Ordering::Relaxed);
+    }
+
+    fn absolute(&self, value: u64) {
+        self.0.store(value, Ordering::Relaxed);
+    }
+}
+
+impl HistogramFn for Cell {
+    fn record(&self, _value: f64) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl GaugeFn for Cell {
+    fn increment(&self, _value: f64) {}
+
+    fn decrement(&self, _value: f64) {}
+
+    fn set(&self, value: f64) {
+        // `foulwaf_ruleset_info` is set to 1; the depth gauge is not what this test reads.
+        self.0.store(u64::from(value > 0.0), Ordering::Relaxed);
+    }
+}
+
+struct Forward(Arc<Tally>);
+
+impl Recorder for Forward {
+    fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+
+    fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+
+    fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+
+    fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
+        Counter::from_arc(Arc::new(Cell(self.0.cell(key))))
+    }
+
+    fn register_gauge(&self, key: &Key, _: &Metadata<'_>) -> Gauge {
+        Gauge::from_arc(Arc::new(Cell(self.0.cell(key))))
+    }
+
+    fn register_histogram(&self, key: &Key, _: &Metadata<'_>) -> Histogram {
+        Histogram::from_arc(Arc::new(Cell(self.0.cell(key))))
+    }
+}
+
+#[test]
+fn the_runtime_records_the_metrics_of_d32() {
+    let tally = Arc::new(Tally::default());
+    metrics::set_global_recorder(Forward(Arc::clone(&tally))).expect("no other recorder");
+
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("foulwaf.yaml");
+    write_config(&path, "workers: 1\nqueue_size: 8\n", &crs_directives(""));
+    let file = ConfigFile::read(&path).expect("the config is valid");
+    let runtime = Runtime::start(file).expect("the CRS compiles");
+    let wait = Duration::from_secs(60);
+    let sha256 = runtime.sha256().to_string();
+
+    for target in ["/index.html", "/search?q=1%27%20OR%20%271%27%3D%271"] {
+        runtime
+            .submit(request("m", target))
+            .recv_timeout(wait)
+            .expect("a reply comes")
+            .expect("evaluated");
+    }
+    let _ = runtime.reload().expect("nothing changed");
+    drop(runtime);
+
+    let seen = tally.snapshot();
+    let count = |name: &str| seen.get(name).copied();
+    let main = "application=\"main\"";
+    assert_eq!(count(&format!("foulwaf_requests_total{{{main}}}")), Some(2));
+    assert_eq!(
+        count(&format!(
+            "foulwaf_transactions_total{{{main},mode=\"enforce\",outcome=\"allow\",suspicious=\"false\"}}"
+        )),
+        Some(1)
+    );
+    assert_eq!(
+        count(&format!(
+            "foulwaf_transactions_total{{{main},mode=\"enforce\",outcome=\"deny\",suspicious=\"false\"}}"
+        )),
+        Some(1)
+    );
+    assert_eq!(
+        count(&format!(
+            "foulwaf_rule_matches_total{{{main},rule_id=\"942100\",severity=\"CRITICAL\"}}"
+        )),
+        Some(1)
+    );
+    assert_eq!(
+        count(&format!("foulwaf_inbound_anomaly_score{{{main}}}")),
+        Some(2)
+    );
+    assert_eq!(
+        count(&format!(
+            "foulwaf_evaluation_duration_seconds{{{main},phase=\"request_headers\"}}"
+        )),
+        Some(2)
+    );
+    assert_eq!(
+        count(&format!(
+            "foulwaf_handle_spoe_duration_seconds{{{main},phase=\"request\",result=\"deny\"}}"
+        )),
+        Some(1)
+    );
+    assert_eq!(count("foulwaf_reload_total{result=\"unchanged\"}"), Some(1));
+    assert_eq!(
+        count(&format!(
+            "foulwaf_ruleset_info{{{main},sha256=\"{sha256}\"}}"
+        )),
+        Some(1)
+    );
+    assert!(seen.contains_key("foulwaf_queue_depth{}"), "{seen:?}");
+}

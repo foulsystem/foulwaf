@@ -85,6 +85,9 @@ enum Source {
     MatchedVars,
     /// `XML:/*` and `XML://@*`.
     Xml,
+    Files,
+    FilesNames,
+    PartHeaders,
 }
 
 /// Where a variable's values live: the one place that places every variable, so a new one fails to compile until it
@@ -119,9 +122,12 @@ const fn home(variable: Variable) -> Home {
         V::RequestCookiesNames => entries(Source::Cookies, true),
         V::MatchedVars => entries(Source::MatchedVars, false),
         V::Xml => entries(Source::Xml, false),
+        V::Files => entries(Source::Files, false),
+        V::FilesNames => entries(Source::FilesNames, false),
+        V::MultipartPartHeaders => entries(Source::PartHeaders, false),
         V::Tx => Home::Tx,
         V::ArgsCombinedSize => Home::ArgsCombinedSize,
-        V::Files | V::FilesNames | V::MultipartPartHeaders | V::ResponseHeaders => Home::Absent,
+        V::ResponseHeaders => Home::Absent,
         V::ArgumentsLimitReached
         | V::FilesCombinedSize
         | V::InboundDataError
@@ -164,6 +170,9 @@ impl<'a> Collections<'a> {
             Source::Cookies => (self.cookies.iter(), [].iter()),
             Source::MatchedVars => (self.matched_vars.iter(), [].iter()),
             Source::Xml => (self.xml.iter(), [].iter()),
+            Source::Files => (self.files.iter(), [].iter()),
+            Source::FilesNames => (self.files_names.iter(), [].iter()),
+            Source::PartHeaders => (self.part_headers.iter(), [].iter()),
         };
         first.chain(second)
     }

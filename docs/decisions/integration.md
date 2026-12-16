@@ -72,7 +72,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - external mode cannot run HAProxy 3.5.
 - **Revisit when:** merged and released.
 
-## D29: Integration-neutral engine, shared runtime, thin integrations (amended by D40, D41)
+## D29: Integration-neutral engine, shared runtime, thin integrations (amended by D40, D41, D69)
 
 - **Decision:** three layers, each depending only on the one below, plus optional runtime subsystems in their own crates (D41):
   - **`foulwaf-engine`** knows no proxy. A normalised request goes in (connection, request line, headers, body with a truncation flag) and a verdict comes out (interruption, matched rules, anomaly scores). Response phases can be added later without breaking callers (D4).
@@ -95,7 +95,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Because:** 403 is what n42-gateway's template returns. A malformed body (200002–200009) is a client error, and 400 says so to the client.
 - **Revisit when:** a client depends on another status, or n42-gateway's template supports a status from the agent.
 
-## D40: Runtime robustness (amends D29, D30, D32)
+## D40: Runtime robustness (amends D29, D30, D32; amended by D69)
 
 - **Decision:** the runtime of D29 also:
   - **isolates panics:** each evaluation thread runs one transaction inside `std::panic::catch_unwind`. A panic answers that request with `error` set, counts `errors_total{kind="panic"}`, and the thread keeps serving. This needs `panic = "unwind"` in release builds;

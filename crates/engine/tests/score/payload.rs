@@ -75,9 +75,71 @@ fn content_type(request: &RawRequest) -> Option<Vec<u8>> {
         .map(|(_, value)| value.to_ascii_lowercase())
 }
 
-/// Whether the body is `multipart/form-data`, which the engine does not parse until M2 (D59).
-pub(crate) fn is_multipart(request: &RawRequest) -> bool {
-    content_type(request).is_some_and(|kind| kind.starts_with(b"multipart/"))
+/// The boundary of a `multipart/` `Content-Type`: a `boundary=` parameter, quoted or not, as sent.
+fn boundary(request: &RawRequest) -> Option<Vec<u8>> {
+    let (_, value) = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(b"content-type"))?;
+    let lower = value.to_ascii_lowercase();
+    let at = lower.windows(9).position(|window| window == b"boundary=")?;
+    let rest = value.get(at.saturating_add(9)..)?;
+    let boundary = match rest.split_first() {
+        Some((b'"', quoted)) => quoted.split(|&byte| byte == b'"').next()?,
+        _ => rest.split(|&byte| byte == b';').next()?,
+    };
+    (!boundary.is_empty()).then(|| boundary.to_vec())
+}
+
+/// The values of a multipart body: the content of each part that is no file and the file name of each that is, read
+/// with the rules a client's body follows (CRLF line ends, the boundary at the start of a line). A body that does not
+/// follow them gives what it can.
+fn multipart_values(request: &RawRequest, into: &mut Vec<Vec<u8>>) {
+    let Some(boundary) = boundary(request) else {
+        return;
+    };
+    let delimiter = [b"--".as_slice(), &boundary].concat();
+    let body = request.body.as_slice();
+    let mut starts: Vec<usize> = body
+        .windows(delimiter.len())
+        .enumerate()
+        .filter(|(_, window)| *window == delimiter.as_slice())
+        .map(|(at, _)| at)
+        .collect();
+    starts.push(body.len());
+    for pair in starts.windows(2) {
+        let (Some(&from), Some(&to)) = (pair.first(), pair.get(1)) else {
+            continue;
+        };
+        let part = body
+            .get(from.saturating_add(delimiter.len())..to)
+            .unwrap_or_default();
+        let part = part.strip_prefix(b"\r\n").unwrap_or(part);
+        let part = part.strip_suffix(b"\r\n").unwrap_or(part);
+        let (head, content) = match part.windows(4).position(|window| window == b"\r\n\r\n") {
+            Some(end) => (
+                part.get(..end).unwrap_or_default(),
+                part.get(end.saturating_add(4)..).unwrap_or_default(),
+            ),
+            None => (part, &[][..]),
+        };
+        let lower = head.to_ascii_lowercase();
+        match lower
+            .windows(10)
+            .position(|window| window == b"filename=\"")
+        {
+            Some(at) => {
+                let name = head.get(at.saturating_add(10)..).unwrap_or_default();
+                into.push(
+                    name.split(|&byte| byte == b'"')
+                        .next()
+                        .unwrap_or_default()
+                        .to_vec(),
+                );
+            }
+            None => into.push(content.to_vec()),
+        }
+    }
 }
 
 /// The distinct payloads of the stages, in the order of first appearance.
@@ -120,7 +182,7 @@ fn values(request: &RawRequest) -> Vec<Vec<u8>> {
         fields(query.unwrap_or_default(), &mut out, b'&');
     }
     match content_type(request).as_deref() {
-        Some(kind) if kind.starts_with(b"multipart/") => {}
+        Some(kind) if kind.starts_with(b"multipart/") => multipart_values(request, &mut out),
         Some(kind) if kind.starts_with(b"application/x-www-form-urlencoded") => {
             fields(&request.body, &mut out, b'&');
         }

@@ -15,7 +15,8 @@ import (
 // with the request side of coraza.conf-recommended and no CRS, and reports
 // the variables the processor filled. It answers the differential of the
 // `urlencoded` processor (M0.11): ARGS_POST, the error variables, the
-// limits; XML://@* and XML:/* for the `xml` processor (M1).
+// limits; XML://@* and XML:/* for the `xml` processor (M1); FILES, FILES_NAMES,
+// MULTIPART_PART_HEADERS and the MULTIPART_* flags for `multipart` (M2).
 // Citations are paths in Coraza v3.8.1+50 (`4e7f9751`).
 
 // bodyRunner builds one WAF per request: the limit and the action are part
@@ -79,23 +80,39 @@ func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	}
 
 	resp := protocol.BodyResponse{
-		Processor:                []byte(single("REQBODY_PROCESSOR")),
-		ArgsPost:                 []protocol.Pair{},
-		XMLAttributes:            [][]byte{},
-		XMLContent:               [][]byte{},
-		RequestBody:              []byte(single("REQUEST_BODY")),
-		RequestBodyLength:        []byte(single("REQUEST_BODY_LENGTH")),
-		ReqbodyError:             single("REQBODY_ERROR") == "1",
-		ReqbodyErrorMsg:          []byte(single("REQBODY_ERROR_MSG")),
-		ReqbodyProcessorError:    single("REQBODY_PROCESSOR_ERROR") == "1",
-		ReqbodyProcessorErrorMsg: []byte(single("REQBODY_PROCESSOR_ERROR_MSG")),
-		UrlencodedError:          single("URLENCODED_ERROR") == "1",
-		ArgumentsLimit:           single("ARGUMENTS_LIMIT_REACHED") == "1",
-		InboundDataError:         single("INBOUND_DATA_ERROR") == "1",
-		MatchedRules:             append([]int{}, logged...),
+		Processor:                    []byte(single("REQBODY_PROCESSOR")),
+		ArgsPost:                     []protocol.Pair{},
+		XMLAttributes:                [][]byte{},
+		XMLContent:                   [][]byte{},
+		Files:                        []protocol.Pair{},
+		FilesNames:                   [][]byte{},
+		FilesCombinedSize:            []byte(single("FILES_COMBINED_SIZE")),
+		MultipartPartHeaders:         []protocol.Pair{},
+		MultipartStrictError:         single("MULTIPART_STRICT_ERROR") == "1",
+		MultipartDuplicatePartHeader: single("MULTIPART_DUPLICATE_PART_HEADER") == "1",
+		MultipartInvalidQuoting:      single("MULTIPART_INVALID_QUOTING") == "1",
+		RequestBody:                  []byte(single("REQUEST_BODY")),
+		RequestBodyLength:            []byte(single("REQUEST_BODY_LENGTH")),
+		ReqbodyError:                 single("REQBODY_ERROR") == "1",
+		ReqbodyErrorMsg:              []byte(single("REQBODY_ERROR_MSG")),
+		ReqbodyProcessorError:        single("REQBODY_PROCESSOR_ERROR") == "1",
+		ReqbodyProcessorErrorMsg:     []byte(single("REQBODY_PROCESSOR_ERROR_MSG")),
+		UrlencodedError:              single("URLENCODED_ERROR") == "1",
+		ArgumentsLimit:               single("ARGUMENTS_LIMIT_REACHED") == "1",
+		InboundDataError:             single("INBOUND_DATA_ERROR") == "1",
+		MatchedRules:                 append([]int{}, logged...),
 	}
 	for _, m := range vars.ArgsPost().FindAll() {
 		resp.ArgsPost = append(resp.ArgsPost, protocol.Pair{[]byte(m.Key()), []byte(m.Value())})
+	}
+	for _, m := range vars.Files().FindAll() {
+		resp.Files = append(resp.Files, protocol.Pair{[]byte(m.Key()), []byte(m.Value())})
+	}
+	for _, m := range vars.FilesNames().FindAll() {
+		resp.FilesNames = append(resp.FilesNames, []byte(m.Value()))
+	}
+	for _, m := range vars.MultipartPartHeaders().FindAll() {
+		resp.MultipartPartHeaders = append(resp.MultipartPartHeaders, protocol.Pair{[]byte(m.Key()), []byte(m.Value())})
 	}
 	for _, value := range vars.RequestXML().Get("//@*") {
 		resp.XMLAttributes = append(resp.XMLAttributes, []byte(value))

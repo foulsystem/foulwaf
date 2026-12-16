@@ -40,6 +40,7 @@ undocumented_unsafe_blocks = "warn"
 [dependencies]
 libfuzzer-sys = "0.4.13"
 foulwaf-engine = { path = "../crates/engine" }
+foulwaf-runtime = { path = "../crates/runtime" }
 
 [[bin]]
 name = "seclang"
@@ -98,6 +99,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "multipart"
+path = "fuzz_targets/multipart.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "request_line"
 path = "fuzz_targets/request_line.rs"
 test = false
@@ -107,6 +115,13 @@ bench = false
 [[bin]]
 name = "cookies"
 path = "fuzz_targets/cookies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "runtime_config"
+path = "fuzz_targets/runtime_config.rs"
 test = false
 doc = false
 bench = false

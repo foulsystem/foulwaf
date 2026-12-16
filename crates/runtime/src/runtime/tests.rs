@@ -1,0 +1,268 @@
+//! The pool and the reload, against a fake evaluator that a test can hold or make panic.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use foulwaf_engine::{Connection, Program};
+
+use super::*;
+use crate::request::Evaluation;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn request(id: &str) -> Request {
+    let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    Request {
+        application: None,
+        id: id.to_owned(),
+        connection: Connection {
+            client_addr: localhost,
+            client_port: 40_000,
+            server_addr: localhost,
+            server_port: 80,
+        },
+        method: b"GET".to_vec(),
+        uri: b"/".to_vec(),
+        proto: b"HTTP/1.1".to_vec(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        body_truncated: false,
+    }
+}
+
+fn config_file(extra: &str, directives: &str) -> ConfigFile {
+    let text = format!(
+        "bind: 127.0.0.1:9000\n{extra}default_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
+    );
+    ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        text.into_bytes(),
+    )
+    .expect("the test config is valid")
+}
+
+/// An evaluator that tells `started` which request it runs, then waits for a token on `release` for the ids it is
+/// told to hold, and panics on `boom`.
+struct Fake {
+    started: Sender<String>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Fake {
+    fn evaluator() -> (Arc<Evaluator>, Receiver<String>, Sender<()>) {
+        let (started, started_rx) = mpsc::channel();
+        let (release_tx, release) = mpsc::channel();
+        let fake = Self {
+            started,
+            release: Mutex::new(release),
+        };
+        let evaluator: Arc<Evaluator> = Arc::new(move |_: &Program, request: &Request| {
+            assert_ne!(request.id, "boom", "a panic the test asked for");
+            fake.started
+                .send(request.id.clone())
+                .expect("the test listens");
+            if request.id.starts_with("hold") {
+                fake.release
+                    .lock()
+                    .expect("not poisoned")
+                    .recv_timeout(WAIT)
+                    .expect("the test releases");
+            }
+            Ok(Evaluation::default())
+        });
+        (evaluator, started_rx, release_tx)
+    }
+}
+
+fn start(file: ConfigFile, evaluator: &Arc<Evaluator>) -> Runtime {
+    Runtime::start_with(file, None, evaluator).expect("the runtime starts")
+}
+
+#[test]
+fn a_full_queue_answers_at_once() {
+    let (evaluator, started, release) = Fake::evaluator();
+    let runtime = start(config_file("workers: 1\nqueue_size: 1\n", ""), &evaluator);
+
+    let running = runtime.submit(request("hold-1"));
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), "hold-1");
+    let queued = runtime.submit(request("hold-2"));
+    let rejected = runtime.submit(request("hold-3"));
+    // Answered without waiting for anything: the worker is still held.
+    assert!(matches!(
+        rejected.recv_timeout(Duration::from_millis(500)),
+        Ok(Err(Failure::QueueFull))
+    ));
+    assert_eq!(runtime.stats().queue_rejected, 1);
+
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+    assert!(running.recv_timeout(WAIT).unwrap().is_ok());
+    assert!(queued.recv_timeout(WAIT).unwrap().is_ok());
+}
+
+#[test]
+fn a_job_that_waited_too_long_is_dropped() {
+    let (evaluator, started, release) = Fake::evaluator();
+    let runtime = start(
+        config_file("workers: 1\nqueue_timeout: 50ms\n", ""),
+        &evaluator,
+    );
+
+    let running = runtime.submit(request("hold-1"));
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), "hold-1");
+    let stale = runtime.submit(request("late"));
+    std::thread::sleep(Duration::from_millis(150));
+    release.send(()).unwrap();
+
+    assert!(running.recv_timeout(WAIT).unwrap().is_ok());
+    assert!(matches!(
+        stale.recv_timeout(WAIT).unwrap(),
+        Err(Failure::Expired)
+    ));
+    assert_eq!(runtime.stats().expired, 1);
+    // The stale job never reached the evaluator.
+    assert!(started.try_recv().is_err());
+}
+
+#[test]
+fn a_panic_answers_one_request_and_the_thread_survives() {
+    let (evaluator, started, _release) = Fake::evaluator();
+    let runtime = start(config_file("workers: 1\n", ""), &evaluator);
+
+    let boom = runtime.submit(request("boom"));
+    assert!(matches!(
+        boom.recv_timeout(WAIT).unwrap(),
+        Err(Failure::Panicked)
+    ));
+    // The only worker is still there.
+    let after = runtime.submit(request("after"));
+    assert!(after.recv_timeout(WAIT).unwrap().is_ok());
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), "after");
+    assert_eq!(runtime.stats().panics, 1);
+}
+
+#[test]
+fn an_unknown_application_without_default_fails() {
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let text = "bind: 127.0.0.1:9000\napplications:\n  - name: main\n";
+    let file = ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        text.as_bytes().to_vec(),
+    )
+    .unwrap();
+    let runtime = start(file, &evaluator);
+
+    let mut named = request("x");
+    named.application = Some("main".to_owned());
+    assert!(runtime.submit(named).recv_timeout(WAIT).unwrap().is_ok());
+
+    let mut unknown = request("y");
+    unknown.application = Some("other".to_owned());
+    assert!(matches!(
+        runtime.submit(unknown).recv_timeout(WAIT).unwrap(),
+        Err(Failure::UnknownApplication(name)) if name == "other"
+    ));
+    assert_eq!(runtime.stats().unknown_application, 1);
+}
+
+fn write_config(path: &std::path::Path, directives: &str) {
+    let text = format!(
+        "bind: 127.0.0.1:9000\ndefault_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn a_reload_swaps_programs_and_keeps_the_old_ones_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write_config(&path, "SecRuleEngine On");
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let first = runtime.sha256();
+
+    // Nothing changed: no swap.
+    let outcome = runtime.reload().unwrap();
+    assert!(!outcome.changed);
+    assert_eq!(outcome.sha256, first);
+
+    // A valid change: new hash, new programs.
+    write_config(&path, "SecRuleEngine DetectionOnly");
+    let outcome = runtime.reload().unwrap();
+    assert!(outcome.changed);
+    assert_ne!(outcome.sha256, first);
+    let second = runtime.sha256();
+    assert_eq!(second, outcome.sha256);
+
+    // A change that does not compile: the error is returned, the active programs stay.
+    write_config(&path, "SecNoSuchDirective On");
+    let error = runtime.reload().unwrap_err();
+    assert!(matches!(error, LoadError::Compile { .. }), "{error}");
+    assert_eq!(runtime.sha256(), second);
+    assert!(
+        runtime
+            .submit(request("still-served"))
+            .recv_timeout(WAIT)
+            .unwrap()
+            .is_ok()
+    );
+
+    // A config that does not parse is no different.
+    std::fs::write(&path, "bind: [").unwrap();
+    assert!(matches!(
+        runtime.reload().unwrap_err(),
+        LoadError::Config(_)
+    ));
+    assert_eq!(runtime.sha256(), second);
+
+    let stats = runtime.stats();
+    assert_eq!(
+        (stats.reloaded, stats.reload_unchanged, stats.reload_failed),
+        (1, 1, 2)
+    );
+}
+
+#[test]
+fn a_reload_reports_the_settings_that_need_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write_config(&path, "");
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+
+    std::fs::write(
+        &path,
+        "bind: 127.0.0.1:9001\nworkers: 3\napplications:\n  - name: main\n",
+    )
+    .unwrap();
+    let outcome = runtime.reload().unwrap();
+    assert!(outcome.changed);
+    assert!(outcome.restart_required.contains(&"bind"));
+    assert!(outcome.restart_required.contains(&"workers"));
+}
+
+#[test]
+fn the_poller_reloads_when_the_content_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    std::fs::write(
+        &path,
+        "bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\napplications:\n  - name: main\n",
+    )
+    .unwrap();
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let first = runtime.sha256();
+
+    std::fs::write(
+        &path,
+        "bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\napplications:\n  - name: main\n    directives: SecRuleEngine Off\n",
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while runtime.sha256() == first && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_ne!(runtime.sha256(), first);
+}

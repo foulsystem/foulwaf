@@ -1,0 +1,414 @@
+//! The runtime proper: the active programs (D31), the evaluation pool (D40), the audit writer (D13) and the reload
+//! poller, behind one handle.
+
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+
+use crate::audit::{self, AuditWriter};
+use crate::config::{AuditTarget, Bind, Config, ConfigError, ConfigFile};
+use crate::loader::{self, ContentHash, LoadError, Loaded};
+use crate::pool::{self, Evaluator, Pool, Reply, Selected};
+use crate::request::{self, Failure, Request};
+use crate::telemetry::{self, Counters, ReloadResult, Stats};
+
+/// Why the runtime did not start.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StartError {
+    /// The config did not load or compile.
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    /// The audit log could not be opened.
+    #[error("cannot open the audit log {path}")]
+    Audit {
+        /// The path.
+        path: String,
+        /// The I/O error.
+        source: io::Error,
+    },
+    /// A thread could not be started.
+    #[error("cannot start a thread")]
+    Thread(#[from] io::Error),
+}
+
+/// What a reload did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReloadOutcome {
+    /// The content hash now active.
+    pub sha256: ContentHash,
+    /// Whether the programs were replaced: `false` when the hash had not changed.
+    pub changed: bool,
+    /// The settings that differ from the ones the runtime started with and cannot change live (D31): the config
+    /// keys, to log as needing a restart.
+    pub restart_required: Vec<&'static str>,
+}
+
+/// The settings fixed at start: a new value in a reloaded file is reported and ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Startup {
+    bind: Bind,
+    workers: usize,
+    queue_size: usize,
+    metrics_bind: Option<std::net::SocketAddr>,
+    audit_log: Option<AuditTarget>,
+    reload_check_interval: Option<Duration>,
+}
+
+impl Startup {
+    fn of(config: &Config) -> Self {
+        Self {
+            bind: config.bind.clone(),
+            workers: config.workers.get(),
+            queue_size: config.queue_size.get(),
+            metrics_bind: config.metrics_bind,
+            audit_log: config.audit_log.clone(),
+            reload_check_interval: config.reload_check_interval,
+        }
+    }
+
+    fn differences(&self, new: &Self) -> Vec<&'static str> {
+        [
+            ("bind", self.bind != new.bind),
+            ("workers", self.workers != new.workers),
+            ("queue_size", self.queue_size != new.queue_size),
+            ("metrics.bind", self.metrics_bind != new.metrics_bind),
+            ("audit_log", self.audit_log != new.audit_log),
+            (
+                "reload.check_interval",
+                self.reload_check_interval != new.reload_check_interval,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, differs)| *differs)
+        .map(|(key, _)| key)
+        .collect()
+    }
+}
+
+/// The config and the programs compiled from it, swapped as one.
+#[derive(Debug)]
+struct Active {
+    file: Arc<ConfigFile>,
+    loaded: Loaded,
+}
+
+#[derive(Debug)]
+struct State {
+    active: ArcSwap<Active>,
+    reloading: Mutex<()>,
+    startup: Startup,
+    counters: Arc<Counters>,
+}
+
+impl State {
+    fn reload(&self) -> Result<ReloadOutcome, LoadError> {
+        let _serialised = self
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = self.active.load_full();
+        let built = ConfigFile::read(current.file.path())
+            .map_err(LoadError::from)
+            .and_then(|file| loader::load(&file).map(|loaded| (file, loaded)));
+        let (file, loaded) = match built {
+            Ok(built) => built,
+            Err(error) => {
+                self.counters.reload(ReloadResult::Error);
+                return Err(error);
+            }
+        };
+        let sha256 = loaded.hash;
+        let restart_required = self.startup.differences(&Startup::of(file.config()));
+        if sha256 == current.loaded.hash {
+            self.counters.reload(ReloadResult::Unchanged);
+            tracing::info!(%sha256, "reload: nothing changed");
+            return Ok(ReloadOutcome {
+                sha256,
+                changed: false,
+                restart_required,
+            });
+        }
+        for application in &current.loaded.applications {
+            telemetry::ruleset_info(&application.name, &current.loaded.hex, false);
+        }
+        for application in &loaded.applications {
+            telemetry::ruleset_info(&application.name, &loaded.hex, true);
+        }
+        for key in file.config().ignored_keys() {
+            tracing::warn!(key, "ignored coraza-spoa key");
+        }
+        if !restart_required.is_empty() {
+            tracing::warn!(keys = ?restart_required, "these settings changed and need a restart; the old values stay");
+        }
+        self.active.store(Arc::new(Active {
+            file: Arc::new(file),
+            loaded,
+        }));
+        self.counters.reload(ReloadResult::Reloaded);
+        tracing::info!(%sha256, previous = %current.loaded.hash, "reload: new programs are active");
+        Ok(ReloadOutcome {
+            sha256,
+            changed: true,
+            restart_required,
+        })
+    }
+
+    fn poll(&self) -> Result<ReloadOutcome, LoadError> {
+        let current = self.active.load_full();
+        let unchanged = loader::current_hash(current.file.path(), &current.loaded.inputs)
+            == Some(current.loaded.hash);
+        if unchanged {
+            return Ok(ReloadOutcome {
+                sha256: current.loaded.hash,
+                changed: false,
+                restart_required: Vec::new(),
+            });
+        }
+        self.reload()
+    }
+}
+
+/// The runtime an integration drives: [`submit`](Self::submit) requests, [`reload`](Self::reload) on its signal.
+///
+/// Dropping it shuts down gracefully: the queue closes, the workers finish what is queued, and the audit writer
+/// drains and flushes.
+#[derive(Debug)]
+pub struct Runtime {
+    state: Arc<State>,
+    // Field order is drop order: the poller stops, then the workers (which hold the audit queues) finish, then the
+    // audit writer drains what they sent.
+    _poller: Option<Poller>,
+    pool: Pool,
+    _audit: Option<AuditWriter>,
+}
+
+impl Runtime {
+    /// Loads `file`, opens the audit log it names (`audit_log`, or none) and starts the threads.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StartError`] when an application does not compile, the audit log cannot be opened or a thread
+    /// cannot be started.
+    pub fn start(file: ConfigFile) -> Result<Self, StartError> {
+        let sink = open_audit(file.config().audit_log.as_ref())?;
+        let evaluator: Arc<Evaluator> = Arc::new(request::evaluate);
+        Self::start_with(file, sink, &evaluator)
+    }
+
+    /// Like [`start`](Self::start), but the audit lines go to `sink` whatever `audit_log` says. For tests and for
+    /// an embedding that owns its files.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), but for the audit log.
+    pub fn start_with_audit_sink(
+        file: ConfigFile,
+        sink: Box<dyn Write + Send>,
+    ) -> Result<Self, StartError> {
+        let evaluator: Arc<Evaluator> = Arc::new(request::evaluate);
+        Self::start_with(file, Some(sink), &evaluator)
+    }
+
+    pub(crate) fn start_with(
+        file: ConfigFile,
+        sink: Option<Box<dyn Write + Send>>,
+        evaluator: &Arc<Evaluator>,
+    ) -> Result<Self, StartError> {
+        telemetry::describe();
+        let loaded = loader::load(&file)?;
+        let config = file.config();
+        for key in config.ignored_keys() {
+            tracing::warn!(key, "ignored coraza-spoa key");
+        }
+        if config.applications.is_empty() {
+            tracing::warn!("the config defines no application: every request fails");
+        }
+        let counters = Arc::new(Counters::default());
+        for application in &loaded.applications {
+            telemetry::ruleset_info(&application.name, &loaded.hex, true);
+        }
+        tracing::info!(sha256 = %loaded.hash, applications = loaded.applications.len(), "programs loaded");
+
+        let queue_size = config.queue_size.get();
+        let (queue, writer) = match sink {
+            Some(sink) => {
+                let (queue, writer) = audit::spawn(sink, queue_size, Arc::clone(&counters))?;
+                (Some(queue), Some(writer))
+            }
+            None => (None, None),
+        };
+        let pool = Pool::start(
+            config.workers.get(),
+            queue_size,
+            evaluator,
+            queue.as_ref(),
+            Arc::clone(&counters),
+        );
+        // The local sender must die before an early return: `writer`'s drop joins the audit thread, which only
+        // ends once every sender is gone, and `writer` (bound later in the tuple) drops before `queue`.
+        drop(queue);
+        let pool = pool?;
+        let startup = Startup::of(config);
+        let interval = config.reload_check_interval;
+        let state = Arc::new(State {
+            active: ArcSwap::from_pointee(Active {
+                file: Arc::new(file),
+                loaded,
+            }),
+            reloading: Mutex::new(()),
+            startup,
+            counters,
+        });
+        let poller = interval
+            .map(|interval| Poller::start(Arc::clone(&state), interval))
+            .transpose()?;
+        Ok(Self {
+            state,
+            _poller: poller,
+            pool,
+            _audit: writer,
+        })
+    }
+
+    /// Queues `request` for evaluation. The reply is a one-shot channel: block on it with `recv`, or `.await` it.
+    ///
+    /// It carries an error at once, without queueing, when the application is unknown and there is no default, or
+    /// when the queue is full; later, when the job expired in the queue or its evaluation panicked or failed.
+    #[must_use]
+    pub fn submit(&self, request: Request) -> Reply {
+        let active = self.state.active.load();
+        let config = active.file.config();
+        let selected = config
+            .select(request.application.as_deref())
+            .and_then(|app| {
+                active
+                    .loaded
+                    .applications
+                    .iter()
+                    .find(|loaded| *loaded.name == *app.name)
+            });
+        let Some(application) = selected else {
+            let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
+            self.state.counters.failure(&failure, None);
+            return pool::failed(failure);
+        };
+        self.state.counters.request(&application.name);
+        let selected = Selected {
+            application: Arc::clone(&application.name),
+            program: Arc::clone(&application.program),
+            sha256: Arc::clone(&active.loaded.hex),
+        };
+        self.pool.submit(selected, request, config.queue_timeout)
+    }
+
+    /// Recompiles everything from the config file and the files it includes, and swaps the new programs in if
+    /// their content hash differs from the active one (D31). Requests already queued or running finish on the
+    /// program they were assigned. Meant for the app's SIGHUP handler.
+    ///
+    /// On failure the old programs stay active; the failure is counted (`foulwaf_reload_total{result="error"}`)
+    /// and returned for the caller to log.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LoadError`] when the config file cannot be read, parsed or compiled.
+    pub fn reload(&self) -> Result<ReloadOutcome, LoadError> {
+        self.state.reload()
+    }
+
+    /// Recomputes the content hash from disk, and reloads if it changed: what the poller does every
+    /// `reload.check_interval`.
+    ///
+    /// # Errors
+    ///
+    /// As [`reload`](Self::reload).
+    pub fn poll(&self) -> Result<ReloadOutcome, LoadError> {
+        self.state.poll()
+    }
+
+    /// The content hash of the active programs.
+    #[must_use]
+    pub fn sha256(&self) -> ContentHash {
+        self.state.active.load().loaded.hash
+    }
+
+    /// The config file now active, for the settings the runtime does not own (`log_level`, `log_format`).
+    #[must_use]
+    pub fn config(&self) -> Arc<ConfigFile> {
+        Arc::clone(&self.state.active.load().file)
+    }
+
+    /// The runtime's own counters.
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        self.state.counters.stats()
+    }
+}
+
+/// The thread that calls [`State::poll`] every `check_interval` (D31). Dropping it stops the thread.
+#[derive(Debug)]
+struct Poller {
+    stop: Option<mpsc::Sender<()>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Poller {
+    fn start(state: Arc<State>, interval: Duration) -> io::Result<Self> {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let handle = thread::Builder::new()
+            .name("foulwaf-reload".to_owned())
+            .spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(interval) {
+                    if let Err(error) = state.poll() {
+                        tracing::error!(%error, "reload failed: the old programs stay active");
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop: Some(stop),
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for Poller {
+    fn drop(&mut self) {
+        self.stop = None;
+        if let Some(handle) = self.handle.take() {
+            // The poller does not panic; if it did, the panic hook has said so.
+            let _ = handle.join();
+        }
+    }
+}
+
+fn open_audit(target: Option<&AuditTarget>) -> Result<Option<Box<dyn Write + Send>>, StartError> {
+    Ok(match target {
+        None => None,
+        Some(AuditTarget::Stdout) => Some(Box::new(io::stdout())),
+        Some(AuditTarget::Stderr) => Some(Box::new(io::stderr())),
+        Some(AuditTarget::File(path)) => Some(Box::new(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|source| StartError::Audit {
+                    path: path.display().to_string(),
+                    source,
+                })?,
+        )),
+    })
+}
+
+impl From<ConfigError> for StartError {
+    fn from(error: ConfigError) -> Self {
+        Self::Load(LoadError::Config(error))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -178,6 +178,20 @@ type BodyResponse struct {
 	// keys (`internal/bodyprocessors/xml.go:23-30`).
 	XMLAttributes [][]byte `json:"xml_attributes"`
 	XMLContent    [][]byte `json:"xml_content"`
+	// Files, FilesNames and MultipartPartHeaders are the values of FILES,
+	// FILES_NAMES and MULTIPART_PART_HEADERS in collection order; the last
+	// is the part's form name and `Key: value` per header, a part's headers
+	// in Go's map order, which is random. FilesCombinedSize is
+	// FILES_COMBINED_SIZE ("0" when nothing was read).
+	// `internal/bodyprocessors/multipart.go:22-203`.
+	Files                []Pair   `json:"files"`
+	FilesNames           [][]byte `json:"files_names"`
+	FilesCombinedSize    []byte   `json:"files_combined_size"`
+	MultipartPartHeaders []Pair   `json:"multipart_part_headers"`
+	// The three MULTIPART_* flags that are "1" when set.
+	MultipartStrictError         bool `json:"multipart_strict_error"`
+	MultipartDuplicatePartHeader bool `json:"multipart_duplicate_part_header"`
+	MultipartInvalidQuoting      bool `json:"multipart_invalid_quoting"`
 	// RequestBody is REQUEST_BODY; RequestBodyLength is REQUEST_BODY_LENGTH.
 	RequestBody       []byte `json:"request_body"`
 	RequestBodyLength []byte `json:"request_body_length"`

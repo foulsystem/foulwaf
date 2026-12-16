@@ -1,0 +1,9 @@
+bind: 127.0.0.1:9000
+log_level: info
+applications:
+  - name: main
+    directives: |
+      Include @coraza.conf-recommended
+      SecRuleEngine On
+    response_check: false
+    transaction_ttl_ms: 60000

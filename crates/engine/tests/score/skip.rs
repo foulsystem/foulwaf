@@ -85,13 +85,13 @@ const SKIPS: &[Skip] = &[
             (942_370, CRITICAL),
             (942_460, WARNING),
         ],
-        only_theirs: &[(942_400, CRITICAL)],
+        only_theirs: &[(932_237, CRITICAL), (942_400, CRITICAL)],
         when: When::NonAscii,
         per_match: false,
         reason: "D8: the regexes are bytes with Unicode off, Go's read runes. `\\W{4}` (942460) counts the three bytes of \
                  U+2019 where Go counts one, and a negated class (`[^a-z0-9~_:' ]` of 941340, `[^\\s\\x0b0-9A-Z_a-z]` of \
                  942330 and 942370) takes one byte of a multi-byte character where Go takes it whole, so the engine \
-                 matches more; and a counted repeat (`'[^=]{1,10}'` of 942400) spans fewer characters than Go's, so Coraza matches more. First: 932125-5, `payload=C%E2%80%99est+simple...`; 942400 first: 942120-22 in full-width form",
+                 matches more; and a counted repeat (`'[^=]{1,10}'` of 942400, `pip[^\\s\\x0b]{1,10}\\b` of 932237) spans fewer characters than Go's, so Coraza matches more. First: 932125-5, `payload=C%E2%80%99est+simple...`; 942400 first: 942120-22 in full-width form; 932237 first: 944130-210, a full-width `java.io.PipedReader` in the path (`pip` and four full-width letters take 12 bytes, 4 runes)",
     },
     Skip {
         name: "c-xss-name-prefix",

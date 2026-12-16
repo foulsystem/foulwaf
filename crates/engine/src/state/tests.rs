@@ -766,19 +766,15 @@ fn empty_scalar(variable: Variable, value: &str) {
 }
 
 #[test]
-fn todo_m1_files_resolves_empty() {
-    // M1 fills FILES and FILES_NAMES from multipart bodies.
+fn files_and_part_headers_resolve_empty_without_a_multipart_body() {
+    // The `multipart` body processor fills them (`body/tests.rs`).
     empty_collection(Variable::Files);
     empty_collection(Variable::FilesNames);
-}
-
-#[test]
-fn todo_m1_multipart_part_headers_resolves_empty() {
     empty_collection(Variable::MultipartPartHeaders);
 }
 
 #[test]
-fn todo_m1_multipart_scalars_resolve_to_their_defaults() {
+fn multipart_scalars_resolve_to_their_defaults_without_a_multipart_body() {
     empty_scalar(Variable::FilesCombinedSize, "0");
     empty_scalar(Variable::MultipartDuplicatePartHeader, "0");
     empty_scalar(Variable::MultipartInvalidQuoting, "0");

@@ -1,0 +1,13 @@
+bind: 127.0.0.1:9000
+default_application: main
+workers: 4
+queue_size: 256
+queue_timeout: 200ms
+audit_log: stdout
+reload:
+  check_interval: 5s
+applications:
+  - name: main
+    directives: "Include @owasp_crs/*.conf\n"
+    files:
+      - rules/local.conf

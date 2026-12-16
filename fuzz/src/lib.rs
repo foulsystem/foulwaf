@@ -14,6 +14,7 @@
 mod smoke;
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use foulwaf_engine::libinjection;
@@ -49,11 +50,13 @@ targets!(
     urlencoded,
     json,
     xml,
+    multipart,
     pmfile,
     detect_sqli,
     detect_xss,
     request_line,
-    cookies
+    cookies,
+    runtime_config
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -76,6 +79,15 @@ pub fn seclang(data: &[u8]) {
         text: text.as_bytes(),
     };
     drop(Program::compile(&[source], &Canned));
+}
+
+/// Arbitrary bytes as the runtime's YAML configuration: it parses into typed settings or fails with an error, and
+/// never panics (D30). The unknown keys and the mapping shapes are the seeds (`seeds/runtime_config/`).
+pub fn runtime_config(data: &[u8]) {
+    drop(foulwaf_runtime::ConfigFile::from_bytes(
+        PathBuf::from("fuzz.yaml"),
+        data.to_vec(),
+    ));
 }
 
 /// The one rule of the `pmfile` target: the file it names is the fuzz input.
@@ -132,6 +144,10 @@ SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n";
 const XML_RULES: &str = "SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=XML\"\n\
 SecRule XML:/*|XML://@* \"@rx .\" \"id:3,phase:2,pass,log,t:urlDecodeUni\"\n";
 
+/// What the `multipart` target adds: a rule that reads what the processor fills and [`BODY_RULES`] does not. The
+/// `Content-Type` alone selects the processor (D57).
+const MULTIPART_RULES: &str = "SecRule FILES|FILES_NAMES|FILES_COMBINED_SIZE|MULTIPART_PART_HEADERS|MULTIPART_STRICT_ERROR \"@rx .\" \"id:3,phase:2,pass,log,t:urlDecodeUni\"\n";
+
 /// What the `request_line` target runs: a rule that reads every variable the request line and the query string fill,
 /// so that each value the parser makes is looked at once.
 const REQUEST_LINE_RULES: &str = "SecRuleEngine On\n\
@@ -146,6 +162,7 @@ static REQUEST_LINE_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 static COOKIES_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 static JSON_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 static XML_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
+static MULTIPART_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 
 /// Arbitrary bytes as a `urlencoded` request body: the first byte picks how it arrives (one chunk or two, truncated by
 /// the proxy or not), the rest is the body. It parses or is refused, and never panics (D10).
@@ -175,6 +192,22 @@ pub fn json(data: &[u8]) {
 /// quadratic-blowup documents, and a deep one.
 pub fn xml(data: &[u8]) {
     request_body(&XML_PROGRAM, XML_RULES, b"application/xml", data);
+}
+
+/// Arbitrary bytes as a `multipart/form-data` request body with the boundary `B`, as for [`urlencoded`]: it fills
+/// `ARGS_POST`, `FILES` and `MULTIPART_PART_HEADERS` or fails with the error variables, and never panics, nor keeps a
+/// file's content (D10, D68).
+///
+/// The seeds (`seeds/multipart/`) are one document per shape the reader has a branch for: fields and files, line ends,
+/// folded and malformed part headers, RFC 2231 names, quoted-printable parts, boundary look-alikes, a header past the
+/// reader's window and a thousand parts, each with its cuts.
+pub fn multipart(data: &[u8]) {
+    request_body(
+        &MULTIPART_PROGRAM,
+        MULTIPART_RULES,
+        b"multipart/form-data; boundary=B",
+        data,
+    );
 }
 
 /// The client of every fuzz transaction.

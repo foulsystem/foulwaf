@@ -1,0 +1,322 @@
+//! Metrics (D32): coraza-spoa's names and labels under the `foulwaf_` prefix, recorded through the `metrics` facade.
+//! Only an app installs an exporter. The counters of [`Stats`] are bumped beside them, so that a test or an
+//! in-process embedding reads them without one.
+
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use foulwaf_engine::{MatchedRule, Severity};
+use metrics::{
+    Unit, counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram,
+};
+
+use crate::request::{Evaluation, Failure};
+
+/// The buckets of `foulwaf_inbound_anomaly_score`, coraza-spoa's (`internal/metrics.go:44`). The exporter is the
+/// app's, so it sets them.
+pub const ANOMALY_SCORE_BUCKETS: [f64; 9] = [0.0, 3.0, 5.0, 7.0, 10.0, 15.0, 25.0, 50.0, 100.0];
+
+/// The counters the runtime keeps for itself, read through [`Runtime::stats`](crate::Runtime::stats).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stats {
+    /// Requests submitted.
+    pub requests: u64,
+    /// Requests rejected because the queue was full.
+    pub queue_rejected: u64,
+    /// Jobs dropped unevaluated after `queue_timeout`.
+    pub expired: u64,
+    /// Evaluations that panicked.
+    pub panics: u64,
+    /// Evaluations the engine refused.
+    pub engine_errors: u64,
+    /// Requests that named no known application and found no default.
+    pub unknown_application: u64,
+    /// Audit lines dropped: the channel was full, or the sink failed.
+    pub audit_dropped: u64,
+    /// Reloads that swapped in new programs.
+    pub reloaded: u64,
+    /// Reloads that found the hash unchanged.
+    pub reload_unchanged: u64,
+    /// Reloads that failed and kept the old programs.
+    pub reload_failed: u64,
+}
+
+/// The atomics behind [`Stats`], shared by the submit path, the workers, the audit writer and the reloads.
+#[derive(Debug, Default)]
+pub(crate) struct Counters {
+    requests: AtomicU64,
+    queue_rejected: AtomicU64,
+    expired: AtomicU64,
+    panics: AtomicU64,
+    engine_errors: AtomicU64,
+    unknown_application: AtomicU64,
+    audit_dropped: AtomicU64,
+    reloaded: AtomicU64,
+    reload_unchanged: AtomicU64,
+    reload_failed: AtomicU64,
+    queue_depth: AtomicUsize,
+}
+
+fn bump(atomic: &AtomicU64) {
+    atomic.fetch_add(1, Ordering::Relaxed);
+}
+
+impl Counters {
+    pub(crate) fn stats(&self) -> Stats {
+        let get = |atomic: &AtomicU64| atomic.load(Ordering::Relaxed);
+        Stats {
+            requests: get(&self.requests),
+            queue_rejected: get(&self.queue_rejected),
+            expired: get(&self.expired),
+            panics: get(&self.panics),
+            engine_errors: get(&self.engine_errors),
+            unknown_application: get(&self.unknown_application),
+            audit_dropped: get(&self.audit_dropped),
+            reloaded: get(&self.reloaded),
+            reload_unchanged: get(&self.reload_unchanged),
+            reload_failed: get(&self.reload_failed),
+        }
+    }
+
+    pub(crate) fn request(&self, application: &str) {
+        bump(&self.requests);
+        counter!("foulwaf_requests_total", "application" => application.to_owned()).increment(1);
+    }
+
+    /// A failure that answers a request with `error` set (D40). The caller names the application when it knows it.
+    pub(crate) fn failure(&self, failure: &Failure, application: Option<&str>) {
+        match failure {
+            Failure::QueueFull => {
+                bump(&self.queue_rejected);
+                counter!("foulwaf_queue_rejected_total").increment(1);
+            }
+            Failure::Expired => bump(&self.expired),
+            Failure::Panicked => bump(&self.panics),
+            Failure::Engine(_) => bump(&self.engine_errors),
+            Failure::UnknownApplication(_) => bump(&self.unknown_application),
+            Failure::Stopped => {}
+        }
+        counter!("foulwaf_errors_total", "kind" => failure.kind()).increment(1);
+        if let Some(application) = application {
+            let outcome = match failure {
+                Failure::Expired => "expired",
+                _ => "error",
+            };
+            counter!(
+                "foulwaf_transactions_total",
+                "application" => application.to_owned(),
+                "mode" => "enforce",
+                "outcome" => outcome,
+                "suspicious" => "false",
+            )
+            .increment(1);
+        }
+    }
+
+    pub(crate) fn audit_dropped(&self) {
+        bump(&self.audit_dropped);
+        counter!("foulwaf_audit_dropped_total").increment(1);
+    }
+
+    pub(crate) fn reload(&self, result: ReloadResult) {
+        match result {
+            ReloadResult::Reloaded => bump(&self.reloaded),
+            ReloadResult::Unchanged => bump(&self.reload_unchanged),
+            ReloadResult::Error => bump(&self.reload_failed),
+        }
+        counter!("foulwaf_reload_total", "result" => result.label()).increment(1);
+    }
+
+    pub(crate) fn queued(&self) {
+        let depth = self
+            .queue_depth
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        set_depth(depth);
+    }
+
+    pub(crate) fn dequeued(&self) {
+        let depth = self
+            .queue_depth
+            .fetch_sub(1, Ordering::Relaxed)
+            .saturating_sub(1);
+        set_depth(depth);
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a gauge; a queue depth is far below 2^52"
+)]
+fn set_depth(depth: usize) {
+    gauge!("foulwaf_queue_depth").set(depth as f64);
+}
+
+/// The `result` label of `reload_total`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReloadResult {
+    Reloaded,
+    Unchanged,
+    Error,
+}
+
+impl ReloadResult {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reloaded => "reloaded",
+            Self::Unchanged => "unchanged",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// What a finished transaction records (coraza-spoa's `recordTransactionMetrics`,
+/// `internal/metrics.go:78-124`), and the engine time per phase.
+///
+/// `outcome` is `deny` when the engine enforced an interruption and `allow` otherwise: the engine's interruption
+/// carries no action, so `drop` and `redirect` do not exist here. `mode` is `detect_only` when the engine recorded
+/// an interruption it did not enforce, which is the only trace `DetectionOnly` leaves in a verdict. `suspicious` is
+/// an allowed request with a positive score the engine would not have denied: the engine does not expose
+/// CRS's threshold.
+pub(crate) fn transaction(application: &str, evaluation: &Evaluation, waited: Duration) {
+    let verdict = &evaluation.verdict;
+    let outcome = if verdict.interruption.is_some() {
+        "deny"
+    } else {
+        "allow"
+    };
+    let mode = if verdict.would_interrupt.is_some() {
+        "detect_only"
+    } else {
+        "enforce"
+    };
+    let suspicious = outcome == "allow"
+        && verdict.blocking_anomaly_score > 0
+        && verdict.would_interrupt.is_none();
+    counter!(
+        "foulwaf_transactions_total",
+        "application" => application.to_owned(),
+        "mode" => mode,
+        "outcome" => outcome,
+        "suspicious" => if suspicious { "true" } else { "false" },
+    )
+    .increment(1);
+    for rule in &verdict.matched_rules {
+        counter!(
+            "foulwaf_rule_matches_total",
+            "application" => application.to_owned(),
+            "rule_id" => rule.id.to_string(),
+            "severity" => severity(rule),
+        )
+        .increment(1);
+    }
+    // Recorded for every transaction, score 0 included. coraza-spoa records it only when `TX` holds a parseable
+    // `blocking_inbound_anomaly_score` (`internal/metrics.go:103-107`); the engine's verdict always carries one,
+    // so skipping would only hide the zeros.
+    histogram!("foulwaf_inbound_anomaly_score", "application" => application.to_owned())
+        .record(f64::from(verdict.blocking_anomaly_score));
+    for (phase, took) in [
+        ("request_headers", evaluation.request_headers),
+        ("request_body", evaluation.request_body),
+        ("logging", evaluation.logging),
+    ] {
+        histogram!(
+            "foulwaf_evaluation_duration_seconds",
+            "application" => application.to_owned(),
+            "phase" => phase,
+        )
+        .record(took.as_secs_f64());
+    }
+    histogram!(
+        "foulwaf_handle_spoe_duration_seconds",
+        "application" => application.to_owned(),
+        "phase" => "request",
+        "result" => outcome,
+    )
+    .record((waited + evaluation.total()).as_secs_f64());
+}
+
+/// The severity as coraza-spoa labels it: Go's `RuleSeverity.String()`, upper case.
+pub(crate) fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Emergency => "EMERGENCY",
+        Severity::Alert => "ALERT",
+        Severity::Critical => "CRITICAL",
+        Severity::Error => "ERROR",
+        Severity::Warning => "WARNING",
+        Severity::Notice => "NOTICE",
+        Severity::Info => "INFO",
+        Severity::Debug => "DEBUG",
+    }
+}
+
+fn severity(rule: &MatchedRule) -> &'static str {
+    rule.severity.map_or("UNSET", severity_name)
+}
+
+/// Sets `foulwaf_ruleset_info{application,sha256}` to `1` for the programs now active, and to `0` for the ones a
+/// reload replaced (D31, D32). A replaced hash's series stays at `0` (the `metrics` facade has no remove), so the
+/// series count grows with each reload until the process restarts; an exporter that prunes idle series trims it.
+pub(crate) fn ruleset_info(application: &str, sha256: &str, active: bool) {
+    gauge!(
+        "foulwaf_ruleset_info",
+        "application" => application.to_owned(),
+        "sha256" => sha256.to_owned(),
+    )
+    .set(if active { 1.0 } else { 0.0 });
+}
+
+/// Describes every metric, once, for an exporter that prints help text. Calling it twice is harmless.
+pub(crate) fn describe() {
+    describe_counter!(
+        "foulwaf_requests_total",
+        "Requests received for evaluation."
+    );
+    describe_counter!(
+        "foulwaf_transactions_total",
+        "Finished transactions by evaluation outcome, mode and application; an outcome does not imply the proxy enforced it."
+    );
+    describe_counter!(
+        "foulwaf_rule_matches_total",
+        "Matched rules in finished transactions."
+    );
+    describe_histogram!(
+        "foulwaf_inbound_anomaly_score",
+        "CRS blocking inbound anomaly scores at transaction completion."
+    );
+    describe_histogram!(
+        "foulwaf_handle_spoe_duration_seconds",
+        Unit::Seconds,
+        "Time from submission to verdict: queue wait and evaluation."
+    );
+    describe_histogram!(
+        "foulwaf_evaluation_duration_seconds",
+        Unit::Seconds,
+        "Engine time per phase."
+    );
+    describe_gauge!(
+        "foulwaf_ruleset_info",
+        "The program active for an application: 1 for the current hash, 0 for a replaced one."
+    );
+    describe_gauge!(
+        "foulwaf_queue_depth",
+        "Jobs waiting for an evaluation thread."
+    );
+    describe_counter!(
+        "foulwaf_queue_rejected_total",
+        "Requests rejected because the queue was full."
+    );
+    describe_counter!(
+        "foulwaf_reload_total",
+        "Reloads by result: reloaded, unchanged or error."
+    );
+    describe_counter!(
+        "foulwaf_audit_dropped_total",
+        "Audit lines dropped because the channel was full or the sink failed."
+    );
+    describe_counter!(
+        "foulwaf_errors_total",
+        "Requests answered with an error, by kind."
+    );
+}

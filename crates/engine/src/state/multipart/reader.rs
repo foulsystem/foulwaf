@@ -1,0 +1,353 @@
+//! `multipart.Reader`: the parts of a body, as Go cuts them.
+//!
+//! Ported from `go1.26.1 src/mime/multipart/multipart.go`: `NewReader` `:119-128`, `partReader.Read` `:194-227`,
+//! `scanUntilBoundary` `:239-281`, `matchAfterPrefix` `:295-323`, `nextPart` `:384-442`, `isFinalBoundary`
+//! `:447-454`, `isBoundaryDelimiterLine` `:456-477`. Copyright 2009 The Go Authors, BSD-3-Clause (D24).
+//!
+//! The body is whole in memory, so a part is not a stream here: [`Reader::next_part`] reads its header and then
+//! runs `partReader.Read` to the end, as Coraza does for every part it opens, and gives the part's bytes as a slice
+//! of the body with the way the read ended.
+
+use super::header::{Header, HeaderFault, read_header};
+use super::window::{Fault, Window};
+use crate::state::gostr::quote;
+
+/// How the raw bytes of a part end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RawEnd {
+    /// `io.EOF`: the boundary that follows.
+    Eof,
+    /// `io.ErrUnexpectedEOF`: the body ended inside the part.
+    UnexpectedEof,
+    /// `bufio.ErrBufferFull`: a boundary longer than the window cannot be told from the content.
+    BufferFull,
+}
+
+/// How reading a part to its end finished, as the caller of `io.ReadAll` sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// `nil`: the part was read whole.
+    Done,
+    /// `io.ErrUnexpectedEOF`.
+    UnexpectedEof,
+    /// Any other error, with its text.
+    Failed(Vec<u8>),
+}
+
+impl From<RawEnd> for Ending {
+    fn from(end: RawEnd) -> Self {
+        match end {
+            RawEnd::Eof => Self::Done,
+            RawEnd::UnexpectedEof => Self::UnexpectedEof,
+            RawEnd::BufferFull => Self::Failed(b"bufio: buffer full".to_vec()),
+        }
+    }
+}
+
+/// The raw bytes of a part, undecoded.
+#[derive(Debug)]
+pub(super) struct RawBody<'a> {
+    pub(super) bytes: &'a [u8],
+    pub(super) end: RawEnd,
+    /// The last chunk the reader gave carried bytes (and so the error with them): [`super::qp`] needs it for a
+    /// line of exactly 4096 bytes.
+    pub(super) last_read_had_data: bool,
+}
+
+/// A part: its header and its body.
+#[derive(Debug)]
+pub(super) struct Part<'a> {
+    pub(super) header: Header,
+    pub(super) body: RawBody<'a>,
+}
+
+/// Why `NextPart` gave no part.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NextError {
+    /// `io.EOF` itself: the last boundary, or a body that ended in a header.
+    Eof,
+    /// `fmt.Errorf("multipart: NextPart: %w", io.EOF)`: the body ended between parts.
+    WrappedEof,
+    /// A header `net/textproto` called malformed. `at_end`: it is the last line of a body that does not end in a line
+    /// end, which is how a cut leaves one.
+    Malformed { message: Vec<u8>, at_end: bool },
+    /// Any other error, with its text.
+    Failed(Vec<u8>),
+}
+
+pub(super) struct Reader<'a> {
+    window: Window<'a>,
+    /// `dashBoundary`: `--boundary`.
+    dash_boundary: Vec<u8>,
+    /// `dashBoundaryDash`: `--boundary--`.
+    dash_boundary_dash: Vec<u8>,
+    /// `nl`: the line end, `\r\n` until the first boundary line ends in `\n` alone.
+    nl: &'static [u8],
+    parts_read: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub(super) fn new(body: &'a [u8], boundary: &[u8]) -> Self {
+        let mut dash_boundary = b"--".to_vec();
+        dash_boundary.extend_from_slice(boundary);
+        let mut dash_boundary_dash = dash_boundary.clone();
+        dash_boundary_dash.extend_from_slice(b"--");
+        Self {
+            window: Window::new(body),
+            dash_boundary,
+            dash_boundary_dash,
+            nl: b"\r\n",
+            parts_read: 0,
+        }
+    }
+
+    /// `"\r\n--boundary"` or `"\n--boundary"`.
+    fn nl_dash_boundary(&self) -> Vec<u8> {
+        let mut joined = self.nl.to_vec();
+        joined.extend_from_slice(&self.dash_boundary);
+        joined
+    }
+
+    /// `isFinalBoundary`: `^--boundary--[ \t]*(\r\n)?$`.
+    fn is_final_boundary(&self, line: &[u8]) -> bool {
+        let Some(rest) = line.strip_prefix(self.dash_boundary_dash.as_slice()) else {
+            return false;
+        };
+        let rest = skip_lwsp(rest);
+        rest.is_empty() || rest == self.nl
+    }
+
+    /// `isBoundaryDelimiterLine`. On the first part, a line that ends in `\n` alone switches the reader to bare
+    /// line ends, whether or not it was a boundary line that matched.
+    fn is_boundary_delimiter_line(&mut self, line: &[u8]) -> bool {
+        let Some(rest) = line.strip_prefix(self.dash_boundary.as_slice()) else {
+            return false;
+        };
+        let rest = skip_lwsp(rest);
+        if self.parts_read == 0 && rest == b"\n" {
+            self.nl = b"\n";
+        }
+        rest == self.nl
+    }
+
+    /// `NextPart`, with the part's body read to its end.
+    ///
+    /// # Errors
+    ///
+    /// [`NextError`], with Go's text.
+    pub(super) fn next_part(&mut self) -> Result<Part<'a>, NextError> {
+        if self.dash_boundary == b"--" {
+            return Err(NextError::Failed(b"multipart: boundary is empty".to_vec()));
+        }
+        let mut expect_new_part = false;
+        loop {
+            let (line, fault) = self.window.read_slice(b'\n');
+            if fault == Some(Fault::Eof) && self.is_final_boundary(line) {
+                return Err(NextError::Eof);
+            }
+            match fault {
+                Some(Fault::Eof) => return Err(NextError::WrappedEof),
+                Some(Fault::BufferFull) => {
+                    return Err(NextError::Failed(
+                        b"multipart: NextPart: bufio: buffer full".to_vec(),
+                    ));
+                }
+                None => {}
+            }
+            if self.is_boundary_delimiter_line(line) {
+                self.parts_read = self.parts_read.saturating_add(1);
+                let header = match read_header(&mut self.window) {
+                    Ok(header) => header,
+                    Err(HeaderFault::Eof) => return Err(NextError::Eof),
+                    Err(HeaderFault::TooLarge) => {
+                        return Err(NextError::Failed(HeaderFault::TooLarge.message()));
+                    }
+                    Err(fault @ HeaderFault::Protocol(_)) => {
+                        let body = self.window.source();
+                        let at_end = self.window.position() == body.len() && !body.ends_with(b"\n");
+                        return Err(NextError::Malformed {
+                            message: fault.message(),
+                            at_end,
+                        });
+                    }
+                };
+                let body = self.read_body();
+                return Ok(Part { header, body });
+            }
+            if self.is_final_boundary(line) {
+                return Err(NextError::Eof);
+            }
+            if expect_new_part {
+                return Err(NextError::Failed(quoted(
+                    b"multipart: expecting a new Part; got line ",
+                    line,
+                )));
+            }
+            if self.parts_read == 0 {
+                continue;
+            }
+            // The line end between the body of the previous part and its boundary.
+            if line == self.nl {
+                expect_new_part = true;
+                continue;
+            }
+            return Err(NextError::Failed(quoted(
+                b"multipart: unexpected line in Next(): ",
+                line,
+            )));
+        }
+    }
+
+    /// Runs `partReader.Read` until it gives its error, and returns what it gave.
+    fn read_body(&mut self) -> RawBody<'a> {
+        let start = self.window.position();
+        let nl_dash_boundary = self.nl_dash_boundary();
+        let mut total = 0_usize;
+        let mut read_err: Option<RawEnd> = None;
+        let (end, had_data) = loop {
+            // `for p.n == 0 && p.err == nil`.
+            let (count, err) = loop {
+                let (count, err) = scan_until_boundary(
+                    self.window.held(),
+                    &self.dash_boundary,
+                    &nl_dash_boundary,
+                    total,
+                    read_err,
+                );
+                if count != 0 || err.is_some() {
+                    break (count, err);
+                }
+                // "Force buffered I/O to read more into buffer."
+                let wanted = self.window.buffered().saturating_add(1);
+                read_err = self.window.peek(wanted).1.map(|fault| match fault {
+                    Fault::Eof => RawEnd::UnexpectedEof,
+                    Fault::BufferFull => RawEnd::BufferFull,
+                });
+            };
+            self.window.consume(count);
+            total = total.saturating_add(count);
+            if let Some(end) = err {
+                break (end, count > 0);
+            }
+        };
+        RawBody {
+            bytes: self
+                .window_source()
+                .get(start..start.saturating_add(total))
+                .unwrap_or_default(),
+            end,
+            last_read_had_data: had_data,
+        }
+    }
+
+    fn window_source(&self) -> &'a [u8] {
+        self.window.source()
+    }
+}
+
+fn quoted(prefix: &[u8], line: &[u8]) -> Vec<u8> {
+    let mut text = prefix.to_vec();
+    text.extend_from_slice(&quote(line));
+    text
+}
+
+/// `skipLWSPChar`.
+fn skip_lwsp(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|&byte| byte != b' ' && byte != b'\t')
+        .unwrap_or(bytes.len());
+    bytes.get(start..).unwrap_or_default()
+}
+
+/// How `matchAfterPrefix` decides.
+enum Match {
+    /// `+1`: the buffer is the boundary.
+    Yes,
+    /// `-1`: it is not.
+    No,
+    /// `0`: more input decides.
+    Unknown,
+}
+
+/// `matchAfterPrefix`: `buf` starts with `prefix`.
+fn match_after_prefix(buf: &[u8], prefix_len: usize, read_err: Option<RawEnd>) -> Match {
+    if buf.len() == prefix_len {
+        return if read_err.is_some() {
+            Match::Yes
+        } else {
+            Match::Unknown
+        };
+    }
+    let c = buf.get(prefix_len).copied();
+    if matches!(c, Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        return Match::Yes;
+    }
+    // "\n--boundary--": after the prefix, a second `-`; with only one `-`, more input decides.
+    if c == Some(b'-') {
+        if buf.len() == prefix_len.saturating_add(1) {
+            return if read_err.is_some() {
+                Match::No
+            } else {
+                Match::Unknown
+            };
+        }
+        if buf.get(prefix_len.saturating_add(1)) == Some(&b'-') {
+            return Match::Yes;
+        }
+    }
+    Match::No
+}
+
+/// `scanUntilBoundary`: how many bytes of `buf` are part of the body, and the error that follows them.
+fn scan_until_boundary(
+    buf: &[u8],
+    dash_boundary: &[u8],
+    nl_dash_boundary: &[u8],
+    total: usize,
+    read_err: Option<RawEnd>,
+) -> (usize, Option<RawEnd>) {
+    if total == 0 {
+        // At the start of the body, `--boundary` is accepted.
+        if buf.starts_with(dash_boundary) {
+            match match_after_prefix(buf, dash_boundary.len(), read_err) {
+                Match::No => return (dash_boundary.len(), None),
+                Match::Unknown => return (0, None),
+                Match::Yes => return (0, Some(RawEnd::Eof)),
+            }
+        }
+        if dash_boundary.starts_with(buf) {
+            return (0, read_err);
+        }
+    }
+    if let Some(index) = find(buf, nl_dash_boundary) {
+        let from = buf.get(index..).unwrap_or_default();
+        match match_after_prefix(from, nl_dash_boundary.len(), read_err) {
+            Match::No => return (index.saturating_add(nl_dash_boundary.len()), None),
+            Match::Unknown => return (index, None),
+            Match::Yes => return (index, Some(RawEnd::Eof)),
+        }
+    }
+    if nl_dash_boundary.starts_with(buf) {
+        return (0, read_err);
+    }
+    // What is before the last `\n` is body, and so is what follows it if that is no start of a boundary.
+    if let Some(index) = buf
+        .iter()
+        .rposition(|&byte| Some(&byte) == nl_dash_boundary.first())
+        && nl_dash_boundary.starts_with(buf.get(index..).unwrap_or_default())
+    {
+        return (index, None);
+    }
+    (buf.len(), read_err)
+}
+
+/// `bytes.Index`.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}

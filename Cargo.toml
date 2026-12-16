@@ -31,6 +31,14 @@ regex = "1.13.2"
 # `t:sha1` (D12, D55).
 sha1 = { version = "0.11.0", default-features = false }
 thiserror = "2.0.21"
+# The runtime's own dependencies (D29 to D32, D40, D69): the reload swap and its hash (D31), the metrics and logging
+# facades (D32), the one-shot reply of a pooled evaluation (D40). The exporter and the subscriber stay in the apps.
+arc-swap = "1.9.5"
+metrics = "0.25.1"
+oneshot = { version = "0.2.1", default-features = false, features = ["std", "async"] }
+sha2 = { version = "0.11", default-features = false }
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tempfile = "3.27.0"
 
 # Ported from speculaire `Cargo.toml` at 397c06bd (D24), itself from dedens; the `unwrap_used`, `panic` and
 # `allow_attributes_without_reason` levels are D39's.

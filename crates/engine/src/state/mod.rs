@@ -32,7 +32,9 @@
 
 mod body;
 pub(crate) mod entries;
+mod gostr;
 mod json;
+mod multipart;
 mod request;
 pub(crate) mod select;
 mod target;
@@ -103,6 +105,11 @@ pub(crate) struct Collections<'a> {
     args_post: Entries<'a>,
     /// `XML:/*` and `XML://@*`, filled by the `xml` body processor ([`xml`]); the keys are those two selectors.
     xml: Entries<'a>,
+    /// `FILES`, `FILES_NAMES` and `MULTIPART_PART_HEADERS`, filled by the `multipart` body processor
+    /// ([`multipart`]). The keys of the first two are empty; those of the third are the part's form name.
+    files: Entries<'a>,
+    files_names: Entries<'a>,
+    part_headers: Entries<'a>,
     body: Body,
     headers: Entries<'a>,
     cookies: Entries<'a>,
@@ -124,6 +131,9 @@ impl<'a> Collections<'a> {
             args_get: Entries::default(),
             args_post: Entries::default(),
             xml: Entries::default(),
+            files: Entries::default(),
+            files_names: Entries::default(),
+            part_headers: Entries::default(),
             body: Body::new(BodyConfig::default()),
             headers: Entries::default(),
             cookies: Entries::default(),

@@ -172,7 +172,11 @@ and no CRS. A fresh WAF answers each request: the limit and the action are part 
 Response fields: `processor` (`REQBODY_PROCESSOR`), `args_post` (`[[name, value], ...]`, base64: Coraza's map
 iterates the names in a random order and keeps only one of the names that differ in case, so a client compares
 accordingly), `xml_attributes` and `xml_content` (lists of base64: the values of `XML://@*` and `XML:/*` in order, filled by
-the `xml` processor, `internal/bodyprocessors/xml.go:23-30`), `request_body`, `request_body_length`, `reqbody_error`, `reqbody_error_msg`, `reqbody_processor_error`,
+the `xml` processor, `internal/bodyprocessors/xml.go:23-30`), `files` (`[["", name], ...]`, base64: `FILES`), `files_names`
+(list of base64: `FILES_NAMES`), `files_combined_size` (base64: `FILES_COMBINED_SIZE`), `multipart_part_headers`
+(`[[part name, "Key: value"], ...]`, base64: a part's headers in Go's map order, which is random, so a client compares them as a
+set) and `multipart_strict_error`, `multipart_duplicate_part_header` and `multipart_invalid_quoting` (the `MULTIPART_*` flags that are
+`1`), all filled by the `multipart` processor, `internal/bodyprocessors/multipart.go:22-203`, `request_body`, `request_body_length`, `reqbody_error`, `reqbody_error_msg`, `reqbody_processor_error`,
 `reqbody_processor_error_msg` (the two other variables `generateRequestBodyError` sets, `transaction.go:1797-1802`;
 the message is the bare error, without the processor's name), `urlencoded_error`,
 `arguments_limit_reached`, `inbound_data_error`, `matched_rules` (the logged rule ids, e.g. 200002) and, when the

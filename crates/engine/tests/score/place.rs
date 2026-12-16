@@ -33,7 +33,7 @@ fn base_headers() -> Vec<(Vec<u8>, Vec<u8>)> {
     .collect()
 }
 
-/// Where the value goes. Multipart is not here: the engine has no multipart processor until M2 (D59).
+/// Where the value goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     /// A query argument, every byte but the unreserved ones percent-encoded.
@@ -51,10 +51,18 @@ pub(crate) enum Placement {
     Header,
     /// A path segment.
     Path,
+    /// The content of a field of a `multipart/form-data` body, as typed.
+    Multipart,
+    /// The file name of a file part of a `multipart/form-data` body, escaped as browsers do (`"` as `%22`, CR as
+    /// `%0D`, LF as `%0A`).
+    MultipartFile,
 }
 
+/// The boundary of the multipart placements.
+const BOUNDARY: &str = "----foulwafscore";
+
 impl Placement {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Query,
         Self::QueryRaw,
         Self::Form,
@@ -62,6 +70,8 @@ impl Placement {
         Self::Cookie,
         Self::Header,
         Self::Path,
+        Self::Multipart,
+        Self::MultipartFile,
     ];
 
     pub(crate) const fn name(self) -> &'static str {
@@ -73,6 +83,8 @@ impl Placement {
             Self::Cookie => "cookie",
             Self::Header => "header",
             Self::Path => "path",
+            Self::Multipart => "multipart",
+            Self::MultipartFile => "multipart-file",
         }
     }
 
@@ -133,6 +145,27 @@ impl Placement {
                 [b"/".as_slice(), &percent(value, is_typed)].concat(),
                 Vec::new(),
             ),
+            Self::Multipart => {
+                // A client picks a boundary that the content does not hold.
+                if contains(value, BOUNDARY.as_bytes()) {
+                    return None;
+                }
+                let body = multipart_body(format!("form-data; name=\"{NAME}\"").as_bytes(), value);
+                headers.push(multipart_type());
+                (b"POST", b"/".to_vec(), body)
+            }
+            Self::MultipartFile => {
+                let name = percent(value, |byte| !matches!(byte, b'"' | b'\r' | b'\n'));
+                let disposition = [
+                    format!("form-data; name=\"{NAME}\"; filename=\"").as_bytes(),
+                    &name,
+                    b"\"",
+                ]
+                .concat();
+                let body = multipart_body(&disposition, b"x");
+                headers.push(multipart_type());
+                (b"POST", b"/".to_vec(), body)
+            }
         };
         if method == b"POST" {
             headers.push((
@@ -147,6 +180,32 @@ impl Placement {
             body,
         })
     }
+}
+
+/// The `Content-Type` of the multipart placements.
+fn multipart_type() -> (Vec<u8>, Vec<u8>) {
+    (
+        b"Content-Type".to_vec(),
+        format!("multipart/form-data; boundary={BOUNDARY}").into_bytes(),
+    )
+}
+
+/// A body of one part with this `Content-Disposition` and content.
+fn multipart_body(disposition: &[u8], content: &[u8]) -> Vec<u8> {
+    [
+        format!("--{BOUNDARY}\r\nContent-Disposition: ").as_bytes(),
+        disposition,
+        b"\r\n\r\n",
+        content,
+        format!("\r\n--{BOUNDARY}--\r\n").as_bytes(),
+    ]
+    .concat()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 /// RFC 3986's unreserved bytes.
@@ -224,6 +283,24 @@ mod tests {
         assert!(Placement::Json.request(b"\xff").is_none());
         let request = Placement::Json.request(b"\"\\").expect("utf-8");
         assert_eq!(request.body, br#"{"q":"\"\\"}"#);
+    }
+
+    #[test]
+    fn a_multipart_value_is_a_part_and_a_file_name_is_escaped() {
+        let request = Placement::Multipart.request(b"a'b").expect("any value");
+        assert_eq!(
+            request.body,
+            b"------foulwafscore\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\na'b\r\n------foulwafscore--\r\n"
+        );
+        assert!(
+            Placement::Multipart
+                .request(b"x------foulwafscore")
+                .is_none()
+        );
+        let request = Placement::MultipartFile
+            .request(b"a\"\r\n")
+            .expect("any value");
+        assert!(contains(&request.body, b"filename=\"a%22%0D%0A\""));
     }
 
     #[test]

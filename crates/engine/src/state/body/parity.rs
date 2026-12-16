@@ -1,5 +1,5 @@
-//! The body intake and the `urlencoded`, `json` and `xml` processors against Coraza's, through the oracle (D22,
-//! D28; plan M0.11 task 6, M1 items 3 and 4).
+//! The body intake and the `urlencoded`, `json`, `xml` and `multipart` processors against Coraza's, through the
+//! oracle (D22, D28; plan M0.11 task 6, M1 items 3 and 4, M2 item 1).
 //!
 //! Nine corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
@@ -20,20 +20,18 @@
 //!    chunks at every byte;
 //! 7. the XML documents under every `Content-Type` and body limit;
 //! 8. XML nesting a hundred thousand deep, closed and not, and the billion-laughs and quadratic-blowup documents;
-//! 9. a seeded random corpus of XML text under the `Content-Type` values that choose `XML` and those that do not.
+//! 9. a seeded random corpus of XML text under the `Content-Type` values that choose `XML` and those that do not;
+//! 10. the `multipart` corpora of [`multipart`]: documents of every shape the reader has a branch for (D68), each cut
+//!     at every byte and written in two chunks at every byte, under every `Content-Type` and body limit, and a
+//!     seeded random corpus.
 //!
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it the test skips
 //! locally and fails when `CI` is set (`foulwaf_oracle_client`).
 //!
-//! Three things differ by design (D59):
+//! Two things differ by design (D59):
 //!
 //! - Coraza keeps `ARGS_POST` in a map by lower-cased name and loses all but one of the names that differ only in
 //!   case (`same_args`): the test accepts that, and this engine keeps them all.
-//! - Only `URLENCODED`, `JSON` and `XML` are parsed here. The intake does not depend on the processor, so the
-//!   interruption and `INBOUND_DATA_ERROR` are compared for every `Content-Type`; but for `MULTIPART` Coraza parses
-//!   bodies this engine does not yet, and its rules 200002 and 200003 may interrupt for what the parse finds, with a
-//!   rule id other than 0: only the intake interruption (rule id 0) is compared there, and the comparison stops at
-//!   the name of the processor.
 //! - `RAW`, which Coraza has and CRS never selects, is not in the corpus: `Content-Type` cannot choose it.
 //! - `REQBODY_PROCESSOR_ERROR` and its message are no variable of this engine (D2, D43): they are held to follow from
 //!   `REQBODY_ERROR` and its message, in Coraza's own answer.
@@ -47,8 +45,11 @@ use foulwaf_oracle_client::{
     BodyOutcome, BodyRequest, Error, LimitAction as OracleAction, in_ci, shared,
 };
 
+mod multipart;
+
 use super::*;
 use crate::program::{Program, Resolver, Source};
+use crate::state::entries::Entries;
 use crate::transaction::Connection;
 use crate::transform::Transformation;
 
@@ -70,6 +71,7 @@ const CORPUS_DIR: &str = concat!(
 const RANDOM_REQUESTS: usize = 4_000;
 const RANDOM_JSON_REQUESTS: usize = 6_000;
 const RANDOM_XML_REQUESTS: usize = 8_000;
+const RANDOM_MULTIPART_REQUESTS: usize = 12_000;
 const SEED: u64 = 0x0F00_1FA1_0011_0001;
 
 /// What the parser reads, so that random bodies reach its branches.
@@ -165,8 +167,7 @@ impl Rng {
 }
 
 /// The request side of `coraza.conf-recommended` that reads and sets what the processors do (the oracle's copy of
-/// the file is `oracle/harness/score.go`): `MULTIPART_STRICT_ERROR` (200003) is left out, as the processor
-/// is not built.
+/// the file is `oracle/harness/score.go`).
 const RULES: &str = r#"
 SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
     "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
@@ -176,6 +177,8 @@ SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
     "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
+    "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.'"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
 "#;
@@ -233,12 +236,23 @@ impl Case {
 }
 
 /// What this engine made of a [`Case`], in the terms of a [`BodyOutcome`].
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "it mirrors the flags of the oracle's answer, one for one"
+)]
 struct Ours {
     processor: String,
     args_post: Vec<(Vec<u8>, Vec<u8>)>,
     /// The entries `XML://@*` and `XML:/*` hold, in order.
     xml_attributes: Vec<Vec<u8>>,
     xml_content: Vec<Vec<u8>>,
+    files: Vec<(Vec<u8>, Vec<u8>)>,
+    files_names: Vec<Vec<u8>>,
+    files_combined_size: Vec<u8>,
+    part_headers: Vec<(Vec<u8>, Vec<u8>)>,
+    strict_error: bool,
+    duplicate_part_header: bool,
+    invalid_quoting: bool,
     request_body: Vec<u8>,
     request_body_length: Vec<u8>,
     reqbody_error: bool,
@@ -299,11 +313,13 @@ fn ours(case: &Case) -> Ours {
             .map_or_default(|stored| stored.value.to_vec())
     };
     let flag = |variable| bytes(variable) == b"1";
-    let args_post: Vec<(Vec<u8>, Vec<u8>)> = c
-        .args_post
-        .iter()
-        .map(|entry| (entry.name.to_vec(), entry.value.to_vec()))
-        .collect();
+    let pairs = |entries: &Entries<'_>| -> Vec<(Vec<u8>, Vec<u8>)> {
+        entries
+            .iter()
+            .map(|entry| (entry.name.to_vec(), entry.value.to_vec()))
+            .collect()
+    };
+    let args_post = pairs(&c.args_post);
     let xml = |name: &[u8]| -> Vec<Vec<u8>> {
         c.xml
             .iter()
@@ -316,6 +332,17 @@ fn ours(case: &Case) -> Ours {
         args_post,
         xml_attributes: xml(b"//@*"),
         xml_content: xml(b"/*"),
+        files: pairs(&c.files),
+        files_names: c
+            .files_names
+            .iter()
+            .map(|entry| entry.value.to_vec())
+            .collect(),
+        files_combined_size: bytes(Variable::FilesCombinedSize),
+        part_headers: pairs(&c.part_headers),
+        strict_error: flag(Variable::MultipartStrictError),
+        duplicate_part_header: flag(Variable::MultipartDuplicatePartHeader),
+        invalid_quoting: flag(Variable::MultipartInvalidQuoting),
         request_body: bytes(Variable::RequestBody),
         request_body_length: bytes(Variable::RequestBodyLength),
         reqbody_error: flag(Variable::ReqbodyError),
@@ -418,14 +445,11 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     };
     let their_processor = String::from_utf8_lossy(&theirs.processor).into_owned();
     // The intake does not depend on the processor: the interruption (status 413, rule id 0) and the flag are compared
-    // for every `Content-Type`. Where Coraza parses a body this engine does not yet, its rules 200002 and 200003 may
-    // interrupt for what the parse finds (D59), with a rule id other than 0: those are not the intake's.
-    let parsed_by_coraza_only = their_processor == "MULTIPART";
+    // for every `Content-Type`.
     let their_interruption = theirs
         .interruption
         .as_ref()
-        .map(|interruption| (interruption.rule_id, interruption.status))
-        .filter(|(rule_id, _)| !parsed_by_coraza_only || *rule_id == 0);
+        .map(|interruption| (interruption.rule_id, interruption.status));
     check(
         "interruption",
         ours.interruption == their_interruption,
@@ -446,12 +470,15 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     );
     // A body the intake refused (rule id 0) stops before the processor: what the processor sets is not compared.
     if matches!(ours.interruption, Some((0, _)))
-        || !matches!(ours.processor.as_str(), "URLENCODED" | "JSON" | "XML")
+        || !matches!(
+            ours.processor.as_str(),
+            "URLENCODED" | "JSON" | "XML" | "MULTIPART"
+        )
     {
         return found;
     }
-    // `json` and `xml` do not go through the case-folding `Set` that `urlencoded` does; `xml` sets no argument.
-    let exact = matches!(ours.processor.as_str(), "JSON" | "XML");
+    // Only `urlencoded` goes through the case-folding `Set`; the others `Add`; `xml` sets no argument.
+    let exact = ours.processor != "URLENCODED";
     check(
         "REQBODY_PROCESSOR_ERROR",
         processor_error_derives(theirs, &their_processor),
@@ -485,6 +512,54 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
         ours.xml_content == theirs.xml_content,
         format!("{:?}", ours.xml_content),
         format!("{:?}", theirs.xml_content),
+    );
+    let sorted = |pairs: &[(Vec<u8>, Vec<u8>)]| {
+        let mut pairs = pairs.to_vec();
+        pairs.sort();
+        pairs
+    };
+    check(
+        "FILES",
+        ours.files == theirs.files,
+        format!("{:?}", ours.files),
+        format!("{:?}", theirs.files),
+    );
+    check(
+        "FILES_NAMES",
+        ours.files_names == theirs.files_names,
+        format!("{:?}", ours.files_names),
+        format!("{:?}", theirs.files_names),
+    );
+    check(
+        "FILES_COMBINED_SIZE",
+        ours.files_combined_size == theirs.files_combined_size,
+        format!("{:?}", ours.files_combined_size),
+        format!("{:?}", theirs.files_combined_size),
+    );
+    // Go ranges over a part's headers in a random order, and over the names of the collection too: a multiset.
+    check(
+        "MULTIPART_PART_HEADERS",
+        sorted(&ours.part_headers) == sorted(&theirs.multipart_part_headers),
+        format!("{:?}", sorted(&ours.part_headers)),
+        format!("{:?}", sorted(&theirs.multipart_part_headers)),
+    );
+    check(
+        "MULTIPART_STRICT_ERROR",
+        ours.strict_error == theirs.multipart_strict_error,
+        ours.strict_error.to_string(),
+        theirs.multipart_strict_error.to_string(),
+    );
+    check(
+        "MULTIPART_DUPLICATE_PART_HEADER",
+        ours.duplicate_part_header == theirs.multipart_duplicate_part_header,
+        ours.duplicate_part_header.to_string(),
+        theirs.multipart_duplicate_part_header.to_string(),
+    );
+    check(
+        "MULTIPART_INVALID_QUOTING",
+        ours.invalid_quoting == theirs.multipart_invalid_quoting,
+        ours.invalid_quoting.to_string(),
+        theirs.multipart_invalid_quoting.to_string(),
     );
     check(
         "REQUEST_BODY",

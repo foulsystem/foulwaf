@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use super::gostr::trim_unicode_start;
 use super::target::{QueryPairs, RequestTarget};
 use super::{Collections, Variable};
 use crate::transform::Transformation;
@@ -99,28 +100,6 @@ fn body_processor(content_type: &[u8]) -> Option<&'static [u8]> {
     } else {
         None
     }
-}
-
-/// The length of the space `strings.TrimSpace` trims at the start of `bytes`, if there is one: Go's `unicode.IsSpace`
-/// as UTF-8, which is more than ASCII's: U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F
-/// and U+3000 too.
-const fn space_len(bytes: &[u8]) -> Option<usize> {
-    match bytes {
-        [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', ..] => Some(1),
-        [0xc2, 0x85 | 0xa0, ..] => Some(2),
-        [0xe1, 0x9a, 0x80, ..]
-        | [0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf, ..]
-        | [0xe2, 0x81, 0x9f, ..]
-        | [0xe3, 0x80, 0x80, ..] => Some(3),
-        _ => None,
-    }
-}
-
-fn trim_unicode_start(mut bytes: &[u8]) -> &[u8] {
-    while let Some(rest) = space_len(bytes).and_then(|len| bytes.get(len..)) {
-        bytes = rest;
-    }
-    bytes
 }
 
 /// `ParseCookies` (`coraza 4e7f9751:internal/cookies/cookies.go:13-62`): the `name=value` pairs of a `Cookie`

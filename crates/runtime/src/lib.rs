@@ -3,3 +3,21 @@
 //!
 //! The runtime drives the engine and owns the I/O the engine must not do. It knows no proxy: an integration
 //! translates its wire contract into runtime calls.
+
+mod audit;
+mod config;
+mod embedded;
+mod loader;
+mod pool;
+mod request;
+mod runtime;
+mod telemetry;
+
+pub use config::{
+    Application, AuditTarget, Bind, Config, ConfigError, ConfigFile, LogFormat, LogLevel,
+};
+pub use loader::{ContentHash, LoadError};
+pub use pool::Reply;
+pub use request::{Denial, Failure, Request, Summary};
+pub use runtime::{ReloadOutcome, Runtime, StartError};
+pub use telemetry::{ANOMALY_SCORE_BUCKETS, Stats};

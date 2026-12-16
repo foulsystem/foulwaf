@@ -144,6 +144,21 @@ pub struct BodyOutcome {
     pub xml_attributes: Vec<Vec<u8>>,
     /// The values of `XML:/*`, in order.
     pub xml_content: Vec<Vec<u8>>,
+    /// `FILES` as `(key, value)`: the key is empty, the value is a file name.
+    pub files: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The values of `FILES_NAMES`: the form name of each file part.
+    pub files_names: Vec<Vec<u8>>,
+    /// `FILES_COMBINED_SIZE`, as text.
+    pub files_combined_size: Vec<u8>,
+    /// `MULTIPART_PART_HEADERS` as `(form name, "Key: value")`. A part's headers come in Go's map order, which is
+    /// random: compare them as a multiset.
+    pub multipart_part_headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// `MULTIPART_STRICT_ERROR` is `1`.
+    pub multipart_strict_error: bool,
+    /// `MULTIPART_DUPLICATE_PART_HEADER` is `1`.
+    pub multipart_duplicate_part_header: bool,
+    /// `MULTIPART_INVALID_QUOTING` is `1`.
+    pub multipart_invalid_quoting: bool,
     /// `REQUEST_BODY`.
     pub request_body: Vec<u8>,
     /// `REQUEST_BODY_LENGTH`, as text.
@@ -179,6 +194,13 @@ pub(crate) struct BodyReply {
     args_post: Vec<(String, String)>,
     xml_attributes: Vec<String>,
     xml_content: Vec<String>,
+    files: Vec<(String, String)>,
+    files_names: Vec<String>,
+    files_combined_size: String,
+    multipart_part_headers: Vec<(String, String)>,
+    multipart_strict_error: bool,
+    multipart_duplicate_part_header: bool,
+    multipart_invalid_quoting: bool,
     request_body: String,
     request_body_length: String,
     reqbody_error: bool,
@@ -195,11 +217,12 @@ pub(crate) struct BodyReply {
 
 impl BodyReply {
     pub(crate) fn decode(self) -> Result<BodyOutcome, base64::DecodeError> {
-        let args_post = self
-            .args_post
-            .iter()
-            .map(|(name, value)| Ok((unb64(name)?, unb64(value)?)))
-            .collect::<Result<_, base64::DecodeError>>()?;
+        let pairs = |pairs: &[(String, String)]| {
+            pairs
+                .iter()
+                .map(|(name, value)| Ok((unb64(name)?, unb64(value)?)))
+                .collect::<Result<Vec<_>, base64::DecodeError>>()
+        };
         let unb64_all = |values: &[String]| {
             values
                 .iter()
@@ -208,9 +231,16 @@ impl BodyReply {
         };
         Ok(BodyOutcome {
             processor: unb64(&self.processor)?,
-            args_post,
+            args_post: pairs(&self.args_post)?,
             xml_attributes: unb64_all(&self.xml_attributes)?,
             xml_content: unb64_all(&self.xml_content)?,
+            files: pairs(&self.files)?,
+            files_names: unb64_all(&self.files_names)?,
+            files_combined_size: unb64(&self.files_combined_size)?,
+            multipart_part_headers: pairs(&self.multipart_part_headers)?,
+            multipart_strict_error: self.multipart_strict_error,
+            multipart_duplicate_part_header: self.multipart_duplicate_part_header,
+            multipart_invalid_quoting: self.multipart_invalid_quoting,
             request_body: unb64(&self.request_body)?,
             request_body_length: unb64(&self.request_body_length)?,
             reqbody_error: self.reqbody_error,

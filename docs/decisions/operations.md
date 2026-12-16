@@ -2,7 +2,7 @@
 
 How an integration binary is configured, reloaded, observed and audited. All of it lives in `foulwaf-runtime` (D29), so every integration behaves the same; the engine stays free of it (D10). Evidence: coraza-spoa at v0.9.1+15 (`config.go`, `main.go`, `internal/metrics.go`, `example/coraza-spoa.yaml`).
 
-## D13: The audit log is JSON lines (amended by D31)
+## D13: The audit log is JSON lines (amended by D31, D71)
 
 - **Decision:** the runtime's audit writer (D29) writes one JSON line per logged transaction: the integration's request id (HAProxy `unique-id` over SPOE), client, request line, matched rules (id, msg, data, tags, severity), anomaly scores and the verdict. The engine supplies the matched rules and scores in its verdict. `SecAuditEngine`, `SecAuditLogRelevantStatus` and `SecAuditLogParts` are honoured; the other `SecAuditLog*` directives are parsed and ignored with a warning. No ModSecurity native format.
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
@@ -23,10 +23,10 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
 
-## D31: Reload on SIGHUP, or when the content hash changes (amends D13)
+## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69)
 
 - **Decision:** the runtime reloads when it receives SIGHUP. It can also poll: with `reload.check_interval` set (off by default), it recomputes the hash on that schedule and reloads when the hash changed.
-  - **Hash:** SHA-256 (`sha2`, D39) over the config file and every file the load read, in load order, each as its length-prefixed path and length-prefixed contents. An embedded file enters as its path and a SHA-256 computed once at build time, so a poll never re-hashes it.
+  - **Hash:** SHA-256 (`sha2`, D39) over the config file and every input of the load, in load order, each as its length-prefixed name and length-prefixed contents. An embedded file enters as its path and the SHA-256 of its bytes, computed once at load (D70), so a poll never re-hashes it. A glob the load expanded enters as `glob:<dir>/<pattern>` and the SHA-256 of the names it matched, so a file appearing under an `Include *` moves the poll hash too; without it, only a SIGHUP reload would see the new file.
   - **Unchanged hash:** the reload is a no-op, logged.
   - **Changed hash:** a dedicated thread builds every application's program off the request path. If anything fails, the old programs stay and the error is logged and counted. On success they replace the old ones in one atomic swap, an `arc_swap::ArcSwap` (crate `arc-swap` 1.9.5). Transactions already running finish on the program they started with: each holds its own `Arc<Program>`.
   - **Settings that cannot change live** (`bind`, `workers`, `queue_size`, `metrics.bind`): a change is logged as needing a restart and ignored.
@@ -62,3 +62,37 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** `serde_yaml` is archived. `serde-saphyr` is maintained, pure Rust, and deserialises straight into serde types, which D30's typed parse needs.
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.
+
+## D69: The runtime's pool, reload and reply (amends D29, D31, D40)
+
+- **Decision:** `foulwaf-runtime` is a library with one handle, `Runtime`; the apps own the process, the signals and the sockets.
+  - **API:** `Runtime::start(ConfigFile)`, `submit(Request) -> oneshot::Receiver<Result<Summary, Failure>>`, `reload()`, `poll()`, `sha256()`, `stats()`. A `Request` is the engine's terms (method, target, headers, body, connection) plus the application name and the integration's id. A `Summary` is the denial (status, rule id), the attack-rule ids coraza-spoa exports (`internal/application.go:672-726`) and the blocking score. A `Failure` is what the integration answers with `error` set (D37): `QueueFull`, `Expired`, `Panicked`, `UnknownApplication`, `Engine`, `Stopped`.
+  - **Pool:** `workers` `std::thread`s (default: the available parallelism) behind one `std::sync::mpsc::sync_channel` of `queue_size` slots. `submit` uses `try_send`: a full queue answers `QueueFull` at once, without blocking the integration's task. The workers share the receiver behind a `Mutex` held only while a worker waits for a job, never while it evaluates. No `crossbeam-channel`: one consumer lock costs nothing at the rates one agent sees, and it is one dependency fewer.
+  - **Program choice:** at `submit`, the request is bound to the application's current `Arc<Program>` and its hash, so a reload never moves a queued job to other rules. An unknown application takes `default_application` (D30), else fails `UnknownApplication`.
+  - **Evaluation:** request headers, then the body unless the headers interrupted, then logging; each phase is timed around the call. Each job, the metrics, the audit line and the summary included, runs inside `catch_unwind`, so a panic anywhere in it answers that one request with `Panicked` and the thread keeps serving (D40). Only tests replace the evaluator, to hold a thread or make it panic.
+  - **Reload:** `reload()` re-reads the config file and every file it includes, compiles every application, and swaps config and programs together in one `ArcSwap` (D31). It runs on the caller's thread (the app's SIGHUP task, or the poller thread the runtime starts when `reload.check_interval` is set), serialised by a mutex, and not on a thread of its own: both callers are already off the request path. A failure to read, parse or compile keeps the old state, is returned for the caller to log, and is counted (`reload_total{result="error"}`). An unchanged hash is `result="unchanged"`. The outcome's `restart_required` names the settings of D31 that differ and were ignored.
+  - **Shutdown:** dropping `Runtime` stops the poller, closes the queue, lets the workers finish what is queued, then lets the audit writer drain and flush.
+- **Because:** one handle with three verbs keeps every integration identical (D29). Rejecting in `submit`, not in the worker, is what makes `QueueFull` immediate, which HAProxy's `timeout processing` needs (D37). Binding the program at submission makes a reload invisible to a queued job and removes a race.
+- **Cost:** the receiver mutex serialises the wake-up of idle workers. `poll()` re-reads and hashes every file read from disk.
+- **Revisit when:** a profile shows the receiver lock, or the queue needs a second consumer: move to `crossbeam-channel` then, through D12's process.
+
+## D70: The CRS is embedded by a build script
+
+- **Decision:** `crates/runtime/build.rs` lists `third_party/coraza.conf-recommended`, `third_party/coreruleset/crs-setup.conf.example` and every regular file of `third_party/coreruleset/rules/`, and generates `$OUT_DIR/embedded.rs`: a sorted table of names and `include_bytes!`. The names are `@coraza.conf-recommended`, `@crs-setup.conf.example` and `@owasp_crs/<file>` (D30). The runtime's `Resolver` answers an `Include` starting with `@` from the table and any other path from disk, relative to the config file (D30). A glob is a `*` in the last component only, expanded in lexical order; one that matches nothing loads nothing and logs a warning (D66). An embedded file enters the content hash (D31) as its name and the SHA-256 of its bytes.
+- **Because:** the table is generated, so a CRS bump (D21) needs no edit. `include_bytes!` puts the files in `.rodata` with no run-time I/O and no new dependency (`include_dir` would add one for what a 40-line script does). The files are the ones the conformance suite runs.
+- **Cost:** a build script, and the CRS checkout must exist at build time (the build fails naming the directory when it does not).
+- **Revisit when:** the runtime is published as a crates.io package: `third_party/` is outside the package, and the files must be vendored into the crate.
+
+## D71: The audit line (amends D13)
+
+- **Decision:** the audit writer (D13) logs a transaction when it matched a rule, was interrupted or would have been (DetectionOnly); a clean request leaves no line. A line is one JSON object, built by the evaluation thread so that the writer only does I/O:
+  - `ts` (UTC, RFC 3339, milliseconds), `sha256` (the active content hash, D31), `application`, `id`, `client`, `client_port`, `method`, `uri`, `proto` (lossy UTF-8);
+  - `action` (`deny` or `pass`), with `status` and `interrupted_by` when denied, and `would_deny` (`rule_id`, `status`) when DetectionOnly recorded an interruption;
+  - `blocking_score`, `detection_score`;
+  - `rules`: for each matched rule `id`, `severity` (when set), `msg`, `data`, `tags`;
+  - `queue_us`, `eval_us`: the wait in the queue and the engine time, in microseconds.
+
+  The sink is `audit_log`: `stdout`, `stderr` or a file path, opened for append at start (rotation is the operator's, by restart). `Runtime::start_with_audit_sink` takes any `Write + Send`. One writer thread reads a channel of `queue_size` lines (D40) and flushes when the channel runs empty. A full channel, or a failed write, drops that line and counts `audit_dropped_total`; the first failure and the recovery are logged once each, and the first write after a failure starts with a newline, so a line the failure cut stays alone on its line and every whole line stays parseable. Headers and bodies are not logged. `SecAuditEngine`, `SecAuditLogRelevantStatus` and `SecAuditLogParts` (D13) do not steer the runtime yet (TODECIDE).
+- **Because:** a line per attack and none per clean request keeps the volume proportional to what an operator reads. The hash and the id tie a verdict to its rules and to its HAProxy request (D31). `serde_json` (in the lock already through D11's build script) does the escaping of untrusted bytes that we would otherwise hand-roll.
+- **Cost:** `serde_json` joins the runtime's dependencies. A false positive on a body cannot be reproduced from the log alone.
+- **Revisit when:** an operator needs the matched value or the headers in the line, or the log must be lossless (D40).

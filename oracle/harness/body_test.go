@@ -235,3 +235,47 @@ func TestBodyXML(t *testing.T) {
 		t.Errorf("unexpected EOF: %+v", resp)
 	}
 }
+
+// A multipart body is read into ARGS_POST (fields), FILES, FILES_NAMES,
+// FILES_COMBINED_SIZE and MULTIPART_PART_HEADERS, never into REQUEST_BODY
+// (`internal/bodyprocessors/multipart.go:22-203`); a body that fails the
+// reader sets MULTIPART_STRICT_ERROR and is denied by rule 200003.
+func TestBodyMultipart(t *testing.T) {
+	h := New("")
+	request := func(body string) protocol.BodyResponse {
+		b, err := json.Marshal(protocol.BodyRequest{
+			Op:      protocol.OpBody,
+			Headers: []protocol.Header{protocol.NewHeader("Content-Type", "multipart/form-data; boundary=B")},
+			Body:    []byte(body),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, ok := h.Handle(b).(protocol.BodyResponse)
+		if !ok {
+			t.Fatalf("%s: not a BodyResponse", body)
+		}
+		return resp
+	}
+
+	resp := request("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n" +
+		"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\n\r\nhello\r\n--B--\r\n")
+	if string(resp.Processor) != "MULTIPART" || resp.ReqbodyError || resp.MultipartStrictError ||
+		len(resp.ArgsPost) != 1 || string(resp.ArgsPost[0][1]) != "1" ||
+		len(resp.Files) != 1 || string(resp.Files[0][1]) != "x.txt" ||
+		len(resp.FilesNames) != 1 || string(resp.FilesNames[0]) != "f" ||
+		string(resp.FilesCombinedSize) != "6" || len(resp.MultipartPartHeaders) != 2 ||
+		len(resp.RequestBody) != 0 {
+		t.Errorf("valid: %+v", resp)
+	}
+
+	resp = request("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nbad\r\n\r\n")
+	if !resp.ReqbodyError || !resp.MultipartStrictError ||
+		string(resp.ReqbodyProcessorErrorMsg) != "malformed MIME header: missing colon: \"bad\"" ||
+		string(resp.ReqbodyErrorMsg) != "MULTIPART: "+string(resp.ReqbodyProcessorErrorMsg) {
+		t.Errorf("malformed: %+v", resp)
+	}
+	if resp.Interruption == nil {
+		t.Errorf("malformed: should be denied: %+v", resp)
+	}
+}

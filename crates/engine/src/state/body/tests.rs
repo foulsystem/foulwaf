@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 
 use super::*;
 use crate::compile::Snapshot;
+use crate::state::entries::Entries;
 use crate::transaction::Connection;
 
 fn collections(snapshot: &Snapshot, config: BodyConfig) -> Collections<'_> {
@@ -275,16 +276,57 @@ fn json_cut_by_the_integration_still_fails_past_the_depth_limit() {
     );
 }
 
-/// D59: `MULTIPART` is a known name whose processor comes later: no parse, no error.
+/// `multipart.go:22-203`: the fields go to `ARGS_POST`, the files to `FILES` and `FILES_NAMES`, the headers to
+/// `MULTIPART_PART_HEADERS`, and `REQUEST_BODY` stays unset (D68).
 #[test]
-fn a_processor_not_built_yet_leaves_the_body_unparsed_without_an_error() {
+fn a_multipart_body_fills_its_own_collections_and_not_request_body() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
-    c.set_body_processor("MULTIPART");
-    c.write_body(b"a=1").expect("under the limit");
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    c.write_body(
+        b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\n\r\nhello\r\n--B--\r\n",
+    )
+    .expect("under the limit");
     c.process_body();
-    assert_eq!(post(&c), []);
+    assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "MULTIPART");
+    assert_eq!(post(&c), [pair("a", "1")]);
+    let values = |entries: &Entries<'_>| -> Vec<String> {
+        entries.iter().map(|entry| text(&entry.value)).collect()
+    };
+    assert_eq!(values(&c.files), ["x.txt"]);
+    assert_eq!(values(&c.files_names), ["f"]);
+    assert_eq!(
+        values(&c.part_headers),
+        [
+            "Content-Disposition: form-data; name=\"a\"",
+            "Content-Disposition: form-data; name=\"f\"; filename=\"x.txt\""
+        ]
+    );
+    assert_eq!(scalar(&c, Variable::FilesCombinedSize), "6");
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+    assert_eq!(scalar(&c, Variable::MultipartStrictError), "");
+    assert_eq!(scalar(&c, Variable::RequestBody), "");
+    assert_eq!(scalar(&c, Variable::RequestBodyLength), "0");
+}
+
+/// A body that fails sets `REQBODY_ERROR` with the processor's name and keeps what was read (`transaction.go:1795`).
+#[test]
+fn a_multipart_body_that_fails_sets_the_error_and_keeps_what_was_read() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    c.write_body(
+        b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nbad\r\n\r\n",
+    )
+    .expect("under the limit");
+    c.process_body();
+    assert_eq!(post(&c), [pair("a", "1")]);
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
+    assert_eq!(scalar(&c, Variable::MultipartStrictError), "1");
+    assert_eq!(
+        scalar(&c, Variable::ReqbodyErrorMsg),
+        "MULTIPART: malformed MIME header: missing colon: \"bad\""
+    );
 }
 
 fn xml_entries(c: &Collections<'_>) -> Vec<(String, String)> {

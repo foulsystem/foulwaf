@@ -406,15 +406,8 @@ fn regression_requests_score_as_coraza_scores_them() {
         return;
     }
     let started = Instant::now();
-    let (multipart, sent): (Vec<_>, Vec<_>) = stages
-        .iter()
-        .partition(|stage| payload::is_multipart(&stage.request));
-    eprintln!(
-        "regression: {} requests, {} multipart left out (the engine has no multipart processor until M2, D59)",
-        stages.len(),
-        multipart.len()
-    );
-    let cases = sent.into_iter().map(|stage| {
+    eprintln!("regression: {} requests", stages.len());
+    let cases = stages.iter().map(|stage| {
         (
             Case {
                 test: stage.test.clone(),
