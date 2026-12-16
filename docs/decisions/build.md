@@ -176,11 +176,13 @@ Repository conventions, Rust conventions, and how the work is done.
   - Its alerts are not part of the `main` ruleset's `code_scanning` rule: most are findings about the repository's settings and history, not about a pull request's change.
   - The project is [18263](https://www.bestpractices.dev/projects/18263) on the OpenSSF Best Practices site, aiming at its Passing level; the README shows its badge. `CONTRIBUTING.md` says how to contribute and report a bug, which Passing requires.
   - The `main` ruleset has no bypass, admins included, requires its status checks on a branch up to date with `main`, and blocks the branch's deletion. D72's admin bypass for emergencies is gone: an emergency fix is a pull request too.
+  - Repository settings: private vulnerability reporting, which `SECURITY.md` names, on; secret scanning and push protection on; Dependabot alerts on, its update pull requests off (Renovate's job); rebase merges only, as the ruleset requires linear history; `.github/CODEOWNERS` names the maintainer. The `foulsystem` organisation requires two-factor authentication.
 - **Because:**
   - Its checks overlap the ones CI already runs but read them from outside, as a user evaluating the project does: pinned actions, token permissions, SAST, fuzzing, dependency updates, security policy, branch protection.
   - The weekly run keeps the Maintained check current when nothing is pushed.
   - Passing asks for nothing CI does not already do, apart from the contribution guide. Silver and Gold wait: Gold's bus factor, contributors from two organisations and two-person review need a second maintainer, and its copyright and license header in every file is churn for one criterion.
   - Without a bypass, no push skips the workflows that run on pull requests only (D72); up to date, the required checks ran on what `main` becomes.
+  - Push protection stops a secret before it reaches GitHub, where betterleaks finds it after; Dependabot alerts also cover the Go oracle and the workflows, which `cargo deny` does not read.
 - **Cost:** a pull request behind `main` is rebased and its checks rerun before it merges.
 - **Measured (2026-12-16, ossf/scorecard at `315fcf48` (v5.7.0+) run locally on `4eb9612`, before the ruleset change):** 7.1 of 10. At 10: Binary-Artifacts, CI-Tests, Dangerous-Workflow, Dependency-Update-Tool, Fuzzing, License, SAST, Security-Policy, Token-Permissions, Vulnerabilities. Below:
   - Pinned-Dependencies 9: the four `spnngl/.github` workflows called at `@main`, which D27 chose.

@@ -12,7 +12,7 @@ A small, fast web application firewall in Rust that runs the [OWASP Core Rule Se
 - **CrowdSec:** optionally, the same agent enforces the CrowdSec ban list (D41).
 - **Linux only:** static musl binaries for x86_64 and aarch64 (D49).
 
-**Status:** early implementation; the build scaffold and the test oracles exist, the engine does not yet. The research and decisions are in `docs/`.
+**Status:** not usable behind a proxy yet. The engine runs CRS in process and passes most of the CRS regression suite; `conformance/baseline.json` holds the exact count, which CI never lets fall. The runtime (configuration, reload, evaluation pool, audit log) exists; the SPOA agent and the CrowdSec ban list are stubs. [`docs/roadmap.md`](docs/roadmap.md) has the milestones.
 
 ## Development
 
