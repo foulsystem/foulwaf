@@ -622,6 +622,51 @@ fn directive_keywords_ignore_case_and_the_exclusion_directives_parse() {
     assert!(matches!(&found[5], Directive::DefaultAction(actions) if actions.len() == 3));
 }
 
+/// Coraza: an id is a number or `start-end`; `-5` is "invalid negative id" and `9-5` "invalid range"
+/// (`directives.go:528-572`, `:1472-1532`, `:1573-1649`).
+#[test]
+fn exclusion_ids_are_numbers_or_ascending_ranges() {
+    let found = directives("SecRuleRemoveById 7 100-200 5-5\n");
+    let Directive::RuleRemoveById(ids) = &found[0] else {
+        panic!("{:?}", found[0])
+    };
+    let spans: Vec<(u32, u32)> = ids.iter().map(|id| (id.start.0, id.end.0)).collect();
+    assert_eq!(spans, [(7, 7), (100, 200), (5, 5)]);
+    for text in [
+        "SecRuleRemoveById -5",
+        "SecRuleRemoveById 9-5",
+        "SecRuleRemoveById abc",
+        "SecRuleUpdateTargetById 9-5 \"ARGS:a\"",
+        "SecRuleUpdateActionById -5 \"pass\"",
+    ] {
+        let result = load(&format!("{text}\n"));
+        assert!(
+            matches!(result, Err(CompileError::Syntax { line: 1, .. })),
+            "{text}: {result:?}"
+        );
+    }
+}
+
+/// Coraza needs exactly a tag and targets for `SecRuleUpdateTargetByTag`, and ids and an argument for the `ById`
+/// forms (`directives.go:1701-1722`, `:1472-1532`, `:1573-1649`).
+#[test]
+fn an_exclusion_with_a_missing_argument_is_a_syntax_error() {
+    for text in [
+        "SecRuleRemoveById",
+        "SecRuleRemoveByTag",
+        "SecRuleUpdateTargetById 100",
+        "SecRuleUpdateActionById 100",
+        "SecRuleUpdateTargetByTag attack-xss",
+        "SecRuleUpdateTargetByTag attack-xss ARGS:a ARGS:b",
+    ] {
+        let result = load(&format!("{text}\n"));
+        assert!(
+            matches!(result, Err(CompileError::Syntax { line: 1, .. })),
+            "{text}: {result:?}"
+        );
+    }
+}
+
 #[test]
 fn the_engine_knobs_parse() {
     let found = directives(
@@ -685,6 +730,38 @@ fn include_expands_through_the_resolver_in_place_and_names_the_included_file() {
     );
 }
 
+/// A resolver whose `expand` answers in a fixed order that is not the lexical one.
+struct Unsorted;
+
+impl Resolver for Unsorted {
+    fn expand(&self, _from: &str, _pattern: &str) -> Vec<String> {
+        ["plugins/c.conf", "plugins/a.conf", "plugins/b.conf"]
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    fn resolve(&self, name: &str) -> Option<Vec<u8>> {
+        let marker = name.strip_prefix("plugins/")?.strip_suffix(".conf")?;
+        Some(format!("SecMarker {marker}\n").into_bytes())
+    }
+}
+
+/// The resolver owns the order of a glob (`Resolver::expand`): the parser loads the files as `expand` lists them and
+/// does not sort them.
+#[test]
+fn include_keeps_the_order_the_resolver_lists() {
+    let nodes = parse(
+        &[Source {
+            name: "test.conf",
+            text: b"Include plugins/*\n",
+        }],
+        &Unsorted,
+    )
+    .expect("the includes resolve");
+    let seen: Vec<&str> = nodes.iter().map(|node| &*node.source).collect();
+    assert_eq!(seen, ["plugins/c.conf", "plugins/a.conf", "plugins/b.conf"]);
+}
+
 #[test]
 fn an_include_nobody_can_satisfy_is_reported() {
     let result = load("Include missing.conf\n");
@@ -692,8 +769,17 @@ fn an_include_nobody_can_satisfy_is_reported() {
         matches!(&result, Err(CompileError::Unresolved { path, line: 1, .. }) if path == "missing.conf"),
         "{result:?}"
     );
-    let result = load_with("Include none/*\n", &[("some.conf", "")]);
-    assert!(matches!(result, Err(CompileError::Unresolved { .. })));
+}
+
+/// Coraza logs "empty glob result" and goes on (`parser.go:43-53`), so a deployment with no plugin loads.
+#[test]
+fn a_glob_that_matches_nothing_loads_nothing() {
+    let nodes = load_with(
+        "SecMarker a\nInclude none/*\nSecMarker b\n",
+        &[("some.conf", "SecMarker x\n")],
+    )
+    .expect("an empty glob is not an error");
+    assert_eq!(nodes.len(), 2);
 }
 
 #[test]

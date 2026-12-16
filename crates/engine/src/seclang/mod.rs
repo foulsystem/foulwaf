@@ -137,6 +137,11 @@ impl Loader<'_> {
     }
 
     /// Expands `Include pattern` through the resolver, which owns globbing and relative paths.
+    ///
+    /// A pattern with a `*` that matches nothing loads nothing, as in Coraza, which only logs "empty glob result"
+    /// (`coraza 4e7f9751:internal/seclang/parser.go:43-53`; the doc comment at `:36-38` says error, the code does
+    /// not). CRS loads its plugins with `Include plugins/*-before.conf`, and a deployment with none has none. A path
+    /// without `*` that the resolver cannot supply is an error.
     fn include(&mut self, from: &str, args: &str, line: u32) -> Result<(), CompileError> {
         let pattern = value::unquote(args);
         if pattern.is_empty() {
@@ -148,7 +153,11 @@ impl Loader<'_> {
         }
         let names = self.resolver.expand(from, pattern);
         if names.is_empty() {
-            return Err(unresolved(pattern, from, line));
+            return if pattern.contains('*') {
+                Ok(())
+            } else {
+                Err(unresolved(pattern, from, line))
+            };
         }
         for name in names {
             let Some(bytes) = self.resolver.resolve(&name) else {

@@ -2,7 +2,7 @@
 //!
 //! `@rx` patterns compile as `(?sm)` over bytes with Unicode off, as Coraza does (`coraza 4e7f9751:internal/operators/rx.go:66-78`
 //! for the flags, D36). `\x{HH}` is rewritten to `\xHH` first: the `regex` crate rejects the braced form in byte mode
-//! and Go accepts it (`docs/research/regex.md`). Selector patterns (`ARGS:/^id_/`) compile without `s` and `m`, as
+//! and Go accepts it (`docs/research/regex.md`); `\s` and `\S` become Go's sets, which lack the vertical tab (D67). Selector patterns (`ARGS:/^id_/`) compile without `s` and `m`, as
 //! Coraza compiles them (`coraza 4e7f9751:internal/corazawaf/rule.go:606-640`), and ignore case where the keys they
 //! match are lowercased (D7).
 //!
@@ -86,7 +86,7 @@ impl Regexes {
 ///
 /// The `regex` crate's error when it rejects the pattern, or its compiled form exceeds the crate's size limit.
 pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error> {
-    let source = rewrite_braced_hex(pattern);
+    let source = rewrite_escapes(pattern);
     let mut builder = RegexBuilder::new(&source);
     builder.unicode(false);
     match flavor {
@@ -100,11 +100,18 @@ pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error
     builder.build()
 }
 
-/// Rewrites `\x{H}` and `\x{HH}` to `\xHH`, leaving every other escape, and a braced form of more digits, alone.
+/// What Go's `\s` and `\S` are (`regexp/syntax` `perl_groups.go`: `\s` is `[\t\n\f\r ]`). The `regex` crate's ASCII `\s` also holds
+/// the vertical tab, so a rule that tests `\s` would match `\x0b` here and not in Coraza (D67). A nested class is valid
+/// in a class (`[\s\S]`, `[^\s/]`). The space is `\x20`, not a literal one, which a `(?x)` flag would drop.
+const GO_SPACE: &str = r"[\t\n\f\r\x20]";
+const GO_NOT_SPACE: &str = r"[^\t\n\f\r\x20]";
+
+/// Rewrites `\x{H}` and `\x{HH}` to `\xHH`, and `\s`, `\S` to Go's sets, leaving every other escape, and a braced form of
+/// more digits, alone.
 ///
 /// An escaped backslash is read as a pair, so `\\x{41}` stays a backslash followed by the text `x{41}`.
-fn rewrite_braced_hex(pattern: &str) -> Cow<'_, str> {
-    if !pattern.contains("\\x{") {
+fn rewrite_escapes(pattern: &str) -> Cow<'_, str> {
+    if !pattern.contains("\\x{") && !pattern.contains("\\s") && !pattern.contains("\\S") {
         return Cow::Borrowed(pattern);
     }
     let mut out = String::with_capacity(pattern.len());
@@ -130,7 +137,18 @@ fn rewrite_braced_hex(pattern: &str) -> Cow<'_, str> {
             rest = tail;
             continue;
         }
-        // Not a braced hex escape: copy the backslash and the character it escapes, so `\\` is consumed as a pair.
+        // Go's `\s` is `[\t\n\f\r ]`, without the vertical tab the regex crate's ASCII `\s` has (D67).
+        if let Some(tail) = after.strip_prefix('s') {
+            out.push_str(GO_SPACE);
+            rest = tail;
+            continue;
+        }
+        if let Some(tail) = after.strip_prefix('S') {
+            out.push_str(GO_NOT_SPACE);
+            rest = tail;
+            continue;
+        }
+        // Not a rewritten escape: copy the backslash and the character it escapes, so `\\` is consumed as a pair.
         out.push('\\');
         let mut chars = after.chars();
         if let Some(escaped) = chars.next() {
@@ -148,24 +166,46 @@ mod tests {
 
     #[test]
     fn braced_hex_is_rewritten_to_byte_form() {
-        assert_eq!(rewrite_braced_hex(r"[\x{0A}\x{d}]"), r"[\x0A\x0d]");
-        assert_eq!(rewrite_braced_hex(r"\x{9}x"), r"\x09x");
+        assert_eq!(rewrite_escapes(r"[\x{0A}\x{d}]"), r"[\x0A\x0d]");
+        assert_eq!(rewrite_escapes(r"\x{9}x"), r"\x09x");
     }
 
     #[test]
     fn escaped_backslash_before_a_brace_is_not_a_hex_escape() {
-        assert_eq!(rewrite_braced_hex(r"\\x{41}"), r"\\x{41}");
-        assert_eq!(rewrite_braced_hex(r"\\\x{41}"), r"\\\x41");
+        assert_eq!(rewrite_escapes(r"\\x{41}"), r"\\x{41}");
+        assert_eq!(rewrite_escapes(r"\\\x{41}"), r"\\\x41");
+    }
+
+    #[test]
+    fn perl_space_is_go_space_without_the_vertical_tab() {
+        assert_eq!(
+            rewrite_escapes(r"a\sb\S"),
+            r"a[\t\n\f\r\x20]b[^\t\n\f\r\x20]"
+        );
+        assert_eq!(rewrite_escapes(r"\\s"), r"\\s");
+        let regex = build(r"a\sb", Flavor::Operator).expect("compiles");
+        assert!(regex.is_match(b"a\tb") && regex.is_match(b"a b") && regex.is_match(b"a\x0cb"));
+        assert!(!regex.is_match(b"a\x0bb"), "Go's \\s has no vertical tab");
+        let not_space = build(r"^\S$", Flavor::Operator).expect("compiles");
+        assert!(
+            not_space.is_match(b"\x0b"),
+            "a vertical tab is not a space, so `\\S` matches it"
+        );
+        assert!(!not_space.is_match(b" ") && !not_space.is_match(b"\t"));
+        let class = build(r"[^\s/]+$", Flavor::Operator).expect("compiles");
+        assert!(class.is_match(b"\x0b"), "a vertical tab is not a space");
+        let both = build(r"^[\s\S]$", Flavor::Operator).expect("compiles");
+        assert!(both.is_match(b"\x0b") && both.is_match(b" "));
     }
 
     #[test]
     fn patterns_without_the_braced_form_are_borrowed() {
-        assert!(matches!(rewrite_braced_hex(r"a\x41\d+"), Cow::Borrowed(_)));
+        assert!(matches!(rewrite_escapes(r"a\x41\d+"), Cow::Borrowed(_)));
     }
 
     #[test]
     fn more_than_two_digits_is_left_alone() {
-        assert_eq!(rewrite_braced_hex(r"\x{100}"), r"\x{100}");
+        assert_eq!(rewrite_escapes(r"\x{100}"), r"\x{100}");
     }
 
     #[test]

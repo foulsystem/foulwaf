@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
-use super::ir::{Disposition, Effect, Matcher, SetVar};
+use super::ir::{Disposition, Effect, Matcher, Selector, SetVar};
 use super::{Compiled, Op, PHASES, Stats};
 use crate::program::{CompileError, Program, Resolver, Source, Warning};
+use crate::seclang::{Severity, Variable};
 
 /// A resolver over a directory: source names are paths relative to it, and `expand` joins them to the including
 /// file's directory.
@@ -481,6 +483,93 @@ fn update_target_by_id_adds_a_target_to_the_starter() {
     );
 }
 
+fn starter_targets(program: &Program, phase: usize, index: usize) -> &[super::ir::Target] {
+    &ops(program, phase)
+        .get(index)
+        .and_then(|op| op.links.first())
+        .expect("a starter")
+        .targets
+}
+
+/// Coraza parses the argument with `ParseVariables` on the rule, which appends (`directives.go:1524,1547`): a plain
+/// target joins the list, and a `!` one becomes an exception to the targets of its variable.
+#[test]
+fn update_target_by_id_appends_a_plain_target_and_an_exception() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetById 101 \"REQUEST_COOKIES:Sess|!ARGS:foo\"\n"
+    ))
+    .expect("compiles");
+    let targets = starter_targets(&program, 2, 1);
+    let seen: Vec<_> = targets
+        .iter()
+        .map(|t| (t.variable, t.exceptions.len()))
+        .collect();
+    assert_eq!(seen, [(Variable::Args, 1), (Variable::RequestCookies, 0)]);
+    assert_eq!(
+        targets.get(1).and_then(|t| t.selector.clone()),
+        Some(Selector::Key("sess".into()))
+    );
+}
+
+/// CRS: "Coraza is the exception: it expands ranges correctly everywhere"
+/// (`REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example:75-84`; `directives.go:1511-1527`).
+#[test]
+fn update_target_by_id_takes_a_range() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetById 101-102 \"!ARGS:foo\"\n"
+    ))
+    .expect("compiles");
+    let excepted: Vec<usize> = (0..3)
+        .map(|i| {
+            starter_targets(&program, 2, i)
+                .first()
+                .map_or(0, |t| t.exceptions.len())
+        })
+        .collect();
+    assert_eq!(excepted, [0, 1, 1]);
+}
+
+/// Coraza returns after the first single id of the list, so `SecRuleUpdateTargetById 100 101 ...` updates 100 only
+/// (`directives.go:1486-1490`). That reads as a slip: `ModSecurity` takes one id and the CRS documentation says
+/// nothing of a list. Here every id is updated, and every single id must exist (D54).
+#[test]
+fn update_target_by_id_with_several_ids_updates_each() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetById 100 102 \"!ARGS:foo\"\n"
+    ))
+    .expect("compiles");
+    let excepted: Vec<usize> = (0..3)
+        .map(|i| {
+            starter_targets(&program, 2, i)
+                .first()
+                .map_or(0, |t| t.exceptions.len())
+        })
+        .collect();
+    assert_eq!(excepted, [1, 0, 1]);
+    let (reason, _) = invalid(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetById 100 999 \"!ARGS:foo\"\n"
+    ));
+    assert!(reason.contains("999"), "{reason}");
+}
+
+/// Coraza changes the rule's own variables, never a chained rule's (`directives.go:1524`, rule `Chain` is another
+/// `Rule`).
+#[test]
+fn update_target_reaches_the_starter_of_a_chain_only() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:100,phase:2,deny,chain\"\n\
+         SecRule REQUEST_HEADERS \"@rx b\"\n\
+         SecRuleUpdateTargetById 100 \"!ARGS:foo\"\n",
+    )
+    .expect("compiles");
+    let links = &ops(&program, 2).first().expect("rule 100").links;
+    let excepted: Vec<usize> = links
+        .iter()
+        .map(|link| link.targets.first().map_or(9, |t| t.exceptions.len()))
+        .collect();
+    assert_eq!(excepted, [1, 0]);
+}
+
 #[test]
 fn update_target_by_tag_reaches_every_tagged_rule() {
     let program = build(&format!(
@@ -508,6 +597,90 @@ fn update_action_by_id_replaces_the_disruptive_action_and_adds_the_rest() {
     let rule = ops(&program, 2).first().expect("rule 100");
     assert_eq!(rule.disposition, Disposition::Pass);
     assert!(!rule.log);
+}
+
+/// A new disruptive action replaces the old one, and only then (`directives.go:1622-1632,1668-1675`): `nolog` and
+/// `severity` leave `deny` as it is. A new `severity` or `status` replaces the old, and a `tag` is added
+/// (`rule_parser.go:289-330`: the metadata actions `Init` on the rule, the others append).
+#[test]
+fn update_action_by_id_replaces_what_appears_once_and_adds_what_may_repeat() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:100,phase:2,deny,status:403,severity:'CRITICAL',tag:'x'\"\n\
+         SecRuleUpdateActionById 100 \"nolog,severity:'NOTICE',status:406,tag:'y'\"\n",
+    )
+    .expect("compiles");
+    let rule = ops(&program, 2).first().expect("rule 100");
+    assert_eq!(rule.disposition, Disposition::Deny);
+    assert!(!rule.log);
+    assert_eq!(rule.severity, Some(Severity::Notice));
+    assert_eq!(rule.status.map(NonZeroU16::get), Some(406));
+    assert_eq!(&*rule.tags, ["x".into(), "y".into()]);
+}
+
+/// The range form of Coraza clears the disruptive action only when the update has one (`directives.go:1631-1633`),
+/// like the single-id form (`:1673-1675`); a range of one id is the single-id form (`:1605-1607`).
+#[test]
+fn update_action_by_id_takes_ranges_and_a_range_of_one_id() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateActionById 101-102 \"pass\"\nSecRuleUpdateActionById 100-100 \"nolog\"\n"
+    ))
+    .expect("compiles");
+    let seen: Vec<_> = ops(&program, 2)
+        .iter()
+        .map(|op| (op.disposition, op.log))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Disposition::Deny, false),
+            (Disposition::Pass, true),
+            (Disposition::Pass, true)
+        ]
+    );
+    let (reason, _) = invalid(&format!(
+        "{THREE_RULES}SecRuleUpdateActionById 999-999 \"pass\"\n"
+    ));
+    assert!(reason.contains("999"), "{reason}");
+}
+
+/// `SecRuleUpdateActionById` "cannot be used to change the ID or phase of a rule" (`directives.go:1562-1572`).
+/// Coraza does not enforce it (`id` and `phase` are metadata actions that `Init` on the rule); here it is an error, so
+/// that no update moves a rule, renumbers it or chains it.
+#[test]
+fn update_action_by_id_refuses_id_phase_and_chain() {
+    for action in ["id:5", "phase:1", "chain"] {
+        let (reason, line) = invalid(&format!(
+            "{THREE_RULES}SecRuleUpdateActionById 100 \"{action}\"\n"
+        ));
+        assert!(reason.contains("cannot change"), "{reason}");
+        assert_eq!(line, 4);
+    }
+}
+
+/// A tag matches as a whole string (`utils.InSlice`, `directives.go:1711`; `DeleteByTag` at `:475-483`).
+#[test]
+fn a_tag_exclusion_matches_the_whole_tag() {
+    let program = build(&format!(
+        "{THREE_RULES}SecRuleUpdateTargetByTag attack \"!ARGS:foo\"\nSecRuleRemoveByTag attack-\n"
+    ))
+    .expect("compiles");
+    assert_eq!(ids(&program, 2), [100, 101, 102]);
+    assert!((0..3).all(|i| {
+        starter_targets(&program, 2, i)
+            .first()
+            .is_some_and(|t| t.exceptions.is_empty())
+    }));
+}
+
+/// A removal takes the rule whole, its chain with it.
+#[test]
+fn remove_by_id_takes_a_chain_whole() {
+    let program = build(
+        "SecRule ARGS \"@rx a\" \"id:100,phase:2,deny,chain\"\nSecRule ARGS \"@rx b\"\n\
+         SecRule ARGS \"@rx c\" \"id:101,phase:2,deny\"\nSecRuleRemoveById 100\n",
+    )
+    .expect("compiles");
+    assert_eq!(ids(&program, 2), [101]);
 }
 
 #[test]

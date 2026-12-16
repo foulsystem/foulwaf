@@ -127,6 +127,11 @@ oracle:
 libinjection-full data:
     FOULWAF_LIBINJECTION_MUTATIONS=2000000 FOULWAF_LIBINJECTION_DATA={{ data }} cargo test --locked -p foulwaf-engine --test libinjection -- --nocapture
 
+# The score-parity matrix at full size (D42, D67): every payload x every mutation x every placement, about 214,000
+# requests, 10 minutes. `just check` runs one combination in 40.
+score-full:
+    FOULWAF_SCORE_SAMPLE=1 cargo test --locked -p foulwaf-engine --test score -- --nocapture
+
 # Install the pinned toolchain of rust-toolchain.toml.
 toolchains:
     rustup toolchain install

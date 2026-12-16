@@ -1,0 +1,2 @@
+GET
+http://user:pw@host:8080/p/q?x=1#frag

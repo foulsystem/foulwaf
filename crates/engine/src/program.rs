@@ -24,7 +24,9 @@ pub trait Resolver {
     /// `from` is the [`Source::name`] (or a name this method returned) that holds the `Include`; `pattern` is its
     /// argument, which may contain `*` globs and is relative to `from`. Each returned name is one
     /// [`resolve`](Self::resolve) accepts. The default returns `pattern` as it is, for a resolver that has no globs
-    /// and no relative paths. An empty answer is an error: an `Include` that matches nothing is a typo.
+    /// and no relative paths. The order is the load order: a glob answers in lexical order, as Go's `fs.Glob` does for
+    /// Coraza, so that CRS's `plugins/*-before.conf` loads its plugins in a fixed order. An empty answer to a pattern
+    /// with a `*` loads nothing (no plugin installed); an empty answer to any other pattern is an error.
     fn expand(&self, from: &str, pattern: &str) -> Vec<String> {
         let _ = from;
         vec![pattern.to_owned()]

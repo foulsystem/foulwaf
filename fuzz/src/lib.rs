@@ -51,7 +51,9 @@ targets!(
     xml,
     pmfile,
     detect_sqli,
-    detect_xss
+    detect_xss,
+    request_line,
+    cookies
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -130,7 +132,18 @@ SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n";
 const XML_RULES: &str = "SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=XML\"\n\
 SecRule XML:/*|XML://@* \"@rx .\" \"id:3,phase:2,pass,log,t:urlDecodeUni\"\n";
 
+/// What the `request_line` target runs: a rule that reads every variable the request line and the query string fill,
+/// so that each value the parser makes is looked at once.
+const REQUEST_LINE_RULES: &str = "SecRuleEngine On\n\
+SecRule REQUEST_METHOD|REQUEST_LINE|REQUEST_URI|REQUEST_URI_RAW|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING|ARGS_GET|ARGS_GET_NAMES|ARGS|ARGS_NAMES \"@rx .\" \"id:1,phase:1,pass,log,t:urlDecodeUni\"\n";
+
+/// What the `cookies` target runs: a rule that reads the cookies the `Cookie` header makes.
+const COOKIES_RULES: &str = "SecRuleEngine On\n\
+SecRule REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS:Cookie \"@rx .\" \"id:1,phase:1,pass,log,t:urlDecodeUni\"\n";
+
 static URLENCODED_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
+static REQUEST_LINE_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
+static COOKIES_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 static JSON_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 static XML_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 
@@ -164,8 +177,69 @@ pub fn xml(data: &[u8]) {
     request_body(&XML_PROGRAM, XML_RULES, b"application/xml", data);
 }
 
+/// The client of every fuzz transaction.
+const CLIENT: Connection = Connection {
+    client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+    client_port: 40_000,
+    server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+    server_port: 80,
+};
+
+/// The program of `rules`, compiled on first use; `None` when it does not compile, which skips every input (the smoke
+/// test `the_targets_rules_compile` checks that the rules of each target do compile).
+fn compiled<'a>(cell: &'a OnceLock<Option<Program>>, rules: &str) -> Option<&'a Program> {
+    cell.get_or_init(|| {
+        let source = Source {
+            name: "fuzz.conf",
+            text: rules.as_bytes(),
+        };
+        Program::compile(&[source], &Canned).ok()
+    })
+    .as_ref()
+}
+
+/// Arbitrary bytes as a request line, through the request-target parser (the port of Go's `ParseRequestURI`) and the
+/// query-string parser: the bytes up to the first line feed are the method, the rest is the target, so the method
+/// and the shape of the target both vary. They fill the request-line variables or set `URI_PARSE_ERROR`, and never
+/// panic (D10).
+///
+/// The seeds (`seeds/request_line/`) hold the four request-target forms, escapes and separators of a query string,
+/// and cut or hostile targets.
+pub fn request_line(data: &[u8]) {
+    let Some(program) = compiled(&REQUEST_LINE_PROGRAM, REQUEST_LINE_RULES) else {
+        return;
+    };
+    let at = data
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(data.len());
+    let (method, rest) = data.split_at(at);
+    let target = rest.get(1..).unwrap_or_default();
+    let mut transaction = program.transaction(CLIENT);
+    transaction.request_line(method, target, b"HTTP/1.1");
+    drop(transaction.process_request_headers());
+    drop(transaction.process_logging());
+}
+
+/// Arbitrary bytes as the value of a `Cookie` header, through the port of Go's `ParseCookies`: it fills
+/// `REQUEST_COOKIES` and never panics (D10).
+///
+/// The seeds (`seeds/cookies/`) hold plain and quoted cookies, empty names and values, stray separators, escapes and
+/// cut pairs.
+pub fn cookies(data: &[u8]) {
+    let Some(program) = compiled(&COOKIES_PROGRAM, COOKIES_RULES) else {
+        return;
+    };
+    let mut transaction = program.transaction(CLIENT);
+    transaction.request_line(b"GET", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Cookie", data);
+    drop(transaction.process_request_headers());
+    drop(transaction.process_logging());
+}
+
 /// Runs one POST through the program of `extra` rules after [`BODY_RULES`]: the first byte of `data` picks how the
-/// body arrives, the rest is the body.
+/// body arrives, the rest is the body. The request line is fixed (`POST /`): the target and the headers have their
+/// own targets, [`request_line`] and [`cookies`].
 fn request_body(
     program: &OnceLock<Option<Program>>,
     extra: &str,
@@ -175,25 +249,10 @@ fn request_body(
     let Some((&pick, body)) = data.split_first() else {
         return;
     };
-    let Some(program) = program
-        .get_or_init(|| {
-            let text = format!("{BODY_RULES}{extra}");
-            let source = Source {
-                name: "body.conf",
-                text: text.as_bytes(),
-            };
-            Program::compile(&[source], &Canned).ok()
-        })
-        .as_ref()
-    else {
+    let Some(program) = compiled(program, &format!("{BODY_RULES}{extra}")) else {
         return;
     };
-    let mut transaction = program.transaction(Connection {
-        client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        client_port: 40_000,
-        server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        server_port: 80,
-    });
+    let mut transaction = program.transaction(CLIENT);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", content_type);
     if transaction.process_request_headers().is_err() {
@@ -227,16 +286,17 @@ pub fn detect_xss(data: &[u8]) {
     std::hint::black_box(libinjection::detect_xss(data));
 }
 
-/// A body target whose rules do not compile would skip every input without a sound (`request_body`).
+/// A target whose rules do not compile would skip every input without a sound (`compiled`).
 #[cfg(test)]
 #[test]
-fn the_body_targets_rules_compile() {
-    for extra in ["", JSON_RULES, XML_RULES] {
-        let text = format!("{BODY_RULES}{extra}");
+fn the_targets_rules_compile() {
+    let bodies = ["", JSON_RULES, XML_RULES].map(|extra| format!("{BODY_RULES}{extra}"));
+    let others = [REQUEST_LINE_RULES, COOKIES_RULES].map(str::to_owned);
+    for text in bodies.iter().chain(&others) {
         let source = Source {
-            name: "body.conf",
+            name: "fuzz.conf",
             text: text.as_bytes(),
         };
-        assert!(Program::compile(&[source], &Canned).is_ok(), "{extra}");
+        assert!(Program::compile(&[source], &Canned).is_ok(), "{text}");
     }
 }

@@ -96,3 +96,17 @@ path = "fuzz_targets/xml.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "request_line"
+path = "fuzz_targets/request_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cookies"
+path = "fuzz_targets/cookies.rs"
+test = false
+doc = false
+bench = false
