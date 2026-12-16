@@ -91,11 +91,12 @@ Repository conventions, Rust conventions, and how the work is done.
   - plain mimalloc has no guard pages or free-list encoding, so a heap bug in a dependency's `unsafe` or in mimalloc's C is easier to exploit; fuzzing (D22) and cargo-vet are the mitigation.
 - **Revisit when:** `bench/` (D33) shows mimalloc costing memory or time against the system allocator, or a memory-safety advisory hits mimalloc.
 
-## D48: lld until mold measures faster
+## D48: mold links the musl targets
 
-- **Decision:** builds for D49's musl targets link with lld through a `.cargo/` wrapper, as spnngl/speculaire does. Once the workspace has its first crates, mold is measured against lld on a one-binary relink and on a full test build, and replaces lld if it is 10% faster on the first without slowing the second.
+- **Decision:** builds for D49's musl targets link with mold (Alpine's, in the container of `just musl`) through `.cargo/mold-cc`, speculaire's `.cargo/lld-cc` with `-fuse-ld=mold` and without its rust-lld branch, since the musl targets build only in that container. Until 2026-12-16 they linked with lld, as spnngl/speculaire does, while mold waited for a measurement on the workspace's first crates: 10% faster on a one-binary relink, without slowing a full test build.
 - **Because:** the user asked for mold, but speculaire tried it on 2026-12-13 and kept lld (`speculaire 397c06bd:docs/research/checkers.md:41`): one test binary relinked in 0.7–0.8 s against 1.2–1.5 s, but 68 binaries at once in 33.5 s against 23.8 s. foulwaf has far fewer binaries, which favours mold, so it is measured here rather than assumed. The linker changes build time, not the release binary's speed (D47).
-- **Revisit when:** the measurement above; then when the number of binaries grows past a dozen.
+- **Measured (2026-12-16, `docs/research/linker.md`, aarch64 musl):** a test binary relinks 21–29% faster (about 45 ms); the full test build of 25 binaries does not change beyond its noise. `just musl` passes its release checks with mold on aarch64, and CI's `musl` jobs on both targets.
+- **Revisit when:** a full test build gets slower with mold than lld would be, as on speculaire's 68 binaries (`experiments/linker/bench.sh` measures both), or an Alpine bump breaks mold's aarch64 static-pie.
 
 ## D49: Linux on x86_64 and aarch64 only (amends D23, D27, D33)
 

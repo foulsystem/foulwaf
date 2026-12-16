@@ -83,10 +83,10 @@ msrv:
     cargo +{{ msrv }} check --workspace --all-targets --locked
 
 # Build, test and verify the static-PIE musl release binary of a target, in a `rust:<channel>-alpine` container on a
-# runner (or a machine) of that architecture, as musl.md of rs-coding asks (D49); this also exercises the Alpine branch
-# of `.cargo/lld-cc` (D48). The workspace is mounted read-only at `/src`, which `.cargo/config.toml` remaps. The
-# volumes foulwaf-registry and foulwaf-musl-<arch> keep the registry and the build. The recipe fails unless the binary
-# is static-pie, has no INTERP and no NEEDED entry, uses mimalloc (D47), carries no path of the build machine, and runs.
+# runner (or a machine) of that architecture, as musl.md of rs-coding asks (D49), linked by mold through
+# `.cargo/mold-cc` (D48). The workspace is mounted read-only at `/src`, which `.cargo/config.toml` remaps. The volumes
+# foulwaf-registry and foulwaf-musl-<arch> keep the registry and the build. The recipe fails unless the binary is
+# static-pie, has no INTERP and no NEEDED entry, uses mimalloc (D47), carries no path of the build machine, and runs.
 # cargo-auditable joins the build with release.yml (D27 stage 5).
 # Build the binary into target/musl/<target>/foulwaf-spoa: just musl aarch64-unknown-linux-musl
 musl target:
@@ -102,7 +102,7 @@ musl target:
         -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_TARGET="{{ target }}" -e RUSTUP_TOOLCHAIN="{{ channel }}" \
         -e SOURCE_DATE_EPOCH=0 "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
         sh -euc '
-            apk add --quiet --no-cache lld file binutils git
+            apk add --quiet --no-cache mold file binutils git
             # The runner uid owns the workspace and git runs as root here: without this, every
             # `git` call in the container (the CRS pin test) fails with "detected dubious ownership".
             git config --global --add safe.directory "*"

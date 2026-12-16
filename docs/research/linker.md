@@ -1,8 +1,8 @@
 # Research: mold against lld on the musl targets
 
-Status: measured for D48 on 2026-12-16; the choice is open in `docs/TODECIDE.md`.
+Status: decided in D48 (mold), 2026-12-16.
 
-D48 links the musl targets with lld through `.cargo/lld-cc` and asks for mold to be measured once the workspace has
+D48 linked the musl targets with lld through `.cargo/lld-cc` and asked for mold to be measured once the workspace has
 crates: mold replaces lld if it is 10% faster on a one-binary relink without slowing a full test build.
 
 ## Setup
@@ -32,6 +32,7 @@ Two sessions, mean ± σ:
 - The linker of `.cargo/config.toml` serves only the musl targets: `just musl` and CI's two `musl` jobs. The local loop
   (macOS, Apple's ld) and CI's glibc jobs (rustc's own rust-lld on x86_64) do not use it. The 45 ms are saved per
   test binary on those builds only, about 1 s of a `musl` job's three minutes.
-- Switching replaces `lld` by `mold` in the container's `apk add` and needs the release checks of
-  `just musl` (static-pie, no `INTERP`, no `NEEDED`) to pass with mold's aarch64 static-pie, not measured here.
-- x86_64 is not measured: only the CI runner has it.
+- Switching replaces `lld` by `mold` in the container's `apk add`. With mold, `just musl aarch64-unknown-linux-musl`
+  passes its tests and its release checks (static-pie, no `INTERP`, no `NEEDED`, mimalloc, no build path); CI's
+  `musl` jobs run the same on x86_64 and aarch64.
+- x86_64 relinks are not timed: only the CI runner has it.
