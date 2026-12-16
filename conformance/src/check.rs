@@ -3,7 +3,7 @@
 //! A test is independent of every other: [`run_test`] takes a shared [`Program`] and one test, so a later change can
 //! spread the tests over threads without touching this module.
 
-use foulwaf_engine::{BodyError, Connection, Program, Transaction};
+use foulwaf_engine::{BodyError, Connection, Error, Program, Transaction};
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::corpus::TestRef;
@@ -32,6 +32,9 @@ pub enum Failure {
     /// The engine refused the body.
     #[error(transparent)]
     Body(#[from] BodyError),
+    /// The engine failed the transaction (D40): a rule the profile cannot run, or a state it should not reach.
+    #[error("the engine failed the transaction: {0}")]
+    Engine(#[from] Error),
     /// A rule in `expect_ids` did not match.
     #[error("rule {0} did not match")]
     Missing(u32),
@@ -50,8 +53,11 @@ pub enum Failure {
 /// What running a test came to.
 #[derive(Debug)]
 pub enum Outcome {
-    /// Every checked expectation held, and at least one was checked.
-    Pass,
+    /// Every checked expectation held, and a stage expected rules (`expect_ids`): the engine matched each of them.
+    Confirmed,
+    /// Every checked expectation held, and all of them were absences (`no_expect_ids`, no rule logged): an engine
+    /// that matches nothing passes too, so this says nothing about what the engine matches (D52).
+    Vacuous,
     /// An expectation did not hold.
     Fail(Failure),
     /// Nothing the runner can compare was expected: the stages hold only a `status` (D52 leaves its comparison to
@@ -122,6 +128,7 @@ pub fn run_test(program: &Program, test: TestRef<'_>, overrides: &Overrides) -> 
         overridden: false,
     };
     let mut checked = false;
+    let mut confirmed = false;
     for (index, stage) in test.test.stages.iter().enumerate() {
         let replacement = overrides.output(id, index);
         result.overridden |= replacement.is_some();
@@ -132,9 +139,12 @@ pub fn run_test(program: &Program, test: TestRef<'_>, overrides: &Overrides) -> 
             return result;
         }
         checked |= expectations.checks_something();
+        confirmed |= !expectations.expect_ids.is_empty();
     }
-    if checked {
-        result.outcome = Outcome::Pass;
+    if confirmed {
+        result.outcome = Outcome::Confirmed;
+    } else if checked {
+        result.outcome = Outcome::Vacuous;
     }
     result
 }
@@ -157,10 +167,8 @@ fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
         server_port: stage.input.port.unwrap_or(CLIENT.server_port),
         ..CLIENT
     });
-    // M0.4 revisits this: on a `BodyError` the engine may already have matched 200002 or 200003, so the verdict of
-    // `process_logging` should be compared instead of failing the test here.
     drive(&mut transaction, &request)?;
-    let verdict = transaction.process_logging();
+    let verdict = transaction.process_logging()?;
     Ok(Observed {
         matched: verdict.matched_rules.iter().map(|m| m.id).collect(),
     })
@@ -169,20 +177,20 @@ fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
 /// Feeds a request to a transaction in the order of `ARCHITECTURE.md` § Engine API, every phase.
 ///
 /// The profile sets `SecRuleEngine DetectionOnly` (D52), where an interruption does not stop the evaluation, so the
-/// feed does not stop on one either. M0.8 revisits this for blocking mode.
+/// feed does not stop on one either.
 fn drive<'r>(
     transaction: &mut Transaction<'_, 'r>,
     request: &'r RawRequest,
-) -> Result<(), BodyError> {
+) -> Result<(), Failure> {
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
         transaction.request_header(name, value);
     }
-    let _ = transaction.process_request_headers();
+    transaction.process_request_headers()?;
     if !request.body.is_empty() {
         transaction.request_body_chunk(&request.body)?;
     }
-    let _ = transaction.process_request_body()?;
+    transaction.process_request_body()?;
     Ok(())
 }
 
@@ -206,6 +214,7 @@ fn compare(expectations: &Expectations<'_>, observed: &Observed) -> Option<Failu
     {
         return Some(Failure::UnexpectedMatch(id));
     }
-    // `status` is not compared: D52 leaves it to M0.8, and the report counts the tests that expect one.
+    // `status` is not compared: under `DetectionOnly`, the rig's status is the HTTP server's (D52, M0.8), and the
+    // report counts the tests that expect one.
     None
 }

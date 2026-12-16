@@ -1,5 +1,4 @@
-//! The public API of `ARCHITECTURE.md` § Engine API, as a caller drives it. Until M0.4 the program compiles nothing
-//! and matches nothing.
+//! The public API of `ARCHITECTURE.md` § Engine API, as a caller drives it. A program with no rule matches nothing.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -26,7 +25,7 @@ fn a_request_runs_through_every_step_and_matches_nothing() {
         name: "rules.conf",
         text: b"SecRuleEngine On\n",
     }];
-    let program = Program::compile(&sources, &NoFiles).expect("the stub compiles anything");
+    let program = Program::compile(&sources, &NoFiles).expect("an empty rule set compiles");
     let mut transaction = program.transaction(Connection {
         client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         client_port: 40_000,
@@ -35,7 +34,12 @@ fn a_request_runs_through_every_step_and_matches_nothing() {
     });
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");
-    assert!(transaction.process_request_headers().is_none());
+    assert!(
+        transaction
+            .process_request_headers()
+            .expect("phase 1")
+            .is_none()
+    );
     transaction
         .request_body_chunk(b"a=b")
         .expect("under the limit");
@@ -46,7 +50,7 @@ fn a_request_runs_through_every_step_and_matches_nothing() {
             .expect("body ok")
             .is_none()
     );
-    let verdict = transaction.process_logging();
+    let verdict = transaction.process_logging().expect("phase 5");
     assert_eq!(verdict.matched_rules.len(), 0);
-    assert_eq!(verdict.inbound_anomaly_score, 0);
+    assert_eq!(verdict.blocking_anomaly_score, 0);
 }

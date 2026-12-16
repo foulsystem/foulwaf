@@ -9,6 +9,7 @@ use regex::bytes::Regex;
 use super::ir::{TemplateId, TransformationChainId};
 use super::regexes::Regexes;
 use crate::seclang::{Macro, Segment, Template, Transformation};
+use crate::transform;
 
 /// What the compiler interns while it lowers rules; it becomes the program's tables.
 #[derive(Debug, Default)]
@@ -69,10 +70,22 @@ impl Tables {
         self.chains.get(id.0).map(|chain| &**chain)
     }
 
-    /// The chains, [`TransformationChainId`] indexing them.
+    /// Freezes the tables. A chain keeps the transformations the engine has ported; the others are identity until
+    /// M1 ports them (D58).
     pub(crate) fn into_parts(self) -> TableParts {
+        let chains = self
+            .chains
+            .iter()
+            .map(|chain| {
+                chain
+                    .iter()
+                    .copied()
+                    .filter_map(transform::Transformation::from_parsed)
+                    .collect()
+            })
+            .collect();
         TableParts {
-            chains: self.chains.into_boxed_slice(),
+            chains,
             templates: self.templates.into_boxed_slice(),
             regexes: self.regexes.into_boxed(),
         }
@@ -82,8 +95,8 @@ impl Tables {
 /// The tables, frozen.
 #[derive(Debug)]
 pub(crate) struct TableParts {
-    /// `TransformationChainId` indexes this.
-    pub(crate) chains: Box<[Box<[Transformation]>]>,
+    /// `TransformationChainId` indexes this: what each chain runs, in order.
+    pub(crate) chains: Box<[Box<[transform::Transformation]>]>,
     /// `TemplateId` indexes this.
     pub(crate) templates: Box<[Template]>,
     /// `RegexId` indexes this.

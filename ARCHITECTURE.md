@@ -6,7 +6,7 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
-The scaffold, the oracles, a stub of the engine API, the conformance runner and the SecLang parser exist; the engine's logic does not. This document describes the planned design; the decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
+The scaffold, the oracles, the conformance runner and the engine's parser, compiler, state, operators and evaluator exist (M0.8); body parsing, the transformations not yet ported, the runtime and the integrations do not. This document describes the planned design; the decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
 
 **Scope:**
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
@@ -88,14 +88,14 @@ for w in program.warnings() { /* phase 3-4 rules load and never run (D4): log on
 let mut tx = program.transaction(Connection { client_addr, client_port, server_addr, server_port }); // Transaction<'p, 'r>
 tx.request_line(method, uri, proto); // every argument is &'r [u8]: a client may send what is not UTF-8 (D7), and the buffers outlive `tx` (D57)
 tx.request_header(k, v); /* ... */
-if let Some(i) = tx.process_request_headers() { return deny(i) }
+if let Some(i) = tx.process_request_headers()? { return deny(i) } // Err(Error): the transaction cannot go on (D10, D40)
 tx.request_body_chunk(bytes)?; /* respects limits and limit actions */
 tx.request_body_truncated(); // only when the integration knows the body was cut (D35)
 if let Some(i) = tx.process_request_body()? { return deny(i) }
-let verdict = tx.process_logging(); // consumes the transaction; Verdict { matched_rules, inbound_anomaly_score }, for the runtime's audit line
+let verdict = tx.process_logging()?; // consumes the transaction; Verdict { interruption, would_interrupt, matched_rules, blocking_anomaly_score, detection_anomaly_score }, for the runtime's audit line (D58)
 ```
 
-An `Interruption` carries the rule id, the status and the `Phase` that produced it; phases are an enum so response phases can be added without breaking callers (D4). `Resolver` returns file bytes owned, not borrowed: loading is not the request path (D51, D53).
+An `Interruption` carries the rule id, the status and the `Phase` that produced it; under `SecRuleEngine DetectionOnly` no method returns one, and the first a rule asked for is `Verdict::would_interrupt` (D58); phases are an enum so response phases can be added without breaking callers (D4). `Resolver` returns file bytes owned, not borrowed: loading is not the request path (D51, D53).
 
 The engine does no I/O and spawns no threads (D10, D12); the runtime and the integrations own both. An in-process embedding (tower, pingora) calls this API directly.
 

@@ -44,10 +44,6 @@ mod url_decode_uni;
 
 use std::borrow::Cow;
 
-#[expect(
-    unused_imports,
-    reason = "M0.8, the evaluator, is the first reader of the cache"
-)]
 pub(crate) use cache::{CacheIdx, TransformCache, ValueId};
 
 /// What one transformation gives back.
@@ -149,10 +145,6 @@ impl Transformation {
     }
 
     /// The transformation of a parsed `t:` action, `None` for `t:none` and for those not ported yet.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M0.8, the evaluator, is the first caller")
-    )]
     pub(crate) const fn from_parsed(parsed: crate::seclang::Transformation) -> Option<Self> {
         use crate::seclang::Transformation as Parsed;
         match parsed {
@@ -201,10 +193,6 @@ impl Transformation {
 ///
 /// The output borrows from `input` as long as no step copies.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "M0.5, the compiler, is the first caller")
-)]
 pub(crate) fn apply_chain<'a>(chain: &[Transformation], input: &'a [u8]) -> Cow<'a, [u8]> {
     let mut value = Cow::Borrowed(input);
     for step in chain {

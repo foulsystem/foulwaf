@@ -27,14 +27,38 @@ pub enum RunError {
 /// Pass, fail and skip counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Counts {
-    /// Tests whose checked expectations held.
+    /// Tests whose checked expectations held: `confirmed + vacuous`.
     pub passed: u32,
+    /// Passes where a stage expected rules and the engine matched them ([`Outcome::Confirmed`]).
+    pub confirmed: u32,
+    /// Passes that only satisfy absences, which an engine that matches nothing satisfies too ([`Outcome::Vacuous`]).
+    pub vacuous: u32,
     /// Tests that failed.
     pub failed: u32,
     /// Tests with nothing the runner can check yet (see [`Outcome::Pending`]).
     pub pending: u32,
     /// Tests on the skip list.
     pub skipped: u32,
+}
+
+impl Counts {
+    fn pass(&mut self, vacuous: bool) {
+        self.passed += 1;
+        if vacuous {
+            self.vacuous += 1;
+        } else {
+            self.confirmed += 1;
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.passed += other.passed;
+        self.confirmed += other.confirmed;
+        self.vacuous += other.vacuous;
+        self.failed += other.failed;
+        self.pending += other.pending;
+        self.skipped += other.skipped;
+    }
 }
 
 /// What the suite holds.
@@ -146,10 +170,11 @@ impl Report {
             status_unchecked += u32::from(result.status_unchecked);
             overrides_applied += u32::from(result.overridden);
             match result.outcome {
-                Outcome::Pass => {
+                outcome @ (Outcome::Confirmed | Outcome::Vacuous) => {
                     passing.insert(test.id());
-                    counts.passed += 1;
-                    total.passed += 1;
+                    let vacuous = matches!(outcome, Outcome::Vacuous);
+                    counts.pass(vacuous);
+                    total.pass(vacuous);
                 }
                 Outcome::Pending => {
                     counts.pending += 1;
@@ -242,22 +267,19 @@ impl Report {
             let group = groups
                 .entry(path.split_once('/').map_or("", |(dir, _)| dir))
                 .or_default();
-            group.passed += c.passed;
-            group.failed += c.failed;
-            group.pending += c.pending;
-            group.skipped += c.skipped;
+            group.add(c);
         }
         for (group, c) in &groups {
             let _ = writeln!(
                 out,
-                "  {group:<45} pass {:>4}  fail {:>4}  pending {:>3}  skip {:>3}",
-                c.passed, c.failed, c.pending, c.skipped
+                "  {group:<45} pass {:>4} (vacuous {:>3})  fail {:>4}  pending {:>3}  skip {:>3}",
+                c.passed, c.vacuous, c.failed, c.pending, c.skipped
             );
         }
         let _ = writeln!(
             out,
-            "total: pass {}  fail {}  pending {}  skip {}  of {}",
-            t.passed, t.failed, t.pending, t.skipped, self.selected
+            "total: pass {} (confirmed {}, vacuous {})  fail {}  pending {}  skip {}  of {}",
+            t.passed, t.confirmed, t.vacuous, t.failed, t.pending, t.skipped, self.selected
         );
         let _ = writeln!(
             out,

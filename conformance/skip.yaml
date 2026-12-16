@@ -1,6 +1,14 @@
 # Tests the in-process runner cannot express (D34, check 1; D52). Every entry has a reason; an entry that names no
 # selected test fails the run.
 #
+# Skip and override differ in what the expectation needs. An override (`third_party/coreruleset/tests/regression/
+# coraza-overrides.yaml`, applied by the runner) replaces an expectation with the one CRS records for Coraza, and the
+# test then passes or fails on the engine's behaviour. A skip is a test whose expectation, overridden or not, holds only
+# because of what the rig's transport did to the request. The runner sends the request as the test wrote it, so it
+# fails such a test although the engine is right: the 17 `transport:` entries below that have an override expect an
+# absence (`no_expect_ids`) which only the dropped header or the rewritten request produces, and each fails with
+# `rule <id> matched` when it is not skipped (checked on the M0.8 run).
+#
 # `expect_error` asserts that the transport fails, and there is no transport in process.
 #
 # The tests with `log.match_regex` or `log.no_match_regex` are not skipped: the runner compares their rule ids and
@@ -8,3 +16,41 @@
 skip:
   - test: "920430-5"
     reason: "expect_error: go-ftw sees a premature EOF on the HTTP/0.9 response HAProxy never produces; asserts a transport failure"
+  - test: "933110-3"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-13"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-14"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-20"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-21"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-22"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-24"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-25"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-26"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933110-27"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
+  - test: "933220-2"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933220); the override's absence holds only because of that"
+  - test: "933220-4"
+    reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933220); the override's absence holds only because of that"
+  - test: "944140-3"
+    reason: "transport: X_Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 944140); the override's absence holds only because of that"
+  - test: "944140-8"
+    reason: "transport: X_Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 944140); the override's absence holds only because of that"
+  - test: "920100-5"
+    reason: "transport: Go parses the CONNECT target as an authority before Coraza runs (coraza-overrides.yaml, rule 920100); the override's absence holds only because of that"
+  - test: "920430-8"
+    reason: "transport: Go answers HTTP/4.0 with 505 before Coraza runs (coraza-overrides.yaml, rule 920430); the override's absence holds only because of that"
+  - test: "920610-2"
+    reason: "transport: Go escapes the raw fragment of the URI before Coraza runs (coraza-overrides.yaml, rule 920610); the override's absence holds only because of that"
+  - test: "920181-1"
+    reason: "transport: Go's server reads the chunked body and deletes the Transfer-Encoding header before the handler runs (go1.26.1 src/net/http/transfer.go:636); the Go version of the rig's Caddy image is not pinned in the checkout, so that is the behaviour of the local Go, observed not cited for the rig"
+  - test: "921140-1"
+    reason: "transport: Go's server answers 400 to a control character other than SP or HTAB in a header value (go1.26.1 src/net/http/server.go:1033-1035, httpguts.ValidHeaderFieldValue); the request never reaches Coraza. Same caveat on the Go version of the rig's Caddy image"

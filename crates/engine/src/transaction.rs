@@ -1,9 +1,14 @@
 //! The transaction: one request's evaluation state, and what it returns.
 
-use std::marker::PhantomData;
 use std::net::IpAddr;
 
+use crate::eval::{self, Flow, PhaseSlot};
+use crate::operator::atoi;
 use crate::program::Program;
+use crate::seclang::{RuleEngine, Variable};
+use crate::state::State;
+
+pub use crate::seclang::Severity;
 
 /// The two ends of the connection a request arrived on.
 #[derive(Clone, Copy, Debug)]
@@ -20,7 +25,7 @@ pub struct Connection {
 
 /// The phase that produced an [`Interruption`].
 ///
-/// Only the request phases exist (D4); response phases are added without breaking callers.
+/// Only the phases that run exist (D4); the response phases are added without breaking callers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Phase {
@@ -28,6 +33,9 @@ pub enum Phase {
     RequestHeaders,
     /// Phase 2: request body.
     RequestBody,
+    /// Phase 5: logging. A rule there can ask for an interruption, and nobody is left to enforce it: the transaction
+    /// ends in the same call, so [`Verdict::interruption`] is where it shows (D58).
+    Logging,
 }
 
 /// A rule's order to stop processing the request.
@@ -35,27 +43,47 @@ pub enum Phase {
 pub struct Interruption {
     /// The id of the rule that interrupted.
     pub rule_id: u32,
-    /// The HTTP status the rule asks for.
+    /// The HTTP status the rule asks for: its `status`, or 403 (`coraza
+    /// 4e7f9751:internal/actions/deny.go:36-42`).
     pub status: u16,
     /// The phase the rule ran in.
     pub phase: Phase,
 }
 
-/// A rule that matched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A rule that matched and that is logged.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatchedRule {
     /// The rule's id.
     pub id: u32,
+    /// The rule's `severity`, if it has one.
+    pub severity: Option<Severity>,
+    /// The rule's `tag`s, in order.
+    pub tags: Vec<String>,
+    /// The rule's `msg` with its macros expanded as they stood when the rule matched; empty when it has none. Bytes,
+    /// because a macro may hold request bytes.
+    pub msg: Vec<u8>,
+    /// The rule's `logdata`, expanded as `msg` is; empty when `msg` is, because Coraza keeps the data of the match
+    /// that gave the message (`coraza 4e7f9751:internal/corazawaf/transaction.go:621-628`).
+    pub log_data: Vec<u8>,
 }
 
-/// What [`Transaction::process_logging`] returns: the matched rules and the anomaly scores.
+/// What [`Transaction::process_logging`] returns: what the transaction decided and what it matched.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Verdict {
-    /// The rules CRS would log, in the order they matched: a `nolog` rule never appears, and a chain appears once,
-    /// through its starter. This is the set the tests' `expect_ids` and `no_expect_ids` are read against (D52).
+    /// The interruption to enforce: the last one a rule asked for while `SecRuleEngine` was `On`. `None` under
+    /// `DetectionOnly`.
+    pub interruption: Option<Interruption>,
+    /// Under `DetectionOnly`, the first interruption a rule asked for and the engine did not enforce
+    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-352`); `None` when the engine is `On`.
+    pub would_interrupt: Option<Interruption>,
+    /// The rules that matched and are logged, in the order they matched: a `nolog` rule is not here, and a chain is
+    /// here once, as its starter. It is the set the tests' `expect_ids` and `no_expect_ids` are read against (D52).
     pub matched_rules: Vec<MatchedRule>,
-    /// `TX:inbound_anomaly_score`, the sum of the per-paranoia-level scores CRS keeps.
-    pub inbound_anomaly_score: u32,
+    /// `TX:blocking_inbound_anomaly_score`, which rule 949110 compares with the threshold; 0 when no rule set it.
+    pub blocking_anomaly_score: u32,
+    /// `TX:detection_inbound_anomaly_score`: the score of every rule that ran, whatever the blocking paranoia
+    /// level; 0 when no rule set it.
+    pub detection_anomaly_score: u32,
 }
 
 /// A body that could not be buffered.
@@ -66,39 +94,82 @@ pub enum BodyError {
     LimitExceeded,
 }
 
+/// A transaction that cannot go on (D10, D40): the runtime answers its request with `error` set and drops the
+/// transaction.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A rule reached `initcol`, which compiles and never runs (D2).
+    #[error("rule {rule_id} reached initcol, which the engine does not run")]
+    InitCol {
+        /// The rule that holds the action.
+        rule_id: u32,
+    },
+    /// The program is inconsistent with itself: an id the compiler made names nothing. It is a bug, reported here in
+    /// place of a panic.
+    #[error("the program is inconsistent: {0}")]
+    Inconsistent(&'static str),
+    /// A phase was called twice, or before the phase it follows: headers, then body, then logging, each at most
+    /// once (D58). `last` is the last phase that ran, `None` before the first.
+    #[error("{called:?} called out of order: the last phase run is {last:?}")]
+    PhaseOrder {
+        /// The phase the caller asked for.
+        called: Phase,
+        /// The phase that ran last.
+        last: Option<Phase>,
+    },
+}
+
 /// One request's evaluation state, owned by one thread. Call the methods in the order of the phases.
 ///
 /// `'p` is the [`Program`] and `'r` the request: the request line and the headers are not copied, so the buffers
 /// handed to [`Transaction::request_line`] and [`Transaction::request_header`] must outlive the transaction (D57).
 /// Values derived from the body (M0.11) are owned, because chunks arrive across calls and none outlives its call.
+/// The program outlives the request (`'p: 'r`), because `TX` borrows the program's setup snapshot.
+///
+/// After an [`Error`] the transaction is good for nothing but to be dropped.
 #[derive(Debug)]
-pub struct Transaction<'p, 'r> {
-    program: PhantomData<&'p Program>,
-    request: PhantomData<&'r [u8]>,
+pub struct Transaction<'p: 'r, 'r> {
+    program: &'p Program,
+    state: State<'r>,
+    flow: Flow,
+    /// The last phase that ran: what [`Transaction::run`] checks the order against.
+    last_phase: Option<Phase>,
 }
 
-#[expect(
-    unused_variables,
-    reason = "M0.3 stub: the transaction matches nothing until M0.4"
-)]
-impl<'p, 'r> Transaction<'p, 'r> {
+impl<'p: 'r, 'r> Transaction<'p, 'r> {
     pub(crate) fn new(program: &'p Program, conn: Connection) -> Self {
+        let compiled = program.compiled();
         Self {
-            program: PhantomData,
-            request: PhantomData,
+            program,
+            state: State::new(
+                &compiled.initial_tx,
+                &conn,
+                compiled.settings.argument_limit,
+            ),
+            flow: Flow::new(compiled.settings.rule_engine),
+            last_phase: None,
         }
     }
 
     /// Records the request line: method, request target as sent, and protocol (`HTTP/1.1`; empty if absent).
-    pub fn request_line(&mut self, method: &'r [u8], uri: &'r [u8], proto: &'r [u8]) {}
+    pub fn request_line(&mut self, method: &'r [u8], uri: &'r [u8], proto: &'r [u8]) {
+        self.state.collections.request_line(method, uri, proto);
+    }
 
     /// Records one request header, in the order received.
-    pub fn request_header(&mut self, name: &'r [u8], value: &'r [u8]) {}
+    pub fn request_header(&mut self, name: &'r [u8], value: &'r [u8]) {
+        self.state.collections.add_header(name, value);
+    }
 
     /// Runs phase 1. Returns the interruption, if a rule interrupts.
-    #[must_use]
-    pub fn process_request_headers(&mut self) -> Option<Interruption> {
-        None
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PhaseOrder`] when a phase already ran, and another [`Error`] when the transaction cannot go
+    /// on.
+    pub fn process_request_headers(&mut self) -> Result<Option<Interruption>, Error> {
+        self.run(PhaseSlot::RequestHeaders)
     }
 
     /// Appends a chunk to the request body, within the configured limits and limit actions.
@@ -107,24 +178,82 @@ impl<'p, 'r> Transaction<'p, 'r> {
     ///
     /// Returns [`BodyError::LimitExceeded`] when the limit action rejects the body.
     pub fn request_body_chunk(&mut self, chunk: &[u8]) -> Result<(), BodyError> {
+        let _ = chunk;
         Ok(())
     }
 
     /// Tells the engine that the body it got is not the whole body (D35). Call it only when the integration knows.
     pub fn request_body_truncated(&mut self) {}
 
-    /// Runs phase 2. Returns the interruption, if a rule interrupts.
+    /// Runs phase 2, unless phase 1 interrupted. Returns the interruption, if a rule interrupts. Body handling lands in
+    /// M0.11: until then the phase runs its rules against a request with no body.
     ///
     /// # Errors
     ///
-    /// Returns a [`BodyError`] when the body cannot be processed under the configured limits.
-    pub fn process_request_body(&mut self) -> Result<Option<Interruption>, BodyError> {
-        Ok(None)
+    /// Returns [`Error::PhaseOrder`] unless phase 1 ran and phase 2 did not, and another [`Error`] when the
+    /// transaction cannot go on.
+    pub fn process_request_body(&mut self) -> Result<Option<Interruption>, Error> {
+        self.run(PhaseSlot::RequestBody)
     }
 
-    /// Ends the transaction and returns its [`Verdict`]: the matched rules and the anomaly scores.
-    #[must_use]
-    pub fn process_logging(self) -> Verdict {
-        Verdict::default()
+    /// Ends the transaction and returns its [`Verdict`]: the decision, the matched rules and the anomaly scores.
+    /// Runs phase 5 first, which runs even after an interruption (D4), and after any earlier phase: an integration
+    /// that stops at an interruption skips the body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] when the transaction cannot go on.
+    pub fn process_logging(mut self) -> Result<Verdict, Error> {
+        self.run(PhaseSlot::Logging)?;
+        // Reporting only, and the one place the engine names a CRS variable (D58): a score that is absent, negative
+        // or not a number reports as 0, one past `u32::MAX` as `u32::MAX`.
+        let score = |key: &[u8]| {
+            let value = self.state.collections.first_value(Variable::Tx, Some(key));
+            match value.as_deref().map(atoi) {
+                Some(Ok(score)) if score > 0 => u32::try_from(score).unwrap_or(u32::MAX),
+                _ => 0,
+            }
+        };
+        let blocking_anomaly_score = score(b"blocking_inbound_anomaly_score");
+        let detection_anomaly_score = score(b"detection_inbound_anomaly_score");
+        Ok(Verdict {
+            interruption: self.flow.interruption(),
+            would_interrupt: self.flow.would_interrupt(),
+            matched_rules: self.state.take_matched_rules(),
+            blocking_anomaly_score,
+            detection_anomaly_score,
+        })
+    }
+
+    /// Runs a phase, unless a rule turned the engine off: each of Coraza's `Process*` returns before it evaluates
+    /// when `IsRuleEngineOff` (`coraza 4e7f9751:internal/corazawaf/transaction.go:929`, `:1105`, `:1435`).
+    ///
+    /// A call out of order is an error (D58). Coraza skips it silently on `lastPhase` (`transaction.go:933-937` for
+    /// phase 1, `:1113-1127` for phase 2, set at `rulegroup.go:170`); an integration that calls twice or too early
+    /// has a bug, and the engine surfaces it instead of masking it.
+    fn run(&mut self, phase: PhaseSlot) -> Result<Option<Interruption>, Error> {
+        let called = phase.phase();
+        let in_order = matches!(
+            (called, self.last_phase),
+            (Phase::RequestHeaders, None)
+                | (Phase::RequestBody, Some(Phase::RequestHeaders))
+                | (Phase::Logging, _)
+        );
+        if !in_order {
+            return Err(Error::PhaseOrder {
+                called,
+                last: self.last_phase,
+            });
+        }
+        self.last_phase = Some(called);
+        if self.flow.rule_engine() != RuleEngine::Off {
+            eval::run_phase(
+                self.program.compiled(),
+                phase,
+                &mut self.state,
+                &mut self.flow,
+            )?;
+        }
+        Ok(self.flow.interruption())
     }
 }

@@ -53,11 +53,13 @@ impl Default for Captures<'_> {
 
 impl<'v> Captures<'v> {
     /// The number of groups to write: the regex's groups including group 0, at most [`MAX_GROUPS`].
+    #[cfg(test)]
     pub(crate) const fn len(&self) -> usize {
         self.len
     }
 
     /// Whether there is nothing to write.
+    #[cfg(test)]
     pub(crate) const fn is_empty(&self) -> bool {
         self.len == 0
     }

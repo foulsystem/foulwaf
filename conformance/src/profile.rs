@@ -25,6 +25,18 @@ SecAction "id:900340,phase:1,pass,t:none,nolog,setvar:tx.max_file_size=64100"
 SecAction "id:900350,phase:1,pass,t:none,nolog,setvar:tx.combined_file_sizes=65535"
 "#;
 
+/// The plugin files CRS's test rig loads before the rules: configuration, then `-before`, each group in glob order
+/// (`INSTALL.md:103-104`: `plugins/*-config.conf`, then `plugins/*-before.conf`). The rig's own image holds its include
+/// outside the checkout, so the order is that of the documented one, which sorts `crs-test-plugin` before `empty`.
+const PLUGINS_BEFORE: &[&str] = &[
+    "empty-config.conf",
+    "crs-test-plugin-before.conf",
+    "empty-before.conf",
+];
+
+/// The plugin files it loads after the rules.
+const PLUGINS_AFTER: &[&str] = &["empty-after.conf"];
+
 /// Why the rule set could not be read.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot read {}", path.display())]
@@ -64,6 +76,16 @@ impl Profile {
             ),
             ("overrides.conf".to_owned(), OVERRIDES.as_bytes().to_vec()),
         ];
+        // The coraza-caddy service of CRS's own rig mounts `tests/regression/plugins` as the plugins directory
+        // (`tests/docker-compose.yml:143`), and the CRS include order loads a plugin's `-config` and `-before` files
+        // before the rules and its `-after` files after them. `PLUGINS_BEFORE` and `PLUGINS_AFTER` list them in that
+        // order; the tests of 901600 to 901660 need `crs-test-plugin-before.conf`.
+        for name in PLUGINS_BEFORE {
+            sources.push((
+                (*name).to_owned(),
+                read(&crs.join("tests/regression/plugins").join(name))?,
+            ));
+        }
         let rules = crs.join("rules");
         let mut names: Vec<PathBuf> = fs::read_dir(&rules)
             .map_err(|source| ProfileError {
@@ -84,6 +106,12 @@ impl Profile {
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             sources.push((name, read(&path)?));
+        }
+        for name in PLUGINS_AFTER {
+            sources.push((
+                (*name).to_owned(),
+                read(&crs.join("tests/regression/plugins").join(name))?,
+            ));
         }
         Ok(Self { sources })
     }

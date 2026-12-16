@@ -24,6 +24,7 @@ mod tables;
 mod tests;
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 pub(crate) use ir::{Op, PHASES};
 pub(crate) use setup::Snapshot;
@@ -32,7 +33,7 @@ pub(crate) use tables::TableParts;
 use self::lower::{Lowering, Placed};
 use self::tables::Tables;
 use crate::program::{CompileError, Resolver};
-use crate::seclang::Node;
+use crate::seclang::{Node, RuleEngine, Setting};
 
 /// What compiling a rule set produced: immutable, and shared by every transaction.
 #[derive(Debug)]
@@ -43,7 +44,48 @@ pub(crate) struct Compiled {
     pub(crate) tables: TableParts,
     /// The `TX` collection after the setup rules ran, keys lowercase (D9).
     pub(crate) initial_tx: Snapshot,
+    pub(crate) settings: Settings,
     pub(crate) stats: Stats,
+}
+
+/// The directives the engine reads at run time; the last of each kind wins (`SecRuleEngine`, `SecArgumentsLimit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settings {
+    /// The mode a transaction starts in; `ctl:ruleEngine` changes it per transaction. `On` when no directive says
+    /// (`coraza 4e7f9751:internal/corazawaf/waf.go:357`).
+    pub(crate) rule_engine: RuleEngine,
+    /// `SecArgumentsLimit`; 1000 when no directive says (`waf.go:377`).
+    pub(crate) argument_limit: NonZeroUsize,
+}
+
+/// `SecArgumentsLimit` when no directive says (`waf.go:377`).
+const DEFAULT_ARGUMENT_LIMIT: NonZeroUsize = match NonZeroUsize::new(1000) {
+    Some(limit) => limit,
+    None => NonZeroUsize::MIN,
+};
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            rule_engine: RuleEngine::On,
+            argument_limit: DEFAULT_ARGUMENT_LIMIT,
+        }
+    }
+}
+
+impl Settings {
+    /// Takes the value of a directive this struct holds; any other setting is not the evaluator's.
+    fn apply(&mut self, setting: &Setting) {
+        match *setting {
+            Setting::RuleEngine(mode) => self.rule_engine = mode,
+            Setting::ArgumentsLimit(limit) => {
+                if let Some(limit) = usize::try_from(limit).ok().and_then(NonZeroUsize::new) {
+                    self.argument_limit = limit;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What a compile counted, for the startup log and for the tests' golden snapshot.
@@ -72,7 +114,7 @@ pub(crate) struct Stats {
 /// Any [`CompileError`] of the passes: a rule without an id, an exclusion naming a rule that does not exist, a regex
 /// the `regex` crate rejects, a `skipAfter` whose marker does not follow it, an unresolvable `@pmFromFile`.
 pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compiled, CompileError> {
-    let items = draft::group(nodes)?;
+    let (items, settings) = draft::group(nodes)?;
 
     let mut tables = Tables::default();
     let mut placed = Vec::with_capacity(items.len());
@@ -116,6 +158,7 @@ pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compi
         phases,
         tables: parts,
         initial_tx,
+        settings,
         stats,
     })
 }

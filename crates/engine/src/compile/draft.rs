@@ -9,6 +9,7 @@
 
 use std::num::NonZeroU16;
 
+use super::Settings;
 use super::exclusions;
 use super::ir::{Disposition, PHASES, Site, phase_index};
 use crate::program::CompileError;
@@ -99,15 +100,17 @@ pub(super) enum Exclusion {
     },
 }
 
-/// Folds directives into rules and markers, applying the exclusions on the way.
+/// Folds directives into rules and markers, applying the exclusions on the way, and reads the [`Settings`] the
+/// engine needs at run time.
 ///
 /// # Errors
 ///
 /// [`CompileError::Invalid`] for a rule without an id, an id used twice among the rules still loaded, a `chain` with
 /// no rule after it, a chain link that carries what only a chain starter may, a malformed or repeated
 /// `SecDefaultAction`, and what [`exclusions::apply`] refuses.
-pub(super) fn group(nodes: Vec<Node>) -> Result<Vec<Item>, CompileError> {
+pub(super) fn group(nodes: Vec<Node>) -> Result<(Vec<Item>, Settings), CompileError> {
     let mut items = Vec::new();
+    let mut settings = Settings::default();
     let mut defaults: [Option<Defaults>; PHASES] = [None; PHASES];
     // The rule whose last link says `chain`, waiting for the next link.
     let mut open: Option<Draft> = None;
@@ -170,11 +173,10 @@ pub(super) fn group(nodes: Vec<Node>) -> Result<Vec<Item>, CompileError> {
                         let update = Exclusion::UpdateActionById { ids, actions };
                         exclusions::apply(&mut items, update, &site)?;
                     }
-                    // Parsed and checked by the parser; the program takes no setting from them yet (M0.8 reads
-                    // `SecRuleEngine`; D46 ignores `SecRxPreFilter`). `Rule` and `Action` were taken by the arms
-                    // above this `match`.
+                    Directive::Setting(setting) => settings.apply(&setting),
+                    // Parsed and checked by the parser; the program takes no other setting from them (D46 ignores
+                    // `SecRxPreFilter`). `Rule` and `Action` were taken by the arms above this `match`.
                     Directive::ComponentSignature(_)
-                    | Directive::Setting(_)
                     | Directive::Rule(_)
                     | Directive::Action(_) => {}
                 }
@@ -199,7 +201,7 @@ pub(super) fn group(nodes: Vec<Node>) -> Result<Vec<Item>, CompileError> {
     if let Some(draft) = open {
         return Err(invalid("a chain has no rule after it", &draft.site));
     }
-    Ok(items)
+    Ok((items, settings))
 }
 
 /// Starts a rule from its first link: the id and the phase. The id must be free among the rules still loaded, as in

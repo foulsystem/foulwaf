@@ -30,12 +30,13 @@ use std::sync::Arc;
 
 use crate::program::{CompileError, Resolver, Source};
 
-pub(crate) use action::{Action, RulePhase, SetVarOperation, Severity, Transformation};
+pub use action::Severity;
+pub(crate) use action::{Action, RulePhase, SetVarOperation, Transformation};
 pub(crate) use ctl::Ctl;
-pub(crate) use directive::Directive;
+pub(crate) use directive::{Directive, Setting};
 pub(crate) use operator::{Operator, OperatorCall};
 pub(crate) use template::{Macro, Segment, Template};
-pub(crate) use value::{IdRange, RuleId};
+pub(crate) use value::{IdRange, RuleEngine, RuleId};
 pub(crate) use variable::{Mode, Selector, Variable, VariableRef};
 
 /// `Include` directives allowed in one load, counted across all sources and nesting levels, as in Coraza

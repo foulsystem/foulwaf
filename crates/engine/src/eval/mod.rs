@@ -1,0 +1,273 @@
+//! The evaluator: runs one phase of a [`Compiled`] program against a transaction's [`State`] (D58).
+//!
+//! It is the one place that knows both a rule and the state; everything it calls is a seam built earlier: targets are
+//! resolved by `Collections::select` (D57), values transformed through the [`TransformCache`](crate::transform)
+//! (D55), operators run by [`Bound::matches`](crate::operator::Bound::matches) (D56), and macros read through
+//! [`MacroSource`](crate::operator::MacroSource).
+//!
+//! # One op
+//!
+//! An op is a rule with its chain folded. Its links run in order, and every one must match
+//! (`coraza 4e7f9751:internal/corazawaf/rule.go:363-388`). A link visits its targets in order, and for each target:
+//!
+//! 1. **select** the values (a shared borrow of the collections);
+//! 2. **transform** each through the cache, then **match** it, still on borrowed bytes; a value that matches is
+//!    copied into a [`Hit`], the only allocation of the request path for a rule that matches (D51);
+//! 3. the borrow ends, and each hit is **replayed** in value order: captures, `MATCHED_VAR*`, then the link's
+//!    effects (`setvar`, `ctl`), then, for a one-link rule, the message.
+//!
+//! So actions run once per matched value (`rule.go:296-317`, `matchVariable` runs the actions of every match), where
+//! parapet runs them once per rule; `tests::each_matched_value_runs_the_actions` is the regression. They run even when
+//! a later link of the chain fails, as Coraza's do. What runs only once, and only when the whole chain matched, is
+//! the disruptive part: `deny`, `skipAfter` and the matched-rule record (`rule.go:401-422`, "disruptive actions and
+//! flow only by parent rules").
+//!
+//! # One phase
+//!
+//! Ops run in order (`rulegroup.go:184-312`). A skip is an index jump (`skipAfter` is compiled to one, D54). Before
+//! each op the loop stops if the request is interrupted, except in the logging phase (`:188`); `MATCHED_VARS` is
+//! emptied (`:281-283`); after it, the loop stops if `ctl:ruleEngine=Off` ran (`:305-311`).
+//!
+//! # Not here
+//!
+//! No scoring: `TX:blocking_inbound_anomaly_score` is written by CRS's `setvar` and read by 949110's `@ge` (D9).
+//! `multiMatch`, the `ctl:` forms that remove rules and the response phases are later milestones (D58).
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
+mod link;
+mod setvar;
+
+use crate::compile::Compiled;
+use crate::compile::ir::{Disposition, Op};
+use crate::operator::{MacroSource, Scratch};
+use crate::seclang::{RuleEngine, Template};
+use crate::state::State;
+use crate::transaction::{Error, Interruption, MatchedRule, Phase};
+use crate::transform::CacheIdx;
+
+#[cfg(test)]
+mod tests;
+
+/// The phases that run (D4): the position of each in [`Compiled::phases`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PhaseSlot {
+    RequestHeaders,
+    RequestBody,
+    Logging,
+}
+
+impl PhaseSlot {
+    const fn index(self) -> usize {
+        match self {
+            Self::RequestHeaders => 0,
+            Self::RequestBody => 1,
+            Self::Logging => 4,
+        }
+    }
+
+    pub(crate) const fn phase(self) -> Phase {
+        match self {
+            Self::RequestHeaders => Phase::RequestHeaders,
+            Self::RequestBody => Phase::RequestBody,
+            Self::Logging => Phase::Logging,
+        }
+    }
+}
+
+/// What the rules decide while a transaction runs, besides what they write to the collections.
+#[derive(Debug)]
+pub(crate) struct Flow {
+    /// `SecRuleEngine`, then whatever `ctl:ruleEngine` made of it.
+    rule_engine: RuleEngine,
+    interruption: Option<Interruption>,
+    would_interrupt: Option<Interruption>,
+    /// Kept from one rule to the next so that expanding and matching stop allocating (D51).
+    buffers: Buffers,
+}
+
+/// Where macros are expanded to, and the scratch a link works in.
+#[derive(Debug, Default)]
+struct Buffers {
+    /// The operand of the operator.
+    operand: Scratch,
+    /// The key of a `setvar`.
+    key: Vec<u8>,
+    /// The value of a `setvar`, and a message.
+    value: Vec<u8>,
+    /// The text a `setvar` interprets: the sign of `=+` or `=-`, then the value.
+    text: Vec<u8>,
+    /// The cache entry of each value a link selected, in order.
+    cached: Vec<Option<CacheIdx>>,
+    /// The values a link's operator matched, emptied after each target.
+    hits: Vec<link::Hit>,
+}
+
+impl Flow {
+    pub(crate) fn new(rule_engine: RuleEngine) -> Self {
+        Self {
+            rule_engine,
+            interruption: None,
+            would_interrupt: None,
+            buffers: Buffers::default(),
+        }
+    }
+
+    pub(crate) const fn rule_engine(&self) -> RuleEngine {
+        self.rule_engine
+    }
+
+    pub(crate) const fn interruption(&self) -> Option<Interruption> {
+        self.interruption
+    }
+
+    pub(crate) const fn would_interrupt(&self) -> Option<Interruption> {
+        self.would_interrupt
+    }
+
+    /// `Transaction.Interrupt` (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-353`): with the engine `On` the
+    /// interruption stands, and a later one replaces it; under `DetectionOnly` the first is kept and nothing stops;
+    /// `Off` keeps none.
+    fn interrupt(&mut self, interruption: Interruption) {
+        match self.rule_engine {
+            RuleEngine::On => self.interruption = Some(interruption),
+            RuleEngine::DetectionOnly => {
+                self.would_interrupt.get_or_insert(interruption);
+            }
+            RuleEngine::Off => {}
+        }
+    }
+}
+
+/// Runs the ops of `phase`.
+///
+/// # Errors
+///
+/// An [`Error`] when a rule reaches `initcol` or the program names a table entry it lacks.
+pub(crate) fn run_phase(
+    compiled: &Compiled,
+    phase: PhaseSlot,
+    state: &mut State<'_>,
+    flow: &mut Flow,
+) -> Result<(), Error> {
+    let ops = compiled
+        .phases
+        .get(phase.index())
+        .ok_or(Error::Inconsistent("a phase has no list of ops"))?;
+    let mut next = 0_usize;
+    while let Some(op) = ops.get(next) {
+        if flow.interruption.is_some() && phase != PhaseSlot::Logging {
+            break;
+        }
+        state.collections.reset_matched_vars();
+        let jump = eval_op(compiled, phase, op, state, flow)?;
+        if flow.rule_engine == RuleEngine::Off {
+            break;
+        }
+        next = jump.unwrap_or_else(|| next.saturating_add(1));
+    }
+    Ok(())
+}
+
+/// The message a rule matched with, picked among its matches (`transaction.go:621-628`: the first match whose
+/// message is not empty gives both).
+#[derive(Debug, Default)]
+struct Picked {
+    msg: Vec<u8>,
+    log_data: Vec<u8>,
+}
+
+/// Evaluates one op. Returns the op index to jump to when the whole chain matched and the rule says `skipAfter`.
+fn eval_op(
+    compiled: &Compiled,
+    phase: PhaseSlot,
+    op: &Op,
+    state: &mut State<'_>,
+    flow: &mut Flow,
+) -> Result<Option<usize>, Error> {
+    let single = op.links.len() == 1;
+    let mut picked = Picked::default();
+    for (position, link) in op.links.iter().enumerate() {
+        // `rule.go:366-372`: a link before this one turned the engine off, so the chain does not go on. A link that
+        // turns it off as the last one still matched.
+        if position > 0 && flow.rule_engine == RuleEngine::Off {
+            return Ok(None);
+        }
+        let matched = link::eval(compiled, op, link, single, state, flow, &mut picked)?;
+        if !matched {
+            return Ok(None);
+        }
+    }
+    if !single && op.log {
+        // `rule.go:390-399`: a chain's message is expanded once, after its last link, from what that link matched.
+        pick_message(compiled, op, state, flow, &mut picked)?;
+    }
+    if op.disposition == Disposition::Deny {
+        flow.interrupt(Interruption {
+            rule_id: op.id.0,
+            status: op.status.map_or(403, std::num::NonZeroU16::get),
+            phase: phase.phase(),
+        });
+    }
+    if op.log {
+        state.push_matched_rule(MatchedRule {
+            id: op.id.0,
+            severity: op.severity,
+            tags: op.tags.iter().map(ToString::to_string).collect(),
+            msg: picked.msg,
+            log_data: picked.log_data,
+        });
+    }
+    Ok(op.skip_to)
+}
+
+/// Expands the op's `msg` and, with it, its `logdata`, unless a match gave a message already.
+fn pick_message(
+    compiled: &Compiled,
+    op: &Op,
+    state: &State<'_>,
+    flow: &mut Flow,
+    picked: &mut Picked,
+) -> Result<(), Error> {
+    let Some(msg) = op.msg else {
+        return Ok(());
+    };
+    if !picked.msg.is_empty() {
+        return Ok(());
+    }
+    let text = expand(compiled, msg, &state.collections, &mut flow.buffers.value)?;
+    if text.is_empty() {
+        return Ok(());
+    }
+    picked.msg = text.to_vec();
+    if let Some(log_data) = op.log_data {
+        let data = expand(
+            compiled,
+            log_data,
+            &state.collections,
+            &mut flow.buffers.value,
+        )?;
+        picked.log_data = data.to_vec();
+    }
+    Ok(())
+}
+
+/// Expands the template `id` into `scratch`; a template with no macro is not copied.
+fn expand<'a>(
+    compiled: &'a Compiled,
+    id: crate::compile::ir::TemplateId,
+    macros: &dyn MacroSource,
+    scratch: &'a mut Vec<u8>,
+) -> Result<&'a [u8], Error> {
+    let template: &'a Template = compiled
+        .tables
+        .templates
+        .get(id.0)
+        .ok_or(Error::Inconsistent(
+            "an op names a template the program lacks",
+        ))?;
+    Ok(crate::operator::expand(template, macros, scratch))
+}

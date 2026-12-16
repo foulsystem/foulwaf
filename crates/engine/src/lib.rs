@@ -6,10 +6,9 @@
 //!
 //! # Status
 //!
-//! This is the public API of ARCHITECTURE.md § Engine API, half built: [`Program::compile`] compiles SecLang
-//! (M0.4, M0.5) into a flat program per phase, and a [`Transaction`] matches nothing yet. It exists so the
-//! conformance runner drives the final API before the engine's logic lands (D22, D28). The evaluator replaces the
-//! bodies, not the signatures.
+//! This is the public API of ARCHITECTURE.md § Engine API: [`Program::compile`] compiles SecLang (M0.4, M0.5) into a
+//! flat program per phase, and a [`Transaction`] evaluates a request against it (M0.8, D58). The body processors
+//! (M0.11) are not in yet: `request_body_chunk` accepts and ignores the body.
 //!
 //! Every method takes bytes: the request is whatever the client sent, not necessarily UTF-8. A `Transaction<'p, 'r>`
 //! borrows the [`Program`] for `'p` and the request bytes it is given for `'r`: the buffers must outlive the
@@ -19,9 +18,10 @@
 
 #[expect(
     dead_code,
-    reason = "M0.6-M0.8, the evaluator, is the first reader of the ops"
+    reason = "fields the evaluator does not read yet: `audit_log`, `ver`, `site` and `stats`; `required_literal`, which D10's prefilter would read and a profile has not asked for (D33); `PmFromFile` and `Deferred`, the operators of M1"
 )]
 mod compile;
+mod eval;
 mod operator;
 mod program;
 #[expect(
@@ -37,5 +37,5 @@ pub mod transform;
 
 pub use program::{CompileError, Program, Resolver, Source, Warning};
 pub use transaction::{
-    BodyError, Connection, Interruption, MatchedRule, Phase, Transaction, Verdict,
+    BodyError, Connection, Error, Interruption, MatchedRule, Phase, Severity, Transaction, Verdict,
 };

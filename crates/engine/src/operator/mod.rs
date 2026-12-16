@@ -14,10 +14,6 @@
     not(test),
     deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
 )]
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "M0.8, the evaluator, is the first caller")
-)]
 
 mod byte_range;
 mod captures;
@@ -28,7 +24,7 @@ mod text;
 
 pub(crate) use byte_range::ByteRange;
 pub(crate) use captures::Captures;
-pub(crate) use expand::MacroSource;
+pub(crate) use expand::{MacroSource, expand};
 pub(crate) use number::atoi;
 
 use crate::compile::TableParts;
@@ -59,6 +55,7 @@ impl Matcher {
     ///
     /// `@pmFromFile` and the operators of M1 ([`Matcher::Deferred`]) match nothing yet. So does an id the tables do not
     /// hold, which the compiler never produces.
+    #[cfg(test)]
     pub(crate) fn evaluate<'v>(
         &self,
         value: &'v [u8],
@@ -145,7 +142,17 @@ impl Bound<'_> {
     /// `captures` is used only when the link captures, and an `@rx` fills it whenever the regex matches, even when
     /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating. They borrow
     /// `value`, so the evaluator copies what it needs on a match before the next value (see [`Captures`]).
+    ///
+    /// An operator not implemented yet ([`Matcher::PmFromFile`], [`Matcher::Deferred`]) never matches, `!` or not: a
+    /// negated one that matched everything would fire every rule the profile guards with `!@pm` (920300) before
+    /// the operator exists to say otherwise.
     pub(crate) fn matches<'v>(&self, value: &'v [u8], captures: &mut Captures<'v>) -> bool {
+        if matches!(
+            self.link.matcher,
+            Matcher::PmFromFile { .. } | Matcher::Deferred(_)
+        ) {
+            return false;
+        }
         let captures = self.link.capture.then_some(captures);
         negate(
             self.link

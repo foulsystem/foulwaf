@@ -29,10 +29,6 @@
     not(test),
     deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
 )]
-#![expect(
-    dead_code,
-    reason = "M0.8, the evaluator, is the first user of the state"
-)]
 
 pub(crate) mod entries;
 mod request;
@@ -46,6 +42,7 @@ use std::num::NonZeroUsize;
 use self::entries::{Entries, Ids, Stored};
 use self::tx::{NotANumber, Tx};
 use crate::compile::Snapshot;
+use crate::operator::MacroSource;
 use crate::seclang::Variable;
 use crate::transaction::{Connection, MatchedRule};
 use crate::transform::TransformCache;
@@ -82,8 +79,9 @@ impl<'a> State<'a> {
         self.matched_rules.push(rule);
     }
 
-    pub(crate) fn matched_rules(&self) -> &[MatchedRule] {
-        &self.matched_rules
+    /// The rules matched, handed to the verdict.
+    pub(crate) fn take_matched_rules(&mut self) -> Vec<MatchedRule> {
+        std::mem::take(&mut self.matched_rules)
     }
 }
 
@@ -227,6 +225,14 @@ impl<'a> Collections<'a> {
     /// (`rulegroup.go:281-282`), not before each link of a chain. `MATCHED_VAR` and `MATCHED_VAR_NAME` stay.
     pub(crate) fn reset_matched_vars(&mut self) {
         self.matched_vars.clear();
+    }
+}
+
+impl MacroSource for Collections<'_> {
+    fn append(&self, variable: Variable, key: Option<&str>, out: &mut Vec<u8>) {
+        if let Some(value) = self.first_value(variable, key.map(str::as_bytes)) {
+            out.extend_from_slice(&value);
+        }
     }
 }
 

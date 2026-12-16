@@ -151,15 +151,14 @@ impl Program {
             .collect()
     }
 
-    /// What compiling counted, for the tests of this crate.
-    #[cfg(test)]
+    /// The compiled rules, for the evaluator.
     pub(crate) fn compiled(&self) -> &Compiled {
         &self.compiled
     }
 
     /// Opens the transaction of one request on this program.
     #[must_use]
-    pub fn transaction<'r>(&self, conn: Connection) -> Transaction<'_, 'r> {
+    pub fn transaction<'p: 'r, 'r>(&'p self, conn: Connection) -> Transaction<'p, 'r> {
         Transaction::new(self, conn)
     }
 }

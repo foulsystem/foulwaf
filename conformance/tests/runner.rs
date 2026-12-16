@@ -1,4 +1,4 @@
-//! Selection, the run against the stub engine, the skip list and the baseline.
+//! Selection, the run against the engine, the skip list and the baseline.
 
 mod common;
 
@@ -12,7 +12,7 @@ use foulwaf_conformance::report::{Report, RunError};
 use foulwaf_conformance::schema;
 use foulwaf_conformance::selection::{EXCLUSIONS, select};
 use foulwaf_conformance::skip::{SkipError, SkipList};
-use foulwaf_engine::Program;
+use foulwaf_engine::{Program, Resolver, Source};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -20,6 +20,23 @@ fn program() -> Program {
     let root = common::root();
     let profile = Profile::load(&root).expect("the rule set is readable");
     Program::compile(&profile.sources(), &RulesDir::new(&root)).expect("compiles")
+}
+
+struct NoFiles;
+
+impl Resolver for NoFiles {
+    fn resolve(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// A program with no rule: it matches nothing, so the tests of the runner's own logic need no rule set.
+fn empty_program() -> Program {
+    let sources = [Source {
+        name: "empty.conf",
+        text: b"SecRuleEngine On\n",
+    }];
+    Program::compile(&sources, &NoFiles).expect("compiles")
 }
 
 /// The shipped skip list.
@@ -41,6 +58,10 @@ fn outcome_of(output: &str) -> Outcome {
 }
 
 fn result_of(output: &str, overrides: &Overrides) -> TestResult {
+    result_with(&empty_program(), output, overrides)
+}
+
+fn result_with(program: &Program, output: &str, overrides: &Overrides) -> TestResult {
     let mut yaml = String::from(
         "meta: {}\nrule_id: 1\ntests:\n  - test_id: 1\n    stages:\n      - input:\n          uri: /\n        output:\n",
     );
@@ -57,7 +78,7 @@ fn result_of(output: &str, overrides: &Overrides) -> TestResult {
         file: &file,
         test: &file.content.tests[0],
     };
-    run_test(&program(), test, overrides)
+    run_test(program, test, overrides)
 }
 
 #[test]
@@ -84,25 +105,52 @@ fn exclusions_cover_the_response_files_and_say_why() {
 }
 
 #[test]
-fn the_stub_matches_nothing_so_only_negative_expectations_pass() {
+fn a_program_with_no_rule_matches_nothing_so_only_negative_expectations_pass() {
     assert!(matches!(
         outcome_of("log:\n  expect_ids: [942100]"),
         Outcome::Fail(Failure::Missing(942_100))
     ));
     assert!(matches!(
         outcome_of("log:\n  no_expect_ids: [942100]"),
-        Outcome::Pass
+        Outcome::Vacuous
     ));
     assert!(matches!(
         outcome_of("log:\n  no_match_regex: '\\[id \"\\d+\"\\]'"),
-        Outcome::Pass
+        Outcome::Vacuous
+    ));
+}
+
+/// A pass is confirmed only by an expected id the engine matched; an absence alone is vacuous (D52).
+#[test]
+fn a_pass_is_confirmed_by_an_expected_id_and_vacuous_by_an_absence_alone() {
+    let program = Program::compile(
+        &[Source {
+            name: "one.conf",
+            text:
+                b"SecRuleEngine On\nSecRule REQUEST_URI \"@streq /\" \"id:942100,phase:1,pass,log\"\n",
+        }],
+        &NoFiles,
+    )
+    .expect("compiles");
+    let outcome = |output| result_with(&program, output, &Overrides::default()).outcome;
+    assert!(matches!(
+        outcome("log:\n  expect_ids: [942100]"),
+        Outcome::Confirmed
+    ));
+    assert!(matches!(
+        outcome("log:\n  expect_ids: [942100]\n  no_expect_ids: [1]"),
+        Outcome::Confirmed
+    ));
+    assert!(matches!(
+        outcome("log:\n  no_expect_ids: [1]"),
+        Outcome::Vacuous
     ));
 }
 
 #[test]
-fn a_status_alone_is_pending_until_interruptions_exist() {
+fn a_status_alone_is_pending_because_it_is_the_servers_under_detection_only() {
     assert!(matches!(outcome_of("status: 403"), Outcome::Pending));
-    // An id the stub does not match fails before the status matters.
+    // An id no rule matches fails before the status matters.
     assert!(matches!(
         outcome_of("status: 403\nlog:\n  expect_ids: [1]"),
         Outcome::Fail(Failure::Missing(1))
@@ -140,7 +188,7 @@ fn an_override_replaces_the_output_of_the_stages_it_names() {
                 - {rule_id: 1, test_ids: [1], reason: r, output: {status: 400}}\n  \
                 - {rule_id: 1, test_ids: [2], reason: r, stage_ids: [1], output: {status: 400}}\n";
     let overrides = Overrides::parse(text, Path::new("o.yaml")).expect("parses");
-    // `1-1` expects an id the stub does not match; the override replaces that with a status alone.
+    // `1-1` expects an id no rule matches; the override replaces that with a status alone.
     let plain = result_of("log:\n  expect_ids: [942100]", &Overrides::default());
     assert!(matches!(plain.outcome, Outcome::Fail(Failure::Missing(_))));
     assert!(!plain.overridden);
@@ -243,12 +291,14 @@ fn the_report_adds_up() {
         (t.passed + t.failed + t.pending + t.skipped) as usize,
         report.selected
     );
+    assert_eq!(t.confirmed + t.vacuous, t.passed);
     let per_file: u32 = report.files.values().map(|c| c.passed).sum();
     assert_eq!(per_file, t.passed);
     assert_eq!(report.failures.len(), t.failed as usize);
     assert_eq!(report.baseline().passing.len(), t.passed as usize);
     let json = serde_json::to_value(&report).expect("serializes");
     assert_eq!(json["selected"], 5214);
+    assert_eq!(json["total"]["vacuous"], t.vacuous);
     assert!(json["files"].is_object());
 }
 
@@ -342,7 +392,7 @@ fn the_baseline_round_trips() {
 }
 
 #[test]
-fn the_shipped_baseline_is_what_the_stub_scores() {
+fn the_shipped_baseline_is_what_the_engine_scores() {
     // The binary is the gate (`just conformance`); this keeps the file honest when only `cargo test` runs.
     let report = Report::run(
         common::corpus(),

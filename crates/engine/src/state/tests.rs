@@ -715,12 +715,19 @@ fn variables_have_names() {
 fn the_state_keeps_the_matched_rules_in_order() {
     let snap = Snapshot::new();
     let mut state = State::new(&snap, &connection(), limit(1000));
-    assert_eq!(state.matched_rules(), []);
-    state.push_matched_rule(MatchedRule { id: 942_100 });
-    state.push_matched_rule(MatchedRule { id: 949_110 });
+    let rule = |id| MatchedRule {
+        id,
+        severity: None,
+        tags: Vec::new(),
+        msg: Vec::new(),
+        log_data: Vec::new(),
+    };
+    assert_eq!(state.take_matched_rules(), []);
+    state.push_matched_rule(rule(942_100));
+    state.push_matched_rule(rule(949_110));
     assert_eq!(
         state
-            .matched_rules()
+            .take_matched_rules()
             .iter()
             .map(|r| r.id)
             .collect::<Vec<_>>(),

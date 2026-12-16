@@ -1,0 +1,198 @@
+//! One link of a chain: select, transform, match, then replay what the matches call for (D57's contract).
+
+use std::borrow::Cow;
+
+use super::{Buffers, Flow, Picked, pick_message, setvar};
+use crate::compile::Compiled;
+use crate::compile::ir::{Effect, Link, Matcher, Op, Target};
+use crate::operator::{Captures, Env};
+use crate::seclang::{Ctl, Variable};
+use crate::state::State;
+use crate::transaction::Error;
+use crate::transform::apply_chain;
+
+/// A value the operator matched, copied out of the selection so that the writes it calls for can borrow the
+/// collections mutably (D57).
+#[derive(Debug)]
+pub(super) struct Hit {
+    variable: Variable,
+    key: Vec<u8>,
+    /// The value the operator matched: transformed, if a `t:` changed it.
+    value: Vec<u8>,
+    /// The groups of `@rx`, when the link captures.
+    captures: Vec<Vec<u8>>,
+}
+
+/// Evaluates `link`; true when it matched at least one value.
+///
+/// A link that is the whole of a `SecAction` has no target and matches once, without a value
+/// (`coraza 4e7f9751:internal/corazawaf/rule.go:213-229`: the forced match has empty match data; it leaves
+/// `MATCHED_VAR` as it was, where Coraza sets it to an unknown variable's empty value, which no CRS rule reads).
+/// Any other link with no value to inspect does not match, negated or not (`rule.go:238-354`: the operator runs
+/// once per value).
+pub(super) fn eval(
+    compiled: &Compiled,
+    op: &Op,
+    link: &Link,
+    single: bool,
+    state: &mut State<'_>,
+    flow: &mut Flow,
+    picked: &mut Picked,
+) -> Result<bool, Error> {
+    if link.targets.is_empty() && matches!(link.matcher, Matcher::Always) {
+        run_effects(compiled, op, link, state, flow)?;
+        if single && op.log {
+            pick_message(compiled, op, state, flow, picked)?;
+        }
+        return Ok(true);
+    }
+    let mut matched = false;
+    for target in &link.targets {
+        // Taken out of the flow while the hits are replayed, because replaying borrows the flow; put back, emptied,
+        // for the next target (D51).
+        let mut hits = std::mem::take(&mut flow.buffers.hits);
+        collect(compiled, link, target, state, flow, &mut hits)?;
+        for hit in hits.drain(..) {
+            matched = true;
+            replay(compiled, op, link, single, hit, state, flow, picked)?;
+        }
+        flow.buffers.hits = hits;
+    }
+    Ok(matched)
+}
+
+/// The values of `target` the link's operator matches, in order, in `hits` (which it empties first). Nothing is
+/// written while it runs.
+fn collect(
+    compiled: &Compiled,
+    link: &Link,
+    target: &Target,
+    state: &mut State<'_>,
+    flow: &mut Flow,
+    hits: &mut Vec<Hit>,
+) -> Result<(), Error> {
+    hits.clear();
+    let State {
+        collections, cache, ..
+    } = state;
+    let tables = &compiled.tables;
+    let chain = tables
+        .chains
+        .get(link.transformations.0)
+        .ok_or(Error::Inconsistent(
+            "a link names a transformation chain the program lacks",
+        ))?;
+
+    // The one buffer that is not kept in the flow: the selection borrows the collections for as long as it lives, and
+    // a `Vec<Selected<'_>>` cannot outlive that borrow to be reused by the next link without `unsafe` or a panicking
+    // re-collect. It allocates once per target that selects a value.
+    let mut selected = Vec::new();
+    collections.select(target, &tables.regexes, &mut selected);
+    if selected.is_empty() {
+        return Ok(());
+    }
+
+    // The cache needs `&mut`, so every value goes through it before any is read (D55). A value with no identity (a
+    // count, a size) has nothing to key on and is transformed where it stands.
+    let Buffers {
+        operand, cached, ..
+    } = &mut flow.buffers;
+    cached.clear();
+    cached.extend(selected.iter().map(|value| match value.id {
+        Some(id) if !chain.is_empty() => Some(cache.ensure(
+            link.transformations,
+            id,
+            &value.value,
+            |bytes| apply_chain(chain, bytes),
+        )),
+        _ => None,
+    }));
+
+    let env = Env {
+        tables,
+        macros: &*collections,
+    };
+    let bound = link.bind(&env, operand);
+    for (value, idx) in selected.iter().zip(cached.iter().copied()) {
+        let input: &[u8] = &value.value;
+        let transformed: Cow<'_, [u8]> = match idx {
+            Some(idx) => Cow::Borrowed(cache.get(idx, input)),
+            None if chain.is_empty() => Cow::Borrowed(input),
+            None => apply_chain(chain, input),
+        };
+        let mut captures = Captures::default();
+        if bound.matches(&transformed, &mut captures) {
+            hits.push(Hit {
+                variable: target.variable,
+                key: value.key.to_vec(),
+                value: transformed.to_vec(),
+                captures: if link.capture {
+                    captures.owned()
+                } else {
+                    Vec::new()
+                },
+            });
+        }
+    }
+    Ok(())
+}
+
+/// What one matched value makes the transaction do, in Coraza's order (`rule.go:296-318`, `:512-538`): the captures
+/// the operator wrote, `MATCHED_VAR*`, the non-disruptive actions in source order, then the message.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pieces one replay reads and writes; a struct would only rename them"
+)]
+fn replay(
+    compiled: &Compiled,
+    op: &Op,
+    link: &Link,
+    single: bool,
+    hit: Hit,
+    state: &mut State<'_>,
+    flow: &mut Flow,
+    picked: &mut Picked,
+) -> Result<(), Error> {
+    for (index, group) in hit.captures.into_iter().enumerate() {
+        match u8::try_from(index) {
+            Ok(index) => state.collections.set_capture(index, group),
+            Err(_) => break,
+        }
+    }
+    state
+        .collections
+        .record_match(hit.variable, &hit.key, &hit.value);
+    run_effects(compiled, op, link, state, flow)?;
+    if single && op.log {
+        pick_message(compiled, op, state, flow, picked)?;
+    }
+    Ok(())
+}
+
+/// The link's non-disruptive actions, in source order.
+fn run_effects(
+    compiled: &Compiled,
+    op: &Op,
+    link: &Link,
+    state: &mut State<'_>,
+    flow: &mut Flow,
+) -> Result<(), Error> {
+    for effect in &link.effects {
+        match effect {
+            Effect::SetVar { key, operation } => setvar::run(
+                compiled,
+                *key,
+                *operation,
+                &mut state.collections,
+                &mut flow.buffers,
+            )?,
+            // `ctl:ruleEngine` changes the mode for the rest of the transaction (`coraza
+            // 4e7f9751:internal/actions/ctl.go`, `ctlRuleEngine`). The other `ctl:` forms act on the body (M0.11) and
+            // on the rules (M1); until then they are accepted and do nothing (D58).
+            Effect::Ctl(Ctl::RuleEngine(mode)) => flow.rule_engine = *mode,
+            Effect::Ctl(_) => {}
+            Effect::InitCol => return Err(Error::InitCol { rule_id: op.id.0 }),
+        }
+    }
+    Ok(())
+}
