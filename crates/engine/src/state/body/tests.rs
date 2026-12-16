@@ -275,18 +275,83 @@ fn json_cut_by_the_integration_still_fails_past_the_depth_limit() {
     );
 }
 
-/// D59: `XML` and `MULTIPART` are known names whose processors come later: no parse, no error.
+/// D59: `MULTIPART` is a known name whose processor comes later: no parse, no error.
 #[test]
 fn a_processor_not_built_yet_leaves_the_body_unparsed_without_an_error() {
     let snap = Snapshot::new();
-    for name in ["XML", "MULTIPART"] {
+    let mut c = collections(&snap, on());
+    c.set_body_processor("MULTIPART");
+    c.write_body(b"a=1").expect("under the limit");
+    c.process_body();
+    assert_eq!(post(&c), []);
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+}
+
+fn xml_entries(c: &Collections<'_>) -> Vec<(String, String)> {
+    c.xml
+        .iter()
+        .map(|entry| (text(&entry.name), text(&entry.value)))
+        .collect()
+}
+
+/// `xml.go:18-27`: the attribute values go to `XML://@*`, the text to `XML:/*`; `ARGS_POST`, `REQUEST_BODY` and
+/// `REQUEST_BODY_LENGTH` stay as they were.
+#[test]
+fn an_xml_body_fills_the_xml_collection_and_nothing_else() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.set_body_processor("XML");
+    c.write_body(b"<a x=\"1\">hi<b y='2'> there </b></a>")
+        .expect("under the limit");
+    c.process_body();
+    assert_eq!(
+        xml_entries(&c),
+        [
+            pair("//@*", "1"),
+            pair("//@*", "2"),
+            pair("/*", "hi"),
+            pair("/*", "there")
+        ]
+    );
+    assert_eq!(post(&c), []);
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+    assert_eq!(scalar(&c, Variable::RequestBody), "");
+    assert_eq!(scalar(&c, Variable::RequestBodyLength), "0");
+}
+
+/// `xml.go:41-43`: a malformed document is `REQBODY_ERROR` with Go's message after the processor's name, and keeps
+/// nothing.
+#[test]
+fn a_malformed_xml_body_is_a_body_error_and_keeps_nothing() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.set_body_processor("XML");
+    c.write_body(b"<a x=\"1\">hi</b></a>")
+        .expect("under the limit");
+    c.process_body();
+    assert_eq!(xml_entries(&c), []);
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
+    assert_eq!(
+        scalar(&c, Variable::ReqbodyErrorMsg),
+        "XML: XML syntax error on line 1: unexpected end element </b>"
+    );
+}
+
+/// A body the integration cut ends inside a token: `unexpected EOF` is tolerated as in Coraza, and a cut CDATA
+/// section is not an error either (D65); a wrong end tag in the prefix still is.
+#[test]
+fn an_xml_body_cut_by_the_integration_reports_only_what_the_prefix_gets_wrong() {
+    let snap = Snapshot::new();
+    let run = |body: &[u8]| {
         let mut c = collections(&snap, on());
-        c.set_body_processor(name);
-        c.write_body(b"a=1").expect("under the limit");
+        c.set_body_processor("XML");
+        c.write_body(body).expect("under the limit");
+        c.mark_body_truncated();
         c.process_body();
-        assert_eq!(post(&c), [], "{name}");
-        assert_eq!(scalar(&c, Variable::ReqbodyError), "0", "{name}");
-    }
+        (xml_entries(&c), scalar(&c, Variable::ReqbodyError))
+    };
+    assert_eq!(run(b"<a>x<![CDATA[ab"), (vec![pair("/*", "x")], "0".into()));
+    assert_eq!(run(b"<a></b>").1, "1");
 }
 
 /// `generateRequestBodyError(errors.New("invalid body processor"))` (`transaction.go:1153-1156`, `:1797-1802`): the

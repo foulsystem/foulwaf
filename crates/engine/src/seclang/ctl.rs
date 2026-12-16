@@ -17,7 +17,6 @@ pub(crate) enum Ctl {
     RequestBodyProcessor(String),
     RuleEngine(RuleEngine),
     RuleRemoveById(IdRange),
-    RuleRemoveByMsg(String),
     RuleRemoveByTag(String),
     RuleRemoveTargetById {
         ids: IdRange,
@@ -42,7 +41,6 @@ impl Ctl {
             "requestbodyprocessor" => Ok(Self::RequestBodyProcessor(value.to_owned())),
             "ruleengine" => Ok(Self::RuleEngine(RuleEngine::parse(value)?)),
             "ruleremovebyid" => Ok(Self::RuleRemoveById(IdRange::parse(value)?)),
-            "ruleremovebymsg" => Ok(Self::RuleRemoveByMsg(value.to_owned())),
             "ruleremovebytag" => Ok(Self::RuleRemoveByTag(value.to_owned())),
             "ruleremovetargetbyid" => {
                 let (ids, target) = with_target(value)?;

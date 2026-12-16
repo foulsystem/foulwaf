@@ -140,6 +140,10 @@ pub struct BodyOutcome {
     /// `ARGS_POST` as `(name, value)`. Coraza iterates the names in map order: compare after a stable sort on the
     /// lower-cased name, which keeps the order of the values of one name.
     pub args_post: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The values of `XML://@*`, in order.
+    pub xml_attributes: Vec<Vec<u8>>,
+    /// The values of `XML:/*`, in order.
+    pub xml_content: Vec<Vec<u8>>,
     /// `REQUEST_BODY`.
     pub request_body: Vec<u8>,
     /// `REQUEST_BODY_LENGTH`, as text.
@@ -173,6 +177,8 @@ pub struct BodyOutcome {
 pub(crate) struct BodyReply {
     processor: String,
     args_post: Vec<(String, String)>,
+    xml_attributes: Vec<String>,
+    xml_content: Vec<String>,
     request_body: String,
     request_body_length: String,
     reqbody_error: bool,
@@ -194,9 +200,17 @@ impl BodyReply {
             .iter()
             .map(|(name, value)| Ok((unb64(name)?, unb64(value)?)))
             .collect::<Result<_, base64::DecodeError>>()?;
+        let unb64_all = |values: &[String]| {
+            values
+                .iter()
+                .map(|value| unb64(value))
+                .collect::<Result<Vec<_>, base64::DecodeError>>()
+        };
         Ok(BodyOutcome {
             processor: unb64(&self.processor)?,
             args_post,
+            xml_attributes: unb64_all(&self.xml_attributes)?,
+            xml_content: unb64_all(&self.xml_content)?,
             request_body: unb64(&self.request_body)?,
             request_body_length: unb64(&self.request_body_length)?,
             reqbody_error: self.reqbody_error,

@@ -1,11 +1,12 @@
-//! The body intake and the `urlencoded` and `json` processors against Coraza's, through the oracle (D22, D28; plan
-//! M0.11 task 6, M1 item 3).
+//! The body intake and the `urlencoded`, `json` and `xml` processors against Coraza's, through the oracle (D22,
+//! D28; plan M0.11 task 6, M1 items 3 and 4).
 //!
-//! Five corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
+//! Nine corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
 //! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:948-955`). Both run
-//! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rules 200001 and
-//! 200006 choose `JSON`, 200002 and 200005 deny on a body error and on the argument limit.
+//! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rule 200000 chooses
+//! `XML`, 200001 and 200006 choose `JSON`, 200002 and 200005 deny on a body error and on the argument limit. For `XML`
+//! the two collections `XML://@*` and `XML:/*` are compared too, in order.
 //!
 //! 1. every request of the CRS regression suite that has a body, as the runner sends it;
 //! 2. a seeded random corpus of bodies (the bytes the parser reads), `Content-Type` headers (none, one, two, with
@@ -14,7 +15,12 @@
 //!    chunks at every byte;
 //! 4. nesting around the default depth limit of 1024;
 //! 5. a seeded random corpus of JSON text, with `Content-Type` values that choose `JSON` and those that do not,
-//!    and the argument, depth and body limits.
+//!    and the argument, depth and body limits;
+//! 6. XML documents of every shape the reader has a branch for (D65), each cut at every byte, and written in two
+//!    chunks at every byte;
+//! 7. the XML documents under every `Content-Type` and body limit;
+//! 8. XML nesting a hundred thousand deep, closed and not, and the billion-laughs and quadratic-blowup documents;
+//! 9. a seeded random corpus of XML text under the `Content-Type` values that choose `XML` and those that do not.
 //!
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it the test skips
 //! locally and fails when `CI` is set (`foulwaf_oracle_client`).
@@ -23,11 +29,11 @@
 //!
 //! - Coraza keeps `ARGS_POST` in a map by lower-cased name and loses all but one of the names that differ only in
 //!   case (`same_args`): the test accepts that, and this engine keeps them all.
-//! - Only `URLENCODED` and `JSON` are parsed here. The intake does not depend on the processor, so the interruption
-//!   and `INBOUND_DATA_ERROR` are compared for every `Content-Type`; but for `XML` and `MULTIPART` Coraza parses
+//! - Only `URLENCODED`, `JSON` and `XML` are parsed here. The intake does not depend on the processor, so the
+//!   interruption and `INBOUND_DATA_ERROR` are compared for every `Content-Type`; but for `MULTIPART` Coraza parses
 //!   bodies this engine does not yet, and its rules 200002 and 200003 may interrupt for what the parse finds, with a
 //!   rule id other than 0: only the intake interruption (rule id 0) is compared there, and the comparison stops at
-//!   the name of the processor, or before it for `XML`, whose name rule 200000 chooses and this harness leaves out.
+//!   the name of the processor.
 //! - `RAW`, which Coraza has and CRS never selects, is not in the corpus: `Content-Type` cannot choose it.
 //! - `REQBODY_PROCESSOR_ERROR` and its message are no variable of this engine (D2, D43): they are held to follow from
 //!   `REQBODY_ERROR` and its message, in Coraza's own answer.
@@ -63,6 +69,7 @@ const CORPUS_DIR: &str = concat!(
 /// How many random requests are compared. The generator is deterministic: the same seed, the same requests.
 const RANDOM_REQUESTS: usize = 4_000;
 const RANDOM_JSON_REQUESTS: usize = 6_000;
+const RANDOM_XML_REQUESTS: usize = 8_000;
 const SEED: u64 = 0x0F00_1FA1_0011_0001;
 
 /// What the parser reads, so that random bodies reach its branches.
@@ -158,9 +165,11 @@ impl Rng {
 }
 
 /// The request side of `coraza.conf-recommended` that reads and sets what the processors do (the oracle's copy of
-/// the file is `oracle/harness/score.go`): `XML` (rule 200000) and `MULTIPART_STRICT_ERROR` (200003) are left out,
-/// as the processors are not built.
+/// the file is `oracle/harness/score.go`): `MULTIPART_STRICT_ERROR` (200003) is left out, as the processor
+/// is not built.
 const RULES: &str = r#"
+SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
+    "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
 SecRule REQUEST_HEADERS:Content-Type "^application/json" \
     "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
@@ -227,6 +236,9 @@ impl Case {
 struct Ours {
     processor: String,
     args_post: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The entries `XML://@*` and `XML:/*` hold, in order.
+    xml_attributes: Vec<Vec<u8>>,
+    xml_content: Vec<Vec<u8>>,
     request_body: Vec<u8>,
     request_body_length: Vec<u8>,
     reqbody_error: bool,
@@ -292,9 +304,18 @@ fn ours(case: &Case) -> Ours {
         .iter()
         .map(|entry| (entry.name.to_vec(), entry.value.to_vec()))
         .collect();
+    let xml = |name: &[u8]| -> Vec<Vec<u8>> {
+        c.xml
+            .iter()
+            .filter(|entry| entry.name == name)
+            .map(|entry| entry.value.to_vec())
+            .collect()
+    };
     Ours {
         processor: String::from_utf8_lossy(&bytes(Variable::ReqbodyProcessor)).into_owned(),
         args_post,
+        xml_attributes: xml(b"//@*"),
+        xml_content: xml(b"/*"),
         request_body: bytes(Variable::RequestBody),
         request_body_length: bytes(Variable::RequestBodyLength),
         reqbody_error: flag(Variable::ReqbodyError),
@@ -399,7 +420,7 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     // The intake does not depend on the processor: the interruption (status 413, rule id 0) and the flag are compared
     // for every `Content-Type`. Where Coraza parses a body this engine does not yet, its rules 200002 and 200003 may
     // interrupt for what the parse finds (D59), with a rule id other than 0: those are not the intake's.
-    let parsed_by_coraza_only = matches!(their_processor.as_str(), "XML" | "MULTIPART");
+    let parsed_by_coraza_only = their_processor == "MULTIPART";
     let their_interruption = theirs
         .interruption
         .as_ref()
@@ -417,12 +438,6 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
         ours.inbound_data_error.to_string(),
         theirs.inbound_data_error.to_string(),
     );
-    // `XML` comes from rule 200000 of `coraza.conf-recommended`, which this harness leaves out (`JSON` comes from
-    // 200001 and 200006, which it runs; `state/request.rs` picks forms and multipart by prefix, as `AddRequestHeader`
-    // does).
-    if their_processor == "XML" {
-        return found;
-    }
     check(
         "processor",
         ours.processor == their_processor,
@@ -431,11 +446,12 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     );
     // A body the intake refused (rule id 0) stops before the processor: what the processor sets is not compared.
     if matches!(ours.interruption, Some((0, _)))
-        || !matches!(ours.processor.as_str(), "URLENCODED" | "JSON")
+        || !matches!(ours.processor.as_str(), "URLENCODED" | "JSON" | "XML")
     {
         return found;
     }
-    let json = ours.processor == "JSON";
+    // `json` and `xml` do not go through the case-folding `Set` that `urlencoded` does; `xml` sets no argument.
+    let exact = matches!(ours.processor.as_str(), "JSON" | "XML");
     check(
         "REQBODY_PROCESSOR_ERROR",
         processor_error_derives(theirs, &their_processor),
@@ -450,13 +466,25 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     );
     check(
         "ARGS_POST",
-        if json {
+        if exact {
             same_args_exact(&ours.args_post, &theirs.args_post)
         } else {
             same_args(&ours.args_post, &theirs.args_post)
         },
         format!("{:?}", ours.args_post),
         format!("{:?}", theirs.args_post),
+    );
+    check(
+        "XML://@*",
+        ours.xml_attributes == theirs.xml_attributes,
+        format!("{:?}", ours.xml_attributes),
+        format!("{:?}", theirs.xml_attributes),
+    );
+    check(
+        "XML:/*",
+        ours.xml_content == theirs.xml_content,
+        format!("{:?}", ours.xml_content),
+        format!("{:?}", theirs.xml_content),
     );
     check(
         "REQUEST_BODY",
@@ -682,25 +710,25 @@ const JSON_DOCUMENTS: &[&[u8]] = &[
     br#"{"a":{"b":{"c":{"d":1}}},"e":[[[[2]]]]}"#,
 ];
 
-/// Each [`JSON_DOCUMENTS`] entry, cut at every byte, as the body of a `JSON` request.
-fn truncated_documents() -> Vec<Case> {
-    JSON_DOCUMENTS
+/// Each of `documents`, cut at every byte, as the body of a request with `content_type`.
+fn truncated_documents(documents: &[&[u8]], content_type: &'static [u8]) -> Vec<Case> {
+    documents
         .iter()
         .flat_map(|document| {
             (0..=document.len())
-                .map(|end| Case::json(b"application/json", document.get(..end).unwrap_or_default()))
+                .map(|end| Case::json(content_type, document.get(..end).unwrap_or_default()))
         })
         .collect()
 }
 
-/// Each [`JSON_DOCUMENTS`] entry written in two chunks, cut at every byte.
-fn split_documents() -> Vec<Case> {
-    JSON_DOCUMENTS
+/// Each of `documents` written in two chunks, cut at every byte.
+fn split_documents(documents: &[&[u8]], content_type: &'static [u8]) -> Vec<Case> {
+    documents
         .iter()
         .flat_map(|document| {
             (1..document.len()).map(|at| Case {
                 split: Some(at),
-                ..Case::json(b"application/json", document)
+                ..Case::json(content_type, document)
             })
         })
         .collect()
@@ -859,6 +887,363 @@ fn random_json_cases() -> Vec<Case> {
         .collect()
 }
 
+/// The `Content-Type` values the XML corpora send: what rule 200000 chooses `XML` for (`^(?:application(?:/soap\+|/)|
+/// text/)xml` on the lower-cased value, so a prefix is enough), and what it does not.
+const XML_CONTENT_TYPES: &[&[u8]] = &[
+    b"application/xml",
+    b"application/xml",
+    b"application/xml",
+    b"text/xml",
+    b"Text/XML; charset=utf-8",
+    b"application/soap+xml",
+    b"application/soap+xml; action=x",
+    b"application/xmlx",
+    b"text/xml-external-parsed-entity",
+    b"application/rss+xml",
+    b"application/atom+xml",
+    b"application/soap-xml",
+    b"text/html+xml",
+    b" text/xml",
+    b"text/plain",
+];
+
+/// XML documents, one per branch of the reader (D65): text, attributes with and without quotes or values, CDATA,
+/// comments, processing instructions, declarations the decoder checks, directives with entities, references (known,
+/// HTML, numeric, undefined, malformed), names with namespaces, elements that close themselves, end tags that do not
+/// match, bytes that are no UTF-8 or no XML character, and the payloads the CRS rules 941100-7 and 942100-15 send.
+const XML_DOCUMENTS: &[&[u8]] = &[
+    br#"<a x="1"><b y='two'>hello</b> world <c/></a>"#,
+    br#"<?xml version="1.0" encoding="UTF-8"?><root><item id="1">one</item><item id="2">two</item></root>"#,
+    b"<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<a>\n  <b>  x y  </b>\n</a>\n",
+    br"<?xml version='1.1'?><a>x</a>",
+    br#"<?xml version="1.0" encoding="ISO-8859-1"?><a>x</a>"#,
+    br#"<?xml encoding="latin1"?><a>x</a>"#,
+    br"<?xml version=1.0?><a>x</a>",
+    br"<?xml?><a>x</a>",
+    // An invalid byte, or a UTF-8 sequence cut short, at the end of a quoted value that `%q` prints (D65).
+    b"<?xml version=\"1.0\xde\"?><a>x</a>",
+    b"<?xml version=\"1.0\xe2\x82\"?><a>x</a>",
+    b"<?xml version=\"1.0\" encoding=\"UTF-8\xd7\"?><a>x</a>",
+    b"<?xml version=\"\xff1.0\"?><a>x</a>",
+    br#"<?xmlfoo version="9"?><a>x</a>"#,
+    br"<a><?pi data?>x<?pi2?></a>",
+    br"<a><?pi x</a>",
+    br"<a>1<!-- c -->2<!-- c2 --></a>",
+    br"<a><!-- unterminated </a>",
+    br"<a><!-- x -- y --></a>",
+    br"<a><![CDATA[ <script>alert(1)</script> ]]>tail</a>",
+    br"<a><![CDATA[]]></a>",
+    br"<a><![CDATA[x]]]]><![CDATA[>y]]></a>",
+    br"<a><![CDATA[ unterminated </a>",
+    br"<a><![CDAT[x]]></a>",
+    br"<a>&lt;&gt;&amp;&apos;&quot;</a>",
+    br"<a>&#x41;&#65;&#x1F600;&#0;&#xD800;&#xFFFE;&#99999999;&#x;&#;</a>",
+    br"<a>&eacute;&nbsp;&copy;&hearts;&Eacute;&NOPE;&amp&lt</a>",
+    br"<a>&undefined;&a.b;&-x;&;&&amp;&#xZZ;</a>",
+    br#"<a x="&lt;&amp;&#x41;&undefined;" y='&quot;'/>"#,
+    br#"<a x="a&b" y="&"/>"#,
+    br#"<!DOCTYPE a [<!ENTITY x "boom">]><a>&x;</a>"#,
+    br#"<!DOCTYPE a SYSTEM "file:///etc/passwd"><a>x</a>"#,
+    br#"<!DOCTYPE a [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><a>&xxe;</a>"#,
+    br#"<!DOCTYPE a [<!-- c > --><!ENTITY x "a>b"><!ELEMENT a (#PCDATA)>]><a>x</a>"#,
+    br#"<!DOCTYPE a [<!ENTITY % p "<!ENTITY y 'z'>"> %p;]><a>&y;</a>"#,
+    br#"<!DOCTYPE a [<!ENTITY x 'it"s'>]><a>x</a>"#,
+    br"<!DOCTYPE a><a>x</a>",
+    br"<!DOCTYPE a [<!a [<!b>]>]><a>x</a>",
+    br"<!DOCTYPE a [ unterminated",
+    br#"<!DOCTYPE a [<!ENTITY x "unterminated>]><a>x</a>"#,
+    br"<!><a>x</a>",
+    br"<!x><a>x</a>",
+    br"<!-><a>x</a>",
+    br#"<a:b xmlns:a="urn:x" a:c="1" xmlns="urn:y">t</a:b>"#,
+    br#"<a:b:c d:e:f="1">x</a:b:c>"#,
+    br#"<:a :b="1">x</:a>"#,
+    br"<a:>x</a:>",
+    br#"<a xmlns:x="u"><x:b>1</x:b></a>"#,
+    br"<a><b></a></b>",
+    br"<a><b>x</c></b></a>",
+    br#"<a xmlns:x="u"><b></a>x</b>"#,
+    br"<a></a></b>",
+    br"</a>",
+    br"<a></a>x",
+    br"x<a></a>",
+    br"<a></a><b></b>",
+    br"<a>1</a><!-- after --><?pi?>",
+    br"<a><b></b></a>",
+    br"<p>a<br>b<img src=x>c<hr>d</p>",
+    br"<ul><li>a<li>b</ul>",
+    br"<br></br>",
+    br"<BR>x</BR>",
+    br#"<input disabled value=x-1_ name="n" checked>"#,
+    br"<a x=1 y=2>t</a>",
+    br"<a x=1/>",
+    br"<a x= 1>t</a>",
+    br#"<a x = "1" >t</a >"#,
+    br#"<a x="1"y="2">t</a>"#,
+    br#"<a x="1" x="2">t</a>"#,
+    br#"<a x="<b>">t</a>"#,
+    br#"<a x='"'>t</a>"#,
+    br#"<a x=">t</a>"#,
+    br"<a x>t</a>",
+    br#"<a ="1">t</a>"#,
+    br"<a b/c>t</a>",
+    br"<a/ >t",
+    br"< a>t</a>",
+    br"<1a>t</1a>",
+    br"<a<b>t</a>",
+    br"<a>t</ a>",
+    br"<a>t</a b>",
+    br"<a>5 < 6 > 4 & 3</a>",
+    br"<a>5 &lt; 6</a>",
+    br"<a>]]></a>",
+    b"<a>\t\r\n x \r\n</a>\r\n",
+    b"<a>x\ry\r\nz</a>",
+    b"<a>\xc2\xa0nbsp\xc2\xa0</a>",
+    b"<a>\xe3\x80\x80ideographic\xe2\x80\xa8</a>",
+    b"<a>\xe2\x80\x8bzero width\xe2\x80\x8b</a>",
+    b"\xef\xbb\xbf<a>bom</a>",
+    b"<a>\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80</a>",
+    b"<a>\xff</a>",
+    b"<a>\xc3</a>",
+    b"<a>\xe2\x82</a>",
+    b"<a>\xc0\x80</a>",
+    b"<a>\xed\xa0\x80</a>",
+    b"<a>x\xe2\x82",
+    b"<a x=\"\xff\">t</a>",
+    b"<a\xff>t</a\xff>",
+    b"<\xc3\xa9>t</\xc3\xa9>",
+    b"<a \xc3\xa9=\"1\">t</a>",
+    b"<a>\x00</a>",
+    b"<a>\x01</a>",
+    b"<a>\x0b</a>",
+    b"<a>\x7f\x1f</a>",
+    b"<a>\xef\xbf\xbe</a>",
+    b"<a x=\"\x00\"/>",
+    b"<a><![CDATA[\x00]]></a>",
+    b"<a><!-- \xff --></a>",
+    b"<a><?pi \xff?></a>",
+    b"<?xml version=\"1.0\" encoding=\"\xff\"?><a/>",
+    b"<?xml version=\"\xff\"?><a/>",
+    br"<a><script>alert(1)</script></a>",
+    br"<a>&lt;script&gt;alert(1)&lt;/script&gt;</a>",
+    br"<a>&#60;script&#62;alert(1)&#60;/script&#62;</a>",
+    br"<a><![CDATA[<script>alert(1)</script>]]></a>",
+    br#"<a href="javascript:alert(1)" onerror="alert(1)" onload='x'>t</a>"#,
+    br"<img src=x onerror=alert(1)>",
+    br"<a><svg/onload=alert(1)></a>",
+    br"<user><name>admin' OR 1=1--</name><pass>' or ''='</pass></user>",
+    br#"<q id="1' UNION SELECT NULL,NULL--">1 AND SLEEP(5)</q>"#,
+    br"<a>../../etc/passwd</a><b>/bin/sh -c id</b><c>${jndi:ldap://x/a}</c>",
+    br#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><m:Op xmlns:m="urn:m"><m:p>v</m:p></m:Op></soap:Body></soap:Envelope>"#,
+    br"<a><b><c><d><e>deep</e></d></c></b></a>",
+    br"<a>one<b>two<c>three",
+    br"<a>one</a",
+    br"<a>one</",
+    br"<a>one<",
+    br#"<a x="1" y="2"#,
+    br#"<a x="1" y="2"/"#,
+    br#"<a x="1" y="2">"#,
+    br"<",
+    br"<a",
+    br"<a ",
+    br"<a x",
+    br"<a x=",
+    br"&",
+    br"&amp",
+    br"<a>&amp",
+    br"<a>&#",
+    b"",
+    b"   ",
+    b"\n\n<a>\n\n\n</b>",
+    b"text only",
+    b"a=1&b=2",
+    br#"{"a":1}"#,
+];
+
+/// Billion laughs and a quadratic blowup, with the entities defined and referenced as an expanding parser would
+/// expand them: Go's decoder defines none, so both documents stay small (D65).
+fn blowup_documents() -> Vec<Case> {
+    let mut laughs = String::from("<?xml version=\"1.0\"?><!DOCTYPE lolz [<!ENTITY lol \"lol\">");
+    let mut previous = "lol".to_owned();
+    for level in 1..10 {
+        let name = format!("lol{level}");
+        let references = format!("&{previous};").repeat(10);
+        laughs += &["<!ENTITY ", &name, " \"", &references, "\">"].concat();
+        previous = name;
+    }
+    laughs += &["]><lolz x=\"&", &previous, ";\">&", &previous, ";</lolz>"].concat();
+    let mut quadratic = String::from("<!DOCTYPE a [<!ENTITY x \"");
+    quadratic.push_str(&"a".repeat(20_000));
+    quadratic.push_str("\">]><a>");
+    quadratic.push_str(&"&x;".repeat(20_000));
+    quadratic.push_str("</a>");
+    [laughs, quadratic]
+        .iter()
+        .map(|body| Case::json(b"application/xml", body.as_bytes()))
+        .collect()
+}
+
+/// Each [`XML_DOCUMENTS`] entry under every `Content-Type` that selects `XML` or not, and under body limits with
+/// each action.
+fn limited_xml_documents() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for document in XML_DOCUMENTS {
+        for content_type in XML_CONTENT_TYPES {
+            cases.push(Case::json(content_type, document));
+        }
+        for limit in [1, 2, 8, 16, 32, 64] {
+            for action in [LimitAction::Reject, LimitAction::ProcessPartial] {
+                cases.push(Case {
+                    limit: Some(limit),
+                    action,
+                    ..Case::json(b"application/xml", document)
+                });
+            }
+        }
+    }
+    cases
+}
+
+/// Elements nested far deeper than any recursion could take, closed and not, and with end tags that do not match.
+fn deep_xml_documents() -> Vec<Case> {
+    let depth = 100_000;
+    let closed = format!("{}x{}", "<a>".repeat(depth), "</a>".repeat(depth));
+    let open = "<a x=\"1\">".repeat(depth);
+    let mismatched = format!("{}x{}", "<a>".repeat(depth), "</b>".repeat(depth));
+    [closed, open, mismatched]
+        .iter()
+        .map(|body| Case::json(b"application/xml", body.as_bytes()))
+        .collect()
+}
+
+/// What the random XML text is made of: the syntax, the names, the references and what is neither.
+const XML_TOKENS: &[&[u8]] = &[
+    b"<",
+    b"<",
+    b"</",
+    b"</",
+    b">",
+    b">",
+    b"/>",
+    b"a",
+    b"b",
+    b"p",
+    b"br",
+    b"x:y",
+    b":",
+    b"xmlns",
+    b"xmlns:x",
+    b"=",
+    b"=",
+    b"\"",
+    b"\"",
+    b"'",
+    b" ",
+    b" ",
+    b"\n",
+    b"\t",
+    b"\r",
+    b"text",
+    b"&amp;",
+    b"&lt;",
+    b"&eacute;",
+    b"&#65;",
+    b"&#x41;",
+    b"&nope;",
+    b"&",
+    b"&#",
+    b"<!--",
+    b"-->",
+    b"<![CDATA[",
+    b"]]>",
+    b"<?",
+    b"?>",
+    b"<?xml version=\"1.0\"?>",
+    b"<!DOCTYPE a [",
+    b"<!ENTITY x \"y\">",
+    b"]>",
+    b"<!",
+    b"<a>",
+    b"</a>",
+    b"<b x=\"1\">",
+    b"</b>",
+    b"<br>",
+    b"\xc3\xa9",
+    b"\xff",
+    b"\x01",
+    b"\0",
+];
+
+/// Seeded XML-like text under the `Content-Type` values, the body limits and chunking.
+fn random_xml_cases() -> Vec<Case> {
+    let mut rng = Rng(SEED ^ 0x584D_4C00);
+    (0..RANDOM_XML_REQUESTS)
+        .map(|_| {
+            let mut body = Vec::new();
+            for _ in 0..rng.below(40) {
+                body.extend_from_slice(
+                    XML_TOKENS
+                        .get(rng.below(XML_TOKENS.len()))
+                        .copied()
+                        .unwrap_or_default(),
+                );
+            }
+            let content_type = if rng.below(8) == 0 {
+                XML_CONTENT_TYPES
+                    .get(rng.below(XML_CONTENT_TYPES.len()))
+                    .copied()
+                    .unwrap_or_default()
+            } else {
+                b"application/xml"
+            };
+            let limits: &[Option<usize>] = &[None, None, None, None, Some(8), Some(32)];
+            let limit = limits.get(rng.below(limits.len())).copied().flatten();
+            let action = if rng.below(2) == 0 {
+                LimitAction::Reject
+            } else {
+                LimitAction::ProcessPartial
+            };
+            let split = (rng.below(3) == 0).then(|| rng.below(body.len().saturating_add(1)));
+            Case {
+                limit,
+                action,
+                split,
+                ..Case::json(content_type, &body)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn xml_documents_cut_anywhere_parse_as_coraza_parses_them() {
+    let count = compare(truncated_documents(XML_DOCUMENTS, b"application/xml"));
+    eprintln!("compared {count} cut XML documents");
+}
+
+#[test]
+fn xml_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
+    let count = compare(split_documents(XML_DOCUMENTS, b"application/xml"));
+    eprintln!("compared {count} split XML documents");
+}
+
+#[test]
+fn xml_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
+    let count = compare(limited_xml_documents());
+    eprintln!("compared {count} limited XML documents");
+}
+
+#[test]
+fn xml_blowup_and_deep_nesting_parse_as_coraza_parses_them() {
+    let count = compare(blowup_documents().into_iter().chain(deep_xml_documents()));
+    eprintln!("compared {count} blowup and deep XML documents");
+}
+
+#[test]
+fn random_xml_parses_as_coraza_parses_it() {
+    let count = compare(random_xml_cases());
+    eprintln!("compared {count} random XML requests");
+}
+
 #[test]
 fn the_regression_suite_bodies_parse_as_coraza_parses_them() {
     if shared().is_none() {
@@ -878,13 +1263,13 @@ fn random_bodies_parse_as_coraza_parses_them() {
 
 #[test]
 fn json_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(truncated_documents());
+    let count = compare(truncated_documents(JSON_DOCUMENTS, b"application/json"));
     eprintln!("compared {count} cut JSON documents");
 }
 
 #[test]
 fn json_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(split_documents());
+    let count = compare(split_documents(JSON_DOCUMENTS, b"application/json"));
     eprintln!("compared {count} split JSON documents");
 }
 

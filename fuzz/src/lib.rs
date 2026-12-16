@@ -48,6 +48,7 @@ targets!(
     transforms,
     urlencoded,
     json,
+    xml,
     pmfile,
     detect_sqli,
     detect_xss
@@ -124,8 +125,14 @@ SecRule ARGS|ARGS_NAMES|REQUEST_BODY|REQBODY_ERROR_MSG \"@rx .\" \"id:1,phase:2,
 const JSON_RULES: &str = "SecRequestBodyJsonDepthLimit 6\nSecArgumentsLimit 20\n\
 SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n";
 
+/// What the `xml` target adds: the processor chosen as rule 200000 does, and a rule that reads the two collections the
+/// processor fills, which [`BODY_RULES`] does not.
+const XML_RULES: &str = "SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=XML\"\n\
+SecRule XML:/*|XML://@* \"@rx .\" \"id:3,phase:2,pass,log,t:urlDecodeUni\"\n";
+
 static URLENCODED_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 static JSON_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
+static XML_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
 
 /// Arbitrary bytes as a `urlencoded` request body: the first byte picks how it arrives (one chunk or two, truncated by
 /// the proxy or not), the rest is the body. It parses or is refused, and never panics (D10).
@@ -146,6 +153,15 @@ pub fn urlencoded(data: &[u8]) {
 /// The seeds (`seeds/json/`) are one document per shape the flattening has a branch for, and the ways to cut one.
 pub fn json(data: &[u8]) {
     request_body(&JSON_PROGRAM, JSON_RULES, b"application/json", data);
+}
+
+/// Arbitrary bytes as an `xml` request body, as for [`urlencoded`]: it is read into `XML:/*` and `XML://@*` or fails
+/// with the error variables, and never panics, nor recurses with the nesting, nor expands an entity (D10, D65).
+///
+/// The seeds (`seeds/xml/`) are one document per shape the reader has a branch for, the billion-laughs and
+/// quadratic-blowup documents, and a deep one.
+pub fn xml(data: &[u8]) {
+    request_body(&XML_PROGRAM, XML_RULES, b"application/xml", data);
 }
 
 /// Runs one POST through the program of `extra` rules after [`BODY_RULES`]: the first byte of `data` picks how the
@@ -209,4 +225,18 @@ pub fn detect_sqli(data: &[u8]) {
 /// attacks.
 pub fn detect_xss(data: &[u8]) {
     std::hint::black_box(libinjection::detect_xss(data));
+}
+
+/// A body target whose rules do not compile would skip every input without a sound (`request_body`).
+#[cfg(test)]
+#[test]
+fn the_body_targets_rules_compile() {
+    for extra in ["", JSON_RULES, XML_RULES] {
+        let text = format!("{BODY_RULES}{extra}");
+        let source = Source {
+            name: "body.conf",
+            text: text.as_bytes(),
+        };
+        assert!(Program::compile(&[source], &Canned).is_ok(), "{extra}");
+    }
 }

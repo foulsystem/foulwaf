@@ -83,6 +83,8 @@ enum Source {
     Headers,
     Cookies,
     MatchedVars,
+    /// `XML:/*` and `XML://@*`.
+    Xml,
 }
 
 /// Where a variable's values live: the one place that places every variable, so a new one fails to compile until it
@@ -95,7 +97,7 @@ enum Home {
     },
     Tx,
     ArgsCombinedSize,
-    /// Nothing fills it yet: no value (D4, D53; M1, M2). A test per variable in `tests.rs` pins it.
+    /// Nothing fills it yet: no value (D4, D53; M2). A test per variable in `tests.rs` pins it.
     Absent,
     /// One value, stored or not: `""` when nothing set it.
     Scalar,
@@ -116,11 +118,10 @@ const fn home(variable: Variable) -> Home {
         V::RequestCookies => entries(Source::Cookies, false),
         V::RequestCookiesNames => entries(Source::Cookies, true),
         V::MatchedVars => entries(Source::MatchedVars, false),
+        V::Xml => entries(Source::Xml, false),
         V::Tx => Home::Tx,
         V::ArgsCombinedSize => Home::ArgsCombinedSize,
-        V::Files | V::FilesNames | V::MultipartPartHeaders | V::ResponseHeaders | V::Xml => {
-            Home::Absent
-        }
+        V::Files | V::FilesNames | V::MultipartPartHeaders | V::ResponseHeaders => Home::Absent,
         V::ArgumentsLimitReached
         | V::FilesCombinedSize
         | V::InboundDataError
@@ -162,6 +163,7 @@ impl<'a> Collections<'a> {
             Source::Headers => (self.headers.iter(), [].iter()),
             Source::Cookies => (self.cookies.iter(), [].iter()),
             Source::MatchedVars => (self.matched_vars.iter(), [].iter()),
+            Source::Xml => (self.xml.iter(), [].iter()),
         };
         first.chain(second)
     }

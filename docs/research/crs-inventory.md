@@ -198,8 +198,9 @@ transformation caching very effective.
 | `ruleRemoveById` | 1 |
 | `ruleRemoveTargetByTag` | 1 |
 
-The CRS docs and plugins also use `ruleRemoveTargetById`, `ruleEngine` and
-`ruleRemoveByMsg` for exclusions. Users write these, so we must support them.
+The CRS docs and plugins also use `ruleRemoveTargetById` and `ruleEngine` for
+exclusions. Users write these, so we must support them. They also name
+`ruleRemoveByMsg`; no rule uses it, and D64 leaves it out.
 
 **Macros:** `%{tx.*}` (952), `%{MATCHED_VAR_NAME}` (300), `%{MATCHED_VAR}` (280),
 and 4 singletons (`REMOTE_ADDR`, `REQUEST_LINE`, `REQUEST_HEADERS.User-Agent`,

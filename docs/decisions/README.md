@@ -9,7 +9,7 @@ Each decision has three parts: the choice (**Decision**), its reasons (**Because
 Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 
 - D1 [engine](engine.md): our own engine from scratch; no fork of zentinel-modsec or parapet, no Coraza or libmodsecurity bindings
-- D2 [engine](engine.md): scope is a CRS profile plus the exclusion surface; anything else fails at load; `initcol` compiles and errors only if reached
+- D2 [engine](engine.md) (amended by D64): scope is a CRS profile plus the exclusion surface; anything else fails at load; `initcol` compiles and errors only if reached
 - D3 [engine](engine.md): custom rules use the same subset, as general SecLang semantics
 - D4 [engine](engine.md) (amended by D58): request side only; phase 3–4 rules load, warn and never run; response phases addable without breaking the API
 - D5 [engine](engine.md): the stock `coraza.conf-recommended` loads unmodified; we ship a trimmed one too
@@ -19,7 +19,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D9 [engine](engine.md) (amended by D54): flat per-phase program, partially evaluated against the CRS setup
 - D10 [engine](engine.md) (amended by D46, D55, D56, D58): interpreter, per-match actions, transformation cache, regex prefilter; no I/O, threads, global state, `unsafe` or panics in the engine
 - D11 [engine](engine.md) (amended by D62): `barbacane-libinjection` pinned and audited behind a two-function seam
-- D12 [engine](engine.md) (amended by D39, D43, D51): a closed list of engine dependencies; WASM not a goal but kept possible
+- D12 [engine](engine.md) (amended by D39, D43, D51, D65): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
 - D15 [integration](integration.md): coraza-spoa's wire contract
@@ -50,7 +50,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D40 [integration](integration.md) (amends D29, D30, D32): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
 - D41 [integration](integration.md) (amends D29, D30, D32): `foulwaf-crowdsec` pulls the CrowdSec ban list and denies banned `src-ip` before CRS runs
 - D42 [conformance](conformance.md) (amends D22, D23, D33): no waf-checker in CI; its four ideas (benign near-misses, encoding mutations, placement matrix, payload past the cap) built into D22, D23 and D33
-- D43 [engine](engine.md) (amends D12; amended by D63): `quick-xml` for XML bodies, a hand-written streaming JSON tokenizer
+- D43 [engine](engine.md) (amends D12; amended by D63, D65): `quick-xml` (planned, never added: D65's port instead) for XML bodies, a hand-written streaming JSON tokenizer
 - D44 [operations](operations.md): `serde-saphyr` reads the YAML config
 - D45 [engine](engine.md) (amends D8): the `regex` default lazy-DFA cache limit until `bench/` measures memory
 - D46 [engine](engine.md) (amends D10): `SecRxPreFilter Off` accepted and ignored
@@ -61,13 +61,15 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D51 [engine](engine.md) (amends D12): borrow, don't copy, on the request path; `zerocopy` byte views where a copy disappears; optimisation only against a profile
 - D52 [conformance](conformance.md) (amends D21, D34): what passes in the in-process runner: ids logged, `status`-only tests pending, Coraza's overrides applied, passes split into confirmed and vacuous, a checked-in skip list (what transport made true) and an exact baseline of passing tests that only ratchets up
 - D53 [engine](engine.md) (amends D50): the parser's shape: a private owned typed AST, `CompileError` with `Unsupported`, `Syntax` and `Unresolved`, and a two-method `Resolver`
-- D54 [engine](engine.md) (amends D9; amended by D61): the compile model: one op per rule per phase, chains folded, `skipAfter` an op index, interned chains, templates and regexes, `SecDefaultAction` merged, exclusions applied as loaded, the constant `SecAction` prefix of phase 1 run once into a `TX` snapshot
+- D54 [engine](engine.md) (amends D9; amended by D61, D64): the compile model: one op per rule per phase, chains folded, `skipAfter` an op index, interned chains, templates and regexes, `SecDefaultAction` merged, exclusions applied as loaded, the constant `SecAction` prefix of phase 1 run once into a `TX` snapshot
 - D55 [engine](engine.md) (amends D10, D58): the twenty-one transformations of the CRS ported byte for byte from Coraza (`sha1` through the `sha1` crate); `Transformed { value: Cow, changed }`, Coraza's flag kept as is; `multiMatch` tries the input and each value a changing step made
 - D56 [engine](engine.md) (amends D10; amended by D61): the core operators: Go `Atoi` and `strings` semantics, `Matcher::evaluate` on bytes, `@rx` captures as ranges (groups 0 to 8), per-value negation, operand expanded per link, the `MacroSource` seam
 - D57 [engine](engine.md) (amends D7; amended by D59): the transaction state: ordered keyed lists with a lowercased lookup key, a fresh value identity per write for the transform cache, `select` as Coraza's `GetField` with a copy only on a match (the snapshot-on-match borrow contract), `Transaction<'p, 'r>`, body values owned, `TX` as bytes in a map cloned from the setup snapshot, Go's `ParseRequestURI` for the target
-- D58 [engine](engine.md) (amends D4, D10; amended by D55, D59): the evaluator: actions once per matched value, effects per link and the disruptive part once per chain, DetectionOnly records the first interruption and stops nothing, scoring only through `setvar` and 949110's `@ge`, a verdict of matched rules and scores, phase order enforced (stricter than Coraza's silent skip)
-- D59 [engine](engine.md) (amends D57, D58; amended by D63): body intake: an owned buffer under `SecRequestBodyLimit` (`Reject` interrupts 413 without a rule, `ProcessPartial` keeps what fits), truncation sets `INBOUND_DATA_ERROR` only, processor by `Content-Type` or `ctl`, `urlencoded` as the query parse and never failing, every argument kept where Coraza drops case-colliding names, `ARGS_POST` not selectable
+- D58 [engine](engine.md) (amends D4, D10; amended by D55, D59, D64): the evaluator: actions once per matched value, effects per link and the disruptive part once per chain, DetectionOnly records the first interruption and stops nothing, scoring only through `setvar` and 949110's `@ge`, a verdict of matched rules and scores, phase order enforced (stricter than Coraza's silent skip)
+- D59 [engine](engine.md) (amends D57, D58; amended by D63, D65): body intake: an owned buffer under `SecRequestBodyLimit` (`Reject` interrupts 413 without a rule, `ProcessPartial` keeps what fits), truncation sets `INBOUND_DATA_ERROR` only, processor by `Content-Type` or `ctl`, `urlencoded` as the query parse and never failing, every argument kept where Coraza drops case-colliding names, `ARGS_POST` not selectable
 - D60 [conformance](conformance.md): M0 ends at 72.4% (3773 of 5214, 2677 confirmed); the 80% bar moves into M1 and lands somewhere in it, at no named step
 - D61 [engine](engine.md) (amends D54, D56): `@pm` and `@pmFromFile` as one Aho-Corasick `Matcher::Pm` built at load (no new dependency: D12 lists `aho-corasick`), Coraza's phrase rules (single-space split, `#` after the trim, ASCII-folding automaton, leftmost-longest), overlapping captures to `TX:0` to `TX:9`, phrase sets shared per resolved file; 3773 to 4135 passing
 - D62 [engine](engine.md) (amends D11, D22): `@detectSQLi` and `@detectXSS` as `Matcher::DetectSqli` and `DetectXss` on D11's seam, mirroring Coraza (`TX:0` is the fingerprint); C libinjection v4.0.3 built by the oracle with cgo and vendored; 0 differences from C over 2.3M inputs; Coraza's Go port differs from C on attribute names
 - D63 [engine](engine.md) (amends D43, D59): the JSON body processor: Coraza's `gjson` read ported with its quirks, flattened into `ARGS_POST` with every value kept, `REQBODY_ERROR` as Coraza sets it (a failing body keeps its entries), a body the proxy cut parsed with no error, three limits (arguments, depth, bytes); 10403 differential requests; 4341 to 4598 on conformance
+- D64 [engine](engine.md) (amends D2, D54, D58): per-request `ctl:ruleRemoveById/ByTag/TargetById/TargetByTag` as a per-transaction overlay (the shared program untouched), consulted per op before it runs (`rulegroup.go:206-218`) and per link when its targets are read (`rule.go:230-248`), Coraza's ranges, whole-tag match and starter-id exceptions; `ctl:ruleRemoveByMsg` dropped from D2 (no CRS rule uses it); 4598 to 4601 on conformance
+- D65 [engine](engine.md) (amends D12, D43, D59): the XML body processor: a port of Go's `encoding/xml` decoder as Coraza configures it (`Strict` off, HTML entities and auto-close) instead of `quick-xml`, no new dependency; `XML:/*` (trimmed text runs) and `XML://@*` (attribute values), a failing body keeps nothing and sets `REQBODY_ERROR` with Go's message, a cut body ends the read, DOCTYPE and entities never interpreted; 18801 differential requests; 4601 to 5045 on conformance

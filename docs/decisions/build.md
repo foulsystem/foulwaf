@@ -66,7 +66,7 @@ Repository conventions, Rust conventions, and how the work is done.
 
 - **Decision:** following the rs-coding skill (`spnngl/agent-skills:skills/rust/rs-coding`):
   - **Toolchain:** edition 2024 and the `rust-toolchain.toml` pin of D24; a virtual workspace root with `resolver = "3"`.
-  - **MSRV:** `rust-version` in `[workspace.package]`, inherited by every crate, set to the pinned stable when the first crate lands. It is at least the highest MSRV of the dependencies (today 1.89, for `serde-saphyr` 3.1.0; `sha2` 0.11 needs 1.88, `quick-xml` 0.42 needs 1.86). CI checks it with `cargo +<msrv> check`.
+  - **MSRV:** `rust-version` in `[workspace.package]`, inherited by every crate, set to the pinned stable when the first crate lands. It is at least the highest MSRV of the dependencies (today 1.89, for `serde-saphyr` 3.1.0; `sha2` 0.11 needs 1.88). CI checks it with `cargo +<msrv> check`.
   - **Errors:** the engine and the runtime return `thiserror` enums, one per operation; a load error carries the file path and line. Only `apps/` use `anyhow`, with `.context()` at each boundary. An error is returned or logged, never both.
   - **Lints:** `[workspace.lints]` warns on `clippy::pedantic` and denies `unwrap_used`, `panic` and `allow_attributes_without_reason`. Parser, transformation and body-processor modules also deny `indexing_slicing` and `arithmetic_side_effects`. A lint is suppressed only with `#[expect(lint, reason = "...")]`.
   - **Release profile:** D47.

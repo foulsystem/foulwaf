@@ -276,6 +276,11 @@ fn what_the_profile_leaves_out_is_refused() {
             "ctl hashEngine",
         ),
         (
+            // No CRS rule uses it (D64).
+            "SecAction \"id:1,phase:1,pass,ctl:ruleRemoveByMsg=x\"",
+            "ctl ruleRemoveByMsg",
+        ),
+        (
             "SecRule XML:/foo/bar \"@eq 1\" \"id:1,phase:1,pass\"",
             "XML selector /foo/bar",
         ),

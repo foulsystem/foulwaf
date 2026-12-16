@@ -40,13 +40,14 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `wallarm/gotestwaf` | v0.5.11 (`5daeba0`) | a WAF tester with an MIT corpus (D42) |
 | `spnngl/speculaire` | `397c06bd` | release profile, allocator, linker and CI tooling we copy (D27, D47, D48) |
 | `spnngl/dedens` | `7d9feca0` | the allocator measurements behind speculaire's D46 (D47) |
-| Go (`golang/go`) | go1.26.1 | the standard-library code the transformation ports copy (D55): `path.Clean` (`src/path/path.go`), the case tables and `ToLower` (`src/unicode/tables.go`, `letter.go`), `utf8` decoding (`src/unicode/utf8/utf8.go`), `strings.Map`; the oracle is built with it (D22). Its Unicode version is `unicode.Version`, 15.0.0 (`src/unicode/tables.go:6`) |
+| Go (`golang/go`) | go1.26.1 | the standard-library code the transformation ports copy (D55): `path.Clean` (`src/path/path.go`), the case tables and `ToLower` (`src/unicode/tables.go`, `letter.go`), `utf8` decoding (`src/unicode/utf8/utf8.go`), `strings.Map`; `encoding/xml` (`src/encoding/xml/xml.go`: the `Decoder`'s `rawToken`, `Token`, `text`, `nsname`, `HTMLEntity` `:1607-1868`, `HTMLAutoClose` `:1876-1894`) ported in `crates/engine/src/state/xml.rs` (D65); the oracle is built with it (D22). Its Unicode version is `unicode.Version`, 15.0.0 (`src/unicode/tables.go:6`) |
 | `golang.org/x/net` | v0.64.0 | the HTML entity tables and `html.UnescapeString` that `htmlEntityDecode` ports (D55): `html/entity.go`, `html/escape.go` |
 | `spnngl/agent-skills` | `1aeb53a` | the rs-coding skill (D39) |
 | `spnngl/.github` | `b0925da` | the shared workflows (D27) |
 | `zentinelproxy/zentinel-modsec` | v0.19.0 | prior art: in-process FTW runner, regex requirements, TX snapshot |
 | `barbacane-dev/parapet` | v0.1.2 | prior art: Coraza differential test, `barbacane-libinjection` |
 | `libinjection/libinjection` | v4.0.3 (`40946c5`) | the C reference for the libinjection differential, vendored unchanged in `third_party/libinjection/` with its `tests/` and built by the oracle with cgo (D62); `data/` (not vendored) for the full run; `libinjection_xss.c:1028-1054` (attribute names) |
+| `corazawaf/coraza` `internal/bodyprocessors/xml.go` | `4e7f9751` | the XML processor: `readXML` `:33-65` (`Strict = false`, `AutoClose = HTMLAutoClose`, `Entity = HTMLEntity`), `ProcessRequest` `:18-27` (D65); rule 200000 of `coraza.conf-recommended` picks it |
 | `tidwall/gjson` | v1.18.0 | what Coraza's JSON processor reads through (D63): `gjson.go` `Parse`, `ForEach`, `squash`, `Valid` and the string and number scanners, ported with their quirks in `crates/engine/src/state/json/lexer.rs` |
 | `corazawaf/libinjection-go` | v0.3.7 | the Go port Coraza calls for `@detectSQLi` and `@detectXSS`, which the oracle runs beside C (D62): `xss_helpers.go:95-127` (`isBlackAttr`, differs from C), `sqli.go:913-927`, `xss.go:128-139`; Coraza's own operators are `internal/operators/detect_sqli.go` and `detect_xss.go` |
 | crate `barbacane-libinjection` | 0.1.4 | the libinjection port we use (D11) |
@@ -54,7 +55,6 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching and the prefilter's literal extraction (D8, D10) |
 | crate `aho-corasick` | 1.1.5 | `@pm` / `@pmFromFile`: ASCII-case-insensitive leftmost-longest search (D12, D61); Coraza's twin is `petar-dambovaliev/aho-corasick` |
 | crate `regex-automata` | 0.4.19 | the lazy-DFA cache limit (D45) |
-| crate `quick-xml` | 0.42 | XML bodies (D43) |
 | crate `serde-saphyr` | 3.1.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |
 | crate `anyhow` | 1.0.105 | error reporting of binaries, here the conformance runner's `main` (D39) |
 | crate `arc-swap` | 1.9.5 | the reload swap (D31) |

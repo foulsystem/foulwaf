@@ -2,12 +2,14 @@
 
 use std::borrow::Cow;
 
+use super::overlay::View;
 use super::{Buffers, Flow, PhaseSlot, Picked, pick_message, setvar};
 use crate::compile::Compiled;
-use crate::compile::ir::{Effect, Link, Matcher, Op, Target};
+use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
 use crate::seclang::{Ctl, Variable};
 use crate::state::State;
+use crate::state::select::Selected;
 use crate::transaction::Error;
 use crate::transform::{apply_chain, changed_steps};
 
@@ -51,7 +53,7 @@ pub(super) fn eval(
         // Taken out of the flow while the hits are replayed, because replaying borrows the flow; put back, emptied,
         // for the next target (D51).
         let mut hits = std::mem::take(&mut flow.buffers.hits);
-        collect(compiled, link, target, state, flow, &mut hits)?;
+        collect(compiled, op, link, target, state, flow, &mut hits)?;
         for hit in hits.drain(..) {
             matched = true;
             replay(compiled, op, link, single, hit, state, flow, picked)?;
@@ -65,6 +67,7 @@ pub(super) fn eval(
 /// written while it runs.
 fn collect(
     compiled: &Compiled,
+    op: &Op,
     link: &Link,
     target: &Target,
     state: &mut State<'_>,
@@ -87,7 +90,16 @@ fn collect(
     // a `Vec<Selected<'_>>` cannot outlive that borrow to be reused by the next link without `unsafe` or a panicking
     // re-collect. It allocates once per target that selects a value.
     let mut selected = Vec::new();
-    collections.select(target, &tables.regexes, &mut selected);
+    // What `ctl:ruleRemoveTarget*` left of the target: `rule.go:237-248`, applied at each link as it is evaluated.
+    let narrowed;
+    match flow.overlay.view(op, target) {
+        View::Unchanged(read) => collections.select(read, &tables.regexes, &mut selected),
+        View::Narrowed(read) => {
+            narrowed = read;
+            collections.select(&narrowed, &tables.regexes, &mut selected);
+        }
+        View::Removed => select_nothing(target, &mut selected),
+    }
     if selected.is_empty() {
         return Ok(());
     }
@@ -159,6 +171,23 @@ fn collect(
     Ok(())
 }
 
+/// The selection of a target a `ctl` removed whole: no value, except that `&VARIABLE` still counts, and counts zero
+/// (`coraza 4e7f9751:internal/corazawaf/transaction.go:702-710`).
+fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t>>) {
+    out.clear();
+    if target.count {
+        let key = match &target.selector {
+            Some(Selector::Key(key)) => key.as_bytes(),
+            Some(Selector::Regex(_)) | None => b"",
+        };
+        out.push(Selected {
+            key,
+            value: Cow::Borrowed(b"0"),
+            id: None,
+        });
+    }
+}
+
 /// What one matched value makes the transaction do, in Coraza's order (`rule.go:296-318`, `:512-538`): the captures
 /// the operator wrote, `MATCHED_VAR*`, the non-disruptive actions in source order, then the message.
 #[expect(
@@ -210,8 +239,16 @@ fn run_effects(
             )?,
             // `ctl:ruleEngine` changes the mode for the rest of the transaction (`coraza
             // 4e7f9751:internal/actions/ctl.go`, `ctlRuleEngine`). The body forms act on the body (D59); the forms
-            // that act on the rules are M1's: until then they are accepted and do nothing (D58).
+            // that remove rules act on the overlay (D64). The rest, `auditEngine`, has no effect here (D58).
             Effect::Ctl(Ctl::RuleEngine(mode)) => flow.rule_engine = *mode,
+            Effect::RemoveRules(rules) => flow.overlay.remove_rules(rules),
+            Effect::RemoveTarget {
+                rules,
+                variable,
+                selector,
+            } => flow
+                .overlay
+                .remove_target(rules, *variable, selector.as_ref()),
             // `ctl.go:260-267`: only while the request headers are the last phase that ran.
             Effect::Ctl(Ctl::RequestBodyProcessor(name)) => {
                 if flow.phase == PhaseSlot::RequestHeaders {

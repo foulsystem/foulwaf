@@ -15,7 +15,8 @@ import (
 // with the request side of coraza.conf-recommended and no CRS, and reports
 // the variables the processor filled. It answers the differential of the
 // `urlencoded` processor (M0.11): ARGS_POST, the error variables, the
-// limits. Citations are paths in Coraza v3.8.1+50 (`4e7f9751`).
+// limits; XML://@* and XML:/* for the `xml` processor (M1).
+// Citations are paths in Coraza v3.8.1+50 (`4e7f9751`).
 
 // bodyRunner builds one WAF per request: the limit and the action are part
 // of the request, and without CRS a WAF compiles in microseconds.
@@ -80,6 +81,8 @@ func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	resp := protocol.BodyResponse{
 		Processor:                []byte(single("REQBODY_PROCESSOR")),
 		ArgsPost:                 []protocol.Pair{},
+		XMLAttributes:            [][]byte{},
+		XMLContent:               [][]byte{},
 		RequestBody:              []byte(single("REQUEST_BODY")),
 		RequestBodyLength:        []byte(single("REQUEST_BODY_LENGTH")),
 		ReqbodyError:             single("REQBODY_ERROR") == "1",
@@ -93,6 +96,12 @@ func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	}
 	for _, m := range vars.ArgsPost().FindAll() {
 		resp.ArgsPost = append(resp.ArgsPost, protocol.Pair{[]byte(m.Key()), []byte(m.Value())})
+	}
+	for _, value := range vars.RequestXML().Get("//@*") {
+		resp.XMLAttributes = append(resp.XMLAttributes, []byte(value))
+	}
+	for _, value := range vars.RequestXML().Get("/*") {
+		resp.XMLContent = append(resp.XMLContent, []byte(value))
 	}
 	if interruption != nil {
 		resp.Interruption = &protocol.Interruption{

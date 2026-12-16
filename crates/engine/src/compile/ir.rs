@@ -8,7 +8,7 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use crate::operator::{ByteRange, PhraseSet};
-use crate::seclang::{Ctl, Operator, RuleId, RulePhase, Severity, Variable};
+use crate::seclang::{Ctl, IdRange, Operator, RuleId, RulePhase, Severity, Variable};
 
 /// Where a rule or one of its chain links was written, for errors and logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub(crate) struct Target {
 }
 
 /// The part of a collection a target selects.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Selector {
     /// One key, lowercased unless its collection is case-sensitive (D7).
     Key(Box<str>),
@@ -163,9 +163,37 @@ pub(crate) enum Effect {
         key: TemplateId,
         operation: SetVar,
     },
+    /// A `ctl` that sets a mode or the body handling. The forms that remove rules or targets are lowered to
+    /// [`Effect::RemoveRules`] and [`Effect::RemoveTarget`] and never appear here.
     Ctl(Ctl),
+    /// `ctl:ruleRemoveById`, `ctl:ruleRemoveByTag`: the rules the transaction stops running (D64).
+    RemoveRules(RuleSelector),
+    /// `ctl:ruleRemoveTargetById`, `ctl:ruleRemoveTargetByTag`: the transaction stops reading `variable` (only the
+    /// `selector` part of it, when there is one) in those rules (D64).
+    RemoveTarget {
+        rules: RuleSelector,
+        variable: Variable,
+        selector: Option<Selector>,
+    },
     /// `initcol` is outside the profile's run-time (D2): a transaction that reaches it fails with an error.
     InitCol,
+}
+
+/// The rules a `ctl:ruleRemove*` form names: a range of ids (one id is a range of one) or a tag, compared whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RuleSelector {
+    Ids(IdRange),
+    Tag(Box<str>),
+}
+
+impl RuleSelector {
+    /// Whether `op` is one of the rules.
+    pub(crate) fn selects(&self, op: &Op) -> bool {
+        match self {
+            Self::Ids(range) => range.start <= op.id && op.id <= range.end,
+            Self::Tag(tag) => op.tags.contains(tag),
+        }
+    }
 }
 
 /// What `setvar` does to its `TX` variable.

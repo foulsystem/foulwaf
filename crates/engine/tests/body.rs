@@ -261,3 +261,41 @@ fn a_body_limit_coraza_refuses_does_not_compile() {
     }];
     assert!(Program::compile(&ok, &NoFiles).is_ok());
 }
+
+/// Rule 920539 (`REQUEST-920-PROTOCOL-ENFORCEMENT.conf`, phase 2): once the body is JSON, `ctl:ruleRemoveById`
+/// takes 920540 out, which runs after it in the same phase (`rulegroup.go:206-218`).
+#[test]
+fn ctl_rule_remove_by_id_in_phase_2_follows_the_json_body_processor() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRule REQBODY_PROCESSOR \"@streq JSON\" \"id:920539,phase:2,pass,nolog,ctl:ruleRemoveById=920540\"\nSecRule REQUEST_BODY \"@contains a\" \"id:920540,phase:2,pass,log\"\n"
+    ));
+    let (_, json) = run(
+        &program,
+        Some("application/json"),
+        &[b"{\"k\":\"a\"}"],
+        false,
+    );
+    assert_eq!(ids(&json), Vec::<u32>::new());
+    let (_, plain) = run(
+        &program,
+        Some("application/x-www-form-urlencoded"),
+        &[b"k=a"],
+        false,
+    );
+    assert_eq!(ids(&plain), [920_540]);
+}
+
+/// `ctl:ruleRemoveTargetById` takes a path of `XML` out, `XML:/*` or `XML://@*` (D64, D65): the rule keeps the other
+/// one, as `!XML:/*` would.
+#[test]
+fn ctl_rule_remove_target_takes_an_xml_path() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRule REQUEST_METHOD \"@streq POST\" \"id:10,phase:1,pass,nolog,ctl:requestBodyProcessor=XML,ctl:ruleRemoveTargetById=1;XML:/*,ctl:ruleRemoveTargetById=2;XML://@*\"\n\
+SecRule XML:/*|XML://@* \"@contains evil\" \"id:1,phase:2,pass,log\"\n\
+SecRule XML:/*|XML://@* \"@contains evil\" \"id:2,phase:2,pass,log\"\n"
+    ));
+    let (_, text) = run(&program, None, &[b"<a>evil</a>"], false);
+    assert_eq!(ids(&text), [2], "1 lost the text, 2 lost the attributes");
+    let (_, attribute) = run(&program, None, &[b"<a x=\"evil\"/>"], false);
+    assert_eq!(ids(&attribute), [1]);
+}

@@ -21,7 +21,7 @@
 //! # Absent collections
 //!
 //! A variable the engine cannot fill yet resolves to no value (a collection) or to one empty value (a scalar), never
-//! to an error: `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS` and `XML` wait for the body processors (M1, M2);
+//! to an error: `FILES`, `FILES_NAMES` and `MULTIPART_PART_HEADERS` wait for the body processors (M2);
 //! `RESPONSE_HEADERS`, `RESPONSE_BODY` and `RESPONSE_STATUS` are never filled, because phases 3 and 4 never run
 //! (D4, D53). The tests named `todo_*` in `tests.rs` pin that, and the milestone that fills a variable flips its test.
 
@@ -37,6 +37,7 @@ mod request;
 pub(crate) mod select;
 mod target;
 pub(crate) mod tx;
+mod xml;
 
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
@@ -100,6 +101,8 @@ pub(crate) struct Collections<'a> {
     args_get: Entries<'a>,
     /// Filled by the body processors; empty for a body none of them reads.
     args_post: Entries<'a>,
+    /// `XML:/*` and `XML://@*`, filled by the `xml` body processor ([`xml`]); the keys are those two selectors.
+    xml: Entries<'a>,
     body: Body,
     headers: Entries<'a>,
     cookies: Entries<'a>,
@@ -120,6 +123,7 @@ impl<'a> Collections<'a> {
             scalars: Vec::new(),
             args_get: Entries::default(),
             args_post: Entries::default(),
+            xml: Entries::default(),
             body: Body::new(BodyConfig::default()),
             headers: Entries::default(),
             cookies: Entries::default(),

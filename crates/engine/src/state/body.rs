@@ -1,4 +1,4 @@
-//! The request body: what the transaction keeps of it, and the `urlencoded` and `json` processors (D59).
+//! The request body: what the transaction keeps of it, and the `urlencoded`, `json` and `xml` processors (D59, D65).
 //!
 //! Intake mirrors `WriteRequestBody` and `ProcessRequestBody` of Coraza
 //! (`coraza 4e7f9751:internal/corazawaf/transaction.go:960-1015`, `:1104-1194`). The buffer is the transaction's own
@@ -46,8 +46,9 @@ enum Processor {
     None,
     Urlencoded,
     Json,
-    /// A processor Coraza has and this engine has not yet: `xml` (M1), `multipart` (M2). The body flows through
-    /// unparsed, with no error (D59).
+    Xml,
+    /// A processor Coraza has and this engine has not yet: `multipart` (M2). The body flows through unparsed, with
+    /// no error (D59).
     NotYet,
     /// A name Coraza has no processor for. `RAW` is one on purpose: Coraza has it, CRS never selects it, and a
     /// `ctl:requestBodyProcessor=RAW` here is `REQBODY_ERROR` (D59).
@@ -65,7 +66,9 @@ impl Processor {
             Self::Urlencoded
         } else if is(b"json") {
             Self::Json
-        } else if is(b"multipart") || is(b"xml") {
+        } else if is(b"xml") {
+            Self::Xml
+        } else if is(b"multipart") {
             Self::NotYet
         } else {
             Self::Unknown
@@ -170,7 +173,8 @@ impl Collections<'_> {
             Processor::None | Processor::NotYet => {}
             Processor::Urlencoded => self.parse_urlencoded(),
             Processor::Json => self.parse_json(),
-            Processor::Unknown => self.fail_body("invalid body processor"),
+            Processor::Xml => self.parse_xml(),
+            Processor::Unknown => self.fail_body(b"invalid body processor"),
         }
     }
 
@@ -179,13 +183,14 @@ impl Collections<'_> {
     /// to 1 and its message to the bare one; they are no variable of the profile (D2), and they follow from these
     /// two (the parity test derives them), so they are not stored. Only a failure reaches this, so only a failure
     /// copies the name.
-    fn fail_body(&mut self, message: &str) {
-        let name = self
+    fn fail_body(&mut self, message: &[u8]) {
+        let mut full = self
             .scalar(Variable::ReqbodyProcessor)
             .map_or_default(|stored| stored.value.to_vec());
-        let full = format!("{}: {message}", String::from_utf8_lossy(&name));
+        full.extend_from_slice(b": ");
+        full.extend_from_slice(message);
         self.set_scalar(Variable::ReqbodyError, Cow::Borrowed(b"1"));
-        self.set_scalar(Variable::ReqbodyErrorMsg, Cow::Owned(full.into_bytes()));
+        self.set_scalar(Variable::ReqbodyErrorMsg, Cow::Owned(full));
     }
 
     /// The `urlencoded` processor (`internal/bodyprocessors/urlencoded.go:17-40`): the pairs of the body go to
@@ -246,7 +251,32 @@ impl Collections<'_> {
             self.body.truncated && *error == super::json::Error::Invalid
         };
         if let Some(error) = outcome.error.filter(|error| !suppressed(error)) {
-            self.fail_body(&error.to_string());
+            self.fail_body(error.to_string().as_bytes());
+        }
+    }
+
+    /// The `xml` processor (`internal/bodyprocessors/xml.go:18-27`): the attribute values and the text of the body
+    /// go to `XML://@*` and `XML:/*` ([`super::xml`]).
+    ///
+    /// Nothing is kept of a document that fails, as in Coraza, which sets the two only when the read succeeded; the
+    /// failure is [`Self::fail_body`], with Go's message. **`ARGS_POST`, `REQUEST_BODY` and `REQUEST_BODY_LENGTH`
+    /// stay unset**: only `urlencoded` and `raw` set them. On a body the integration cut (D35) the failures the cut
+    /// causes are not reported, as for `json`: [`super::xml::read`] ends the read there, and keeps what it read.
+    fn parse_xml(&mut self) {
+        let body = std::mem::take(&mut self.body.buffer);
+        match super::xml::read(&body, self.body.truncated) {
+            Ok(parsed) => {
+                for (name, values) in [
+                    (&b"//@*"[..], parsed.attributes),
+                    (&b"/*"[..], parsed.content),
+                ] {
+                    for value in values {
+                        self.xml
+                            .push(&mut self.ids, Cow::Borrowed(name), Cow::Owned(value));
+                    }
+                }
+            }
+            Err(error) => self.fail_body(&error.message),
         }
     }
 }

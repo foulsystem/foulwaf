@@ -18,7 +18,7 @@
      biggest long-tail item in both Rust projects.
    - JSON: a hand-written tokenizer that flattens to `json.a.b` keys and
      enforces a depth limit (D43).
-   - XML: `quick-xml`, two pseudo-XPaths only, no entity expansion (D43).
+   - XML: a port of Go's `encoding/xml` decoder, two pseudo-XPaths only, no entity expansion (D65).
 3. **Collection semantics.**
    - Case-insensitive keys for headers, ARGS and TX.
    - Regex key selectors, exclusions and `&count`.

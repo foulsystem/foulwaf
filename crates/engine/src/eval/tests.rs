@@ -3,6 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use crate::seclang::Variable;
 use crate::{
     Connection, Error, Interruption, Phase, Program, Resolver, Severity, Source, Transaction,
     Verdict,
@@ -804,4 +805,314 @@ SecRule ARGS "@rx ^x?$" "id:1,phase:1,pass,msg:'%{matched_var}',logdata:'at %{ma
         (rule.msg.as_slice(), rule.log_data.as_slice()),
         (&b"x"[..], &b"at ARGS:b"[..])
     );
+}
+
+/// `ctl:ruleRemoveById` removes the rules after it in its phase (`rulegroup.go:206-218`, the check is per rule,
+/// when its turn comes) and the rules of the later phases; the ones before it have run.
+#[test]
+fn ctl_rule_remove_by_id_acts_on_the_rules_not_run_yet() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains x" "id:1,phase:1,pass,msg:'before'"
+SecRule REQUEST_URI "@contains x" "id:2,phase:1,pass,nolog,ctl:ruleRemoveById=3,ctl:ruleRemoveById=4"
+SecRule REQUEST_URI "@contains x" "id:3,phase:1,pass,msg:'same phase'"
+SecRule REQUEST_URI "@contains x" "id:4,phase:2,pass,msg:'later phase'"
+SecRule REQUEST_URI "@contains x" "id:5,phase:2,pass,msg:'kept'"
+"#,
+        "/x",
+    );
+    assert_eq!(ids(&verdict), [1, 5]);
+}
+
+/// A rule removed in phase 1 is not retroactive: the rules already run keep their place in the verdict.
+#[test]
+fn ctl_rule_remove_by_id_does_not_undo_the_rules_already_run() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains x" "id:1,phase:1,pass,msg:'ran'"
+SecRule REQUEST_URI "@contains x" "id:2,phase:2,pass,nolog,ctl:ruleRemoveById=1"
+"#,
+        "/x",
+    );
+    assert_eq!(ids(&verdict), [1]);
+}
+
+/// A range removes both of its ends (`ctl.go:279-302`, `parseRange`; the check at `rulegroup.go:213-218`).
+#[test]
+fn ctl_rule_remove_by_id_takes_a_range() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains x" "id:1,phase:1,pass,nolog,ctl:ruleRemoveById=11-13"
+SecRule REQUEST_URI "@contains x" "id:10,phase:2,pass,msg:'below'"
+SecRule REQUEST_URI "@contains x" "id:11,phase:2,pass,msg:'first'"
+SecRule REQUEST_URI "@contains x" "id:12,phase:2,pass,msg:'inside'"
+SecRule REQUEST_URI "@contains x" "id:13,phase:2,pass,msg:'last'"
+SecRule REQUEST_URI "@contains x" "id:14,phase:2,pass,msg:'above'"
+"#,
+        "/x",
+    );
+    assert_eq!(ids(&verdict), [10, 14]);
+}
+
+/// A removed rule runs nothing of itself, `skipAfter` included: the rules it would have jumped over run.
+#[test]
+fn a_removed_rule_does_not_skip() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains x" "id:1,phase:1,pass,nolog,ctl:ruleRemoveById=2"
+SecRule REQUEST_URI "@contains x" "id:2,phase:1,pass,nolog,skipAfter:END"
+SecRule REQUEST_URI "@contains x" "id:3,phase:1,pass,msg:'jumped over'"
+SecMarker END
+SecRule REQUEST_URI "@contains x" "id:4,phase:1,pass,msg:'after the marker'"
+"#,
+        "/x",
+    );
+    assert_eq!(ids(&verdict), [3, 4]);
+}
+
+/// `ctl:ruleRemoveByTag` compares the whole tag (`ctl.go:310-316`, `utils.InSlice`): a tag that merely contains
+/// the argument is not removed.
+#[test]
+fn ctl_rule_remove_by_tag_takes_the_whole_tag() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains x" "id:1,phase:1,pass,nolog,ctl:ruleRemoveByTag=OWASP_CRS"
+SecRule REQUEST_URI "@contains x" "id:2,phase:2,pass,msg:'tagged',tag:'language-php',tag:'OWASP_CRS'"
+SecRule REQUEST_URI "@contains x" "id:3,phase:2,pass,msg:'longer tag',tag:'OWASP_CRS/WEB_ATTACK'"
+SecRule REQUEST_URI "@contains x" "id:4,phase:2,pass,msg:'no tag'"
+"#,
+        "/x",
+    );
+    assert_eq!(ids(&verdict), [3, 4]);
+}
+
+/// The `ctl` of 920539: a JSON body turns 920540 off (`ctl.go:279`). The rule that holds it runs in phase 2.
+#[test]
+fn ctl_rule_remove_by_id_from_a_later_phase_removes_the_rest_of_that_phase() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains x" "id:920539,phase:2,pass,nolog,ctl:ruleRemoveById=920540"
+SecRule REQUEST_URI "@contains x" "id:920540,phase:2,pass,msg:'unicode'"
+"#,
+        "/x",
+    );
+    assert_eq!(ids(&verdict), Vec::<u32>::new());
+}
+
+/// A key narrows `ctl:ruleRemoveTargetById` to that one target (`ctl.go:160-173`; the exception matches the key
+/// case-insensitively, `transaction.go:690`).
+#[test]
+fn ctl_rule_remove_target_by_id_with_a_key_removes_that_target_only() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=2;ARGS:A"
+SecRule ARGS "@contains evil" "id:2,phase:2,pass,msg:'evil argument'"
+"#;
+    assert_eq!(ids(&run(rules, "/?a=evil")), Vec::<u32>::new());
+    assert_eq!(ids(&run(rules, "/?b=evil")), [2]);
+}
+
+/// A regular-expression key removes every argument it selects.
+#[test]
+fn ctl_rule_remove_target_by_id_takes_a_regex_key() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=2;ARGS:/^json\./"
+SecRule ARGS "@contains evil" "id:2,phase:2,pass,msg:'evil argument'"
+"#;
+    assert_eq!(ids(&run(rules, "/?json.a=evil")), Vec::<u32>::new());
+    assert_eq!(ids(&run(rules, "/?jsonx=evil")), [2]);
+}
+
+/// The id of `ctl:ruleRemoveTargetById` may be a range (`ctl.go:160-173`).
+#[test]
+fn ctl_rule_remove_target_by_id_takes_a_range() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=10-11;ARGS"
+SecRule ARGS "@contains evil" "id:10,phase:2,pass,msg:'in range'"
+SecRule ARGS "@contains evil" "id:11,phase:2,pass,msg:'in range too'"
+SecRule ARGS "@contains evil" "id:12,phase:2,pass,msg:'out of range'"
+"#,
+        "/?a=evil",
+    );
+    assert_eq!(ids(&verdict), [12]);
+}
+
+/// The 941010 pattern: a variable removed by tag (`ctl.go:174-180`, exact tag), the other variables of the rule
+/// kept.
+#[test]
+fn ctl_rule_remove_target_by_tag_removes_the_variable_whole() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_FILENAME "@contains skip" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetByTag=xss-perf-disable;REQUEST_FILENAME"
+SecRule REQUEST_FILENAME|ARGS "@contains evil" "id:2,phase:2,pass,msg:'tagged',tag:'xss-perf-disable'"
+SecRule REQUEST_FILENAME|ARGS "@contains evil" "id:3,phase:2,pass,msg:'other tag',tag:'xss'"
+"#;
+    assert_eq!(ids(&run(rules, "/skip-evil")), [3]);
+    assert_eq!(ids(&run(rules, "/skip?a=evil")), [2, 3]);
+    // Without the `ctl`, nothing is removed.
+    assert_eq!(ids(&run(rules, "/evil")), [2, 3]);
+}
+
+/// The exception applies to every link of a chain, under the id of the starter (`rule.go:230-248`, `:235`).
+#[test]
+fn ctl_rule_remove_target_applies_to_the_links_of_a_chain() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=2;ARGS:a"
+SecRule REQUEST_URI "@contains /" "id:2,phase:2,chain,pass,msg:'chained'"
+    SecRule ARGS:a "@contains evil" ""
+"#;
+    assert_eq!(ids(&run(rules, "/?a=evil")), Vec::<u32>::new());
+}
+
+/// `&ARGS` of a variable a `ctl` removed counts zero (`transaction.go:702-710`).
+#[test]
+fn a_removed_variable_counts_zero() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=2;ARGS"
+SecRule &ARGS "@eq 0" "id:2,phase:2,pass,msg:'no arguments'"
+"#;
+    assert_eq!(ids(&run(rules, "/?a=1&b=2")), [2]);
+}
+
+/// The overlay is the transaction's: the program is shared and a later transaction does not see a removal (D54).
+#[test]
+fn a_removal_does_not_outlive_its_transaction() {
+    let program = program(&format!(
+        "{DEFAULTS}{}",
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains x" "id:1,phase:1,pass,nolog,ctl:ruleRemoveById=2,ctl:ruleRemoveTargetById=3;ARGS"
+SecRule REQUEST_URI "@rx ." "id:2,phase:2,pass,msg:'removable'"
+SecRule ARGS "@contains evil" "id:3,phase:2,pass,msg:'argument'"
+"#
+    ));
+    let verdict_of = |uri: &[u8]| {
+        let mut transaction = transaction(&program);
+        transaction.request_line(b"GET", uri, b"HTTP/1.1");
+        transaction.request_header(b"Host", b"example.test");
+        transaction.process_request_headers().expect("phase 1");
+        transaction.process_request_body().expect("phase 2");
+        transaction.process_logging().expect("phase 5")
+    };
+    assert_eq!(ids(&verdict_of(b"/x?a=evil")), Vec::<u32>::new());
+    assert_eq!(ids(&verdict_of(b"/y?a=evil")), [2, 3]);
+}
+
+/// The exception compares the variable only, as Coraza does (`rule.go:243-247`, `c.Variable == v.Variable`): `ARGS`
+/// does not narrow `ARGS_GET`.
+#[test]
+fn ctl_rule_remove_target_of_args_does_not_narrow_args_get() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=2-3;ARGS"
+SecRule ARGS_GET "@contains evil" "id:2,phase:2,pass,msg:'ARGS_GET'"
+SecRule ARGS "@contains evil" "id:3,phase:2,pass,msg:'ARGS'"
+"#;
+    assert_eq!(ids(&run(rules, "/?a=evil")), [2]);
+}
+
+/// A selector of a `ctl` regex is compiled as written, with no case folding, and runs on the lowercased key
+/// (`ctl.go:425-436`, `transaction.go:684-695`): an upper-case pattern never matches a key (D64).
+#[test]
+fn ctl_rule_remove_target_regex_key_is_case_sensitive_on_the_lowercased_key() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=2;ARGS:/^JSON_/"
+SecRule REQUEST_URI "@contains /" "id:3,phase:1,pass,nolog,ctl:ruleRemoveTargetById=4;ARGS:/^json_/"
+SecRule ARGS "@contains evil" "id:2,phase:2,pass,msg:'upper-case pattern'"
+SecRule ARGS "@contains evil" "id:4,phase:2,pass,msg:'lower-case pattern'"
+"#;
+    assert_eq!(ids(&run(rules, "/?JSON_x=evil")), [2]);
+    assert_eq!(ids(&run(rules, "/?json_x=evil")), [2]);
+}
+
+/// A rule that is removed is not run at all, so it does not empty `MATCHED_VARS` (`rulegroup.go:206-218`, before
+/// `:281-282`); the same rule not removed does.
+#[test]
+fn a_removed_rule_leaves_matched_vars_untouched() {
+    let after_phase_1 = |remove: &str| {
+        let program = program(&format!(
+            "{DEFAULTS}SecRuleEngine On\nSecRule REQUEST_URI \"@contains x\" \"id:1,phase:1,pass,nolog{remove}\"\nSecRule REQUEST_URI \"@contains zzz\" \"id:2,phase:1,pass,nolog\"\n"
+        ));
+        let mut transaction = transaction(&program);
+        transaction.request_line(b"GET", b"/x", b"HTTP/1.1");
+        transaction.request_header(b"Host", b"example.test");
+        transaction.process_request_headers().expect("phase 1");
+        transaction
+            .collections()
+            .first_value(Variable::MatchedVars, Some(b"REQUEST_URI"))
+            .map(std::borrow::Cow::into_owned)
+    };
+    assert_eq!(after_phase_1(",ctl:ruleRemoveById=2"), Some(b"/x".to_vec()));
+    assert_eq!(after_phase_1(""), None);
+}
+
+/// `ctl:ruleRemoveByTag` reaches a chain through the tags of its starter, the only link that has any
+/// (`ctl.go:310-316`): the chain is not run, however its links would match.
+#[test]
+fn ctl_rule_remove_by_tag_removes_a_chain() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveByTag=chained"
+SecRule REQUEST_URI "@contains /" "id:2,phase:2,chain,pass,msg:'chain',tag:'chained'"
+    SecRule ARGS:a "@contains evil" ""
+SecRule REQUEST_URI "@contains /" "id:3,phase:2,chain,pass,msg:'other chain',tag:'other'"
+    SecRule ARGS:a "@contains evil" ""
+"#;
+    assert_eq!(ids(&run(rules, "/?a=evil")), [3]);
+}
+
+/// `ctl:ruleRemoveTargetByTag` stores the exception under the id of the starter (`ctl.go:174-187`), which the links
+/// of the chain read (`rule.go:230-248`).
+#[test]
+fn ctl_rule_remove_target_by_tag_applies_to_the_links_of_a_chain() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetByTag=chained;ARGS:a"
+SecRule REQUEST_URI "@contains /" "id:2,phase:2,chain,pass,msg:'chain',tag:'chained'"
+    SecRule ARGS:a "@contains evil" ""
+"#;
+    assert_eq!(ids(&run(rules, "/?a=evil")), Vec::<u32>::new());
+}
+
+/// A non-disruptive action runs when its link matches, not when the chain does (`rule.go:296-317`, `matchVariable`
+/// before the loop over the links at `:360-380`): a `ctl` in the first link acts although a later one fails.
+#[test]
+fn a_ctl_in_the_first_link_of_a_chain_fires_though_the_chain_fails() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,chain,pass,nolog,ctl:ruleRemoveById=2"
+    SecRule ARGS:a "@contains never" ""
+SecRule REQUEST_URI "@contains /" "id:2,phase:2,pass,msg:'removed by a chain that failed'"
+SecRule REQUEST_URI "@contains /" "id:3,phase:2,pass,msg:'kept'"
+"#,
+        "/?a=evil",
+    );
+    assert_eq!(ids(&verdict), [3]);
+}
+
+/// The same for a link in the middle, and for the link that does not match: its `ctl` does not run.
+#[test]
+fn a_ctl_in_a_middle_link_fires_when_that_link_matches() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_URI "@contains /" "id:1,phase:1,chain,pass,nolog"
+    SecRule ARGS:a "@contains evil" "chain,ctl:ruleRemoveById=2"
+    SecRule ARGS:b "@contains never" ""
+SecRule REQUEST_URI "@contains /" "id:2,phase:2,pass,msg:'removed'"
+"#;
+    assert_eq!(ids(&run(rules, "/?a=evil")), Vec::<u32>::new());
+    assert_eq!(ids(&run(rules, "/?a=fine")), [2]);
 }

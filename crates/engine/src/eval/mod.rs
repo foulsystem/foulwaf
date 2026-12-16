@@ -28,10 +28,17 @@
 //! each op the loop stops if the request is interrupted, except in the logging phase (`:188`); `MATCHED_VARS` is
 //! emptied (`:281-283`); after it, the loop stops if `ctl:ruleEngine=Off` ran (`:305-311`).
 //!
+//! # Removals
+//!
+//! `ctl:ruleRemoveById` and `ByTag` act on the ops not run yet: the rest of the phase and the later phases, as the
+//! check at `rulegroup.go:206-218` is made for each rule when its turn comes. `ctl:ruleRemoveTargetById` and
+//! `ByTag` act on the links not evaluated yet, the later links of the same chain included (`rule.go:237`). Both are
+//! recorded in the transaction's [`Overlay`](overlay::Overlay), never in the program (D64).
+//!
 //! # Not here
 //!
 //! No scoring: `TX:blocking_inbound_anomaly_score` is written by CRS's `setvar` and read by 949110's `@ge` (D9).
-//! The `ctl:` forms that remove rules and the response phases are later milestones (D58).
+//! The response phases are a later milestone (D58).
 
 #![cfg_attr(
     not(test),
@@ -39,8 +46,10 @@
 )]
 
 mod link;
+mod overlay;
 mod setvar;
 
+use self::overlay::Overlay;
 use crate::compile::Compiled;
 use crate::compile::ir::{Disposition, Op};
 use crate::operator::{MacroSource, Scratch};
@@ -87,6 +96,8 @@ pub(crate) struct Flow {
     phase: PhaseSlot,
     interruption: Option<Interruption>,
     would_interrupt: Option<Interruption>,
+    /// What this transaction's `ctl:ruleRemove*` took out of the program (D64).
+    overlay: Overlay,
     /// Kept from one rule to the next so that expanding and matching stop allocating (D51).
     buffers: Buffers,
 }
@@ -115,6 +126,7 @@ impl Flow {
             phase: PhaseSlot::RequestHeaders,
             interruption: None,
             would_interrupt: None,
+            overlay: Overlay::default(),
             buffers: Buffers::default(),
         }
     }
@@ -176,6 +188,12 @@ pub(crate) fn run_phase(
     while let Some(op) = ops.get(next) {
         if flow.interruption.is_some() && phase != PhaseSlot::Logging {
             break;
+        }
+        // `rulegroup.go:206-218`: a removed rule is skipped before anything of it runs, so it does not empty
+        // `MATCHED_VARS` and its `skipAfter` does not jump.
+        if flow.overlay.removes(op) {
+            next = next.saturating_add(1);
+            continue;
         }
         state.collections.reset_matched_vars();
         let jump = eval_op(compiled, phase, op, state, flow)?;

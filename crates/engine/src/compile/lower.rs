@@ -9,15 +9,15 @@ use std::sync::Arc;
 
 use super::draft::{Draft, LinkDraft, invalid};
 use super::ir::{
-    Disposition, Effect, Link, Matcher, NumericOperator, Op, Selector as TargetSelector,
-    SetVar as SetVarOp, Site, Target, TextOperator,
+    Disposition, Effect, Link, Matcher, NumericOperator, Op, RuleSelector,
+    Selector as TargetSelector, SetVar as SetVarOp, Site, Target, TextOperator,
 };
 use super::regexes::Flavor;
 use super::tables::Tables;
 use crate::operator::{ByteRange, PhraseSet};
 use crate::program::{CompileError, Resolver};
 use crate::seclang::{
-    Action, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, Variable,
+    Action, Ctl, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, Variable,
     VariableRef,
 };
 
@@ -126,6 +126,45 @@ impl Lowering<'_> {
         })
     }
 
+    /// The effect of a `ctl`: the forms that remove rules or targets are resolved here, so the evaluator only has
+    /// to apply them (D64).
+    fn ctl(&mut self, ctl: &Ctl, site: &Site) -> Result<Effect, CompileError> {
+        Ok(match ctl {
+            Ctl::RuleRemoveById(ids) => Effect::RemoveRules(RuleSelector::Ids(*ids)),
+            Ctl::RuleRemoveByTag(tag) => {
+                Effect::RemoveRules(RuleSelector::Tag(tag.as_str().into()))
+            }
+            Ctl::RuleRemoveTargetById { ids, target } => {
+                self.removed_target(RuleSelector::Ids(*ids), target, site)?
+            }
+            Ctl::RuleRemoveTargetByTag { tag, target } => {
+                self.removed_target(RuleSelector::Tag(tag.as_str().into()), target, site)?
+            }
+            Ctl::AuditEngine(_)
+            | Ctl::ForceRequestBodyVariable(_)
+            | Ctl::RequestBodyProcessor(_)
+            | Ctl::RuleEngine(_) => Effect::Ctl(ctl.clone()),
+        })
+    }
+
+    fn removed_target(
+        &mut self,
+        rules: RuleSelector,
+        target: &VariableRef,
+        site: &Site,
+    ) -> Result<Effect, CompileError> {
+        let selector = target
+            .selector
+            .as_ref()
+            .map(|selector| selector_of(target.variable, selector, Origin::Ctl, site, self.tables))
+            .transpose()?;
+        Ok(Effect::RemoveTarget {
+            rules,
+            variable: target.variable,
+            selector,
+        })
+    }
+
     fn link(&mut self, link: LinkDraft) -> Result<Link, CompileError> {
         let LinkDraft {
             site,
@@ -158,7 +197,7 @@ impl Lowering<'_> {
                     };
                     effects.push(Effect::SetVar { key, operation });
                 }
-                Action::Ctl(ctl) => effects.push(Effect::Ctl(ctl.clone())),
+                Action::Ctl(ctl) => effects.push(self.ctl(ctl, &site)?),
                 Action::InitCol(_) => effects.push(Effect::InitCol),
                 // The starter's, lowered into the op by `rule`.
                 Action::Id(_)
@@ -288,7 +327,7 @@ fn targets(
         let selector = reference
             .selector
             .as_ref()
-            .map(|selector| selector_of(reference.variable, selector, site, tables))
+            .map(|selector| selector_of(reference.variable, selector, Origin::Rule, site, tables))
             .transpose()?;
         targets.push((
             Target {
@@ -307,7 +346,7 @@ fn targets(
                 site,
             ));
         };
-        let exception = selector_of(reference.variable, selector, site, tables)?;
+        let exception = selector_of(reference.variable, selector, Origin::Rule, site, tables)?;
         for (target, exceptions) in &mut targets {
             if target.variable == reference.variable {
                 exceptions.push(exception.clone());
@@ -323,10 +362,23 @@ fn targets(
         .collect())
 }
 
-/// A key is lowercased, except `XML` paths (D7); a pattern compiles case-insensitively where keys are lowercased.
+/// Where a selector was written.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// A variable of a rule: `ARGS:/^id_/`, `!ARGS:id`.
+    Rule,
+    /// The target of `ctl:ruleRemoveTarget*`. Coraza compiles its pattern as written, with no case folding, and
+    /// runs it on the lowercased key (`ctl.go:425-436`, `transaction.go:684-695`), so `ARGS:/^JSON_/` never
+    /// matches there, and neither does it here (D64).
+    Ctl,
+}
+
+/// A key is lowercased, except `XML` paths (D7); a pattern of a rule compiles case-insensitively where keys are
+/// lowercased, and one of a `ctl` does not.
 fn selector_of(
     variable: Variable,
     selector: &Selector,
+    origin: Origin,
     site: &Site,
     tables: &mut Tables,
 ) -> Result<TargetSelector, CompileError> {
@@ -337,7 +389,7 @@ fn selector_of(
         Selector::Regex(pattern) => TargetSelector::Regex(tables.regexes.intern(
             pattern,
             Flavor::Selector {
-                case_insensitive: lowered,
+                case_insensitive: lowered && matches!(origin, Origin::Rule),
             },
             site,
         )?),

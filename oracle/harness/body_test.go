@@ -183,3 +183,55 @@ func TestBodyJSON(t *testing.T) {
 		t.Errorf("argument limit: %+v", resp)
 	}
 }
+
+// An XML body is chosen by rule 200000 and read into XML://@* and XML:/*
+// (`internal/bodyprocessors/xml.go`), nothing into ARGS_POST; a malformed one
+// fails with Go's message, keeps nothing and is denied by rule 200002, while a
+// document that ends too soon is tolerated (`xml.go:62-65`).
+func TestBodyXML(t *testing.T) {
+	h := New("")
+	request := func(body string) protocol.BodyResponse {
+		b, err := json.Marshal(protocol.BodyRequest{
+			Op:      protocol.OpBody,
+			Headers: []protocol.Header{protocol.NewHeader("Content-Type", "application/xml")},
+			Body:    []byte(body),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, ok := h.Handle(b).(protocol.BodyResponse)
+		if !ok {
+			t.Fatalf("%s: not a BodyResponse", body)
+		}
+		return resp
+	}
+	strs := func(values [][]byte) []string {
+		out := []string{}
+		for _, v := range values {
+			out = append(out, string(v))
+		}
+		return out
+	}
+
+	resp := request("<a x=\"1\"> hi <b y='two'>there</b></a>")
+	if string(resp.Processor) != "XML" || resp.ReqbodyError || len(resp.ArgsPost) != 0 ||
+		!slices.Equal(strs(resp.XMLAttributes), []string{"1", "two"}) ||
+		!slices.Equal(strs(resp.XMLContent), []string{"hi", "there"}) {
+		t.Errorf("valid: %+v", resp)
+	}
+
+	resp = request(`<a>x</b>`)
+	if !resp.ReqbodyError || len(resp.XMLContent) != 0 ||
+		string(resp.ReqbodyProcessorErrorMsg) != "XML syntax error on line 1: unexpected end element </b>" ||
+		string(resp.ReqbodyErrorMsg) != "XML: "+string(resp.ReqbodyProcessorErrorMsg) {
+		t.Errorf("malformed: %+v", resp)
+	}
+	if resp.Interruption == nil || resp.Interruption.RuleID != 200002 {
+		t.Errorf("malformed: rule 200002 should deny: %+v", resp)
+	}
+
+	resp = request(`<a>x<b>y`)
+	if resp.ReqbodyError || !slices.Equal(strs(resp.XMLContent), []string{"x", "y"}) {
+		t.Errorf("unexpected EOF: %+v", resp)
+	}
+}

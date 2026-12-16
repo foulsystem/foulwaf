@@ -132,7 +132,10 @@ fn run(op: &Op, skips: bool, tx: &mut Snapshot, tables: &Tables) -> Option<()> {
             for effect in &link.effects {
                 match effect {
                     Effect::SetVar { key, operation } => set_var(*key, *operation, tx, tables)?,
-                    Effect::Ctl(_) | Effect::InitCol => return None,
+                    Effect::Ctl(_)
+                    | Effect::RemoveRules(_)
+                    | Effect::RemoveTarget { .. }
+                    | Effect::InitCol => return None,
                 }
             }
         }

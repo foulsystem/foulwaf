@@ -786,8 +786,8 @@ fn todo_m1_multipart_scalars_resolve_to_their_defaults() {
 }
 
 #[test]
-fn todo_m2_xml_resolves_empty() {
-    // M2 fills XML (`XML:/*`, `XML://@*`).
+fn xml_is_empty_when_no_body_was_read() {
+    // The `xml` body processor fills it (`body/tests.rs`).
     empty_collection(Variable::Xml);
 }
 

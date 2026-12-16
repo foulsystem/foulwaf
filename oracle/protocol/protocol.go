@@ -173,6 +173,11 @@ type BodyResponse struct {
 	// ArgsPost is ARGS_POST in the order Coraza iterates it: values of one
 	// name (case-folded) keep their order, the names come in map order.
 	ArgsPost []Pair `json:"args_post"`
+	// XMLAttributes and XMLContent are the values of XML://@* and XML:/*
+	// (RequestXML) in order: what the `xml` processor stores under those two
+	// keys (`internal/bodyprocessors/xml.go:23-30`).
+	XMLAttributes [][]byte `json:"xml_attributes"`
+	XMLContent    [][]byte `json:"xml_content"`
 	// RequestBody is REQUEST_BODY; RequestBodyLength is REQUEST_BODY_LENGTH.
 	RequestBody       []byte `json:"request_body"`
 	RequestBodyLength []byte `json:"request_body_length"`
