@@ -142,6 +142,7 @@ Repository conventions, Rust conventions, and how the work is done.
   - `just cov` runs the workspace's tests under `cargo llvm-cov` (0.9.4), prints a summary, fails under 90 % of lines, and writes the report its arguments ask for. `rust-toolchain.toml` lists `llvm-tools`.
   - `ci.yml`'s `coverage` job writes `just cov --cobertura --output-path target/cobertura.xml` and uploads it with `actions/upload-code-coverage` (label `code-coverage/llvm-cov`) to GitHub Code Quality. It runs on pull requests, checked out at their head commit, and on pushes to `main`, which give the baseline. It is the only job with `code-quality: write`, and `required` needs it.
   - The `main` ruleset's `code_coverage` rule blocks a pull request under 90 % of lines or more than 1 point below `main`.
+  - Code Quality is enabled on the repository (`gh api -X PATCH repos/foulsystem/foulwaf/code-quality/setup -f state=configured`); without it the upload answers `HTTP 403: Code quality is not enabled for this repository`, as it did on PR #3's first runs.
 - **Because:**
   - Each guards what the other misses: the floor a slow slide, the rule a pull request that drops coverage in one go while staying above the floor.
   - The rule does not wait for an upload: unless `required` waits for `coverage`, a pull request could merge before its coverage is known.
