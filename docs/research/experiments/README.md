@@ -9,6 +9,7 @@ The throwaway programs behind the measurements in `docs/research/`. They are not
 | `gorx/` | the same pass on Go `regexp` with Coraza's `(?sm)` prefix | `regex.md` |
 | `linj/` | C libinjection against `barbacane-libinjection`: differential test and per-call speed | `libinjection.md` |
 | `n42-haproxy32/` | n42-gateway v0.17.0's generated config (Coraza enabled, external mode) under `haproxy -c` and a smoke test on HAProxy 3.0, 3.2 and 3.5; results kept in `out/` | `haproxy-2.8-n42.md`, `crowdsec.md`, `docs/decisions/conformance.md` (D23) |
+| `linker/` | mold against lld: one binary, one test binary and the full test build, on the host's musl target | `linker.md` |
 | `truncbody/` | Coraza's body processors on truncated bodies, at its own limit and fed as complete like coraza-spoa | `haproxy-spoe.md` |
 
 ## Regex
