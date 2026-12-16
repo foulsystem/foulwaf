@@ -210,9 +210,13 @@ fn crs_dir() -> Option<PathBuf> {
 ///
 /// The binary stays where it is: a macOS process whose executable is deleted can be killed when it pages in code.
 fn build_and_spawn(crs: Option<&Path>) -> Result<Oracle, Error> {
-    let target = env::var_os("CARGO_TARGET_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(|| workspace_root().join("target"), PathBuf::from);
+    // A relative CARGO_TARGET_DIR (`just careful`'s `target/careful`) is the workspace root's, where cargo runs; `join`
+    // keeps an absolute one as it is.
+    let target = workspace_root().join(
+        env::var_os("CARGO_TARGET_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| PathBuf::from("target"), PathBuf::from),
+    );
     let dir = target.join("oracle");
     std::fs::create_dir_all(&dir)?;
     let binary = dir.join("oracle");
