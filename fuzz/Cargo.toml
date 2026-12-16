@@ -54,3 +54,10 @@ path = "fuzz_targets/transforms.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "urlencoded"
+path = "fuzz_targets/urlencoded.rs"
+test = false
+doc = false
+bench = false

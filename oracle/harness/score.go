@@ -212,6 +212,13 @@ func isJSON(headers []protocol.Header) bool {
 // run drives phases 1 and 2 as coraza-spoa does
 // (`internal/application.go:214-248`) and returns the interruption, if any.
 func run(tx types.Transaction, req protocol.ScoreRequest) (*types.Interruption, error) {
+	return runSplit(tx, req, 0)
+}
+
+// runSplit is run with the body written in two WriteRequestBody calls, the
+// first of split bytes, when split falls inside the body; it stops at the
+// first interruption a write returns.
+func runSplit(tx types.Transaction, req protocol.ScoreRequest, split int) (*types.Interruption, error) {
 	tx.ProcessConnection(clientAddr, clientPort, serverAddr, serverPort)
 	tx.ProcessURI(string(req.URI), string(req.Method), httpProto)
 	for _, h := range req.Headers {
@@ -226,14 +233,20 @@ func run(tx types.Transaction, req protocol.ScoreRequest) (*types.Interruption, 
 	if it := tx.ProcessRequestHeaders(); it != nil {
 		return it, nil
 	}
-	it, _, err := tx.WriteRequestBody(req.Body)
-	if err != nil {
-		return nil, fmt.Errorf("writing request body: %w", err)
+	chunks := [][]byte{req.Body}
+	if split > 0 && split < len(req.Body) {
+		chunks = [][]byte{req.Body[:split], req.Body[split:]}
 	}
-	if it != nil {
-		return it, nil
+	for _, chunk := range chunks {
+		it, _, err := tx.WriteRequestBody(chunk)
+		if err != nil {
+			return nil, fmt.Errorf("writing request body: %w", err)
+		}
+		if it != nil {
+			return it, nil
+		}
 	}
-	it, err = tx.ProcessRequestBody()
+	it, err := tx.ProcessRequestBody()
 	if err != nil {
 		return nil, fmt.Errorf("processing request body: %w", err)
 	}

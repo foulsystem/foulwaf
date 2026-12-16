@@ -1,12 +1,14 @@
 # oracle
 
-The Coraza differential oracle (D22). A Go process that answers two kinds of
+The Coraza differential oracle (D22). A Go process that answers three kinds of
 question with what Coraza answers, so foulwaf's Rust code can be compared
 against it:
 
 - `transform`: what Coraza's transformation `<name>` returns for these bytes.
 - `score`: the inbound anomaly score and the matched rule ids Coraza gives
   a request, with CRS at paranoia level 4.
+- `body`: what Coraza's request body intake and processors make of a body
+  (`ARGS_POST`, the error and limit variables), without CRS.
 
 The oracle is test-only. It never ships and no crate depends on it at build
 time (D22).
@@ -58,7 +60,8 @@ Validation:
   after the JSON object is a `bad_request`.
 - A required field that is missing or `null` is a `bad_request` whose message
   names the field. Required: `name` (also non-empty) and `input` for
-  `transform`; `method`, `uri`, `headers` and `body` for `score`. An empty
+  `transform`; `method`, `uri`, `headers` and `body` for `score`; `headers` and
+  `body` for `body`. An empty
   value (`""`, `[]`) is valid.
 
 What the oracle does not enforce, because Go's `encoding/json` decides:
@@ -142,6 +145,37 @@ body is not excluded: Coraza tolerates it at its limit, so it is scored and
 compared. A client skips `excluded` cases and does not count them as
 failures.
 
+### `body`
+
+```json
+{"op":"body","headers":[["Q29udGVudC1UeXBl","YXBwbGljYXRpb24veC13d3ctZm9ybS11cmxlbmNvZGVk"]],
+ "body":"YT0xJmI9JTQxJmI9Mg==","limit":16,"action":"ProcessPartial"}
+```
+
+(`POST /` with `Content-Type: application/x-www-form-urlencoded`, body `a=1&b=%41&b=2`, `SecRequestBodyLimit 16`,
+`SecRequestBodyLimitAction ProcessPartial`.)
+
+What Coraza's body intake and processors make of a request body, with the request side of `coraza.conf-recommended`
+and no CRS. A fresh WAF answers each request: the limit and the action are part of it.
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `headers` | `[[name, value], ...]`, both base64 | in wire order; `Content-Type` picks the processor |
+| `body` | base64 | the request body, written in one chunk unless `split` says two |
+| `limit` | int, optional | `SecRequestBodyLimit` in bytes, also set as `SecRequestBodyInMemoryLimit`, which may not exceed it (`internal/corazawaf/waf.go:467-475`); omitted keeps 13107200 |
+| `action` | string, optional | `Reject` (default) or `ProcessPartial` |
+| `split` | int, optional | the body goes in two `WriteRequestBody` calls, the first of `split` bytes; omitted, or not inside the body, one call; the run stops at the first interruption a write returns |
+
+Response fields: `processor` (`REQBODY_PROCESSOR`), `args_post` (`[[name, value], ...]`, base64: Coraza's map
+iterates the names in a random order and keeps only one of the names that differ in case, so a client compares
+accordingly), `request_body`, `request_body_length`, `reqbody_error`, `reqbody_error_msg`, `urlencoded_error`,
+`arguments_limit_reached`, `inbound_data_error`, `matched_rules` (the logged rule ids, e.g. 200002) and, when the
+transaction was interrupted, `interruption`.
+
+Not reachable here: the `invalid body processor` error (`internal/corazawaf/transaction.go:1153-1156`), because the
+oracle picks processors only through the `Content-Type` rules. There is no `truncated`: Coraza has no notion of a
+body the proxy cut (D35).
+
 ### Errors
 
 ```json
@@ -156,7 +190,7 @@ An error answers that line only; the process keeps serving. `kind`:
 | `unknown_transformation` | Coraza has no transformation `name` |
 | `excluded` | left out of the comparison by design (`truncated`) |
 | `not_configured` | `score` without a usable `FOULWAF_CRS_DIR` |
-| `coraza` | Coraza failed (CRS load error, body processing error) |
+| `coraza` | Coraza failed (CRS load error, body processing error; for `body`, the WAF or a phase failed) |
 | `internal` | oracle bug, including a recovered panic |
 
 ## What `score` loads
@@ -190,6 +224,6 @@ connection, URI, headers, body, then phase 2.
 |---|---|
 | `main.go` | stdin/stdout loop |
 | `protocol/` | the wire types above, in Go |
-| `harness/` | `transform` and `score` implementations |
+| `harness/` | `transform`, `score` and `body` implementations |
 | `corpus/` | D42 mutation x placement matrix; generators are M1 work, stubs return `ErrNotImplemented` |
 | `internal/crsfetch/` | test helper: finds or downloads CRS |

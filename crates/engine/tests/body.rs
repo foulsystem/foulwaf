@@ -1,0 +1,263 @@
+//! The request body through the public API (D59): limits, processor selection by header and by `ctl`, and what rules
+//! see. Expectations cite Coraza (`coraza 4e7f9751:path:line`) or D59.
+
+use std::net::{IpAddr, Ipv4Addr};
+
+use foulwaf_engine::{
+    BodyError, CompileError, Connection, Interruption, Phase, Program, Resolver, Source, Verdict,
+};
+
+struct NoFiles;
+
+impl Resolver for NoFiles {
+    fn resolve(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+fn program(rules: &str) -> Program {
+    let text = format!("SecRuleEngine On\n{rules}");
+    let sources = [Source {
+        name: "rules.conf",
+        text: text.as_bytes(),
+    }];
+    Program::compile(&sources, &NoFiles).expect("the rules compile")
+}
+
+fn connection() -> Connection {
+    Connection {
+        client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        client_port: 40_000,
+        server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        server_port: 80,
+    }
+}
+
+/// Phase 1, the chunks, `truncated` if asked, phase 2, phase 5.
+fn run(
+    program: &Program,
+    content_type: Option<&str>,
+    chunks: &[&[u8]],
+    truncated: bool,
+) -> (Vec<Result<(), BodyError>>, Verdict) {
+    let mut transaction = program.transaction(connection());
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Host", b"localhost");
+    if let Some(content_type) = content_type {
+        transaction.request_header(b"Content-Type", content_type.as_bytes());
+    }
+    transaction.process_request_headers().expect("phase 1");
+    let written = chunks
+        .iter()
+        .map(|chunk| transaction.request_body_chunk(chunk))
+        .collect();
+    if truncated {
+        transaction.request_body_truncated();
+    }
+    transaction.process_request_body().expect("phase 2");
+    (written, transaction.process_logging().expect("phase 5"))
+}
+
+fn ids(verdict: &Verdict) -> Vec<u32> {
+    verdict.matched_rules.iter().map(|rule| rule.id).collect()
+}
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+const ACCESS_ON: &str = "SecRequestBodyAccess On\n";
+
+/// The rule reads a POST argument, so the body processor must have run before phase 2.
+const ARGS_RULE: &str = "SecRule ARGS:attack \"@streq <script>\" \"id:1,phase:2,pass,log\"\n";
+
+#[test]
+fn a_form_body_reaches_the_rules_through_args() {
+    let program = program(&format!("{ACCESS_ON}{ARGS_RULE}"));
+    let (_, verdict) = run(&program, Some(FORM), &[b"x=1&attack=%3Cscript%3E"], false);
+    assert_eq!(ids(&verdict), [1]);
+}
+
+#[test]
+fn a_form_body_in_two_chunks_is_one_body() {
+    let program = program(&format!("{ACCESS_ON}{ARGS_RULE}"));
+    let (_, verdict) = run(
+        &program,
+        Some(FORM),
+        &[b"x=1&attack=%3Cscr", b"ipt%3E"],
+        false,
+    );
+    assert_eq!(ids(&verdict), [1]);
+}
+
+#[test]
+fn another_content_type_leaves_the_body_unparsed() {
+    let program = program(&format!("{ACCESS_ON}{ARGS_RULE}"));
+    let (_, verdict) = run(
+        &program,
+        Some("text/plain"),
+        &[b"attack=%3Cscript%3E"],
+        false,
+    );
+    assert_eq!(ids(&verdict), []);
+}
+
+#[test]
+fn without_request_body_access_the_body_is_not_read() {
+    let program = program(ARGS_RULE);
+    let (written, verdict) = run(&program, Some(FORM), &[b"attack=%3Cscript%3E"], false);
+    assert!(written.iter().all(Result::is_ok));
+    assert_eq!(ids(&verdict), []);
+}
+
+/// Rule 901340 of the CRS forces the body variable when no processor is named, which is how a body with no
+/// `Content-Type` reaches `ARGS` (`REQUEST-901-INITIALIZATION.conf:464-476`).
+#[test]
+fn force_request_body_variable_parses_a_body_with_no_content_type() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRule REQBODY_PROCESSOR \"@streq \" \"id:2,phase:1,pass,log,ctl:forceRequestBodyVariable=On\"\n{ARGS_RULE}"
+    ));
+    let (_, verdict) = run(&program, None, &[b"attack=%3Cscript%3E"], false);
+    assert_eq!(ids(&verdict), [2, 1]);
+}
+
+/// Rules 200000 and 901350: `ctl:requestBodyProcessor` in phase 1 chooses the processor whatever the header says.
+#[test]
+fn ctl_request_body_processor_in_phase_1_chooses_urlencoded() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRule REQUEST_METHOD \"@streq POST\" \"id:2,phase:1,pass,log,ctl:requestBodyProcessor=URLENCODED\"\n{ARGS_RULE}"
+    ));
+    let (_, verdict) = run(
+        &program,
+        Some("text/plain"),
+        &[b"attack=%3Cscript%3E"],
+        false,
+    );
+    assert_eq!(ids(&verdict), [2, 1]);
+}
+
+/// `ctl.go:260-267`: after phase 1 the form does nothing. Here the ctl runs in phase 2, which is too late for a
+/// body already parsed.
+#[test]
+fn ctl_request_body_processor_after_phase_1_does_nothing() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRule REQUEST_METHOD \"@streq POST\" \"id:2,phase:2,pass,log,ctl:requestBodyProcessor=URLENCODED\"\n{ARGS_RULE}"
+    ));
+    let (_, verdict) = run(
+        &program,
+        Some("text/plain"),
+        &[b"attack=%3Cscript%3E"],
+        false,
+    );
+    assert_eq!(ids(&verdict), [2]);
+}
+
+/// Rule 200002 reads `REQBODY_ERROR`, and logs `REQBODY_ERROR_MSG`.
+#[test]
+fn an_unknown_processor_trips_rule_200002() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRule REQUEST_METHOD \"@streq POST\" \"id:2,phase:1,pass,log,ctl:requestBodyProcessor=foo\"\n\
+         SecRule REQBODY_ERROR \"!@eq 0\" \"id:200002,phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{{reqbody_error_msg}}'\"\n"
+    ));
+    let (_, verdict) = run(&program, Some(FORM), &[b"a=1"], false);
+    assert_eq!(ids(&verdict), [2, 200_002]);
+    let rule = verdict.matched_rules.get(1).expect("the rule matched");
+    assert_eq!(rule.log_data, b"FOO: invalid body processor");
+    assert_eq!(
+        verdict.interruption.map(|i| (i.rule_id, i.status)),
+        Some((200_002, 400))
+    );
+}
+
+const BODY_ERROR_RULES: &str = "SecRule REQBODY_ERROR \"!@eq 0\" \"id:200002,phase:2,t:none,log,deny,status:400\"\n\
+     SecRule INBOUND_DATA_ERROR \"@eq 1\" \"id:200003,phase:2,t:none,log,pass\"\n";
+
+/// D35: a body the integration cut sets `INBOUND_DATA_ERROR` and never `REQBODY_ERROR`.
+#[test]
+fn a_truncated_body_sets_inbound_data_error_and_trips_no_body_error_rule() {
+    let program = program(&format!("{ACCESS_ON}{ARGS_RULE}{BODY_ERROR_RULES}"));
+    let (written, verdict) = run(&program, Some(FORM), &[b"attack=%3Cscript%3E&b=%4"], true);
+    assert!(written.iter().all(Result::is_ok));
+    assert_eq!(ids(&verdict), [1, 200_003]);
+    assert_eq!(verdict.interruption, None);
+}
+
+/// Coraza sets its own flag past the access check (`transaction.go:965-967`, `:993`), so without body access a cut body
+/// sets none, and rule 200003 does not trip (D59).
+#[test]
+fn a_truncated_body_without_request_body_access_trips_no_rule() {
+    let program = program(BODY_ERROR_RULES);
+    let (_, verdict) = run(&program, Some(FORM), &[b"a=1"], true);
+    assert_eq!(ids(&verdict), []);
+}
+
+/// `Reject` (the default): the chunk that reaches the limit is refused, and phase 2 returns the 413 interruption of
+/// no rule (`transaction.go:948-955`).
+#[test]
+fn reject_interrupts_with_413_and_no_rule() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRequestBodyLimit 10\n{ARGS_RULE}{BODY_ERROR_RULES}"
+    ));
+    let mut transaction = program.transaction(connection());
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Content-Type", FORM.as_bytes());
+    transaction.process_request_headers().expect("phase 1");
+    assert!(transaction.request_body_chunk(b"a=1&b=2").is_ok());
+    assert!(matches!(
+        transaction.request_body_chunk(b"&attack=1"),
+        Err(BodyError::LimitExceeded)
+    ));
+    assert!(matches!(
+        transaction.request_body_chunk(b"x"),
+        Err(BodyError::LimitExceeded)
+    ));
+    let expected = Interruption {
+        rule_id: 0,
+        status: 413,
+        phase: Phase::RequestBody,
+    };
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Some(expected)
+    );
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(verdict.interruption, Some(expected));
+    assert_eq!(ids(&verdict), []);
+}
+
+#[test]
+fn process_partial_inspects_what_fits() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRequestBodyLimit 20\nSecRequestBodyLimitAction ProcessPartial\n{ARGS_RULE}{BODY_ERROR_RULES}"
+    ));
+    let (written, verdict) = run(
+        &program,
+        Some(FORM),
+        &[b"attack=%3Cscript%3E&padding=aaaaaaaaaaaa"],
+        false,
+    );
+    assert!(written.iter().all(Result::is_ok));
+    // The 20 bytes kept are `attack=%3Cscript%3E&` (19 bytes of the first pair, then the `&`).
+    assert_eq!(ids(&verdict), [1, 200_003]);
+    assert_eq!(verdict.interruption, None);
+}
+
+/// `waf.go:457-463`: a limit of 0 or past 1 GiB does not load.
+#[test]
+fn a_body_limit_coraza_refuses_does_not_compile() {
+    for limit in ["0", "1073741825"] {
+        let text = format!("SecRequestBodyLimit {limit}\n");
+        let sources = [Source {
+            name: "rules.conf",
+            text: text.as_bytes(),
+        }];
+        let result = Program::compile(&sources, &NoFiles);
+        assert!(
+            matches!(result, Err(CompileError::Invalid { .. })),
+            "{limit}: {result:?}"
+        );
+    }
+    let ok = [Source {
+        name: "rules.conf",
+        text: b"SecRequestBodyLimit 1073741824\n",
+    }];
+    assert!(Program::compile(&ok, &NoFiles).is_ok());
+}

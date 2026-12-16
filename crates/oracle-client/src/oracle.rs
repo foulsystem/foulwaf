@@ -1,6 +1,9 @@
 //! The oracle process: building, spawning and talking to it.
 
-use crate::protocol::{ErrorKind, ErrorReply, Score, ScoreRequest, TransformReply, b64, unb64};
+use crate::protocol::{
+    BodyOutcome, BodyReply, BodyRequest, ErrorKind, ErrorReply, Score, ScoreRequest,
+    TransformReply, b64, unb64,
+};
 use serde_json::Value;
 use std::env;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -115,6 +118,16 @@ impl Oracle {
     pub fn score(&mut self, request: &ScoreRequest) -> Result<Score, Error> {
         let reply = self.round_trip(&request.to_value())?;
         parse(&reply)
+    }
+
+    /// What Coraza's body intake and processors make of `request`, without CRS.
+    ///
+    /// # Errors
+    ///
+    /// When the oracle fails or rejects the request.
+    pub fn body(&mut self, request: &BodyRequest) -> Result<BodyOutcome, Error> {
+        let reply = self.round_trip(&request.to_value())?;
+        parse::<BodyReply>(&reply)?.decode().map_err(Error::from)
     }
 
     /// Sends one request line and reads its reply line, turning an error reply into [`Error::Oracle`].

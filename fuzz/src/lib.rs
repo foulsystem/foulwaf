@@ -13,8 +13,11 @@
 #[cfg(test)]
 mod smoke;
 
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::OnceLock;
+
 use foulwaf_engine::transform::Transformation;
-use foulwaf_engine::{Program, Resolver, Source};
+use foulwaf_engine::{Connection, Program, Resolver, Source};
 
 /// A fuzz entry point.
 pub type Entry = fn(&[u8]);
@@ -39,7 +42,7 @@ macro_rules! targets {
     };
 }
 
-targets!(seclang, transforms);
+targets!(seclang, transforms, urlencoded);
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
 struct Canned;
@@ -76,4 +79,55 @@ pub fn transforms(data: &[u8]) {
     if let Some(transformation) = all.get(usize::from(pick) % all.len()) {
         drop(transformation.apply(value));
     }
+}
+
+/// The rules the `urlencoded` target runs: they read what the body processor fills, so that every value it makes is
+/// looked at once.
+const BODY_RULES: &[u8] = b"SecRuleEngine On\nSecRequestBodyAccess On\nSecRequestBodyLimit 4096\n\
+SecRequestBodyLimitAction ProcessPartial\n\
+SecRule ARGS|ARGS_NAMES|REQUEST_BODY|REQBODY_ERROR_MSG \"@rx .\" \"id:1,phase:2,pass,log,t:urlDecodeUni\"\n";
+
+static BODY_PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
+
+/// Arbitrary bytes as a `urlencoded` request body: the first byte picks how it arrives (one chunk or two, truncated by
+/// the proxy or not), the rest is the body. It parses or is refused, and never panics (D10).
+///
+/// The seeds (`seeds/urlencoded/`) hold CRS test bodies and `%` pathologies.
+pub fn urlencoded(data: &[u8]) {
+    let Some((&pick, body)) = data.split_first() else {
+        return;
+    };
+    let Some(program) = BODY_PROGRAM
+        .get_or_init(|| {
+            let source = Source {
+                name: "body.conf",
+                text: BODY_RULES,
+            };
+            Program::compile(&[source], &Canned).ok()
+        })
+        .as_ref()
+    else {
+        return;
+    };
+    let mut transaction = program.transaction(Connection {
+        client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        client_port: 40_000,
+        server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        server_port: 80,
+    });
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Content-Type", b"application/x-www-form-urlencoded");
+    if transaction.process_request_headers().is_err() {
+        return;
+    }
+    let (first, second) = body.split_at(body.len() / 2);
+    drop(transaction.request_body_chunk(first));
+    if pick & 1 == 1 {
+        drop(transaction.request_body_chunk(second));
+    }
+    if pick & 2 == 2 {
+        transaction.request_body_truncated();
+    }
+    drop(transaction.process_request_body());
+    drop(transaction.process_logging());
 }

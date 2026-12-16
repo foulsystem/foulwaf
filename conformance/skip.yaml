@@ -16,6 +16,8 @@
 skip:
   - test: "920430-5"
     reason: "expect_error: go-ftw sees a premature EOF on the HTTP/0.9 response HAProxy never produces; asserts a transport failure"
+  - test: "920640-5"
+    reason: "transport: the stage sends a body with no Content-Length and no Content-Type, and its own description says the rule should trigger but the rig's HTTP/1.1 server drops a body without a length (go-ftw has no HTTP/2); the request the runner builds reaches the body processor with the body, and rule 920640 matches"
   - test: "933110-3"
     reason: "transport: X_Filename and X.Filename headers never reach Coraza on Caddy (coraza-overrides.yaml, rule 933110); the override's absence holds only because of that"
   - test: "933110-13"

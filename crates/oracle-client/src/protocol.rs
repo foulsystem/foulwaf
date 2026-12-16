@@ -68,6 +68,132 @@ pub struct Score {
     pub interruption: Option<Interruption>,
 }
 
+/// What the oracle does when the body goes past `SecRequestBodyLimit` (`SecRequestBodyLimitAction`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitAction {
+    /// Refuse the body with 413.
+    Reject,
+    /// Process what fits.
+    ProcessPartial,
+}
+
+/// A POST with a body for [`Oracle::body`](crate::Oracle::body): Coraza's body intake and processors, no CRS.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BodyRequest {
+    /// The headers as `(name, value)`, in wire order; `Content-Type` picks the processor.
+    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The request body.
+    pub body: Vec<u8>,
+    /// `SecRequestBodyLimit` in bytes; `None` keeps the 13107200 of `coraza.conf-recommended`.
+    pub limit: Option<usize>,
+    /// `SecRequestBodyLimitAction`; `None` keeps `Reject`.
+    pub action: Option<LimitAction>,
+    /// Writes the body in two chunks, the first of this many bytes; `None`, or a value outside the body, writes it in
+    /// one.
+    pub split: Option<usize>,
+}
+
+impl BodyRequest {
+    /// The request line the oracle reads.
+    pub(crate) fn to_value(&self) -> Value {
+        let headers: Vec<Value> = self
+            .headers
+            .iter()
+            .map(|(name, value)| json!([b64(name), b64(value)]))
+            .collect();
+        let mut line = json!({ "op": "body", "headers": headers, "body": b64(&self.body) });
+        if let Some(limit) = self.limit {
+            line["limit"] = json!(limit);
+        }
+        if let Some(action) = self.action {
+            line["action"] = json!(match action {
+                LimitAction::Reject => "Reject",
+                LimitAction::ProcessPartial => "ProcessPartial",
+            });
+        }
+        if let Some(split) = self.split {
+            line["split"] = json!(split);
+        }
+        line
+    }
+}
+
+/// What Coraza made of a [`BodyRequest`] once `ProcessRequestBody` ran.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per flag Coraza sets, as the wire has them"
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyOutcome {
+    /// `REQBODY_PROCESSOR`; empty when none was chosen.
+    pub processor: Vec<u8>,
+    /// `ARGS_POST` as `(name, value)`. Coraza iterates the names in map order: compare after a stable sort on the
+    /// lower-cased name, which keeps the order of the values of one name.
+    pub args_post: Vec<(Vec<u8>, Vec<u8>)>,
+    /// `REQUEST_BODY`.
+    pub request_body: Vec<u8>,
+    /// `REQUEST_BODY_LENGTH`, as text.
+    pub request_body_length: Vec<u8>,
+    /// `REQBODY_ERROR` is `1`.
+    pub reqbody_error: bool,
+    /// `REQBODY_ERROR_MSG`.
+    pub reqbody_error_msg: Vec<u8>,
+    /// `URLENCODED_ERROR` is `1`.
+    pub urlencoded_error: bool,
+    /// `ARGUMENTS_LIMIT_REACHED` is `1`.
+    pub arguments_limit_reached: bool,
+    /// `INBOUND_DATA_ERROR` is `1`.
+    pub inbound_data_error: bool,
+    /// The ids of the logged rules that matched (rules 200002 and 200005 read the flags above).
+    pub matched_rules: Vec<u32>,
+    /// Set only when the transaction was interrupted.
+    pub interruption: Option<Interruption>,
+}
+
+/// The wire form of [`BodyOutcome`]: bytes are base64.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per flag Coraza sets, as the wire has them"
+)]
+#[derive(Deserialize)]
+pub(crate) struct BodyReply {
+    processor: String,
+    args_post: Vec<(String, String)>,
+    request_body: String,
+    request_body_length: String,
+    reqbody_error: bool,
+    reqbody_error_msg: String,
+    urlencoded_error: bool,
+    arguments_limit_reached: bool,
+    inbound_data_error: bool,
+    matched_rules: Vec<u32>,
+    #[serde(default)]
+    interruption: Option<Interruption>,
+}
+
+impl BodyReply {
+    pub(crate) fn decode(self) -> Result<BodyOutcome, base64::DecodeError> {
+        let args_post = self
+            .args_post
+            .iter()
+            .map(|(name, value)| Ok((unb64(name)?, unb64(value)?)))
+            .collect::<Result<_, base64::DecodeError>>()?;
+        Ok(BodyOutcome {
+            processor: unb64(&self.processor)?,
+            args_post,
+            request_body: unb64(&self.request_body)?,
+            request_body_length: unb64(&self.request_body_length)?,
+            reqbody_error: self.reqbody_error,
+            reqbody_error_msg: unb64(&self.reqbody_error_msg)?,
+            urlencoded_error: self.urlencoded_error,
+            arguments_limit_reached: self.arguments_limit_reached,
+            inbound_data_error: self.inbound_data_error,
+            matched_rules: self.matched_rules,
+            interruption: self.interruption,
+        })
+    }
+}
+
 /// Why the oracle could not serve a request (the `kind` of an error reply).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,6 +257,33 @@ mod tests {
                 "body": "",
             })
         );
+    }
+
+    #[test]
+    fn a_body_request_sends_limit_and_action_only_when_set() {
+        let plain = BodyRequest {
+            headers: vec![(b"Content-Type".to_vec(), b"x".to_vec())],
+            body: b"a=1".to_vec(),
+            ..BodyRequest::default()
+        };
+        assert_eq!(
+            plain.to_value(),
+            json!({"op": "body", "headers": [["Q29udGVudC1UeXBl", "eA=="]], "body": "YT0x"})
+        );
+        let limited = BodyRequest {
+            limit: Some(16),
+            action: Some(LimitAction::ProcessPartial),
+            ..plain
+        };
+        let value = limited.to_value();
+        assert_eq!(value["limit"], json!(16));
+        assert_eq!(value["action"], json!("ProcessPartial"));
+        assert!(value.get("split").is_none());
+        let split = BodyRequest {
+            split: Some(2),
+            ..limited
+        };
+        assert_eq!(split.to_value()["split"], json!(2));
     }
 
     #[test]

@@ -83,3 +83,12 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
   - *Historical, M0.3 stub engine* that compiles nothing and matches nothing: 1,118 passes, 4,069 failures, 26 pending, 1 skipped, of 5,214; 31 tests judged by an override and 31 expecting a status the runner does not compare. Every one of those passes was vacuous.
   - *M0.8, the evaluator:* 2,603 passes of 5,214, of which 1,506 confirmed and 1,097 vacuous; 2,565 failures, 26 pending, 20 skipped; 14 tests judged by an override (17 more have one and are skipped) and 26 expecting a status the runner does not compare. The 1,097 vacuous passes do not show the engine matches anything, only the 1,506 confirmed ones do.
 - **Revisit when:** M0.8 lands status comparison, or a CRS release adds a test key the schema lacks.
+
+
+## D60: M0 ends at 72.4%; the 80% bar moves into M1
+
+- **Decision:** M0 is closed at **3773 of 5214 request-side tests (72.4%), 2677 of them confirmed** (`conformance/baseline.json`, D52). The roadmap's "about 80%" for M0 (`docs/roadmap.md`) moves into M1, and **lands somewhere in M1, at no named step**. M1's list is unchanged apart from the figure it now carries: it already holds `@pm*`, the transformations, JSON, XML, libinjection and `multiMatch`. D34's bar is the three checks, not a percentage, and is unchanged: the 80% was a milestone figure in the roadmap and the plan, not a part of "compatible".
+- **Because:** every one of the 1394 failures waits on something the roadmap already puts in M1 or M2: a JSON or XML body processor (810 by their first cause, with `multipart` in M2), `@pm` (360), a transformation not yet ported (170), libinjection (38), `multiMatch` (2), a few deferred operators (14). M0's scope as the roadmap wrote it, without `@pm` or JSON and XML, reaches 72.4%; the 80% was written for a scope M0 did not have. The bar of the milestone follows the scope, instead of the scope being stretched to the bar.
+- **Cost, and the caveat that stays:** the review's words: "360 (`@pm`) + 38 (libinjection) = 398 is exactly the gap, with no slack, and a test counted under its first cause may fail on a second one." The method is in `docs/research/m0-exit.md`, with the one miss it already had. So the 80% is not at the end of any one M1 item; it is reached somewhere in M1, and the baseline (D52) is what shows where.
+- **Measured:** `docs/research/m0-exit.md`: the exit report, per family and per cause.
+- **Revisit when:** M1 ends below 80%, or a CRS release changes the count of request-side tests.

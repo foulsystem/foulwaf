@@ -36,7 +36,7 @@ pub(crate) use ctl::Ctl;
 pub(crate) use directive::{Directive, Setting};
 pub(crate) use operator::{Operator, OperatorCall};
 pub(crate) use template::{Macro, Segment, Template};
-pub(crate) use value::{IdRange, RuleEngine, RuleId};
+pub(crate) use value::{IdRange, LimitAction, RuleEngine, RuleId};
 pub(crate) use variable::{Mode, Selector, Variable, VariableRef};
 
 /// `Include` directives allowed in one load, counted across all sources and nesting levels, as in Coraza

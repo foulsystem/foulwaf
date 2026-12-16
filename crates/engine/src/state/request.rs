@@ -44,11 +44,7 @@ impl<'a> Collections<'a> {
     }
 
     /// `AddPostRequestArgument`: one body argument, unless the limit is reached (`transaction.go:803-821`). The body
-    /// processors of M0.11 are its callers.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "M0.11, the body processors, is the first caller")
-    )]
+    /// processors are its callers.
     pub(crate) fn add_post_argument(&mut self, name: Cow<'a, [u8]>, value: Cow<'a, [u8]>) {
         if self.args_post.len() >= self.argument_limit.get() {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));

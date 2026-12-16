@@ -15,7 +15,9 @@ mod oracle;
 mod protocol;
 
 pub use oracle::{CRS_DIR_ENV, Error, ORACLE_BIN_ENV, Oracle, in_ci, shared};
-pub use protocol::{ErrorKind, Interruption, Score, ScoreRequest};
+pub use protocol::{
+    BodyOutcome, BodyRequest, ErrorKind, Interruption, LimitAction, Score, ScoreRequest,
+};
 
 /// Panics with `message`: the one way a failed parity check fails a test.
 #[expect(

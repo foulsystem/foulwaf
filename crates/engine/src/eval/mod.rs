@@ -83,6 +83,8 @@ impl PhaseSlot {
 pub(crate) struct Flow {
     /// `SecRuleEngine`, then whatever `ctl:ruleEngine` made of it.
     rule_engine: RuleEngine,
+    /// The phase being run: the `ctl` forms that act on the body only work in phase 1 (D59).
+    phase: PhaseSlot,
     interruption: Option<Interruption>,
     would_interrupt: Option<Interruption>,
     /// Kept from one rule to the next so that expanding and matching stop allocating (D51).
@@ -110,6 +112,7 @@ impl Flow {
     pub(crate) fn new(rule_engine: RuleEngine) -> Self {
         Self {
             rule_engine,
+            phase: PhaseSlot::RequestHeaders,
             interruption: None,
             would_interrupt: None,
             buffers: Buffers::default(),
@@ -126,6 +129,17 @@ impl Flow {
 
     pub(crate) const fn would_interrupt(&self) -> Option<Interruption> {
         self.would_interrupt
+    }
+
+    /// The body went past `SecRequestBodyLimit` and the limit action is `Reject`: status 413, no rule
+    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:948-955`). Coraza sets `tx.interruption` itself, whatever
+    /// `SecRuleEngine` says, so this does too: nothing else runs in phase 2 (D59).
+    pub(crate) fn reject_body(&mut self) {
+        self.interruption = Some(Interruption {
+            rule_id: 0,
+            status: 413,
+            phase: Phase::RequestBody,
+        });
     }
 
     /// `Transaction.Interrupt` (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-353`): with the engine `On` the
@@ -157,6 +171,7 @@ pub(crate) fn run_phase(
         .phases
         .get(phase.index())
         .ok_or(Error::Inconsistent("a phase has no list of ops"))?;
+    flow.phase = phase;
     let mut next = 0_usize;
     while let Some(op) = ops.get(next) {
         if flow.interruption.is_some() && phase != PhaseSlot::Logging {

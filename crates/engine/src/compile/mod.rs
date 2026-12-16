@@ -33,7 +33,7 @@ pub(crate) use tables::TableParts;
 use self::lower::{Lowering, Placed};
 use self::tables::Tables;
 use crate::program::{CompileError, Resolver};
-use crate::seclang::{Node, RuleEngine, Setting};
+use crate::seclang::{LimitAction, Node, RuleEngine, Setting};
 
 /// What compiling a rule set produced: immutable, and shared by every transaction.
 #[derive(Debug)]
@@ -48,7 +48,8 @@ pub(crate) struct Compiled {
     pub(crate) stats: Stats,
 }
 
-/// The directives the engine reads at run time; the last of each kind wins (`SecRuleEngine`, `SecArgumentsLimit`).
+/// The directives the engine reads at run time; the last of each kind wins (`SecRuleEngine`, `SecArgumentsLimit`,
+/// the `SecRequestBody*` ones).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// The mode a transaction starts in; `ctl:ruleEngine` changes it per transaction. `On` when no directive says
@@ -56,10 +57,30 @@ pub(crate) struct Settings {
     pub(crate) rule_engine: RuleEngine,
     /// `SecArgumentsLimit`; 1000 when no directive says (`waf.go:377`).
     pub(crate) argument_limit: NonZeroUsize,
+    pub(crate) body: BodyConfig,
+}
+
+/// What body intake reads from the configuration (D59).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BodyConfig {
+    /// `SecRequestBodyAccess`: off when no directive says (`waf.go:358`), and then the body is neither kept nor
+    /// parsed.
+    pub(crate) access: bool,
+    /// `SecRequestBodyLimit`: 134217728 bytes when no directive says (`waf.go:359`); at most 1 GiB
+    /// (`waf.go:458-463`).
+    pub(crate) limit: NonZeroUsize,
+    /// `SecRequestBodyLimitAction`: `Reject` when no directive says (`waf.go:360`).
+    pub(crate) action: LimitAction,
 }
 
 /// `SecArgumentsLimit` when no directive says (`waf.go:377`).
 const DEFAULT_ARGUMENT_LIMIT: NonZeroUsize = match NonZeroUsize::new(1000) {
+    Some(limit) => limit,
+    None => NonZeroUsize::MIN,
+};
+
+/// `SecRequestBodyLimit` when no directive says (`waf.go:359`).
+const DEFAULT_BODY_LIMIT: NonZeroUsize = match NonZeroUsize::new(134_217_728) {
     Some(limit) => limit,
     None => NonZeroUsize::MIN,
 };
@@ -69,13 +90,28 @@ impl Default for Settings {
         Self {
             rule_engine: RuleEngine::On,
             argument_limit: DEFAULT_ARGUMENT_LIMIT,
+            body: BodyConfig::default(),
+        }
+    }
+}
+
+impl Default for BodyConfig {
+    fn default() -> Self {
+        Self {
+            access: false,
+            limit: DEFAULT_BODY_LIMIT,
+            action: LimitAction::Reject,
         }
     }
 }
 
 impl Settings {
     /// Takes the value of a directive this struct holds; any other setting is not the evaluator's.
-    fn apply(&mut self, setting: &Setting) {
+    ///
+    /// # Errors
+    ///
+    /// The reason, when a body limit is one Coraza refuses to load: 0, or above 1 GiB (`waf.go:457-463`).
+    fn apply(&mut self, setting: &Setting) -> Result<(), &'static str> {
         match *setting {
             Setting::RuleEngine(mode) => self.rule_engine = mode,
             Setting::ArgumentsLimit(limit) => {
@@ -83,10 +119,23 @@ impl Settings {
                     self.argument_limit = limit;
                 }
             }
+            Setting::RequestBodyAccess(on) => self.body.access = on,
+            Setting::RequestBodyLimit(limit) => {
+                self.body.limit = usize::try_from(limit)
+                    .ok()
+                    .filter(|&limit| limit <= MAX_BODY_LIMIT)
+                    .and_then(NonZeroUsize::new)
+                    .ok_or("SecRequestBodyLimit must be between 1 and 1 GiB")?;
+            }
+            Setting::RequestBodyLimitAction(action) => self.body.action = action,
             _ => {}
         }
+        Ok(())
     }
 }
+
+/// 1 GiB, the largest `SecRequestBodyLimit` (`waf.go:462`).
+const MAX_BODY_LIMIT: usize = 1_073_741_824;
 
 /// What a compile counted, for the startup log and for the tests' golden snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]

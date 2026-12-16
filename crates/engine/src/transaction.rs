@@ -41,7 +41,8 @@ pub enum Phase {
 /// A rule's order to stop processing the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interruption {
-    /// The id of the rule that interrupted.
+    /// The id of the rule that interrupted; 0 when no rule did: the body went past `SecRequestBodyLimit` under the
+    /// `Reject` action, with status 413 (D59).
     pub rule_id: u32,
     /// The HTTP status the rule asks for: its `status`, or 403 (`coraza
     /// 4e7f9751:internal/actions/deny.go:36-42`).
@@ -124,7 +125,7 @@ pub enum Error {
 ///
 /// `'p` is the [`Program`] and `'r` the request: the request line and the headers are not copied, so the buffers
 /// handed to [`Transaction::request_line`] and [`Transaction::request_header`] must outlive the transaction (D57).
-/// Values derived from the body (M0.11) are owned, because chunks arrive across calls and none outlives its call.
+/// Values derived from the body are owned, because chunks arrive across calls and none outlives its call.
 /// The program outlives the request (`'p: 'r`), because `TX` borrows the program's setup snapshot.
 ///
 /// After an [`Error`] the transaction is good for nothing but to be dropped.
@@ -146,6 +147,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
                 &compiled.initial_tx,
                 &conn,
                 compiled.settings.argument_limit,
+                compiled.settings.body,
             ),
             flow: Flow::new(compiled.settings.rule_engine),
             last_phase: None,
@@ -162,6 +164,12 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         self.state.collections.add_header(name, value);
     }
 
+    /// The variables, for the tests that compare them with Coraza's.
+    #[cfg(test)]
+    pub(crate) const fn collections(&self) -> &crate::state::Collections<'r> {
+        &self.state.collections
+    }
+
     /// Runs phase 1. Returns the interruption, if a rule interrupts.
     ///
     /// # Errors
@@ -172,21 +180,40 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         self.run(PhaseSlot::RequestHeaders)
     }
 
-    /// Appends a chunk to the request body, within the configured limits and limit actions.
+    /// Appends a chunk to the request body, within `SecRequestBodyLimit` and its action (D59). The chunk is copied:
+    /// the engine owns the body. Nothing is kept without `SecRequestBodyAccess On`, or once a rule turned the engine
+    /// off.
     ///
     /// # Errors
     ///
-    /// Returns [`BodyError::LimitExceeded`] when the limit action rejects the body.
+    /// Returns [`BodyError::LimitExceeded`] when the body reached the limit and the action is `Reject`. The
+    /// transaction is then interrupted with status 413 and no rule id, and [`Transaction::process_request_body`]
+    /// returns that interruption without running the phase.
     pub fn request_body_chunk(&mut self, chunk: &[u8]) -> Result<(), BodyError> {
-        let _ = chunk;
-        Ok(())
+        if self.flow.rule_engine() == RuleEngine::Off {
+            return Ok(());
+        }
+        self.state.collections.write_body(chunk).map_err(|_| {
+            self.flow.reject_body();
+            BodyError::LimitExceeded
+        })
     }
 
-    /// Tells the engine that the body it got is not the whole body (D35). Call it only when the integration knows.
-    pub fn request_body_truncated(&mut self) {}
+    /// Tells the engine that the body it got is not the whole body (D35): `INBOUND_DATA_ERROR` is 1. Call it only
+    /// when the integration knows. What came is parsed as it stands, and a cut body is no body error.
+    ///
+    /// It does nothing when `SecRuleEngine` is `Off` or without `SecRequestBodyAccess On`: Coraza's own flag is set
+    /// past the checks of those two (`coraza 4e7f9751:internal/corazawaf/transaction.go:961-967`, `:993`), so a body
+    /// nobody reads is no body error either (D59).
+    pub fn request_body_truncated(&mut self) {
+        if self.flow.rule_engine() == RuleEngine::Off {
+            return;
+        }
+        self.state.collections.mark_body_truncated();
+    }
 
-    /// Runs phase 2, unless phase 1 interrupted. Returns the interruption, if a rule interrupts. Body handling lands in
-    /// M0.11: until then the phase runs its rules against a request with no body.
+    /// Runs phase 2, unless phase 1 interrupted: parses the body with the processor `REQBODY_PROCESSOR` names, then
+    /// runs the rules. Returns the interruption, if there is one.
     ///
     /// # Errors
     ///
@@ -247,6 +274,9 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         }
         self.last_phase = Some(called);
         if self.flow.rule_engine() != RuleEngine::Off {
+            if called == Phase::RequestBody && self.flow.interruption().is_none() {
+                self.state.collections.process_body();
+            }
             eval::run_phase(
                 self.program.compiled(),
                 phase,

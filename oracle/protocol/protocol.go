@@ -23,6 +23,9 @@ const (
 	OpTransform Op = "transform"
 	// OpScore runs a request through CRS and reports the inbound anomaly score.
 	OpScore Op = "score"
+	// OpBody runs a request body through Coraza's body intake and processors,
+	// without CRS, and reports what the processor filled.
+	OpBody Op = "body"
 )
 
 // Envelope carries only the discriminator; it is decoded first to pick the
@@ -97,6 +100,76 @@ func (r ScoreRequest) Validate() error {
 		return errors.New(`missing or null field "headers"`)
 	}
 	return requireBytes(field{"body", r.Body})
+}
+
+// Body limit actions of BodyRequest.Action, as SecRequestBodyLimitAction
+// spells them.
+const (
+	ActionReject         = "Reject"
+	ActionProcessPartial = "ProcessPartial"
+)
+
+// BodyRequest is a POST with a body, run through Coraza's body intake with
+// the request side of coraza.conf-recommended and no CRS. Limit and Action
+// replace SecRequestBodyLimit and SecRequestBodyLimitAction when set.
+type BodyRequest struct {
+	Op      Op       `json:"op"`
+	Headers []Header `json:"headers"`
+	Body    []byte   `json:"body"`
+	// Limit is SecRequestBodyLimit in bytes; absent keeps the recommended
+	// 13107200.
+	Limit int `json:"limit,omitempty"`
+	// Action is ActionReject or ActionProcessPartial; absent keeps Reject.
+	Action string `json:"action,omitempty"`
+	// Split writes the body in two WriteRequestBody calls, the first of
+	// Split bytes; absent, or not inside the body, writes it in one.
+	Split int `json:"split,omitempty"`
+}
+
+// Validate reports the first required field that is missing or null, and a
+// limit or action Coraza would not take.
+func (r BodyRequest) Validate() error {
+	if r.Headers == nil {
+		return errors.New(`missing or null field "headers"`)
+	}
+	if err := requireBytes(field{"body", r.Body}); err != nil {
+		return err
+	}
+	if r.Limit < 0 {
+		return errors.New(`field "limit" must be positive`)
+	}
+	if r.Split < 0 {
+		return errors.New(`field "split" must be positive`)
+	}
+	if r.Action != "" && r.Action != ActionReject && r.Action != ActionProcessPartial {
+		return fmt.Errorf(`field "action" must be %q or %q`, ActionReject, ActionProcessPartial)
+	}
+	return nil
+}
+
+// Pair is one argument: name, then value, both raw bytes.
+type Pair [2][]byte
+
+// BodyResponse reports what Coraza made of a BodyRequest after
+// ProcessRequestBody. Flags are true when the variable is "1".
+type BodyResponse struct {
+	// Processor is REQBODY_PROCESSOR; empty when none was chosen.
+	Processor []byte `json:"processor"`
+	// ArgsPost is ARGS_POST in the order Coraza iterates it: values of one
+	// name (case-folded) keep their order, the names come in map order.
+	ArgsPost []Pair `json:"args_post"`
+	// RequestBody is REQUEST_BODY; RequestBodyLength is REQUEST_BODY_LENGTH.
+	RequestBody       []byte `json:"request_body"`
+	RequestBodyLength []byte `json:"request_body_length"`
+	ReqbodyError      bool   `json:"reqbody_error"`
+	ReqbodyErrorMsg   []byte `json:"reqbody_error_msg"`
+	UrlencodedError   bool   `json:"urlencoded_error"`
+	ArgumentsLimit    bool   `json:"arguments_limit_reached"`
+	InboundDataError  bool   `json:"inbound_data_error"`
+	// MatchedRules lists the logged rules (200002 and 200005 are the ones
+	// that read the flags above).
+	MatchedRules []int         `json:"matched_rules"`
+	Interruption *Interruption `json:"interruption,omitempty"`
 }
 
 // field is a named byte field, for the messages of Validate.

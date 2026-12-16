@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{Buffers, Flow, Picked, pick_message, setvar};
+use super::{Buffers, Flow, PhaseSlot, Picked, pick_message, setvar};
 use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Target};
 use crate::operator::{Captures, Env};
@@ -187,9 +187,19 @@ fn run_effects(
                 &mut flow.buffers,
             )?,
             // `ctl:ruleEngine` changes the mode for the rest of the transaction (`coraza
-            // 4e7f9751:internal/actions/ctl.go`, `ctlRuleEngine`). The other `ctl:` forms act on the body (M0.11) and
-            // on the rules (M1); until then they are accepted and do nothing (D58).
+            // 4e7f9751:internal/actions/ctl.go`, `ctlRuleEngine`). The body forms act on the body (D59); the forms
+            // that act on the rules are M1's: until then they are accepted and do nothing (D58).
             Effect::Ctl(Ctl::RuleEngine(mode)) => flow.rule_engine = *mode,
+            // `ctl.go:260-267`: only while the request headers are the last phase that ran.
+            Effect::Ctl(Ctl::RequestBodyProcessor(name)) => {
+                if flow.phase == PhaseSlot::RequestHeaders {
+                    state.collections.set_body_processor(name);
+                }
+            }
+            // `ctl.go:210-222`: no phase guard.
+            Effect::Ctl(Ctl::ForceRequestBodyVariable(on)) => {
+                state.collections.force_body_variable(*on);
+            }
             Effect::Ctl(_) => {}
             Effect::InitCol => return Err(Error::InitCol { rule_id: op.id.0 }),
         }

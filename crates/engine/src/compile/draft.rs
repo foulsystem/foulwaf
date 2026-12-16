@@ -173,7 +173,9 @@ pub(super) fn group(nodes: Vec<Node>) -> Result<(Vec<Item>, Settings), CompileEr
                         let update = Exclusion::UpdateActionById { ids, actions };
                         exclusions::apply(&mut items, update, &site)?;
                     }
-                    Directive::Setting(setting) => settings.apply(&setting),
+                    Directive::Setting(setting) => settings
+                        .apply(&setting)
+                        .map_err(|reason| invalid(reason, &site))?,
                     // Parsed and checked by the parser; the program takes no other setting from them (D46 ignores
                     // `SecRxPreFilter`). `Rule` and `Action` were taken by the arms above this `match`.
                     Directive::ComponentSignature(_)

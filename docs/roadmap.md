@@ -61,8 +61,8 @@ commit (heavily AI-assisted), and stalled around 96%. zentinel took about
 
 | Milestone | Scope | Rough effort |
 | --- | --- | --- |
-| M0 | parser subset, flat compile, phases 1–2, TX, `setvar`, macros, `@rx`, numeric operators, 10 core transformations, urlencoded, in-process FTW runner | 2–3 weeks → about 80% |
-| M1 | all 20 transformations (ported plus diff-tested), JSON, XML, cookies, `@pm*`, libinjection, chains, `multiMatch`, `capture`, exclusions | 3–4 weeks → about 93–95% |
+| M0 | parser subset, flat compile, phases 1–2, TX, `setvar`, macros, `@rx`, numeric operators, 10 core transformations, urlencoded, in-process FTW runner | 2–3 weeks → 72.4% measured (D60); the 80% moves into M1 |
+| M1 | all 20 transformations (ported plus diff-tested), JSON, XML, cookies, `@pm*`, libinjection, chains, `multiMatch`, `capture`, exclusions | 3–4 weeks → 80% somewhere in it (D60), about 93–95% at the end |
 | M2 | multipart with strict flags, limits and limit actions (including truncated SPOE bodies), `SecDefaultAction`, plugins, JSON audit log, SPOA agent and HAProxy config; runtime: YAML config, reload, metrics, panic isolation (D30–D32, D40) | 3–5 weeks → about 98% of request-side tests |
 | M3 | long tail to about 100% of request-side tests, go-ftw through HAProxy, skip lists, fuzzing, benchmarks, docs; D42's mutation, placement and near-miss corpora; release builds for both musl targets (D47, D49) | 3–6 weeks |
 

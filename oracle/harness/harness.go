@@ -30,6 +30,7 @@ func newError(kind protocol.ErrorKind, format string, args ...any) *Error {
 type Harness struct {
 	transformer transformer
 	scorer      scorer
+	body        bodyRunner
 }
 
 // New returns a Harness. crsDir is the CRS directory for score mode (see
@@ -42,7 +43,7 @@ func New(crsDir string) *Harness {
 }
 
 // Handle decodes one request line and returns the response value to
-// marshal: a TransformResponse, a ScoreResponse or an ErrorResponse. It
+// marshal: a TransformResponse, a ScoreResponse, a BodyResponse or an ErrorResponse. It
 // never panics: a panic inside Coraza becomes a KindInternal error.
 func (h *Harness) Handle(line []byte) (resp any) {
 	defer func() {
@@ -84,6 +85,15 @@ func (h *Harness) dispatch(line []byte) (any, error) {
 			return nil, newError(protocol.KindBadRequest, "invalid score request: %v", err)
 		}
 		return h.scorer.score(req)
+	case protocol.OpBody:
+		var req protocol.BodyRequest
+		if err := decodeStrict(line, &req); err != nil {
+			return nil, err
+		}
+		if err := req.Validate(); err != nil {
+			return nil, newError(protocol.KindBadRequest, "invalid body request: %v", err)
+		}
+		return h.body.run(req)
 	default:
 		return nil, newError(protocol.KindBadRequest, "unknown op %q", env.Op)
 	}

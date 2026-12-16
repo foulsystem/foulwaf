@@ -714,7 +714,12 @@ fn variables_have_names() {
 #[test]
 fn the_state_keeps_the_matched_rules_in_order() {
     let snap = Snapshot::new();
-    let mut state = State::new(&snap, &connection(), limit(1000));
+    let mut state = State::new(
+        &snap,
+        &connection(),
+        limit(1000),
+        crate::compile::BodyConfig::default(),
+    );
     let rule = |id| MatchedRule {
         id,
         severity: None,
@@ -787,8 +792,7 @@ fn todo_m2_xml_resolves_empty() {
 }
 
 #[test]
-fn todo_m0_11_request_body_resolves_empty() {
-    // M0.11 fills REQUEST_BODY, REQUEST_BODY_LENGTH, ARGS_POST and the body errors.
+fn a_request_without_a_body_has_the_body_defaults() {
     empty_scalar(Variable::RequestBody, "");
     empty_scalar(Variable::RequestBodyLength, "0");
     empty_scalar(Variable::ReqbodyError, "0");
