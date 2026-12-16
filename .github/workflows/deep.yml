@@ -1,10 +1,11 @@
 name: deep
 
 # The slow checks of each pull request, informational and outside `required` as `mutants.yml` is (D72): `careful` runs
-# the tests on a checked standard library under AddressSanitizer (`just careful`); `shuttle` runs the runtime's pool
-# and audit writer under Shuttle's random schedules (`just shuttle`); `kani` proves the engine's byte-level decoders
-# (`just kani`); `valgrind` runs the conformance run and the runtime's CRS test in memcheck, then the conformance run
-# in DHAT (`just valgrind`).
+# the tests on a checked standard library under AddressSanitizer (`just careful`), in three shards of five to seven
+# minutes; `properties` runs the property tests at 4096 cases (`just properties 4096`, D73); `shuttle` runs the
+# runtime's pool and audit writer under Shuttle's random schedules (`just shuttle`); `kani` proves the engine's
+# byte-level decoders (`just kani`); `valgrind` runs the conformance run and the runtime's CRS test in memcheck, then
+# the conformance run in DHAT (`just valgrind`).
 # Ported from speculaire `.github/workflows/deep.yml` at 397c06bd (D24).
 on:
   pull_request:
@@ -35,6 +36,19 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The engine's unit tests, its integration tests, and the other packages, each the third of a 17-minute run.
+        # The engine has no doctests; a `--doc` run cannot share a shard with `--lib` or `--test`.
+        include:
+          - shard: engine-unit
+            args: -p foulwaf-engine --lib
+          - shard: engine-integration
+            args: -p foulwaf-engine --test *
+          - shard: others
+            args: --workspace --exclude foulwaf-engine
+    name: careful (${{ matrix.shard }})
     env:
       # renovate: datasource=crate depName=cargo-careful
       CARGO_CAREFUL_VERSION: "0.4.10"
@@ -51,6 +65,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target/careful
+          key: ${{ matrix.shard }}
       # The parity tests of foulwaf-oracle-client build and ask the Go oracle; `CI` makes a missing Go fail them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -60,7 +75,29 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-careful@${{ env.CARGO_CAREFUL_VERSION }}
-      - run: just careful
+      # Split on spaces into `just`'s arguments, without globbing: `*` is cargo's.
+      - run: read -ra args <<< "$ARGS" && just careful "${args[@]}"
+        env:
+          ARGS: ${{ matrix.args }}
+
+  properties:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: just toolchains
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Sixteen times `just check`'s cases; the nightly `properties` job of `fuzz.yml` runs 65536.
+      - run: just properties 4096
 
   shuttle:
     runs-on: ubuntu-26.04

@@ -184,8 +184,10 @@ fuzz-cmin target: nightly-toolchain
 
 # The workspace's tests on a standard library built with its debug assertions and UB checks, under AddressSanitizer
 # (cargo-careful, pinned nightly, D72). On glibc Linux only: macOS cannot link the sanitized builds. Own target dir.
+# `args` select the tests, as `deep.yml`'s shards do (`just careful -p foulwaf-engine --lib`).
 # Ported from speculaire `justfile` at 397c06bd (D24).
-careful: nightly-toolchain
+[positional-arguments]
+careful *args="--workspace": nightly-toolchain
     #!/usr/bin/env bash
     set -euo pipefail
     # The pinned nightly's own cargo and rustc first: cargo-careful builds the standard library with them. The host's
@@ -195,7 +197,7 @@ careful: nightly-toolchain
     host="$(rustc -vV | sed -n 's/^host: //p')"
     # No leak check: a leak is no memory error, and the threads still alive at exit would report.
     export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
-    cargo careful test --target "$host" -Zcareful-sanitizer=address --workspace --locked
+    cargo careful test --target "$host" -Zcareful-sanitizer=address --locked "$@"
 
 # The runtime's pool and audit writer under Shuttle's randomised schedules (D72), in their own target directory:
 # `--cfg shuttle` rebuilds every crate.
