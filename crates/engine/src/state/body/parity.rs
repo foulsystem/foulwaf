@@ -1,12 +1,20 @@
-//! The body intake and the `urlencoded` processor against Coraza's, through the oracle (D22, D28; plan M0.11 task 6).
+//! The body intake and the `urlencoded` and `json` processors against Coraza's, through the oracle (D22, D28; plan
+//! M0.11 task 6, M1 item 3).
 //!
-//! Two corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
+//! Five corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
-//! the error and limit flags, and the interruption the intake raised, in full: rule id and status (`transaction.go:948-955`).
+//! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:948-955`). Both run
+//! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rules 200001 and
+//! 200006 choose `JSON`, 200002 and 200005 deny on a body error and on the argument limit.
 //!
 //! 1. every request of the CRS regression suite that has a body, as the runner sends it;
 //! 2. a seeded random corpus of bodies (the bytes the parser reads), `Content-Type` headers (none, one, two, with
-//!    Unicode space in front) and limits, a third of them written in two chunks.
+//!    Unicode space in front) and limits, a third of them written in two chunks;
+//! 3. JSON documents of every shape the flattening has a branch for, each cut at every byte, and written in two
+//!    chunks at every byte;
+//! 4. nesting around the default depth limit of 1024;
+//! 5. a seeded random corpus of JSON text, with `Content-Type` values that choose `JSON` and those that do not,
+//!    and the argument, depth and body limits.
 //!
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it the test skips
 //! locally and fails when `CI` is set (`foulwaf_oracle_client`).
@@ -15,12 +23,14 @@
 //!
 //! - Coraza keeps `ARGS_POST` in a map by lower-cased name and loses all but one of the names that differ only in
 //!   case (`same_args`): the test accepts that, and this engine keeps them all.
-//! - Only `URLENCODED` is parsed here. The intake does not depend on the processor, so the interruption and
-//!   `INBOUND_DATA_ERROR` are compared for every `Content-Type`; but for `XML`, `JSON` and `MULTIPART` Coraza parses
+//! - Only `URLENCODED` and `JSON` are parsed here. The intake does not depend on the processor, so the interruption
+//!   and `INBOUND_DATA_ERROR` are compared for every `Content-Type`; but for `XML` and `MULTIPART` Coraza parses
 //!   bodies this engine does not yet, and its rules 200002 and 200003 may interrupt for what the parse finds, with a
 //!   rule id other than 0: only the intake interruption (rule id 0) is compared there, and the comparison stops at
-//!   the name of the processor, or before it for `XML` and `JSON`, whose names the rules choose.
+//!   the name of the processor, or before it for `XML`, whose name rule 200000 chooses and this harness leaves out.
 //! - `RAW`, which Coraza has and CRS never selects, is not in the corpus: `Content-Type` cannot choose it.
+//! - `REQBODY_PROCESSOR_ERROR` and its message are no variable of this engine (D2, D43): they are held to follow from
+//!   `REQBODY_ERROR` and its message, in Coraza's own answer.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -52,6 +62,7 @@ const CORPUS_DIR: &str = concat!(
 
 /// How many random requests are compared. The generator is deterministic: the same seed, the same requests.
 const RANDOM_REQUESTS: usize = 4_000;
+const RANDOM_JSON_REQUESTS: usize = 6_000;
 const SEED: u64 = 0x0F00_1FA1_0011_0001;
 
 /// What the parser reads, so that random bodies reach its branches.
@@ -146,6 +157,20 @@ impl Rng {
     }
 }
 
+/// The request side of `coraza.conf-recommended` that reads and sets what the processors do (the oracle's copy of
+/// the file is `oracle/harness/score.go`): `XML` (rule 200000) and `MULTIPART_STRICT_ERROR` (200003) are left out,
+/// as the processors are not built.
+const RULES: &str = r#"
+SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+    "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+    "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+SecRule REQBODY_ERROR "!@eq 0" \
+    "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
+"#;
+
 /// One POST both engines get.
 struct Case {
     headers: Vec<(Vec<u8>, Vec<u8>)>,
@@ -154,9 +179,26 @@ struct Case {
     action: LimitAction,
     /// The body goes in two chunks, the first this long, when that falls inside the body.
     split: Option<usize>,
+    /// `SecArgumentsLimit`; `None` keeps the 1000 of `coraza.conf-recommended`.
+    arguments_limit: Option<usize>,
+    /// `SecRequestBodyJsonDepthLimit`; `None` keeps the 1024 of `coraza.conf-recommended`.
+    json_depth_limit: Option<usize>,
 }
 
 impl Case {
+    /// A POST of `body` with one `Content-Type`, and the defaults of `coraza.conf-recommended`.
+    fn json(content_type: &[u8], body: &[u8]) -> Self {
+        Self {
+            headers: vec![(b"Content-Type".to_vec(), content_type.to_vec())],
+            body: body.to_vec(),
+            limit: None,
+            action: LimitAction::Reject,
+            split: None,
+            arguments_limit: None,
+            json_depth_limit: None,
+        }
+    }
+
     fn to_request(&self) -> BodyRequest {
         BodyRequest {
             headers: self.headers.clone(),
@@ -167,6 +209,8 @@ impl Case {
                 LimitAction::ProcessPartial => OracleAction::ProcessPartial,
             }),
             split: self.split,
+            arguments_limit: self.arguments_limit,
+            json_depth_limit: self.json_depth_limit,
         }
     }
 
@@ -203,8 +247,14 @@ fn ours(case: &Case) -> Ours {
         LimitAction::Reject => "Reject",
         LimitAction::ProcessPartial => "ProcessPartial",
     };
+    let arguments = case
+        .arguments_limit
+        .map_or_else(String::new, |limit| format!("SecArgumentsLimit {limit}\n"));
+    let depth = case.json_depth_limit.map_or_else(String::new, |limit| {
+        format!("SecRequestBodyJsonDepthLimit {limit}\n")
+    });
     let text = format!(
-        "SecRuleEngine On\nSecRequestBodyAccess On\n{limit}SecRequestBodyLimitAction {action}\n"
+        "SecRuleEngine On\nSecRequestBodyAccess On\n{limit}SecRequestBodyLimitAction {action}\n{arguments}{depth}{RULES}"
     );
     let sources = [Source {
         name: "body.conf",
@@ -283,6 +333,21 @@ fn same_args(ours: &[(Vec<u8>, Vec<u8>)], theirs: &[(Vec<u8>, Vec<u8>)]) -> bool
         })
 }
 
+/// Whether Coraza's `ARGS_POST` is ours, up to the order of the names, for the `json` processor: it `Add`s each
+/// entry (`internal/bodyprocessors/json.go:50-57`), so every name keeps all its values, in order. Coraza lists the
+/// names in map order, so which of `json.a` and `json.A` comes first is not defined: only the values of one exact
+/// name are in order.
+fn same_args_exact(ours: &[(Vec<u8>, Vec<u8>)], theirs: &[(Vec<u8>, Vec<u8>)]) -> bool {
+    fn by_name(pairs: &[(Vec<u8>, Vec<u8>)]) -> BTreeMap<&[u8], Vec<&[u8]>> {
+        let mut groups: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
+        for (name, value) in pairs {
+            groups.entry(name).or_default().push(value);
+        }
+        groups
+    }
+    by_name(ours) == by_name(theirs)
+}
+
 /// The pairs of one lower-cased name, in order.
 type Group<'p> = Vec<(&'p [u8], &'p [u8])>;
 
@@ -304,6 +369,23 @@ fn go_lowercase(name: &[u8]) -> Vec<u8> {
     Transformation::Lowercase.apply(name).value.into_owned()
 }
 
+/// Whether the two variables Coraza sets besides `REQBODY_ERROR` and its message follow from them, as D63 relies on:
+/// `REQBODY_PROCESSOR_ERROR` is 1 exactly when `REQBODY_ERROR` is, and its message is the bare one.
+fn processor_error_derives(theirs: &BodyOutcome, processor: &str) -> bool {
+    if theirs.reqbody_error {
+        theirs.reqbody_processor_error
+            && theirs.reqbody_error_msg
+                == [
+                    processor.as_bytes(),
+                    b": ",
+                    &theirs.reqbody_processor_error_msg,
+                ]
+                .concat()
+    } else {
+        !theirs.reqbody_processor_error && theirs.reqbody_processor_error_msg.is_empty()
+    }
+}
+
 /// The differences between this engine and the oracle on `case`; empty when there are none.
 fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     let ours = ours(case);
@@ -317,7 +399,7 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     // The intake does not depend on the processor: the interruption (status 413, rule id 0) and the flag are compared
     // for every `Content-Type`. Where Coraza parses a body this engine does not yet, its rules 200002 and 200003 may
     // interrupt for what the parse finds (D59), with a rule id other than 0: those are not the intake's.
-    let parsed_by_coraza_only = matches!(their_processor.as_str(), "XML" | "JSON" | "MULTIPART");
+    let parsed_by_coraza_only = matches!(their_processor.as_str(), "XML" | "MULTIPART");
     let their_interruption = theirs
         .interruption
         .as_ref()
@@ -335,9 +417,10 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
         ours.inbound_data_error.to_string(),
         theirs.inbound_data_error.to_string(),
     );
-    // `XML` and `JSON` come from rules 200000, 200001 and 200006 of `coraza.conf-recommended`, which this harness
-    // does not run (`state/request.rs` picks forms and multipart by prefix, as `AddRequestHeader` does).
-    if matches!(their_processor.as_str(), "XML" | "JSON") {
+    // `XML` comes from rule 200000 of `coraza.conf-recommended`, which this harness leaves out (`JSON` comes from
+    // 200001 and 200006, which it runs; `state/request.rs` picks forms and multipart by prefix, as `AddRequestHeader`
+    // does).
+    if their_processor == "XML" {
         return found;
     }
     check(
@@ -346,13 +429,32 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
         ours.processor.clone(),
         their_processor.clone(),
     );
-    // A refused body stops before the processor: what the processor sets is not compared.
-    if ours.interruption.is_some() || ours.processor != "URLENCODED" {
+    // A body the intake refused (rule id 0) stops before the processor: what the processor sets is not compared.
+    if matches!(ours.interruption, Some((0, _)))
+        || !matches!(ours.processor.as_str(), "URLENCODED" | "JSON")
+    {
         return found;
     }
+    let json = ours.processor == "JSON";
+    check(
+        "REQBODY_PROCESSOR_ERROR",
+        processor_error_derives(theirs, &their_processor),
+        "derived".to_owned(),
+        format!(
+            "{} {:?} for REQBODY_ERROR {} {:?}",
+            theirs.reqbody_processor_error,
+            theirs.reqbody_processor_error_msg,
+            theirs.reqbody_error,
+            theirs.reqbody_error_msg
+        ),
+    );
     check(
         "ARGS_POST",
-        same_args(&ours.args_post, &theirs.args_post),
+        if json {
+            same_args_exact(&ours.args_post, &theirs.args_post)
+        } else {
+            same_args(&ours.args_post, &theirs.args_post)
+        },
         format!("{:?}", ours.args_post),
         format!("{:?}", theirs.args_post),
     );
@@ -449,9 +551,7 @@ fn regression_cases() -> Option<Vec<Case>> {
             cases.push(Case {
                 headers: request.headers,
                 body: request.body,
-                limit: None,
-                action: LimitAction::Reject,
-                split: None,
+                ..Case::json(b"", b"")
             });
         }
     }
@@ -497,6 +597,263 @@ fn random_cases() -> Vec<Case> {
                 limit,
                 action,
                 split,
+                ..Case::json(b"", b"")
+            }
+        })
+        .collect()
+}
+
+/// The `Content-Type` values the JSON corpora send: what rules 200001 and 200006 choose `JSON` for, and what they
+/// do not (`coraza.conf-recommended`: `^application/json` and `^application/[a-z0-9.-]+[+]json`, on the lower-cased
+/// value, so a prefix is enough and a parameter does not matter).
+const JSON_CONTENT_TYPES: &[&[u8]] = &[
+    b"application/json",
+    b"application/json",
+    b"application/json",
+    b"Application/JSON; charset=utf-8",
+    b"application/jsonx",
+    b"application/vnd.api+json",
+    b"application/ld+json; profile=x",
+    b"application/x.y-z+json",
+    b"application/+json",
+    b"application/a_b+json",
+    b"application/a+jsonx",
+    b"text/json",
+    b" application/json",
+    b"text/plain+json",
+];
+
+/// JSON documents, one per branch of the flattening (D43): nesting, arrays with and without elements, names used
+/// twice, dotted names and names that differ in case, escapes and the ways they are cut short, numbers, tokens, a
+/// root that is no container, text before and after the root, and bytes that are not UTF-8.
+const JSON_DOCUMENTS: &[&[u8]] = &[
+    br#"{"data":{"name":"John","age":30,"tags":["a","b"]},"ok":true}"#,
+    br#"[{"a":[1,{"b":null}]},[],{}]"#,
+    br#"{"a":[[1,2],[3,[4,[5]]]],"b":{"c":{"d":{"e":"deep"}}}}"#,
+    br#"{"a":1,"a":2,"A":3,"a.b":4,"a":{"b":5}}"#,
+    br#"{"":1,"\u0000":2," ":3,".":4,"a.":5}"#,
+    br#"{"n":[0,-0,1.50,1e5,1E+5,-1.5e-3,12345678901234567890,0.1e1]}"#,
+    br#"{"t":true,"f":false,"z":null,"s":"","e":[],"o":{}}"#,
+    br#"{"u":"\u00e9\u00E9\ud83d\ude00\ud83d\u0041\ude00\ud800\u0000x"}"#,
+    br#"{"x":"\n\t\r\b\f\/\\\"","y":"\q\z","w":"a\u12"}"#,
+    br#"{"\u0061\n":"k","\ud83d\ude00":1}"#,
+    b"{\"raw\":\"\xc3\xa9 \xff \x80 \xe2\x82\",\"\xff\":1}",
+    br#"  { "a" : [ 1 , 2 ] , "b" : { } }  "#,
+    b"\t\r\n{\"a\":1}\r\n",
+    b"5",
+    b"-1.5e3",
+    br#""just a string""#,
+    b"true",
+    b"null",
+    b"[]",
+    b"{}",
+    b"[1,2,3]",
+    b"[[[[[]]]]]",
+    b"[\"a\",[\"b\"],{\"c\":\"d\"}]",
+    br#"{"a":1}"b":2"#,
+    br#"{"a":1}{"b":2}"#,
+    br#"{"a":1,}"#,
+    b"[1,]",
+    b"{a:1}",
+    b"{'a':1}",
+    br#"{"a":01}"#,
+    br#"{"a":.5,"b":1.}"#,
+    br#"{"a":tru,"b":nul}"#,
+    br#"{"a":"x""b":1}"#,
+    br#"{"a" 1}"#,
+    br#"{"a"::1}"#,
+    b"[1 2]",
+    b"[1,,2]",
+    b"[,]",
+    b"{,}",
+    br#"{"a":[1,2}"#,
+    br#"[{"a":1]"#,
+    b"]",
+    b"}",
+    br#"{"a":"x	y"}"#,
+    b"\xef\xbb\xbf{\"bom\":1}",
+    b"",
+    b"   ",
+    b"a=1&b=2",
+    b"<a><b>1</b></a>",
+    br#"{"a":(1),"b":[(2)]}"#,
+    br#"{"a":"(","b":")"}"#,
+    br#"["]","[","}","{"]"#,
+    br#"{"a":{"b":{"c":{"d":1}}},"e":[[[[2]]]]}"#,
+];
+
+/// Each [`JSON_DOCUMENTS`] entry, cut at every byte, as the body of a `JSON` request.
+fn truncated_documents() -> Vec<Case> {
+    JSON_DOCUMENTS
+        .iter()
+        .flat_map(|document| {
+            (0..=document.len())
+                .map(|end| Case::json(b"application/json", document.get(..end).unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// Each [`JSON_DOCUMENTS`] entry written in two chunks, cut at every byte.
+fn split_documents() -> Vec<Case> {
+    JSON_DOCUMENTS
+        .iter()
+        .flat_map(|document| {
+            (1..document.len()).map(|at| Case {
+                split: Some(at),
+                ..Case::json(b"application/json", document)
+            })
+        })
+        .collect()
+}
+
+/// Each [`JSON_DOCUMENTS`] entry under every `Content-Type` and under each combination of the limits: argument limit
+/// 1, 2, 3 and 1000; depth limit 1 to 5 and 1024; and the body limit, with each action.
+fn limited_documents() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for document in JSON_DOCUMENTS {
+        for content_type in JSON_CONTENT_TYPES {
+            cases.push(Case::json(content_type, document));
+        }
+        for arguments in [1, 2, 3, 1000] {
+            for depth in [1, 2, 3, 4, 5, 1024] {
+                cases.push(Case {
+                    arguments_limit: Some(arguments),
+                    json_depth_limit: Some(depth),
+                    ..Case::json(b"application/json", document)
+                });
+            }
+        }
+        for limit in [1, 2, 8, 16, 32] {
+            for action in [LimitAction::Reject, LimitAction::ProcessPartial] {
+                cases.push(Case {
+                    limit: Some(limit),
+                    action,
+                    ..Case::json(b"application/json", document)
+                });
+            }
+        }
+    }
+    cases
+}
+
+/// Nesting around the default depth limit of 1024, closed and not, as arrays and as objects, and the limit set to the
+/// depth and one less.
+fn deep_documents() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for depth in [1023, 1024, 1025, 1100] {
+        let arrays = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        let objects = format!("{}1{}", "{\"k\":".repeat(depth), "}".repeat(depth));
+        let open = "[".repeat(depth);
+        for body in [arrays, objects, open] {
+            cases.push(Case::json(b"application/json", body.as_bytes()));
+            for limit in [depth - 1, depth] {
+                cases.push(Case {
+                    json_depth_limit: Some(limit),
+                    ..Case::json(b"application/json", body.as_bytes())
+                });
+            }
+        }
+    }
+    cases
+}
+
+/// What the random JSON text is made of: the syntax, the tokens, the escapes, and what is neither.
+const JSON_TOKENS: &[&[u8]] = &[
+    b"{",
+    b"{",
+    b"}",
+    b"}",
+    b"[",
+    b"[",
+    b"]",
+    b"]",
+    b",",
+    b",",
+    b":",
+    b":",
+    b"\"a\"",
+    b"\"b\"",
+    b"\"A\"",
+    b"\"a.b\"",
+    b"\"\"",
+    b"\"x\\ny\"",
+    b"\"\\u00e9\"",
+    b"\"\\ud83d\\ude00\"",
+    b"\"\\ud800\"",
+    b"\"\\q\"",
+    b"\"\\u12\"",
+    b"\"(\"",
+    b"\"]\"",
+    b"\"",
+    b"\\",
+    b"\\u",
+    b"1",
+    b"-0",
+    b"1.5e3",
+    b"01",
+    b"1.",
+    b"-",
+    b"true",
+    b"false",
+    b"null",
+    b"nul",
+    b" ",
+    b"\t",
+    b"\n",
+    b"(",
+    b")",
+    b"/",
+    b"\0",
+    b"\xc3\xa9",
+    b"\xff",
+    b"x",
+];
+
+/// Seeded JSON-like text under the `Content-Type` values, the three limits and chunking.
+fn random_json_cases() -> Vec<Case> {
+    let mut rng = Rng(SEED ^ 0x4A53_4F4E);
+    (0..RANDOM_JSON_REQUESTS)
+        .map(|_| {
+            let mut body = Vec::new();
+            for _ in 0..rng.below(40) {
+                body.extend_from_slice(
+                    JSON_TOKENS
+                        .get(rng.below(JSON_TOKENS.len()))
+                        .copied()
+                        .unwrap_or_default(),
+                );
+            }
+            // Mostly a content type that chooses `JSON`.
+            let content_type = if rng.below(8) == 0 {
+                JSON_CONTENT_TYPES
+                    .get(rng.below(JSON_CONTENT_TYPES.len()))
+                    .copied()
+                    .unwrap_or_default()
+            } else {
+                b"application/json"
+            };
+            let pick = |rng: &mut Rng, values: &[Option<usize>]| {
+                values.get(rng.below(values.len())).copied().flatten()
+            };
+            let arguments_limit = pick(&mut rng, &[None, None, Some(1), Some(2), Some(3), Some(5)]);
+            let json_depth_limit = pick(
+                &mut rng,
+                &[None, None, Some(1), Some(2), Some(3), Some(4), Some(8)],
+            );
+            let limit = pick(&mut rng, &[None, None, None, None, Some(8), Some(32)]);
+            let action = if rng.below(2) == 0 {
+                LimitAction::Reject
+            } else {
+                LimitAction::ProcessPartial
+            };
+            let split = (rng.below(3) == 0).then(|| rng.below(body.len().saturating_add(1)));
+            Case {
+                limit,
+                action,
+                split,
+                arguments_limit,
+                json_depth_limit,
+                ..Case::json(content_type, &body)
             }
         })
         .collect()
@@ -517,4 +874,34 @@ fn the_regression_suite_bodies_parse_as_coraza_parses_them() {
 fn random_bodies_parse_as_coraza_parses_them() {
     let count = compare(random_cases());
     eprintln!("compared {count} random requests");
+}
+
+#[test]
+fn json_documents_cut_anywhere_parse_as_coraza_parses_them() {
+    let count = compare(truncated_documents());
+    eprintln!("compared {count} cut JSON documents");
+}
+
+#[test]
+fn json_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
+    let count = compare(split_documents());
+    eprintln!("compared {count} split JSON documents");
+}
+
+#[test]
+fn json_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
+    let count = compare(limited_documents());
+    eprintln!("compared {count} limited JSON documents");
+}
+
+#[test]
+fn json_nested_around_the_depth_limit_parses_as_coraza_parses_it() {
+    let count = compare(deep_documents());
+    eprintln!("compared {count} deeply nested JSON documents");
+}
+
+#[test]
+fn random_json_parses_as_coraza_parses_it() {
+    let count = compare(random_json_cases());
+    eprintln!("compared {count} random JSON requests");
 }

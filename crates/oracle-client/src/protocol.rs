@@ -91,6 +91,10 @@ pub struct BodyRequest {
     /// Writes the body in two chunks, the first of this many bytes; `None`, or a value outside the body, writes it in
     /// one.
     pub split: Option<usize>,
+    /// `SecArgumentsLimit`; `None` keeps the 1000 of Coraza's default.
+    pub arguments_limit: Option<usize>,
+    /// `SecRequestBodyJsonDepthLimit`; `None` keeps the 1024 of Coraza's default.
+    pub json_depth_limit: Option<usize>,
 }
 
 impl BodyRequest {
@@ -113,6 +117,12 @@ impl BodyRequest {
         }
         if let Some(split) = self.split {
             line["split"] = json!(split);
+        }
+        if let Some(limit) = self.arguments_limit {
+            line["arguments_limit"] = json!(limit);
+        }
+        if let Some(limit) = self.json_depth_limit {
+            line["json_depth_limit"] = json!(limit);
         }
         line
     }
@@ -138,6 +148,10 @@ pub struct BodyOutcome {
     pub reqbody_error: bool,
     /// `REQBODY_ERROR_MSG`.
     pub reqbody_error_msg: Vec<u8>,
+    /// `REQBODY_PROCESSOR_ERROR` is `1`.
+    pub reqbody_processor_error: bool,
+    /// `REQBODY_PROCESSOR_ERROR_MSG`: the bare message, without the processor's name in front.
+    pub reqbody_processor_error_msg: Vec<u8>,
     /// `URLENCODED_ERROR` is `1`.
     pub urlencoded_error: bool,
     /// `ARGUMENTS_LIMIT_REACHED` is `1`.
@@ -163,6 +177,8 @@ pub(crate) struct BodyReply {
     request_body_length: String,
     reqbody_error: bool,
     reqbody_error_msg: String,
+    reqbody_processor_error: bool,
+    reqbody_processor_error_msg: String,
     urlencoded_error: bool,
     arguments_limit_reached: bool,
     inbound_data_error: bool,
@@ -185,11 +201,75 @@ impl BodyReply {
             request_body_length: unb64(&self.request_body_length)?,
             reqbody_error: self.reqbody_error,
             reqbody_error_msg: unb64(&self.reqbody_error_msg)?,
+            reqbody_processor_error: self.reqbody_processor_error,
+            reqbody_processor_error_msg: unb64(&self.reqbody_processor_error_msg)?,
             urlencoded_error: self.urlencoded_error,
             arguments_limit_reached: self.arguments_limit_reached,
             inbound_data_error: self.inbound_data_error,
             matched_rules: self.matched_rules,
             interruption: self.interruption,
+        })
+    }
+}
+
+/// What one implementation of libinjection says of one input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Injection {
+    /// SQL injection.
+    pub sqli: bool,
+    /// The `SQLi` fingerprint; empty unless `sqli`.
+    pub fingerprint: Vec<u8>,
+    /// Cross-site scripting.
+    pub xss: bool,
+}
+
+/// The answers to [`Oracle::injection`](crate::Oracle::injection), one per input, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InjectionAnswers {
+    /// Coraza's `@detectSQLi` (with `capture`, for `TX:0`) and `@detectXSS`, on `corazawaf/libinjection-go`.
+    pub coraza: Vec<Injection>,
+    /// C libinjection v4.0.3.
+    pub c: Vec<Injection>,
+}
+
+/// The wire form of [`Injection`]: the fingerprint is base64.
+#[derive(Deserialize)]
+struct InjectionWire {
+    sqli: bool,
+    fingerprint: String,
+    xss: bool,
+}
+
+impl InjectionWire {
+    fn decode(self) -> Result<Injection, base64::DecodeError> {
+        Ok(Injection {
+            sqli: self.sqli,
+            fingerprint: unb64(&self.fingerprint)?,
+            xss: self.xss,
+        })
+    }
+}
+
+/// The wire form of [`InjectionAnswers`].
+#[derive(Deserialize)]
+pub(crate) struct InjectionReply {
+    coraza: Vec<InjectionWire>,
+    c: Vec<InjectionWire>,
+}
+
+impl InjectionReply {
+    pub(crate) fn decode(self) -> Result<InjectionAnswers, base64::DecodeError> {
+        Ok(InjectionAnswers {
+            coraza: self
+                .coraza
+                .into_iter()
+                .map(InjectionWire::decode)
+                .collect::<Result<_, _>>()?,
+            c: self
+                .c
+                .into_iter()
+                .map(InjectionWire::decode)
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -284,6 +364,14 @@ mod tests {
             ..limited
         };
         assert_eq!(split.to_value()["split"], json!(2));
+        assert!(split.to_value().get("arguments_limit").is_none());
+        let counted = BodyRequest {
+            arguments_limit: Some(3),
+            json_depth_limit: Some(2),
+            ..split
+        };
+        assert_eq!(counted.to_value()["arguments_limit"], json!(3));
+        assert_eq!(counted.to_value()["json_depth_limit"], json!(2));
     }
 
     #[test]

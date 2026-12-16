@@ -71,7 +71,16 @@ pub(crate) struct BodyConfig {
     pub(crate) limit: NonZeroUsize,
     /// `SecRequestBodyLimitAction`: `Reject` when no directive says (`waf.go:360`).
     pub(crate) action: LimitAction,
+    /// `SecRequestBodyJsonDepthLimit`: 1024 when no directive says (`waf.go:33-34`, `:361`); a limit below 1 is
+    /// refused (`internal/seclang/directives.go:327-352`).
+    pub(crate) json_depth_limit: NonZeroUsize,
 }
+
+/// `SecRequestBodyJsonDepthLimit` when no directive says (`waf.go:33-34`).
+const DEFAULT_JSON_DEPTH_LIMIT: NonZeroUsize = match NonZeroUsize::new(1024) {
+    Some(limit) => limit,
+    None => NonZeroUsize::MIN,
+};
 
 /// `SecArgumentsLimit` when no directive says (`waf.go:377`).
 const DEFAULT_ARGUMENT_LIMIT: NonZeroUsize = match NonZeroUsize::new(1000) {
@@ -101,6 +110,7 @@ impl Default for BodyConfig {
             access: false,
             limit: DEFAULT_BODY_LIMIT,
             action: LimitAction::Reject,
+            json_depth_limit: DEFAULT_JSON_DEPTH_LIMIT,
         }
     }
 }
@@ -128,6 +138,12 @@ impl Settings {
                     .ok_or("SecRequestBodyLimit must be between 1 and 1 GiB")?;
             }
             Setting::RequestBodyLimitAction(action) => self.body.action = action,
+            Setting::RequestBodyJsonDepthLimit(limit) => {
+                self.body.json_depth_limit = usize::try_from(limit)
+                    .ok()
+                    .and_then(NonZeroUsize::new)
+                    .ok_or("limit must be a positive integer")?;
+            }
             _ => {}
         }
         Ok(())

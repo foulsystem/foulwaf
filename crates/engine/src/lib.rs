@@ -34,6 +34,9 @@ mod transaction;
 // Public, and hidden, for the differential tests and the fuzz target; it is not the engine API.
 #[doc(hidden)]
 pub mod transform;
+// Public, and hidden, for the differential tests and the fuzz targets (D11, D22); it is not the engine API.
+#[doc(hidden)]
+pub use operator::libinjection;
 
 pub use program::{CompileError, Program, Resolver, Source, Warning};
 pub use transaction::{

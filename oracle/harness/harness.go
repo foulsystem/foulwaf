@@ -31,6 +31,7 @@ type Harness struct {
 	transformer transformer
 	scorer      scorer
 	body        bodyRunner
+	injector    injector
 }
 
 // New returns a Harness. crsDir is the CRS directory for score mode (see
@@ -94,6 +95,15 @@ func (h *Harness) dispatch(line []byte) (any, error) {
 			return nil, newError(protocol.KindBadRequest, "invalid body request: %v", err)
 		}
 		return h.body.run(req)
+	case protocol.OpInjection:
+		var req protocol.InjectionRequest
+		if err := decodeStrict(line, &req); err != nil {
+			return nil, err
+		}
+		if err := req.Validate(); err != nil {
+			return nil, newError(protocol.KindBadRequest, "invalid injection request: %v", err)
+		}
+		return h.injector.run(req)
 	default:
 		return nil, newError(protocol.KindBadRequest, "unknown op %q", env.Op)
 	}

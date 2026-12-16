@@ -26,6 +26,9 @@ const (
 	// OpBody runs a request body through Coraza's body intake and processors,
 	// without CRS, and reports what the processor filled.
 	OpBody Op = "body"
+	// OpInjection runs inputs through Coraza's @detectSQLi and @detectXSS and
+	// through C libinjection.
+	OpInjection Op = "injection"
 )
 
 // Envelope carries only the discriminator; it is decoded first to pick the
@@ -124,6 +127,12 @@ type BodyRequest struct {
 	// Split writes the body in two WriteRequestBody calls, the first of
 	// Split bytes; absent, or not inside the body, writes it in one.
 	Split int `json:"split,omitempty"`
+	// ArgumentsLimit is SecArgumentsLimit; absent keeps the recommended
+	// 1000.
+	ArgumentsLimit int `json:"arguments_limit,omitempty"`
+	// JSONDepthLimit is SecRequestBodyJsonDepthLimit; absent keeps the
+	// recommended 1024.
+	JSONDepthLimit int `json:"json_depth_limit,omitempty"`
 }
 
 // Validate reports the first required field that is missing or null, and a
@@ -140,6 +149,12 @@ func (r BodyRequest) Validate() error {
 	}
 	if r.Split < 0 {
 		return errors.New(`field "split" must be positive`)
+	}
+	if r.ArgumentsLimit < 0 {
+		return errors.New(`field "arguments_limit" must be positive`)
+	}
+	if r.JSONDepthLimit < 0 {
+		return errors.New(`field "json_depth_limit" must be positive`)
 	}
 	if r.Action != "" && r.Action != ActionReject && r.Action != ActionProcessPartial {
 		return fmt.Errorf(`field "action" must be %q or %q`, ActionReject, ActionProcessPartial)
@@ -163,13 +178,54 @@ type BodyResponse struct {
 	RequestBodyLength []byte `json:"request_body_length"`
 	ReqbodyError      bool   `json:"reqbody_error"`
 	ReqbodyErrorMsg   []byte `json:"reqbody_error_msg"`
-	UrlencodedError   bool   `json:"urlencoded_error"`
-	ArgumentsLimit    bool   `json:"arguments_limit_reached"`
-	InboundDataError  bool   `json:"inbound_data_error"`
+	// ReqbodyProcessorError and its message are the two variables
+	// generateRequestBodyError sets besides REQBODY_ERROR
+	// (`transaction.go:1797-1802`).
+	ReqbodyProcessorError    bool   `json:"reqbody_processor_error"`
+	ReqbodyProcessorErrorMsg []byte `json:"reqbody_processor_error_msg"`
+	UrlencodedError          bool   `json:"urlencoded_error"`
+	ArgumentsLimit           bool   `json:"arguments_limit_reached"`
+	InboundDataError         bool   `json:"inbound_data_error"`
 	// MatchedRules lists the logged rules (200002 and 200005 are the ones
 	// that read the flags above).
 	MatchedRules []int         `json:"matched_rules"`
 	Interruption *Interruption `json:"interruption,omitempty"`
+}
+
+// InjectionRequest asks for the verdict on each of Inputs. A batch, because
+// the differential over libinjection runs millions of inputs.
+type InjectionRequest struct {
+	Op     Op       `json:"op"`
+	Inputs [][]byte `json:"inputs"`
+}
+
+// Validate reports a missing or null field, or a null input.
+func (r InjectionRequest) Validate() error {
+	if r.Inputs == nil {
+		return errors.New(`missing or null field "inputs"`)
+	}
+	for i, input := range r.Inputs {
+		if input == nil {
+			return fmt.Errorf(`"inputs"[%d] is null`, i)
+		}
+	}
+	return nil
+}
+
+// Injection is what one implementation says of one input.
+type Injection struct {
+	SQLi bool `json:"sqli"`
+	// Fingerprint is the SQLi fingerprint, empty when SQLi is false: Coraza's
+	// TX:0 after @detectSQLi with `capture`.
+	Fingerprint []byte `json:"fingerprint"`
+	XSS         bool   `json:"xss"`
+}
+
+// InjectionResponse has, for each input in order, the answer of Coraza's
+// operators and the answer of C libinjection.
+type InjectionResponse struct {
+	Coraza []Injection `json:"coraza"`
+	C      []Injection `json:"c"`
 }
 
 // field is a named byte field, for the messages of Validate.

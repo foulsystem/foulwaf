@@ -1,4 +1,6 @@
-//! The captures of `@rx` and `@pm`, as ranges into the value they matched.
+//! The captures of `@rx`, `@pm` and `@detectSQLi`: ranges into the value they matched, or the `SQLi` fingerprint.
+
+use super::libinjection::Fingerprint;
 
 /// How many captures a match can hand out: `TX:0` to `TX:9`, the most `@pm` writes (`pm.rs`).
 pub(crate) const CAPACITY: usize = 10;
@@ -38,24 +40,41 @@ pub(crate) const MAX_GROUPS: usize = 9;
 /// [`Bound::matches`]: super::Bound::matches
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Captures<'v> {
-    value: &'v [u8],
-    /// `(start, end)` of each group in `value`; `None` for a group that did not take part.
-    spans: [Option<(usize, usize)>; CAPACITY],
+    groups: Groups<'v>,
     len: usize,
+}
+
+/// Where the captures are: in the value, or in the one thing an operator makes up.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a `Captures` lives on the stack and is `Copy`; boxing the spans would allocate per match (D7)"
+)]
+enum Groups<'v> {
+    /// `(start, end)` of each group in `value`; `None` for a group that did not take part.
+    Spans {
+        value: &'v [u8],
+        spans: [Option<(usize, usize)>; CAPACITY],
+    },
+    /// What `@detectSQLi` writes to `TX:0`: not a part of the value, so the capture holds it.
+    Fingerprint(Fingerprint),
 }
 
 impl Default for Captures<'_> {
     fn default() -> Self {
         Self {
-            value: &[],
-            spans: [None; CAPACITY],
+            groups: Groups::Spans {
+                value: &[],
+                spans: [None; CAPACITY],
+            },
             len: 0,
         }
     }
 }
 
-impl<'v> Captures<'v> {
-    /// The number of captures to write: the groups of an `@rx` including group 0, or the matches of an `@pm`.
+impl Captures<'_> {
+    /// The number of captures to write: the groups of an `@rx` including group 0, the matches of an `@pm`, or 1 for
+    /// the fingerprint of `@detectSQLi`.
     #[cfg(test)]
     pub(crate) const fn len(&self) -> usize {
         self.len
@@ -68,19 +87,24 @@ impl<'v> Captures<'v> {
     }
 
     /// Group `index`: empty when it did not take part, `None` at or past [`Captures::len`].
-    pub(crate) fn get(&self, index: usize) -> Option<&'v [u8]> {
+    pub(crate) fn get(&self, index: usize) -> Option<&[u8]> {
         if index >= self.len {
             return None;
         }
-        let span = self.spans.get(index).copied().flatten();
-        Some(
-            span.and_then(|(start, end)| self.value.get(start..end))
-                .unwrap_or_default(),
-        )
+        match &self.groups {
+            Groups::Spans { value, spans } => {
+                let span = spans.get(index).copied().flatten();
+                Some(
+                    span.and_then(|(start, end)| value.get(start..end))
+                        .unwrap_or_default(),
+                )
+            }
+            Groups::Fingerprint(fingerprint) => Some(fingerprint.as_bytes()),
+        }
     }
 
     /// The groups in index order: the value of `TX:0`, `TX:1`, and so on.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &'v [u8]> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &[u8]> {
         (0..self.len).map(|index| self.get(index).unwrap_or_default())
     }
 
@@ -95,6 +119,14 @@ impl<'v> Captures<'v> {
         self.len = 0;
     }
 
+    /// Takes the one capture of a `@detectSQLi` match: `TX:0` is the fingerprint.
+    pub(crate) fn fill_fingerprint(&mut self, fingerprint: Fingerprint) {
+        self.groups = Groups::Fingerprint(fingerprint);
+        self.len = 1;
+    }
+}
+
+impl<'v> Captures<'v> {
     /// Takes the groups of a match on `value`, `groups(i)` being the span of group `i`.
     pub(crate) fn fill(
         &mut self,
@@ -102,11 +134,12 @@ impl<'v> Captures<'v> {
         group_count: usize,
         groups: impl Fn(usize) -> Option<(usize, usize)>,
     ) {
-        self.value = value;
-        self.len = group_count.min(CAPACITY);
-        for (index, slot) in self.spans.iter_mut().enumerate() {
+        let mut spans = [None; CAPACITY];
+        for (index, slot) in spans.iter_mut().enumerate() {
             *slot = groups(index);
         }
+        self.groups = Groups::Spans { value, spans };
+        self.len = group_count.min(CAPACITY);
     }
 }
 
@@ -131,6 +164,19 @@ mod tests {
         captures.fill(b"x", 12, |_| Some((0, 1)));
         assert_eq!(captures.len(), CAPACITY);
         assert_eq!(captures.iter().count(), CAPACITY);
+    }
+
+    #[test]
+    fn the_fingerprint_is_one_capture() {
+        let mut captures = Captures::default();
+        let fingerprint =
+            super::super::libinjection::detect_sqli(b"1' or 1=1--").expect("injection");
+        captures.fill_fingerprint(fingerprint);
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures.get(0), Some(fingerprint.as_bytes()));
+        assert_eq!(captures.get(1), None);
+        captures.fill(b"x", 1, |_| Some((0, 1)));
+        assert_eq!(captures.get(0), Some(&b"x"[..]));
     }
 
     #[test]

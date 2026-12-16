@@ -24,6 +24,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
 aho-corasick = "1.1.5"
+# `@detectSQLi` and `@detectXSS`, behind the seam of `operator/libinjection.rs` (D11). Pinned: one maintainer, 0.1.x.
+# `smallvec`, a default feature, stays off until it is measured to help.
+barbacane-libinjection = { version = "=0.1.4", default-features = false, features = ["std"] }
 regex = "1.13.2"
 # `t:sha1` (D12, D55).
 sha1 = { version = "0.11.0", default-features = false }
@@ -59,6 +62,11 @@ dbg_macro = "warn"
 multiple_unsafe_ops_per_block = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
+
+# The libinjection differential (`crates/engine/tests/libinjection.rs`) runs millions of inputs through the crate; unoptimised
+# it is about 20x slower than in release (D11).
+[profile.dev.package.barbacane-libinjection]
+opt-level = 3
 
 # D47. `panic = "unwind"` keeps a panic in one request from aborting the agent (D37).
 [profile.release]

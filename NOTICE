@@ -25,6 +25,15 @@ operators of `internal/operators/` and their test tables (`pm.json`, `pmFromFile
 Coraza configures it. Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed under the Apache
 License, Version 2.0.
 
+This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.8.1+50 (4e7f9751), the body
+processors of `internal/bodyprocessors/` (`urlencoded.go`, `json.go`): `crates/engine/src/state/body.rs` and
+`crates/engine/src/state/json.rs`. Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed under
+the Apache License, Version 2.0.
+
+This product includes software ported from gjson (https://github.com/tidwall/gjson) v1.18.0: the reading of `gjson.go`
+(`Parse`, `ForEach`, `parseSquash`, `unescape`, `validpayload` among others) in `crates/engine/src/state/json/lexer.rs`
+and `valid.rs`. Copyright (c) 2016 Josh Baker, licensed under the MIT License.
+
 This product includes software ported from the Go standard library (https://go.dev) 1.26.1: `path.Clean` and
 `strings.ToLower`, `strings.Map`, `unicode/utf8` and the case ranges of `unicode/tables.go` (Unicode 15.0.0), in
 `crates/engine/src/transform/`. Copyright 2009 The Go Authors, licensed under the BSD 3-Clause License.
@@ -33,3 +42,8 @@ This product includes software ported from golang.org/x/net (https://pkg.go.dev/
 character reference tables and `unescapeEntity` of `html/entity.go` and `html/escape.go`, in
 `crates/engine/src/transform/html_entities.rs` and `html_entity_decode.rs`. Copyright 2009 The Go Authors, licensed under
 the BSD 3-Clause License.
+
+This product includes the source of libinjection (https://github.com/libinjection/libinjection) v4.0.3, vendored unchanged in
+`third_party/libinjection/` with its test vectors (`tests/*.txt`). The oracle builds it, and the vectors' inputs seed the
+fuzz targets (`fuzz/seeds/detect_sqli/`, `fuzz/seeds/detect_xss/`) and the differential test. Copyright (c) 2012-2016 Nick
+Galbreath, Copyright (c) 2017-2024 libinjection Contributors, licensed under the BSD 3-Clause License.

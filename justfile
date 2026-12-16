@@ -122,6 +122,11 @@ oracle:
     [[ -z "$unformatted" ]] || { echo "oracle: gofmt differs on: $unformatted" >&2; exit 1; }
     go test ./...
 
+# The libinjection differential at full size (D11, D22): 2,000,000 mutations and the attack lines of `data/` of a
+# libinjection v4.0.3 checkout, about 2.3 million inputs, 40 s. `just check` runs a sample of 100,000 mutations.
+libinjection-full data:
+    FOULWAF_LIBINJECTION_MUTATIONS=2000000 FOULWAF_LIBINJECTION_DATA={{ data }} cargo test --locked -p foulwaf-engine --test libinjection -- --nocapture
+
 # Install the pinned toolchain of rust-toolchain.toml.
 toolchains:
     rustup toolchain install

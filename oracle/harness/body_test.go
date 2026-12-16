@@ -129,3 +129,57 @@ func TestBodySplit(t *testing.T) {
 		t.Errorf("second chunk over the limit: %+v", resp)
 	}
 }
+
+// A JSON body is chosen by rules 200001 and 200006 and flattened into ARGS_POST
+// (`internal/bodyprocessors/json.go`); a body that is not JSON fails with the
+// four variables of generateRequestBodyError (`transaction.go:1797-1802`) and
+// rule 200002 denies it; past the depth limit it fails too.
+func TestBodyJSON(t *testing.T) {
+	h := New("")
+	request := func(contentType, body string, depth, arguments int) protocol.BodyResponse {
+		b, err := json.Marshal(protocol.BodyRequest{
+			Op:             protocol.OpBody,
+			Headers:        []protocol.Header{protocol.NewHeader("Content-Type", contentType)},
+			Body:           []byte(body),
+			JSONDepthLimit: depth,
+			ArgumentsLimit: arguments,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, ok := h.Handle(b).(protocol.BodyResponse)
+		if !ok {
+			t.Fatalf("%s: not a BodyResponse", body)
+		}
+		return resp
+	}
+
+	resp := request("application/json", `{"a":{"b":[1,"x",null]},"c":true}`, 0, 0)
+	want := []string{"json.a.b.0=1", "json.a.b.1=x", "json.a.b.2=", "json.a.b=3", "json.c=true"}
+	if got := pairs(resp); !slices.Equal(got, want) || string(resp.Processor) != "JSON" || resp.ReqbodyError {
+		t.Errorf("valid: %q, %+v", got, resp)
+	}
+
+	resp = request("application/vnd.api+json", `{"a":1,"b":`, 0, 0)
+	if got, want := pairs(resp), []string{"json.a=1"}; !slices.Equal(got, want) {
+		t.Errorf("cut: ARGS_POST %q, want %q", got, want)
+	}
+	if !resp.ReqbodyError || !resp.ReqbodyProcessorError ||
+		string(resp.ReqbodyErrorMsg) != "JSON: "+string(resp.ReqbodyProcessorErrorMsg) ||
+		len(resp.ReqbodyProcessorErrorMsg) == 0 {
+		t.Errorf("cut: the four variables: %+v", resp)
+	}
+	if resp.Interruption == nil || resp.Interruption.RuleID != 200002 || resp.Interruption.Status != 400 {
+		t.Errorf("cut: rule 200002 should deny: %+v", resp)
+	}
+
+	resp = request("application/json", `[[[1]]]`, 2, 0)
+	if !resp.ReqbodyError || string(resp.ReqbodyProcessorErrorMsg) != "max recursion reached while reading json object" {
+		t.Errorf("depth limit: %+v", resp)
+	}
+
+	resp = request("application/json", `{"a":1,"b":2,"c":3}`, 0, 2)
+	if !resp.ArgumentsLimit || resp.Interruption == nil || resp.Interruption.RuleID != 200005 {
+		t.Errorf("argument limit: %+v", resp)
+	}
+}

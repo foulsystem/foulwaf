@@ -46,7 +46,9 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `spnngl/.github` | `b0925da` | the shared workflows (D27) |
 | `zentinelproxy/zentinel-modsec` | v0.19.0 | prior art: in-process FTW runner, regex requirements, TX snapshot |
 | `barbacane-dev/parapet` | v0.1.2 | prior art: Coraza differential test, `barbacane-libinjection` |
-| `libinjection/libinjection` | v4.0.3 (`40946c5`) | the C reference for the libinjection differential (D11, D22) |
+| `libinjection/libinjection` | v4.0.3 (`40946c5`) | the C reference for the libinjection differential, vendored unchanged in `third_party/libinjection/` with its `tests/` and built by the oracle with cgo (D62); `data/` (not vendored) for the full run; `libinjection_xss.c:1028-1054` (attribute names) |
+| `tidwall/gjson` | v1.18.0 | what Coraza's JSON processor reads through (D63): `gjson.go` `Parse`, `ForEach`, `squash`, `Valid` and the string and number scanners, ported with their quirks in `crates/engine/src/state/json/lexer.rs` |
+| `corazawaf/libinjection-go` | v0.3.7 | the Go port Coraza calls for `@detectSQLi` and `@detectXSS`, which the oracle runs beside C (D62): `xss_helpers.go:95-127` (`isBlackAttr`, differs from C), `sqli.go:913-927`, `xss.go:128-139`; Coraza's own operators are `internal/operators/detect_sqli.go` and `detect_xss.go` |
 | crate `barbacane-libinjection` | 0.1.4 | the libinjection port we use (D11) |
 | crate `spop` | 0.14.0 | SPOP framing for the agent (D17) |
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching and the prefilter's literal extraction (D8, D10) |

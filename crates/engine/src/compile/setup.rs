@@ -205,7 +205,12 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
                 NumericOperator::Lt => value < operand,
             }
         }
-        Matcher::Text { .. } | Matcher::ByteRange(_) | Matcher::Pm(_) | Matcher::Deferred(_) => {
+        Matcher::Text { .. }
+        | Matcher::ByteRange(_)
+        | Matcher::Pm(_)
+        | Matcher::DetectSqli
+        | Matcher::DetectXss
+        | Matcher::Deferred(_) => {
             return None;
         }
     };

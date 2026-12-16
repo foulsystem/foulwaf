@@ -129,6 +129,10 @@ pub(crate) enum Matcher {
     /// `@pm` and `@pmFromFile`: the automaton of the phrases, built at load (D61). The engine does no I/O at run
     /// time (D10); the rules that name the same file share one.
     Pm(Arc<PhraseSet>),
+    /// `@detectSQLi`: libinjection on the value; the fingerprint is `TX:0` when the rule captures (D11).
+    DetectSqli,
+    /// `@detectXSS`: libinjection on the value, a verdict only (D11).
+    DetectXss,
     /// An operator a later milestone evaluates (M1), kept as parsed.
     Deferred(Operator),
 }

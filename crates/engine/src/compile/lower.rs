@@ -223,9 +223,9 @@ impl Lowering<'_> {
                 ByteRange::parse(operand)
                     .map_err(|error| invalid(&format!("@validateByteRange: {error}"), site))?,
             ),
+            Operator::DetectSqli => Matcher::DetectSqli,
+            Operator::DetectXss => Matcher::DetectXss,
             Operator::IpMatch(_)
-            | Operator::DetectXss
-            | Operator::DetectSqli
             | Operator::ValidateUtf8Encoding
             | Operator::ValidateUrlEncoding => Matcher::Deferred(operator.clone()),
         })

@@ -61,3 +61,5 @@ stays in CI against a pinned C tag (D22); it is about 150 lines, and C is
 needed only in that test. The transformation cache (D10) reduces the number
 of calls: the four rules share the `t:none,t:utf8toUnicode,t:urlDecodeUni`
 prefix and often see unchanged values.
+
+What landed, with the measured differential over the full corpus, is in D62.

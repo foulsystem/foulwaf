@@ -12,7 +12,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Because:** it is the one objective definition of "CRS-compatible", and the oracle that makes agent-written code converge (D28). zentinel runs the in-process mode in about 0.9 s.
 - **Revisit when:** CRS changes its test format, or CRSLang replaces SecLang upstream.
 
-## D22: Oracles exist before the code they check (amended by D42)
+## D22: Oracles exist before the code they check (amended by D42, D62)
 
 - **Decision:** before each component lands, its oracle does:
   - **Coraza differential** (`oracle/`, Go, test-only): transformations, body processors (urlencoded, multipart, JSON, XML) and the inbound anomaly score of every regression request, also under D42's encoding mutations and placement matrix; any difference is a bug until explained;

@@ -42,6 +42,10 @@ criteria = "safe-to-deploy"
 version = "1.5.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.barbacane-libinjection]]
+version = "0.1.4"
+criteria = "safe-to-deploy"
+
 [[exemptions.bitflags]]
 version = "2.13.2"
 criteria = "safe-to-deploy"

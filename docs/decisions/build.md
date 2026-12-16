@@ -20,7 +20,7 @@ Repository conventions, Rust conventions, and how the work is done.
   | `crates/oracle-client` | `foulwaf-oracle-client` | test support: the Rust client of `oracle/` for the parity tests; a dev-dependency only, never a dependency of the engine (D22) |
   | `apps/spoa` | `foulwaf-spoa` | the SPOE agent (D14–D18) |
   | `conformance/` | — | in-process CRS regression runner and skip list (D21) |
-  | `oracle/` | — | Go module running Coraza for differential tests, never shipped (D22) |
+  | `oracle/` | — | Go module running Coraza, and C libinjection through cgo (D62), for differential tests, never shipped (D22) |
   | `fuzz/` | `foulwaf-fuzz` | its own workspace, one target per parser (D22) |
   | `e2e/` | — | go-ftw through HAProxy 3.2 and the newest release (D23) |
   | `bench/` | — | latency, throughput, memory and size against coraza-spoa (D33) |

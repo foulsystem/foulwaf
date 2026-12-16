@@ -163,11 +163,51 @@ fn always_matches_and_the_deferred_operators_do_not_yet() {
     let none = Stub::default();
     assert!(run(&Matcher::Always, b"", &tables, &none));
     assert!(!run(
-        &Matcher::Deferred(Operator::DetectSqli),
-        b"1' or 1=1--",
+        &Matcher::Deferred(Operator::ValidateUtf8Encoding),
+        b"\xff",
         &tables,
         &none
     ));
+}
+
+/// `detect_sqli.go:40-47`: a match writes the fingerprint to `TX:0`; no match leaves the captures alone.
+/// `detect_xss.go:40-42`: a verdict, with no capture.
+#[test]
+fn detect_sqli_captures_its_fingerprint_and_detect_xss_does_not() {
+    let tables = tables(vec![], &[]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let attack = b"1' or 1=1--";
+    let mut captures = Captures::default();
+    let matched =
+        Matcher::DetectSqli.evaluate(attack, &env, &mut Scratch::default(), Some(&mut captures));
+    assert!(matched);
+    let expected = libinjection::detect_sqli(attack).expect("injection");
+    assert_eq!(captures.get(0), Some(expected.as_bytes()));
+    assert_eq!(captures.get(1), None);
+
+    // A no-match leaves the captures as they were (`pm.go`-style: a match replaces, no match writes nothing):
+    // `captures` still holds the fingerprint of the first evaluation.
+    assert!(!Matcher::DetectSqli.evaluate(
+        b"hello",
+        &env,
+        &mut Scratch::default(),
+        Some(&mut captures)
+    ));
+    assert_eq!(captures.get(0), Some(expected.as_bytes()));
+
+    let mut captures = Captures::default();
+    assert!(Matcher::DetectXss.evaluate(
+        b"<script>alert(1)</script>",
+        &env,
+        &mut Scratch::default(),
+        Some(&mut captures)
+    ));
+    assert!(captures.is_empty());
+    assert!(!run(&Matcher::DetectXss, b"hello", &tables, &none));
 }
 
 #[test]

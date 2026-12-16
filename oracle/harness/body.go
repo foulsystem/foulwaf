@@ -32,6 +32,12 @@ func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	if req.Action != "" {
 		directives += "SecRequestBodyLimitAction " + req.Action + "\n"
 	}
+	if req.ArgumentsLimit > 0 {
+		directives += fmt.Sprintf("SecArgumentsLimit %d\n", req.ArgumentsLimit)
+	}
+	if req.JSONDepthLimit > 0 {
+		directives += fmt.Sprintf("SecRequestBodyJsonDepthLimit %d\n", req.JSONDepthLimit)
+	}
 	waf, err := coraza.NewWAF(coraza.NewWAFConfig().
 		WithErrorCallback(func(mr types.MatchedRule) { logged = append(logged, mr.Rule().ID()) }).
 		WithDirectives(directives))
@@ -72,16 +78,18 @@ func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	}
 
 	resp := protocol.BodyResponse{
-		Processor:         []byte(single("REQBODY_PROCESSOR")),
-		ArgsPost:          []protocol.Pair{},
-		RequestBody:       []byte(single("REQUEST_BODY")),
-		RequestBodyLength: []byte(single("REQUEST_BODY_LENGTH")),
-		ReqbodyError:      single("REQBODY_ERROR") == "1",
-		ReqbodyErrorMsg:   []byte(single("REQBODY_ERROR_MSG")),
-		UrlencodedError:   single("URLENCODED_ERROR") == "1",
-		ArgumentsLimit:    single("ARGUMENTS_LIMIT_REACHED") == "1",
-		InboundDataError:  single("INBOUND_DATA_ERROR") == "1",
-		MatchedRules:      append([]int{}, logged...),
+		Processor:                []byte(single("REQBODY_PROCESSOR")),
+		ArgsPost:                 []protocol.Pair{},
+		RequestBody:              []byte(single("REQUEST_BODY")),
+		RequestBodyLength:        []byte(single("REQUEST_BODY_LENGTH")),
+		ReqbodyError:             single("REQBODY_ERROR") == "1",
+		ReqbodyErrorMsg:          []byte(single("REQBODY_ERROR_MSG")),
+		ReqbodyProcessorError:    single("REQBODY_PROCESSOR_ERROR") == "1",
+		ReqbodyProcessorErrorMsg: []byte(single("REQBODY_PROCESSOR_ERROR_MSG")),
+		UrlencodedError:          single("URLENCODED_ERROR") == "1",
+		ArgumentsLimit:           single("ARGUMENTS_LIMIT_REACHED") == "1",
+		InboundDataError:         single("INBOUND_DATA_ERROR") == "1",
+		MatchedRules:             append([]int{}, logged...),
 	}
 	for _, m := range vars.ArgsPost().FindAll() {
 		resp.ArgsPost = append(resp.ArgsPost, protocol.Pair{[]byte(m.Key()), []byte(m.Value())})

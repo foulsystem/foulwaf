@@ -4,7 +4,7 @@
 //! and gives [`Link`] [`Link::bind`], which expands the operand once and applies `!`. Nothing here is wired to a transaction: the
 //! evaluator (M0.8) owns that, through two seams:
 //!
-//! - [`Captures`], what `@rx` hands the transaction for `TX:0`..`TX:8`;
+//! - [`Captures`], what `@rx`, `@pm` and `@detectSQLi` hand the transaction for `TX:0`..`TX:8`;
 //! - [`MacroSource`], what an operand's `%{tx.x}` reads.
 //!
 //! Every operator follows its Go twin at `coraza 4e7f9751:internal/operators/` (behaviour only, D24); each file cites
@@ -18,6 +18,7 @@
 mod byte_range;
 mod captures;
 mod expand;
+pub mod libinjection;
 mod number;
 mod pm;
 mod rx;
@@ -52,8 +53,8 @@ impl Matcher {
     /// This expands the operand on each call; a link that inspects several values binds once instead
     /// ([`Link::bind`]).
     ///
-    /// With `captures`, an `@rx` or `@pm` that matches fills them and one that does not clears them; the other
-    /// operators leave them alone. The result is the operator's own: `!` is not applied here, see [`Bound::matches`].
+    /// With `captures`, an `@rx` or `@pm` that matches fills them and one that does not clears them, and a
+    /// `@detectSQLi` that matches fills `TX:0` with the fingerprint; the other operators leave them alone. The result is the operator's own: `!` is not applied here, see [`Bound::matches`].
     ///
     /// The operators of M1 not built yet ([`Matcher::Deferred`]) match nothing. So does an id the tables do not
     /// hold, which the compiler never produces.
@@ -81,6 +82,8 @@ impl Matcher {
             | Self::ByteRange(_)
             | Self::Always
             | Self::Pm(_)
+            | Self::DetectSqli
+            | Self::DetectXss
             | Self::Deferred(_) => None,
         }
     }
@@ -106,6 +109,13 @@ impl Matcher {
             Self::ByteRange(range) => range.matches(value),
             Self::Always => true,
             Self::Pm(phrases) => phrases.matches(value, captures),
+            Self::DetectSqli => libinjection::detect_sqli(value).is_some_and(|fingerprint| {
+                if let Some(captures) = captures {
+                    captures.fill_fingerprint(fingerprint);
+                }
+                true
+            }),
+            Self::DetectXss => libinjection::detect_xss(value),
             Self::Deferred(_) => false,
         }
     }
@@ -142,7 +152,7 @@ impl Bound<'_> {
     /// match (`coraza 4e7f9751:internal/corazawaf/rule.go:740-746`). A target with no value runs it zero times, so
     /// a negated link does not match it; that is the evaluator's, not this function's.
     ///
-    /// `captures` is used only when the link captures, and an `@rx` or `@pm` fills it whenever it matches, even when
+    /// `captures` is used only when the link captures, and an `@rx`, `@pm` or `@detectSQLi` fills it whenever it matches, even when
     /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating. They borrow
     /// `value`, so the evaluator copies what it needs on a match before the next value (see [`Captures`]).
     ///

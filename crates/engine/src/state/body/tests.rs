@@ -181,11 +181,105 @@ fn the_ctl_form_names_the_processor() {
     assert_eq!(post(&c), [pair("a", "1")]);
 }
 
-/// D59: `JSON`, `XML` and `MULTIPART` are known names whose processors come later: no parse, no error.
+/// A request whose processor is `JSON`, as rule 200001 of `coraza.conf-recommended` chooses it, with `body` in one
+/// chunk, processed.
+fn json<'s>(snapshot: &'s Snapshot, config: BodyConfig, body: &[u8]) -> Collections<'s> {
+    let mut c = collections(snapshot, config);
+    c.set_body_processor("JSON");
+    c.write_body(body).expect("under the limit");
+    c.process_body();
+    c
+}
+
+#[test]
+fn json_fills_args_post_and_leaves_request_body_unset() {
+    let snap = Snapshot::new();
+    let c = json(&snap, on(), br#"{"a":{"b":[1,"x"]},"c":null}"#);
+    assert_eq!(
+        post(&c),
+        [
+            pair("json.a.b.0", "1"),
+            pair("json.a.b.1", "x"),
+            pair("json.a.b", "2"),
+            pair("json.c", ""),
+        ]
+    );
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+    // `json.go` sets neither `REQUEST_BODY` nor its length (`internal/bodyprocessors/json.go:36-61`).
+    assert_eq!(scalar(&c, Variable::RequestBody), "");
+}
+
+#[test]
+fn malformed_json_keeps_what_was_read_and_is_a_body_error() {
+    let snap = Snapshot::new();
+    let c = json(&snap, on(), br#"{"a":1,"b":"#);
+    assert_eq!(post(&c), [pair("json.a", "1")]);
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
+    assert_eq!(scalar(&c, Variable::ReqbodyErrorMsg), "JSON: invalid JSON");
+}
+
+#[test]
+fn json_past_the_depth_limit_is_a_body_error() {
+    let snap = Snapshot::new();
+    let config = BodyConfig {
+        json_depth_limit: NonZeroUsize::new(2).expect("a non-zero limit"),
+        ..on()
+    };
+    let c = json(&snap, config, b"[[[1]]]");
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
+    assert_eq!(
+        scalar(&c, Variable::ReqbodyErrorMsg),
+        "JSON: max recursion reached while reading json object"
+    );
+}
+
+/// D35, D43: a body the integration cut gives the entries of its prefix, and no body error.
+#[test]
+fn json_cut_by_the_integration_has_its_prefix_and_no_body_error() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.set_body_processor("JSON");
+    c.write_body(br#"{"a":1,"b":[2"#).expect("under the limit");
+    c.mark_body_truncated();
+    c.process_body();
+    assert_eq!(
+        post(&c),
+        [
+            pair("json.a", "1"),
+            pair("json.b.0", "2"),
+            pair("json.b", "1")
+        ]
+    );
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+    assert_eq!(scalar(&c, Variable::InboundDataError), "1");
+}
+
+/// D63: on a cut body only `invalid JSON` is the cut's fault; a prefix past the depth limit still fails (the
+/// GHSA-6gcq-wc29-5xf2 protection does not switch off with the cut).
+#[test]
+fn json_cut_by_the_integration_still_fails_past_the_depth_limit() {
+    let snap = Snapshot::new();
+    let config = BodyConfig {
+        json_depth_limit: NonZeroUsize::new(2).expect("a non-zero limit"),
+        ..on()
+    };
+    let mut c = collections(&snap, config);
+    c.set_body_processor("JSON");
+    c.write_body(b"[[[").expect("under the limit");
+    c.mark_body_truncated();
+    c.process_body();
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
+    assert_eq!(
+        scalar(&c, Variable::ReqbodyErrorMsg),
+        "JSON: max recursion reached while reading json object"
+    );
+}
+
+/// D59: `XML` and `MULTIPART` are known names whose processors come later: no parse, no error.
 #[test]
 fn a_processor_not_built_yet_leaves_the_body_unparsed_without_an_error() {
     let snap = Snapshot::new();
-    for name in ["JSON", "XML", "MULTIPART"] {
+    for name in ["XML", "MULTIPART"] {
         let mut c = collections(&snap, on());
         c.set_body_processor(name);
         c.write_body(b"a=1").expect("under the limit");

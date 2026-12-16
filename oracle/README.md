@@ -1,14 +1,15 @@
 # oracle
 
-The Coraza differential oracle (D22). A Go process that answers three kinds of
-question with what Coraza answers, so foulwaf's Rust code can be compared
-against it:
+The Coraza differential oracle (D22). A Go process that answers four kinds of
+question with what Coraza (and, for `injection`, C libinjection) answers, so foulwaf's Rust code can be compared
+against it. `injection` needs a C compiler, because cgo builds libinjection (D62):
 
 - `transform`: what Coraza's transformation `<name>` returns for these bytes.
 - `score`: the inbound anomaly score and the matched rule ids Coraza gives
   a request, with CRS at paranoia level 4.
 - `body`: what Coraza's request body intake and processors make of a body
   (`ARGS_POST`, the error and limit variables), without CRS.
+- `injection`: what Coraza's `@detectSQLi` and `@detectXSS`, and C libinjection v4.0.3, say of these bytes.
 
 The oracle is test-only. It never ships and no crate depends on it at build
 time (D22).
@@ -61,7 +62,7 @@ Validation:
 - A required field that is missing or `null` is a `bad_request` whose message
   names the field. Required: `name` (also non-empty) and `input` for
   `transform`; `method`, `uri`, `headers` and `body` for `score`; `headers` and
-  `body` for `body`. An empty
+  `body` for `body`; `inputs` for `injection`. An empty
   value (`""`, `[]`) is valid.
 
 What the oracle does not enforce, because Go's `encoding/json` decides:
@@ -165,16 +166,41 @@ and no CRS. A fresh WAF answers each request: the limit and the action are part 
 | `limit` | int, optional | `SecRequestBodyLimit` in bytes, also set as `SecRequestBodyInMemoryLimit`, which may not exceed it (`internal/corazawaf/waf.go:467-475`); omitted keeps 13107200 |
 | `action` | string, optional | `Reject` (default) or `ProcessPartial` |
 | `split` | int, optional | the body goes in two `WriteRequestBody` calls, the first of `split` bytes; omitted, or not inside the body, one call; the run stops at the first interruption a write returns |
+| `arguments_limit` | int, optional | `SecArgumentsLimit`; omitted keeps 1000 |
+| `json_depth_limit` | int, optional | `SecRequestBodyJsonDepthLimit`; omitted keeps 1024 |
 
 Response fields: `processor` (`REQBODY_PROCESSOR`), `args_post` (`[[name, value], ...]`, base64: Coraza's map
 iterates the names in a random order and keeps only one of the names that differ in case, so a client compares
-accordingly), `request_body`, `request_body_length`, `reqbody_error`, `reqbody_error_msg`, `urlencoded_error`,
+accordingly), `request_body`, `request_body_length`, `reqbody_error`, `reqbody_error_msg`, `reqbody_processor_error`,
+`reqbody_processor_error_msg` (the two other variables `generateRequestBodyError` sets, `transaction.go:1797-1802`;
+the message is the bare error, without the processor's name), `urlencoded_error`,
 `arguments_limit_reached`, `inbound_data_error`, `matched_rules` (the logged rule ids, e.g. 200002) and, when the
 transaction was interrupted, `interruption`.
 
 Not reachable here: the `invalid body processor` error (`internal/corazawaf/transaction.go:1153-1156`), because the
 oracle picks processors only through the `Content-Type` rules. There is no `truncated`: Coraza has no notion of a
 body the proxy cut (D35).
+
+### `injection`
+
+```json
+{"op":"injection","inputs":["MScgb3IgMT0xLS0=","PHNjcmlwdD4="]}
+```
+
+What each implementation of libinjection says of each input, with no CRS: `inputs` is a list of base64 values (an
+empty list and empty values are valid; `null` is a `bad_request`). Response, one entry per input, in order:
+
+```json
+{"coraza":[{"sqli":true,"fingerprint":"czEmMWM=","xss":false}, ...],"c":[{"sqli":true,"fingerprint":"czEmMWM=","xss":false}, ...]}
+```
+
+- `coraza`: two rules, `@detectXSS` and a capturing `@detectSQLi`, run on the value as a `GET` argument, and what they
+  leave in `TX` (`harness/injection.go`). `fingerprint` is `TX:0`, empty unless `sqli`. Coraza calls
+  `corazawaf/libinjection-go` v0.3.7, a Go port.
+- `c`: `libinjection_sqli` and `libinjection_xss` of C libinjection v4.0.3 (`third_party/libinjection/`), built by
+  cgo (`internal/clibinjection/`), on the same bytes.
+
+The two differ on some attribute names (D62). The Rust client's `Oracle::injection` batches the inputs.
 
 ### Errors
 
@@ -224,6 +250,7 @@ connection, URI, headers, body, then phase 2.
 |---|---|
 | `main.go` | stdin/stdout loop |
 | `protocol/` | the wire types above, in Go |
-| `harness/` | `transform`, `score` and `body` implementations |
+| `harness/` | `transform`, `score`, `body` and `injection` implementations |
+| `internal/clibinjection/` | cgo build of C libinjection v4.0.3 from `third_party/libinjection/` (D62) |
 | `corpus/` | D42 mutation x placement matrix; generators are M1 work, stubs return `ErrNotImplemented` |
 | `internal/crsfetch/` | test helper: finds or downloads CRS |

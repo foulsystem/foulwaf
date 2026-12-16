@@ -1,4 +1,4 @@
-//! The request body: what the transaction keeps of it, and the `urlencoded` processor (D59).
+//! The request body: what the transaction keeps of it, and the `urlencoded` and `json` processors (D59).
 //!
 //! Intake mirrors `WriteRequestBody` and `ProcessRequestBody` of Coraza
 //! (`coraza 4e7f9751:internal/corazawaf/transaction.go:960-1015`, `:1104-1194`). The buffer is the transaction's own
@@ -23,6 +23,9 @@ pub(super) struct Body {
     rejected: bool,
     /// `ctl:forceRequestBodyVariable=On`.
     force_variable: bool,
+    /// The integration cut the body short ([`Collections::mark_body_truncated`], D35): a processor that finds the
+    /// cut tail malformed does not report it.
+    truncated: bool,
 }
 
 impl Body {
@@ -32,6 +35,7 @@ impl Body {
             buffer: Vec::new(),
             rejected: false,
             force_variable: false,
+            truncated: false,
         }
     }
 }
@@ -41,8 +45,9 @@ enum Processor {
     /// No processor named: the body is read by no one, and raises no error (`transaction.go:1147-1151`).
     None,
     Urlencoded,
-    /// A processor Coraza has and this engine has not yet: `json` and `xml` (M1), `multipart` (M2). The body flows
-    /// through unparsed, with no error (D59).
+    Json,
+    /// A processor Coraza has and this engine has not yet: `xml` (M1), `multipart` (M2). The body flows through
+    /// unparsed, with no error (D59).
     NotYet,
     /// A name Coraza has no processor for. `RAW` is one on purpose: Coraza has it, CRS never selects it, and a
     /// `ctl:requestBodyProcessor=RAW` here is `REQBODY_ERROR` (D59).
@@ -58,7 +63,9 @@ impl Processor {
             Self::None
         } else if is(b"urlencoded") {
             Self::Urlencoded
-        } else if is(b"multipart") || is(b"json") || is(b"xml") {
+        } else if is(b"json") {
+            Self::Json
+        } else if is(b"multipart") || is(b"xml") {
             Self::NotYet
         } else {
             Self::Unknown
@@ -122,6 +129,7 @@ impl Collections<'_> {
     /// Without `SecRequestBodyAccess On` the flag stays unset, as Coraza's own intake flag does: `WriteRequestBody`
     /// returns at `transaction.go:965-967`, before `:993` sets it. The caller handles `SecRuleEngine Off`.
     pub(crate) fn mark_body_truncated(&mut self) {
+        self.body.truncated = true;
         if self.body.config.access {
             self.set_scalar(Variable::InboundDataError, Cow::Borrowed(b"1"));
         }
@@ -146,8 +154,7 @@ impl Collections<'_> {
     ///
     /// Nothing happens without `SecRequestBodyAccess On` or with an empty body. With no processor named, `ctl:
     /// forceRequestBodyVariable=On` makes it `URLENCODED`; a body with no processor stays unparsed. A processor
-    /// that does not exist is `REQBODY_ERROR`, with the message rule 200002 logs (`:1797-1802`); Coraza also sets
-    /// `REQBODY_PROCESSOR_ERROR` and its message there, which this engine does not carry (D59).
+    /// that does not exist, or that fails, is `REQBODY_ERROR`, with the message rule 200002 logs ([`Self::fail_body`]).
     pub(crate) fn process_body(&mut self) {
         if !self.body.config.access || self.body.buffer.is_empty() {
             return;
@@ -162,16 +169,23 @@ impl Collections<'_> {
         match processor {
             Processor::None | Processor::NotYet => {}
             Processor::Urlencoded => self.parse_urlencoded(),
-            Processor::Unknown => {
-                // Only this path needs the name, so only this path copies it.
-                let name = self
-                    .scalar(Variable::ReqbodyProcessor)
-                    .map_or_default(|stored| stored.value.to_vec());
-                let message = format!("{}: invalid body processor", String::from_utf8_lossy(&name));
-                self.set_scalar(Variable::ReqbodyError, Cow::Borrowed(b"1"));
-                self.set_scalar(Variable::ReqbodyErrorMsg, Cow::Owned(message.into_bytes()));
-            }
+            Processor::Json => self.parse_json(),
+            Processor::Unknown => self.fail_body("invalid body processor"),
         }
+    }
+
+    /// `generateRequestBodyError` (`transaction.go:1797-1802`): `REQBODY_ERROR` is 1 and `REQBODY_ERROR_MSG` is the
+    /// processor's name, a colon and the message (`JSON: invalid JSON`). Coraza also sets `REQBODY_PROCESSOR_ERROR`
+    /// to 1 and its message to the bare one; they are no variable of the profile (D2), and they follow from these
+    /// two (the parity test derives them), so they are not stored. Only a failure reaches this, so only a failure
+    /// copies the name.
+    fn fail_body(&mut self, message: &str) {
+        let name = self
+            .scalar(Variable::ReqbodyProcessor)
+            .map_or_default(|stored| stored.value.to_vec());
+        let full = format!("{}: {message}", String::from_utf8_lossy(&name));
+        self.set_scalar(Variable::ReqbodyError, Cow::Borrowed(b"1"));
+        self.set_scalar(Variable::ReqbodyErrorMsg, Cow::Owned(full.into_bytes()));
     }
 
     /// The `urlencoded` processor (`internal/bodyprocessors/urlencoded.go:17-40`): the pairs of the body go to
@@ -198,6 +212,42 @@ impl Collections<'_> {
             Cow::Owned(body.len().to_string().into_bytes()),
         );
         self.set_scalar(Variable::RequestBody, Cow::Owned(body));
+    }
+
+    /// The `json` processor (`internal/bodyprocessors/json.go:23-65`): the body is flattened into `ARGS_POST`
+    /// ([`super::json`]).
+    ///
+    /// The entries are added before the failure is known, and they bypass [`Self::add_post_argument`]: Coraza's own
+    /// `Add` has no limit (the processor's walk has its own), so the list is not cut at `SecArgumentsLimit` here.
+    /// Cutting the walk sets `ARGUMENTS_LIMIT_REACHED`. **`REQUEST_BODY` and `REQUEST_BODY_LENGTH` stay unset**, as
+    /// in Coraza, where only `urlencoded` and `raw` set them (`urlencoded.go:37-38`, `raw.go:26-27`).
+    ///
+    /// A failure is [`Self::fail_body`]. On a body the integration cut (D35) only `invalid JSON` is suppressed:
+    /// the cut is what made the document invalid, and Coraza, which fails every cut body, is the side D34 check 3
+    /// excludes. A recursion or budget failure is a property of the prefix itself, so it is reported either way
+    /// (the depth limit is the GHSA-6gcq protection).
+    fn parse_json(&mut self) {
+        let body = std::mem::take(&mut self.body.buffer);
+        let limits = super::json::Limits {
+            depth: self.body.config.json_depth_limit,
+            arguments: self.argument_limit,
+        };
+        let outcome = super::json::flatten(&body, limits, |name, value| {
+            self.args_post.push(
+                &mut self.ids,
+                Cow::Owned(name.to_vec()),
+                Cow::Owned(value.into_owned()),
+            );
+        });
+        if outcome.truncated {
+            self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
+        }
+        let suppressed = |error: &super::json::Error| {
+            self.body.truncated && *error == super::json::Error::Invalid
+        };
+        if let Some(error) = outcome.error.filter(|error| !suppressed(error)) {
+            self.fail_body(&error.to_string());
+        }
     }
 }
 

@@ -68,3 +68,24 @@ path = "fuzz_targets/pmfile.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "detect_sqli"
+path = "fuzz_targets/detect_sqli.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "detect_xss"
+path = "fuzz_targets/detect_xss.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false

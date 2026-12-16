@@ -1,8 +1,8 @@
 //! The oracle process: building, spawning and talking to it.
 
 use crate::protocol::{
-    BodyOutcome, BodyReply, BodyRequest, ErrorKind, ErrorReply, Score, ScoreRequest,
-    TransformReply, b64, unb64,
+    BodyOutcome, BodyReply, BodyRequest, ErrorKind, ErrorReply, InjectionAnswers, InjectionReply,
+    Score, ScoreRequest, TransformReply, b64, unb64,
 };
 use serde_json::Value;
 use std::env;
@@ -128,6 +128,19 @@ impl Oracle {
     pub fn body(&mut self, request: &BodyRequest) -> Result<BodyOutcome, Error> {
         let reply = self.round_trip(&request.to_value())?;
         parse::<BodyReply>(&reply)?.decode().map_err(Error::from)
+    }
+
+    /// What Coraza's `@detectSQLi` and `@detectXSS`, and C libinjection, say of each of `inputs`.
+    ///
+    /// # Errors
+    ///
+    /// When the oracle fails or rejects the request.
+    pub fn injection<T: AsRef<[u8]>>(&mut self, inputs: &[T]) -> Result<InjectionAnswers, Error> {
+        let inputs: Vec<String> = inputs.iter().map(|input| b64(input.as_ref())).collect();
+        let reply = self.round_trip(&serde_json::json!({ "op": "injection", "inputs": inputs }))?;
+        parse::<InjectionReply>(&reply)?
+            .decode()
+            .map_err(Error::from)
     }
 
     /// Sends one request line and reads its reply line, turning an error reply into [`Error::Oracle`].
