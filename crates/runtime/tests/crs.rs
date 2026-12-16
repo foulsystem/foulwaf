@@ -43,9 +43,7 @@ const XSS: &str = "/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E";
 const BENIGN: &str = "/index.html?page=2";
 
 fn start(top_level: &str, extra: &str, sink: Option<Sink>) -> Runtime {
-    // These tests are about the verdicts, not the deadline: a slow host (`just valgrind`) must not expire a job.
-    let top_level = format!("queue_timeout: 10m\n{top_level}");
-    let text = config_text(&top_level, &crs_directives(extra));
+    let text = config_text(top_level, &crs_directives(extra));
     let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
         .expect("the config is valid");
     match sink {
