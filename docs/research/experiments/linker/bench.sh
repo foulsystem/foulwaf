@@ -1,5 +1,5 @@
 #!/bin/sh
-# D48's measurement: mold against lld on the musl target of the host, through `.cargo/lld-cc` with only `-fuse-ld`
+# D48's measurement: mold against lld on the musl target of the host, through `.cargo/mold-cc` with only `-fuse-ld`
 # changed. Runs in the `rust:<channel>-alpine` image of `just musl`, on a copy of the workspace (the mount is
 # read-only), one target directory per linker. Usage, from the workspace root:
 #
@@ -19,7 +19,7 @@ mkdir -p /work
 tar -C /src --exclude=./target --exclude=./fuzz/target -cf - . | tar -C /work -xf -
 cd /work
 for linker in lld mold; do
-    sed "s/-fuse-ld=lld/-fuse-ld=$linker/" .cargo/lld-cc >"/work/$linker-cc"
+    sed "s/-fuse-ld=[a-z]*/-fuse-ld=$linker/" .cargo/mold-cc >"/work/$linker-cc"
     chmod +x "/work/$linker-cc"
 done
 

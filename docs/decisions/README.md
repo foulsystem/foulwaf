@@ -55,7 +55,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D45 [engine](engine.md) (amends D8): the `regex` default lazy-DFA cache limit until `bench/` measures memory
 - D46 [engine](engine.md) (amends D10): `SecRxPreFilter Off` accepted and ignored
 - D47 [build](build.md): fat LTO, one codegen unit, stripped, `panic = "unwind"`; plain mimalloc on musl, no transparent huge pages
-- D48 [build](build.md): lld until mold measures 10% faster on our builds
+- D48 [build](build.md): mold links the musl targets (lld until it measured 21–29% faster on a test binary relink)
 - D49 [build](build.md) (amends D23, D27, D33): targets are `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` only; no glibc build ships
 - D50 [engine](engine.md) (amended by D53): SecLang is the only rule input; the compiled program stays internal, unstable and never serialized; the frontend seam stays pluggable
 - D51 [engine](engine.md) (amends D12): borrow, don't copy, on the request path; `zerocopy` byte views where a copy disappears; optimisation only against a profile

@@ -1,11 +1,7 @@
 #!/bin/sh
-# Ported from speculaire `.cargo/lld-cc` at 397c06bd (D24, D48).
-# `cc` linking with lld: Rust's own (its `gcc-ld/ld.lld`, found next to the `rust-lld` rustc puts first in the
-# linker's PATH), else the system's. On Alpine the system's: Rust's lld has no zlib, and Alpine's `crt*.o`
-# carry zlib-compressed debug sections (`apk add lld`; `cc` fails with "cannot find 'ld.lld'" without it).
-if [ ! -e /etc/alpine-release ] && rust_lld="$(command -v rust-lld)"; then
-    set -- "-B$(dirname "$rust_lld")/gcc-ld" "$@"
-fi
+# Ported from speculaire `.cargo/lld-cc` at 397c06bd (D24), linking with mold instead of lld (D48).
+# `cc` linking with Alpine's mold, in the container of `just musl`, the only place the musl targets build (D49):
+# `apk add mold`; `cc` fails with "cannot find 'ld.mold'" without it.
 # rustc's target spec of aarch64-unknown-linux-musl lacks `static-position-independent-executables`, so it
 # links `-static -no-pie` with `crt1.o`, at a fixed address. x86_64's static-pie link names `rcrt1.o`,
 # `crtbeginS.o`, `crtendS.o` and `-static-pie`: made here for aarch64, built with `relocation-model=pic`.
@@ -26,4 +22,4 @@ for arg; do
         ;;
     esac
 done
-exec cc -fuse-ld=lld "$@"
+exec cc -fuse-ld=mold "$@"
