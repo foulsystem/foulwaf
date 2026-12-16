@@ -28,7 +28,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** it keeps the engine free of I/O (D10) and each integration thin (D29).
 - **Revisit when:** an integration needs code that fits neither its app nor `foulwaf-runtime`.
 
-## D26: Documentation conventions
+## D26: Documentation conventions (amended by D76)
 
 - **Decision:**
   - `ARCHITECTURE.md`: scope, vocabulary, components, flows (the layout is D25);
@@ -38,6 +38,7 @@ Repository conventions, Rust conventions, and how the work is done.
   - `docs/research/experiments/`: the throwaway programs behind the measurements;
   - `docs/upstream/<project>/`: drafts of upstream pull requests, one file per branch;
   - `SECURITY.md`: the reporting policy and what counts as a vulnerability;
+  - `CONTRIBUTING.md`: how to report a bug and contribute a change (D76);
   - `docs/roadmap.md`: milestones, estimates and risks;
   - `plan/` is local and git-ignored;
   - each `AGENTS.md` has a `CLAUDE.md` symlink.
@@ -167,19 +168,24 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** two more tools to install in CI, pinned and bumped by Renovate.
 - **Revisit when:** a doctest appears (`just test` then runs `cargo test --doc` too), or a test needs the shared process of `cargo test`.
 
-## D76: OpenSSF Scorecard runs on main and publishes its score (amends D72)
+## D76: OpenSSF Scorecard and Best Practices badges, `main` without bypass (amends D26, D72)
 
 - **Decision:**
   - `scorecard.yml` runs ossf/scorecard-action (v2.6.0) after each push to `main`, every Monday and when a branch protection rule changes, publishes the results to api.scorecard.dev and uploads them to code scanning. The README shows the published score.
   - The workflow follows the restrictions the Scorecard API sets on a publishing workflow, which its header lists; `actionlint.yaml` lets through the `cache-mode: none` it sets. `alert.yml` opens an issue when its scheduled run fails.
   - Its alerts are not part of the `main` ruleset's `code_scanning` rule: most are findings about the repository's settings and history, not about a pull request's change.
+  - The project is [18263](https://www.bestpractices.dev/projects/18263) on the OpenSSF Best Practices site, aiming at its Passing level; the README shows its badge. `CONTRIBUTING.md` says how to contribute and report a bug, which Passing requires.
+  - The `main` ruleset has no bypass, admins included, requires its status checks on a branch up to date with `main`, and blocks the branch's deletion. D72's admin bypass for emergencies is gone: an emergency fix is a pull request too.
 - **Because:**
   - Its checks overlap the ones CI already runs but read them from outside, as a user evaluating the project does: pinned actions, token permissions, SAST, fuzzing, dependency updates, security policy, branch protection.
   - The weekly run keeps the Maintained check current when nothing is pushed.
-- **Measured (2026-12-16, ossf/scorecard at `315fcf48` (v5.7.0+) run locally on `4eb9612`):** 7.1 of 10. At 10: Binary-Artifacts, CI-Tests, Dangerous-Workflow, Dependency-Update-Tool, Fuzzing, License, SAST, Security-Policy, Token-Permissions, Vulnerabilities. Below:
+  - Passing asks for nothing CI does not already do, apart from the contribution guide. Silver and Gold wait: Gold's bus factor, contributors from two organisations and two-person review need a second maintainer, and its copyright and license header in every file is churn for one criterion.
+  - Without a bypass, no push skips the workflows that run on pull requests only (D72); up to date, the required checks ran on what `main` becomes.
+- **Cost:** a pull request behind `main` is rebased and its checks rerun before it merges.
+- **Measured (2026-12-16, ossf/scorecard at `315fcf48` (v5.7.0+) run locally on `4eb9612`, before the ruleset change):** 7.1 of 10. At 10: Binary-Artifacts, CI-Tests, Dangerous-Workflow, Dependency-Update-Tool, Fuzzing, License, SAST, Security-Policy, Token-Permissions, Vulnerabilities. Below:
   - Pinned-Dependencies 9: the four `spnngl/.github` workflows called at `@main`, which D27 chose.
   - Branch-Protection 1, Code-Review 0, Contributors 3: one maintainer, so no required approval and no second organisation. Branch-Protection also counts the ruleset's missing `deletion` rule, its admin bypass (D72) and its status checks not required up to date.
   - Maintained 0: the repository is under 90 days old.
   - CII-Best-Practices 0: no OpenSSF Best Practices badge.
   - Packaging and Signed-Releases: not scored until the first release (D72's stage 5).
-- **Revisit when:** the first release, for Packaging and Signed-Releases; a second maintainer, for the review checks.
+- **Revisit when:** the first release, for Packaging and Signed-Releases; a second maintainer, for the review checks and Silver.

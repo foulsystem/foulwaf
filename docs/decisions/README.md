@@ -33,7 +33,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D23 [conformance](conformance.md) (amended by D42, D49): e2e on HAProxy 3.2 and the newest release, including n42-gateway's rendered templates
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
 - D25 [build](build.md): `crates/` and `apps/` workspace layout
-- D26 [build](build.md): where each kind of document lives
+- D26 [build](build.md) (amended by D76): where each kind of document lives
 - D27 [build](build.md) (amended by D49, D72, D74, D75): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
@@ -83,4 +83,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D73 [build](build.md): property tests with proptest (dev-dependency) for transformations, body processors, config and pool; 256 cases in `just check`, 4096 per pull request, 65536 nightly
 - D74 [build](build.md) (amends D27; amended by D75): `just cov` and the required `coverage` job: cargo-llvm-cov, at least 90 % of lines, the report uploaded to Code Quality for the ruleset's `code_coverage` rule (at most 1 point below `main`)
 - D75 [build](build.md) (amends D27, D72, D74): cargo-nextest runs the tests of `just test`, `just cov`, `just properties` and cargo-mutants, with a 5-minute hang limit; `just shear` (cargo-shear) in `just check`
-- D76 [build](build.md) (amends D72): `scorecard.yml` runs OpenSSF Scorecard on `main`, weekly and on branch protection changes, publishes the score for the README badge and uploads to code scanning, outside the ruleset's `code_scanning` rule
+- D76 [build](build.md) (amends D26, D72): `scorecard.yml` runs OpenSSF Scorecard on `main`, weekly and on branch protection changes, publishes the score for the README badge and uploads to code scanning, outside the ruleset's `code_scanning` rule; OpenSSF Best Practices project 18263 aims at Passing, with `CONTRIBUTING.md`; the `main` ruleset has no bypass, requires up-to-date branches and blocks deletion
