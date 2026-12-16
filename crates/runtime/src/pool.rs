@@ -235,7 +235,10 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
 }
 
 /// The pool and the audit writer under Shuttle's schedules (D72): `just shuttle`.
-#[cfg(all(test, shuttle))]
+// Two attributes, not `cfg(all(test, shuttle))`: cargo-mutants skips an item only on a `cfg` whose top level names
+// `test` (v27.1.0 `src/visit.rs:873-890`), and would mutate the helpers here.
+#[cfg(test)]
+#[cfg(shuttle)]
 mod schedules {
     use std::io::Write;
     use std::net::{IpAddr, Ipv4Addr};
@@ -396,7 +399,9 @@ mod schedules {
 /// Properties over any pool and any load (D73): every request gets exactly one answer, the one its evaluation
 /// gives or `QueueFull`, and the counters account for each. Shuttle (`schedules`) explores the interleavings of one
 /// shape; this explores the shapes.
-#[cfg(all(test, not(shuttle)))]
+// Two attributes, as `schedules` has.
+#[cfg(test)]
+#[cfg(not(shuttle))]
 mod properties {
     use std::io::Write;
     use std::net::{IpAddr, Ipv4Addr};
