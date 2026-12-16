@@ -3,4 +3,4 @@
 # follows it (D39).
 [toolchain]
 channel = "1.100.1"
-components = ["clippy", "rustfmt"]
+components = ["clippy", "llvm-tools", "rustfmt"]

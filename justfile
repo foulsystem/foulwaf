@@ -49,6 +49,22 @@ clippy:
 test:
     cargo test --workspace --locked
 
+# Ported from speculaire `justfile` at 397c06bd (D24). `ci.yml`'s `coverage` job writes `just cov --cobertura
+# --output-path target/cobertura.xml`. Under 90 % of lines, the ruleset's minimum, it fails (D74).
+# Line coverage of the workspace's tests: a summary, and the report the arguments ask for.
+cov *report:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The pinned stable's own cargo and rustc first: llvm-tools belongs to that toolchain, and a cargo found earlier in
+    # PATH (Homebrew's) runs a rustc without it.
+    rustc="$(rustup which rustc)"
+    export PATH="$(dirname "$rustc"):$PATH"
+    cargo llvm-cov --no-report --workspace --locked
+    cargo llvm-cov report --summary-only --fail-under-lines 90
+    if [[ -n "{{ report }}" ]]; then
+        cargo llvm-cov report {{ report }}
+    fi
+
 # The property tests, each `mod properties` of a crate, with `cases` cases instead of the 256 of `check` (D73): the
 # nightly run of fuzz.yml.
 properties cases="65536":
