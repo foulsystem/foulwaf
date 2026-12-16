@@ -392,3 +392,193 @@ mod schedules {
         );
     }
 }
+
+/// Properties over any pool and any load (D73): every request gets exactly one answer, the one its evaluation
+/// gives or `QueueFull`, and the counters account for each. Shuttle (`schedules`) explores the interleavings of one
+/// shape; this explores the shapes.
+#[cfg(all(test, not(shuttle)))]
+mod properties {
+    use std::io::Write;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Condvar;
+
+    use foulwaf_engine::{Connection, Interruption, Phase, Resolver, Source, Verdict};
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// What the evaluation of one request does.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Outcome {
+        /// Passes, and is not logged.
+        Pass,
+        /// Would interrupt, and is logged.
+        Logged,
+        /// Fails.
+        Fails,
+        /// Panics.
+        Panics,
+    }
+
+    struct NoIncludes;
+
+    impl Resolver for NoIncludes {
+        fn resolve(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// A sink that keeps what it is given.
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Kept {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Shut until every request was submitted, so that the queue fills.
+    #[derive(Default)]
+    struct Gate {
+        open: std::sync::Mutex<bool>,
+        opened: Condvar,
+    }
+
+    impl Gate {
+        fn wait(&self) {
+            let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+            let _open = self
+                .opened
+                .wait_while(open, |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+
+        fn open(&self) {
+            *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            self.opened.notify_all();
+        }
+    }
+
+    fn request(index: usize) -> Request {
+        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        Request {
+            application: None,
+            id: index.to_string(),
+            connection: Connection {
+                client_addr: localhost,
+                client_port: 40_000,
+                server_addr: localhost,
+                server_port: 80,
+            },
+            method: b"GET".to_vec(),
+            uri: b"/".to_vec(),
+            proto: b"HTTP/1.1".to_vec(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            body_truncated: false,
+        }
+    }
+
+    fn outcome() -> impl Strategy<Value = Outcome> {
+        prop::sample::select(
+            &[
+                Outcome::Pass,
+                Outcome::Logged,
+                Outcome::Fails,
+                Outcome::Panics,
+            ][..],
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn every_request_gets_one_answer_and_is_counted(
+            workers in 1..4_usize,
+            queue_size in 1..8_usize,
+            audit_size in 1..4_usize,
+            submitters in 1..4_usize,
+            outcomes in prop::collection::vec(outcome(), 1..24),
+        ) {
+            let source = Source { name: "empty.conf", text: b"" };
+            let program = Arc::new(Program::compile(&[source], &NoIncludes).expect("an empty program compiles"));
+            let gate = Arc::new(Gate::default());
+            let outcomes = Arc::new(outcomes);
+            let evaluator: Arc<Evaluator> = {
+                let (gate, outcomes) = (Arc::clone(&gate), Arc::clone(&outcomes));
+                Arc::new(move |_: &Program, request: &Request| {
+                    gate.wait();
+                    let index: usize = request.id.parse().expect("an index");
+                    let would_interrupt = Some(Interruption { rule_id: 949_110, status: 403, phase: Phase::RequestHeaders });
+                    match outcomes[index] {
+                        Outcome::Pass => Ok(Evaluation::default()),
+                        Outcome::Logged => Ok(Evaluation {
+                            verdict: Verdict { would_interrupt, ..Verdict::default() },
+                            ..Evaluation::default()
+                        }),
+                        Outcome::Fails => Err(Failure::UnknownApplication(request.id.clone())),
+                        Outcome::Panics => panic!("the evaluation of {} panics", request.id),
+                    }
+                })
+            };
+            let counters = Arc::new(Counters::default());
+            let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (queue, writer) = audit::spawn(Box::new(Kept(Arc::clone(&kept))), audit_size, Arc::clone(&counters))
+                .expect("the writer starts");
+            let pool = Pool::start(workers, queue_size, &evaluator, Some(&queue), Arc::clone(&counters))
+                .expect("the pool starts");
+            let selected = Selected { application: Arc::from("main"), program, sha256: Arc::from("h") };
+            let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..submitters)
+                    .map(|submitter| {
+                        let (pool, selected, outcomes) = (&pool, &selected, &outcomes);
+                        scope.spawn(move || {
+                            (submitter..outcomes.len())
+                                .step_by(submitters)
+                                .map(|index| (index, pool.submit(selected.clone(), request(index), Duration::from_secs(3600))))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles.into_iter().flat_map(|handle| handle.join().expect("a submitter ends")).collect()
+            });
+            gate.open();
+            let (mut accepted, mut refused, mut logged, mut panics, mut fails) = (0_usize, 0_u64, 0_u64, 0_u64, 0_u64);
+            for (index, reply) in replies {
+                // A oneshot holds one answer at most; `recv` fails if the job was dropped unanswered.
+                let answer = reply.recv().expect("an answer");
+                if matches!(answer, Err(Failure::QueueFull)) {
+                    refused += 1;
+                    continue;
+                }
+                accepted += 1;
+                match (outcomes[index], answer) {
+                    (Outcome::Pass, Ok(_)) => {}
+                    (Outcome::Logged, Ok(_)) => logged += 1,
+                    (Outcome::Fails, Err(Failure::UnknownApplication(_))) => fails += 1,
+                    (Outcome::Panics, Err(Failure::Panicked)) => panics += 1,
+                    (outcome, answer) => prop_assert!(false, "{outcome:?} answered {answer:?}"),
+                }
+            }
+            drop(pool);
+            drop(queue);
+            drop(writer);
+            prop_assert!(accepted >= outcomes.len().min(queue_size), "the queue holds {queue_size} jobs");
+            prop_assert!(accepted <= workers + queue_size, "{accepted} accepted by {workers} workers");
+            let stats = counters.stats();
+            prop_assert_eq!(stats.queue_rejected, refused);
+            prop_assert_eq!(stats.panics, panics);
+            prop_assert_eq!(stats.unknown_application, fails);
+            #[expect(clippy::naive_bytecount, reason = "a few short lines")]
+            let lines = kept.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|byte| **byte == b'\n').count();
+            prop_assert_eq!(u64::try_from(lines).expect("a few lines") + stats.audit_dropped, logged);
+        }
+    }
+}

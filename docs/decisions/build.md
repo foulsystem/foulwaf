@@ -118,3 +118,17 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the parsers of outside data (D22) and the runtime's threads (D40) are where a bug is a crash or a hang in production, and each of these tools finds a class the tests do not: libFuzzer the inputs nobody wrote, cargo-mutants the tests that assert nothing, careful and Valgrind undefined behaviour and leaks under the tests, Shuttle the interleavings a test run never hits, Kani every input of a bounded decoder. Diff-only mutants keep a pull request's run in minutes. None is required, because each is slow or depends on a nightly that can break on its own.
 - **Cost:** about an hour of runner time per pull request that changes Rust, and two nightly toolchains to bump by hand.
 - **Revisit when:** a tool's run on a pull request passes 30 minutes, a nightly pin stops building, or `apps/spoa` ships its first release (stage 5).
+
+
+## D73: Property tests with proptest
+
+- **Decision:** proptest 1.12 (`default-features = false`, `std`) is a dev-dependency of `foulwaf-engine` and `foulwaf-runtime`, as in spnngl/speculaire's D290 at 397c06bd. Each crate keeps its property tests in modules named `properties`, beside the examples they generalise:
+  - transformations (`transform/tests.rs`): a borrowed output is a prefix of the input; a chain is its steps one after another; the decoders Go runs in place never grow; `urlDecode`'s flag; the normalisations are idempotent; percent-encoded and base64-encoded bytes decode to themselves; the digests;
+  - body processors (`state/body/tests.rs`): a body built from parts gives back those parts, in any chunking: urlencoded pairs (and `REQUEST_BODY`), multipart fields, files, part headers and `FILES_COMBINED_SIZE`, the flattened paths of any JSON document, the attribute values and text runs of any XML document;
+  - the config (`config.rs`): any typed config written as YAML parses back to itself, ignored keys included; an interval is its count of its unit;
+  - the pool (`pool.rs`): for any workers, queue, audit channel and mix of passing, logged, failing and panicking evaluations, every request gets one answer, its evaluation's or `QueueFull`, and the counters and audit lines account for each. Shuttle (D72) explores the interleavings of one shape; this explores the shapes.
+  - `just check` runs them at proptest's 256 cases; `fuzz.yml`'s `properties` job runs them every night at 65536 (`just properties`). A failure's seed goes into the test's `proptest-regressions/` file, committed.
+  - No build ships proptest, so D12 does not apply.
+- **Because:** the examples and the oracle's corpora hold for the inputs someone chose; a property holds for those a generator builds, at any length, and proptest shrinks a failure to a minimal case. Round trips (encode then parse) check the parsers against their own spec without the Go oracle, in `cargo test`.
+- **Measured:** `just properties` takes 7 min 42 s on an Apple M-series laptop, 444 s of it the engine's.
+- **Revisit when:** the nightly job passes 30 minutes, or a parser gains a generator the fuzz targets could share.

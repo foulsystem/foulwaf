@@ -42,6 +42,9 @@ tempfile = "3.27.0"
 # D72: the pool's and the audit writer's threads and queues under Shuttle's randomised schedules, in the tests of
 # `--cfg shuttle` only (`just shuttle`). Not an engine dependency (D12): no build ships it.
 shuttle = "0.9.12"
+# D73: property tests, `default-features = false` as speculaire's D290 has it (no fork, no timeout). A
+# dev-dependency: no build ships it, so it is no engine dependency (D12).
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 # Ported from speculaire `Cargo.toml` at 397c06bd (D24), itself from dedens; the `unwrap_used`, `panic` and
 # `allow_attributes_without_reason` levels are D39's.

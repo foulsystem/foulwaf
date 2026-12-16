@@ -49,6 +49,11 @@ clippy:
 test:
     cargo test --workspace --locked
 
+# The property tests, each `mod properties` of a crate, with `cases` cases instead of the 256 of `check` (D73): the
+# nightly run of fuzz.yml.
+properties cases="65536":
+    PROPTEST_CASES={{ cases }} cargo test --workspace --lib --locked properties::
+
 # Run the CRS regression tests through the engine in process, and fail on a count below or above conformance/baseline.json
 # (D21, D34, D52). `just conformance --report target/conformance-report.json` writes the JSON report;
 # `--update-baseline` raises the baseline after a rise, and never lowers it. Release, because D21 budgets about 1 s once the engine does work.

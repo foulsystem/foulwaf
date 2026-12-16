@@ -21,3 +21,4 @@ thiserror.workspace = true
 [dev-dependencies]
 foulwaf-conformance = { path = "../../conformance" }
 foulwaf-oracle-client = { path = "../oracle-client" }
+proptest.workspace = true

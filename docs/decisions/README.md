@@ -80,3 +80,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D70 [operations](operations.md): the CRS embedded by `build.rs` as a generated `include_bytes!` table; embedded files hash by name and digest; globs expand in lexical order
 - D71 [operations](operations.md) (amends D13): the audit line: one JSON object per transaction that matched, was or would have been interrupted, with the content hash, the rules and the timings; drop-and-count on a full channel or a failed write
 - D72 [build](build.md) (amends D27, D39): stages 3–4 of CI: nightly fuzzing, mutation testing of each pull request's diff, careful, Shuttle, Kani, Valgrind, RAPx, nightly full-size differentials; runners on Ubuntu 26.04; MSRV at the pinned stable's minor
+- D73 [build](build.md): property tests with proptest (dev-dependency) for transformations, body processors, config and pool; 256 cases in `just check`, 65536 nightly
