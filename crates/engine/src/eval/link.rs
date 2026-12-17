@@ -34,8 +34,9 @@ pub(super) struct Hit {
 /// once per value).
 ///
 /// Each selected value and each hit is a step of the deadline (D85): one operation over a collection of millions of
-/// values stops at the deadline, not at its end. The first hit of a target is not a step: a match found before the
-/// deadline is always replayed, so a deny rule that matched still interrupts.
+/// values stops at the deadline, not at its end. A link that matched before the deadline ends as matched: each hit
+/// is replayed, then counted as a step, and a deadline found after a hit ends the link there instead of failing it,
+/// so a deny rule that matched still interrupts. The deadline stays passed, and the next link or operation stops.
 pub(super) fn eval(
     compiled: &Compiled,
     op: &Op,
@@ -57,15 +58,23 @@ pub(super) fn eval(
         // Taken out of the flow while the hits are replayed, because replaying borrows the flow; put back, emptied,
         // for the next target (D51).
         let mut hits = std::mem::take(&mut flow.buffers.hits);
-        collect(compiled, op, link, target, state, flow, &mut hits)?;
-        for (index, hit) in hits.drain(..).enumerate() {
-            if index > 0 && flow.deadline.step(1) {
-                return Err(Stop::DeadlineExceeded);
-            }
+        let collected = collect(compiled, op, link, target, state, flow, &mut hits);
+        if matches!(collected, Err(Stop::DeadlineExceeded)) && matched {
+            flow.buffers.hits = hits;
+            break;
+        }
+        collected?;
+        for hit in hits.drain(..) {
             matched = true;
             replay(compiled, op, link, single, hit, state, flow, picked)?;
+            if flow.deadline.step(1) {
+                break;
+            }
         }
         flow.buffers.hits = hits;
+        if flow.deadline.passed() {
+            break;
+        }
     }
     Ok(matched)
 }
