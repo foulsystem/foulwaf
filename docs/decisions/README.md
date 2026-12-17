@@ -34,7 +34,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
 - D25 [build](build.md) (amended by D80, D90): `crates/` and `apps/` workspace layout
 - D26 [build](build.md) (amended by D76): where each kind of document lives
-- D27 [build](build.md) (amended by D49, D72, D74, D75, D86): CI grows with the code; shared workflows first
+- D27 [build](build.md) (amended by D49, D72, D74, D75): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
 - D30 [operations](operations.md) (amended by D40, D41, D77, D87): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
@@ -93,7 +93,6 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D83 [operations](operations.md) (amended by D90): `--check` loads a config as a start would, without binding or fetching, and exits 0 or 1
 - D84 [integration](integration.md): `/healthz` and `/readyz` beside `/metrics`; readiness waits for the runtime and the listener, not the lists
 - D85 [operations](operations.md) (amends D10, D40): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine checks an `Instant` deadline before each operation and in body walks
-- D86 [build](build.md) (amends D27, D74): a pull request changing only Markdown, `docs/`, `LICENSE` or `CODEOWNERS` skips `check`, `musl`, `coverage` and `msrv`; `required` still reports
 - D87 [engine](engine.md) (amends D9, D10, D12, D22, D30, D50, D53): the `Ruleset`, our resolved rule format, an input too (`ruleset:`), translated both ways; crates `foulwaf-format` (our formats), `foulwaf-seclang` (frontend), `foulwaf-engine` (compiler, evaluator); committed CRS snapshot; Coraza runs the normalised CRS
 - D88 [conformance](conformance.md) (amends D21, D52, D80): one `Case` in `foulwaf-format` (the runtime's `Request`, an `exact` or `matched`/`not_matched` expectation), read from JSON lines, records and go-ftw YAML (`foulwaf-ftw`), written to JSON lines and go-ftw
 - D89 [operations](operations.md) (amends D71, D79, D80): audit lines and captures are one record (`request`, `verdict`); levels choose headers, captures add the body; matched cookie and header values kept; captures as daily JSON-lines files
