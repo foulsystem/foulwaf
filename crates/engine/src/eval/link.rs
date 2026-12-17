@@ -175,7 +175,6 @@ fn collect(
         }
         let transformed: Cow<'_, [u8]> = match idx {
             Some(idx) => Cow::Borrowed(cache.get(idx, input)),
-            None if chain.is_empty() => Cow::Borrowed(input),
             None => apply_chain(chain, input),
         };
         let mut captures = Captures::default();
