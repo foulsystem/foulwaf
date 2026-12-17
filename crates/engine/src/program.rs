@@ -153,6 +153,18 @@ impl Program {
             .collect()
     }
 
+    /// The number of operations in phases 1 and 2, the phases that inspect a request. With none, the program passes
+    /// every request (D82).
+    #[must_use]
+    pub fn request_ops(&self) -> usize {
+        self.compiled
+            .phases
+            .iter()
+            .take(2)
+            .map(|ops| ops.len())
+            .sum()
+    }
+
     /// The compiled rules, for the evaluator.
     pub(crate) fn compiled(&self) -> &Compiled {
         &self.compiled

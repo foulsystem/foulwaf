@@ -189,7 +189,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - fetched contents are not in the content hash (D31): their state shows in the metrics only.
 - **Revisit when:** lists of AS numbers or countries are wanted (GeoIP, TODECIDE), a restart must not lose the lists (a disk cache), or a source format is missing.
 
-## D82: An application without request rules fails to load
+## D82: An application without request rules fails to load (amended by D91)
 
 - **Decision:** an application whose program has no operation in phases 1 and 2 (`Program::request_ops`) fails the load (`LoadError::NoRequestRules`), and a reload keeps the old state (D31). This covers an empty `directives`, an `Include` glob that matched nothing (D66, D70) and a file holding only setup.
 - **Because:** such a program passes every request: a typo (`Include rules/*.cof`) turned the WAF off without an error. A deliberate pass-through is a route with `action: allow` (D77), which says so.
@@ -232,3 +232,10 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants audit logs to be a source of test cases, captures and audit lines in one format, and the matched values kept in verbose lines. A capture is then a verbose record with its body, written where bodies may go, so the audit log, which is shipped to log collectors, still holds none (`SECURITY.md`).
 - **Cost:** the audit line's fields move (`client` and `client_port` become `request.client`), a breaking change before 1.0. A matched cookie or header value, a session token among them when a rule matched it, now lands in a verbose audit log. A replayed redacted cookie is `[redacted]`, so a rule that reads it may match differently than it did live.
 - **Revisit when:** a log collector needs the flat shape, or a deployment must keep matched credentials out of the log.
+
+## D91: An `Include` of an application's directives that matches nothing fails the load (amends D66, D82)
+
+- **Decision:** a pattern in an `Include` written in an application's `directives` that matches no file fails the load (`LoadError::IncludeMatchesNothing`, with the application and the pattern as written); a reload keeps the old state (D31). An `Include` inside an included file keeps D66: it loads nothing and logs a warning. D82's check stays, for an application with no `Include` at all.
+- **Because:** D82 alone misses the typo it was written for. `third_party/coraza.conf-recommended:34-135` holds eight `SecRule` of phases 1 and 2 and `third_party/coreruleset/crs-setup.conf.example:947` (CRS v4.31.0) a `SecAction` of phase 1, so `Include @owasp_crs/*.cof` after them compiles a program with request operations and without CRS. CRS's own plugin globs (`plugins/*-before.conf`) sit inside its files and match nothing until a plugin is installed, so they cannot fail.
+- **Cost:** an operator who writes an empty glob in `directives` on purpose, such as `Include plugins/*-before.conf` before installing a plugin, gets a load error and must drop the line until the plugin exists.
+- **Revisit when:** a deployment needs an empty glob in its `directives`, or a plugin directory is meant to start empty.

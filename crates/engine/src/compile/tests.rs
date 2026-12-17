@@ -248,6 +248,20 @@ fn phases_keep_their_own_op_lists() {
     assert_eq!(counts, [1, 1, 1, 1, 1]);
     let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
     assert_eq!(warned, [3, 4]);
+    assert_eq!(program.request_ops(), 2);
+}
+
+#[test]
+fn a_program_without_phase_1_or_2_rules_has_no_request_ops() {
+    for text in [
+        "",
+        "SecRuleEngine On\n",
+        "SecRule ARGS \"@rx e\" \"id:5,phase:5,pass\"\n",
+        "SecRule ARGS \"@rx c\" \"id:3,phase:3,pass\"\n",
+    ] {
+        let program = build(text).expect("compiles");
+        assert_eq!(program.request_ops(), 0, "{text:?}");
+    }
 }
 
 #[test]
