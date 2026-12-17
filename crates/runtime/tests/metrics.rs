@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -17,7 +17,10 @@ use metrics::{
 
 /// Counts increments and histogram samples per `name{label="value",…}`.
 #[derive(Default)]
-struct Tally(Mutex<BTreeMap<String, Arc<AtomicU64>>>);
+struct Tally {
+    cells: Mutex<BTreeMap<String, Arc<AtomicU64>>>,
+    described: Mutex<BTreeSet<String>>,
+}
 
 impl Tally {
     fn cell(&self, key: &Key) -> Arc<AtomicU64> {
@@ -27,16 +30,32 @@ impl Tally {
             .collect();
         labels.sort();
         let name = format!("{}{{{}}}", key.name(), labels.join(","));
-        let mut cells = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cells = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(cells.entry(name).or_default())
     }
 
     fn snapshot(&self) -> BTreeMap<String, u64> {
-        let cells = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let cells = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
         cells
             .iter()
             .map(|(name, cell)| (name.clone(), cell.load(Ordering::Relaxed)))
             .collect()
+    }
+
+    fn describe(&self, name: &KeyName) {
+        let mut described = self
+            .described
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        described.insert(name.as_str().to_owned());
+    }
+
+    fn described(&self) -> BTreeSet<String> {
+        let described = self
+            .described
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        described.clone()
     }
 }
 
@@ -72,11 +91,17 @@ impl GaugeFn for Cell {
 struct Forward(Arc<Tally>);
 
 impl Recorder for Forward {
-    fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+    fn describe_counter(&self, name: KeyName, _: Option<Unit>, _: SharedString) {
+        self.0.describe(&name);
+    }
 
-    fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+    fn describe_gauge(&self, name: KeyName, _: Option<Unit>, _: SharedString) {
+        self.0.describe(&name);
+    }
 
-    fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+    fn describe_histogram(&self, name: KeyName, _: Option<Unit>, _: SharedString) {
+        self.0.describe(&name);
+    }
 
     fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
         Counter::from_arc(Arc::new(Cell(self.0.cell(key))))
@@ -160,4 +185,13 @@ fn the_runtime_records_the_metrics_of_d32() {
         Some(1)
     );
     assert!(seen.contains_key("foulwaf_queue_depth{}"), "{seen:?}");
+
+    // An exporter prints help text only for what `describe` told it of.
+    let described = tally.described();
+    for name in seen.keys().filter_map(|key| key.split('{').next()) {
+        assert!(
+            described.contains(name),
+            "{name} is recorded, not described"
+        );
+    }
 }

@@ -215,6 +215,26 @@ mod tests {
         }
     }
 
+    /// The `kind` label of `errors_total` is what a dashboard filters on (D32): each failure keeps its own.
+    #[test]
+    fn each_failure_has_its_own_errors_total_kind() {
+        let kinds = [
+            (Failure::QueueFull, "queue_full"),
+            (Failure::Expired, "expired"),
+            (Failure::Panicked, "panic"),
+            (
+                Failure::UnknownApplication("x".to_owned()),
+                "unknown_application",
+            ),
+            (Failure::Timeout, "timeout"),
+            (Failure::Engine(Error::Inconsistent("x")), "engine"),
+            (Failure::Stopped, "stopped"),
+        ];
+        for (failure, kind) in kinds {
+            assert_eq!(failure.kind(), kind, "{failure:?}");
+        }
+    }
+
     #[test]
     fn summary_keeps_attack_rules_with_a_message() {
         let verdict = Verdict {

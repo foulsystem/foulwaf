@@ -352,3 +352,107 @@ pub(crate) fn describe() {
         "Requests answered with an error, by kind."
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use foulwaf_engine::{Interruption, Phase, Verdict};
+    use metrics::{
+        Counter, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString,
+        with_local_recorder,
+    };
+
+    use super::*;
+
+    /// The counters a closure registers, as `name{label="value",…}` with the labels sorted. The recorder is local to
+    /// the thread, so tests in one process do not see each other's.
+    #[derive(Default)]
+    struct Spy(RefCell<Vec<String>>);
+
+    impl Recorder for Spy {
+        fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+
+        fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+
+        fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+
+        fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
+            let mut labels: Vec<String> = key
+                .labels()
+                .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
+                .collect();
+            labels.sort();
+            self.0
+                .borrow_mut()
+                .push(format!("{}{{{}}}", key.name(), labels.join(",")));
+            Counter::noop()
+        }
+
+        fn register_gauge(&self, _: &Key, _: &Metadata<'_>) -> Gauge {
+            Gauge::noop()
+        }
+
+        fn register_histogram(&self, _: &Key, _: &Metadata<'_>) -> Histogram {
+            Histogram::noop()
+        }
+    }
+
+    /// The `foulwaf_transactions_total` counters `record` registers.
+    fn transactions(record: impl FnOnce()) -> Vec<String> {
+        let spy = Spy::default();
+        with_local_recorder(&spy, record);
+        spy.0
+            .into_inner()
+            .into_iter()
+            .filter(|name| name.starts_with("foulwaf_transactions_total"))
+            .collect()
+    }
+
+    /// A job dropped after `queue_timeout` is a transaction of its own outcome, not an `error`.
+    #[test]
+    fn an_expired_job_is_counted_as_a_transaction_with_the_expired_outcome() {
+        let counters = Counters::default();
+        assert_eq!(
+            transactions(|| counters.failed_transaction(&Failure::Expired, "main")),
+            [
+                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"expired\",suspicious=\"false\"}"
+            ]
+        );
+        assert_eq!(
+            transactions(|| counters.failed_transaction(&Failure::QueueFull, "main")),
+            [
+                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"error\",suspicious=\"false\"}"
+            ]
+        );
+    }
+
+    /// Suspicious is an allowed request with a score above 0 that the engine would not have denied.
+    #[test]
+    fn a_request_is_suspicious_when_allowed_with_a_score_and_no_denial() {
+        let suspicious = |score: u32, would_interrupt: Option<Interruption>| {
+            let verdict = Verdict {
+                blocking_anomaly_score: score,
+                would_interrupt,
+                ..Verdict::default()
+            };
+            let answer = Ok(Summary::of(&verdict));
+            let evaluation = Evaluation {
+                verdict,
+                ..Evaluation::default()
+            };
+            transactions(|| transaction("main", &evaluation, &answer, Duration::ZERO))
+                .iter()
+                .map(|name| name.contains("suspicious=\"true\""))
+                .collect::<Vec<_>>()
+        };
+        let would = Interruption {
+            rule_id: 949_110,
+            status: 403,
+            phase: Phase::RequestHeaders,
+        };
+        assert_eq!(suspicious(3, None), [true]);
+        assert_eq!(suspicious(0, None), [false]);
+        assert_eq!(suspicious(3, Some(would)), [false]);
+    }
+}
