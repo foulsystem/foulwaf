@@ -199,3 +199,15 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Decision:** every binary takes `--check --config <file>`. It loads the config as a start would (parse, compile every application, routes, the `file` sources of lists), without binding, fetching an `http` or `crowdsec` source, or starting a thread. It prints the warnings (D4) and the errors, and exits 0 when the load succeeds, 1 when it fails. The runtime exposes it as `Runtime::check(ConfigFile) -> Result<Vec<Warning>, LoadError>`.
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
 - **Revisit when:** a check needs the remote lists.
+
+## D85: Evaluation timeout (amends D10, D40)
+
+- **Decision:** an evaluation stops at a deadline.
+  - **Settings:** `evaluation_timeout` (default 200 ms) and `on_timeout` (`error`, the default, `pass` or `deny`), at the top level of the config and overridden per application. `queue_timeout` keeps its meaning, the wait before evaluation (D40); the two are separate budgets.
+  - **Deadline:** set when a worker takes the job, `evaluation_timeout` later. A shadow job (D78) has its own application'"'"'s deadline.
+  - **Engine:** a `Transaction` takes an optional deadline (an `Instant`) and compares it with `Instant::now()` before each operation and every few thousand steps of a body walk. Past it, the phase returns `Error::DeadlineExceeded`; the rules that already ran keep their effects, and `process_logging` still yields the verdict so far, which no later phase changes. An interruption reached before the deadline is answered as usual.
+  - **Answer:** `error` answers with `error` set, so HAProxy denies in deny mode and passes in detect mode (D37); `pass` answers pass; `deny` answers the normal deny (D38). A shadow job answers nothing.
+  - **Output:** the audit line is written at every audit level, with `timeout: true` and the rules matched so far (D79); `evaluation_timeout_total{application}` counts it.
+- **Because:** nothing bounded an evaluation once it started: a large or deeply nested body holds a worker for seconds (TODECIDE, D63), long after HAProxy stopped waiting, and a few such requests starve the pool. The user wants the budget and the answer per application. Reading the monotonic clock is not I/O, so the engine stays within D10.
+- **Cost:** one clock read per operation, about 20 ns through the vDSO. The answer after a timeout depends on where the deadline fell, so a timed-out request is not reproducible. `on_timeout: pass` lets an attacker skip the remaining rules with an expensive request; `deny` blocks a legitimate large request. `queue_timeout` plus `evaluation_timeout` must stay within HAProxy'"'"'s `timeout processing` for the answer to matter. A loop that never reaches a check, an engine bug, is not stopped.
+- **Revisit when:** a profile shows the clock reads, or a stuck worker is seen: then a watchdog metric of workers busy past their deadline.
