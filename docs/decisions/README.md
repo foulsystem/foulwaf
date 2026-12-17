@@ -34,7 +34,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
 - D25 [build](build.md) (amended by D80): `crates/` and `apps/` workspace layout
 - D26 [build](build.md) (amended by D76): where each kind of document lives
-- D27 [build](build.md) (amended by D49, D72, D74, D75): CI grows with the code; shared workflows first
+- D27 [build](build.md) (amended by D49, D72, D74, D75, D86): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
 - D30 [operations](operations.md) (amended by D40, D41, D77): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
@@ -93,3 +93,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D83 [operations](operations.md): `--check` loads a config as a start would, without binding or fetching, and exits 0 or 1
 - D84 [integration](integration.md): `/healthz` and `/readyz` beside `/metrics`; readiness waits for the runtime and the listener, not the lists
 - D85 [operations](operations.md) (amends D10, D40): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine checks an `Instant` deadline before each operation and in body walks
+- D86 [build](build.md) (amends D27, D74): a pull request changing only Markdown, `docs/`, `LICENSE` or `CODEOWNERS` skips `check`, `musl`, `coverage` and `msrv`; `required` still reports
