@@ -159,7 +159,7 @@ impl Collections<'_> {
     /// forceRequestBodyVariable=On` makes it `URLENCODED`; a body with no processor stays unparsed. A processor
     /// that does not exist, or that fails, is `REQBODY_ERROR`, with the message rule 200002 logs ([`Self::fail_body`]).
     ///
-    /// The JSON and XML walks stop once `deadline` passed (D85); what they read until then is kept.
+    /// The JSON and XML walks stop once `deadline` passed (D85), and no rule runs on what they gave.
     pub(crate) fn process_body(&mut self, deadline: &mut Deadline) {
         if !self.body.config.access || self.body.buffer.is_empty() {
             return;
@@ -247,6 +247,9 @@ impl Collections<'_> {
                 Cow::Owned(value.into_owned()),
             );
         });
+        if deadline.passed() {
+            return;
+        }
         if outcome.truncated {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
         }
@@ -265,9 +268,14 @@ impl Collections<'_> {
     /// failure is [`Self::fail_body`], with Go's message. **`ARGS_POST`, `REQUEST_BODY` and `REQUEST_BODY_LENGTH`
     /// stay unset**: only `urlencoded` and `raw` set them. On a body the integration cut (D35) the failures the cut
     /// causes are not reported, as for `json`: [`super::xml::read`] ends the read there, and keeps what it read.
+    /// Once `deadline` passed (D85) the read ends and nothing is kept.
     fn parse_xml(&mut self, deadline: &mut Deadline) {
         let body = std::mem::take(&mut self.body.buffer);
-        match super::xml::read(&body, self.body.truncated, deadline) {
+        let read = super::xml::read(&body, self.body.truncated, deadline);
+        if deadline.passed() {
+            return;
+        }
+        match read {
             Ok(parsed) => {
                 for (name, values) in [
                     (&b"//@*"[..], parsed.attributes),

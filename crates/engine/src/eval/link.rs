@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use super::overlay::View;
-use super::{Buffers, Flow, PhaseSlot, Picked, pick_message, setvar};
+use super::{Buffers, Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
 use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
@@ -32,6 +32,9 @@ pub(super) struct Hit {
 /// `MATCHED_VAR` as it was, where Coraza sets it to an unknown variable's empty value, which no CRS rule reads).
 /// Any other link with no value to inspect does not match, negated or not (`rule.go:238-354`: the operator runs
 /// once per value).
+///
+/// Each selected value and each hit is a step of the deadline (D85): one operation over a collection of millions of
+/// values stops at the deadline, not at its end.
 pub(super) fn eval(
     compiled: &Compiled,
     op: &Op,
@@ -40,7 +43,7 @@ pub(super) fn eval(
     state: &mut State<'_>,
     flow: &mut Flow,
     picked: &mut Picked,
-) -> Result<bool, Error> {
+) -> Result<bool, Stop> {
     if link.targets.is_empty() && matches!(link.matcher, Matcher::Always) {
         run_effects(compiled, op, link, state, flow)?;
         if single && op.log {
@@ -55,6 +58,9 @@ pub(super) fn eval(
         let mut hits = std::mem::take(&mut flow.buffers.hits);
         collect(compiled, op, link, target, state, flow, &mut hits)?;
         for hit in hits.drain(..) {
+            if flow.deadline.step(1) {
+                return Err(Stop::DeadlineExceeded);
+            }
             matched = true;
             replay(compiled, op, link, single, hit, state, flow, picked)?;
         }
@@ -64,7 +70,7 @@ pub(super) fn eval(
 }
 
 /// The values of `target` the link's operator matches, in order, in `hits` (which it empties first). Nothing is
-/// written while it runs.
+/// written while it runs. It stops with [`Stop::DeadlineExceeded`] once the deadline passed.
 fn collect(
     compiled: &Compiled,
     op: &Op,
@@ -73,7 +79,7 @@ fn collect(
     state: &mut State<'_>,
     flow: &mut Flow,
     hits: &mut Vec<Hit>,
-) -> Result<(), Error> {
+) -> Result<(), Stop> {
     hits.clear();
     let State {
         collections, cache, ..
@@ -110,16 +116,21 @@ fn collect(
         operand, cached, ..
     } = &mut flow.buffers;
     cached.clear();
-    cached.extend(selected.iter().map(|value| match value.id {
-        // `multiMatch` does not use the cache (`rule.go:427-431`).
-        Some(id) if !chain.is_empty() && !link.multi_match => Some(cache.ensure(
-            link.transformations,
-            id,
-            &value.value,
-            |bytes| apply_chain(chain, bytes),
-        )),
-        _ => None,
-    }));
+    for value in &selected {
+        if flow.deadline.step(1) {
+            return Err(Stop::DeadlineExceeded);
+        }
+        cached.push(match value.id {
+            // `multiMatch` does not use the cache (`rule.go:427-431`).
+            Some(id) if !chain.is_empty() && !link.multi_match => Some(cache.ensure(
+                link.transformations,
+                id,
+                &value.value,
+                |bytes| apply_chain(chain, bytes),
+            )),
+            _ => None,
+        });
+    }
 
     let env = Env {
         tables,
@@ -127,6 +138,9 @@ fn collect(
     };
     let bound = link.bind(&env, operand);
     for (value, idx) in selected.iter().zip(cached.iter().copied()) {
+        if flow.deadline.step(1) {
+            return Err(Stop::DeadlineExceeded);
+        }
         let input: &[u8] = &value.value;
         if link.multi_match {
             // The value as it is, then each value a step of the chain changed (`rule.go:748-765`), each tried on its

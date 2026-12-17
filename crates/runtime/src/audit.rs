@@ -122,7 +122,7 @@ pub(crate) fn is_logged(verdict: &Verdict) -> bool {
     !verdict.matched_rules.is_empty()
         || verdict.interruption.is_some()
         || verdict.would_interrupt.is_some()
-        || verdict.deadline_exceeded
+        || verdict.deadline_exceeded.is_some()
 }
 
 #[derive(Serialize)]
@@ -209,7 +209,7 @@ pub(crate) fn line(
             .interruption
             .map(|interruption| interruption.rule_id),
         would_deny: verdict.would_interrupt.map(WouldDeny::from),
-        timeout: verdict.deadline_exceeded,
+        timeout: verdict.deadline_exceeded.is_some(),
         blocking_score: verdict.blocking_anomaly_score,
         detection_score: verdict.detection_anomaly_score,
         rules: verdict
@@ -400,7 +400,7 @@ mod tests {
     fn a_timeout_line_says_timeout_and_the_answer() {
         let evaluation = Evaluation {
             verdict: Verdict {
-                deadline_exceeded: true,
+                deadline_exceeded: Some(Phase::RequestBody),
                 ..Verdict::default()
             },
             ..Evaluation::default()

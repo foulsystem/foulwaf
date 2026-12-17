@@ -42,11 +42,15 @@ impl IdRange {
     }
 }
 
-/// `SecRuleEngine` and `ctl:ruleEngine`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RuleEngine {
+/// `SecRuleEngine` and `ctl:ruleEngine`. Public because a [`Verdict`](crate::Verdict) carries it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuleEngine {
+    /// `On`: the rules run and their interruptions are enforced.
+    #[default]
     On,
+    /// `Off`: no rule runs.
     Off,
+    /// `DetectionOnly`: the rules run and nothing is enforced.
     DetectionOnly,
 }
 

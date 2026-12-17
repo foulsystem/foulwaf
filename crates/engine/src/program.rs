@@ -1,5 +1,7 @@
 //! The program: a compiled rule set, immutable and shared by all transactions.
 
+use std::time::Instant;
+
 use crate::compile::{self, Compiled};
 use crate::seclang;
 use crate::transaction::{Connection, Transaction};
@@ -171,8 +173,16 @@ impl Program {
     }
 
     /// Opens the transaction of one request on this program.
+    ///
+    /// `deadline` is the instant the evaluation must stop at (D85), fixed for the life of the transaction; `None` is
+    /// no deadline. Past it, a phase returns [`Outcome::DeadlineExceeded`](crate::Outcome::DeadlineExceeded) and no
+    /// later phase runs a rule. How often the clock is read is D85's.
     #[must_use]
-    pub fn transaction<'p: 'r, 'r>(&'p self, conn: Connection) -> Transaction<'p, 'r> {
-        Transaction::new(self, conn)
+    pub fn transaction<'p: 'r, 'r>(
+        &'p self,
+        conn: Connection,
+        deadline: Option<Instant>,
+    ) -> Transaction<'p, 'r> {
+        Transaction::new(self, conn, deadline)
     }
 }

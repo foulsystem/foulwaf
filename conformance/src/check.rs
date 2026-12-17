@@ -163,10 +163,11 @@ fn judge(program: &Program, stage: &Stage, expectations: &Expectations<'_>) -> O
 /// Sends the stage's request through a transaction and collects the matched rule ids.
 fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
     let request = request::build(&stage.input)?;
-    let mut transaction = program.transaction(Connection {
+    let connection = Connection {
         server_port: stage.input.port.unwrap_or(CLIENT.server_port),
         ..CLIENT
-    });
+    };
+    let mut transaction = program.transaction(connection, None);
     drive(&mut transaction, &request)?;
     let verdict = transaction.process_logging()?;
     Ok(Observed {
@@ -177,7 +178,7 @@ fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
 /// Feeds a request to a transaction in the order of `ARCHITECTURE.md` § Engine API, every phase.
 ///
 /// The profile sets `SecRuleEngine DetectionOnly` (D52), where an interruption does not stop the evaluation, so the
-/// feed does not stop on one either.
+/// feed does not stop on one either, and no deadline is given.
 fn drive<'r>(
     transaction: &mut Transaction<'_, 'r>,
     request: &'r RawRequest,

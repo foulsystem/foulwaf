@@ -279,7 +279,8 @@ impl Runtime {
     /// Queues `request` for evaluation. The reply is a one-shot channel: block on it with `recv`, or `.await` it.
     ///
     /// It carries an error at once, without queueing, when the application is unknown and there is no default, or
-    /// when the queue is full; later, when the job expired in the queue or its evaluation panicked or failed.
+    /// when the queue is full; later, when the job expired in the queue, its evaluation panicked or failed, or it
+    /// passed the application's `evaluation_timeout` with `on_timeout: error` (D85).
     #[must_use]
     pub fn submit(&self, request: Request) -> Reply {
         let active = self.state.active.load();
@@ -294,9 +295,9 @@ impl Runtime {
                     .find(|loaded| *loaded.name == *app.name)
                     .map(|loaded| (app, loaded))
             });
-        let Some((budget, application)) = selected else {
+        let Some((app, application)) = selected else {
             let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
-            self.state.counters.failure(&failure, None);
+            self.state.counters.failure(&failure);
             return pool::failed(failure);
         };
         self.state.counters.request(&application.name);
@@ -304,8 +305,8 @@ impl Runtime {
             application: Arc::clone(&application.name),
             program: Arc::clone(&application.program),
             sha256: Arc::clone(&active.loaded.hex),
-            evaluation_timeout: budget.evaluation_timeout,
-            on_timeout: budget.on_timeout,
+            evaluation_timeout: app.evaluation_timeout,
+            on_timeout: app.on_timeout,
         };
         self.pool.submit(selected, request, config.queue_timeout)
     }

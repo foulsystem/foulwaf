@@ -2,11 +2,15 @@
 //! out. Each test names the behaviour it pins and the Coraza line it follows.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::time::Instant;
 
-use crate::seclang::Variable;
+use super::{Flow, PhaseSlot, Stop, eval_op};
+use crate::deadline::Deadline;
+use crate::seclang::{RuleEngine, Variable};
+use crate::state::State;
 use crate::{
-    Connection, Error, Interruption, Phase, Program, Resolver, Severity, Source, Transaction,
-    Verdict,
+    Connection, Error, Interruption, Outcome, Phase, Program, Resolver, Severity, Source,
+    Transaction, Verdict,
 };
 
 struct NoFiles;
@@ -26,12 +30,15 @@ fn program(rules: &str) -> Program {
 }
 
 fn transaction(program: &Program) -> Transaction<'_, '_> {
-    program.transaction(Connection {
-        client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        client_port: 40_000,
-        server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        server_port: 80,
-    })
+    program.transaction(
+        Connection {
+            client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            client_port: 40_000,
+            server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            server_port: 80,
+        },
+        None,
+    )
 }
 
 /// What CRS's `crs-setup.conf` does for the phases that have no built-in default (`coraza
@@ -447,7 +454,7 @@ SecRule ARGS:a "!@rx x" "id:2,phase:1,pass,msg:'value'"
 // `:1113-1127`); the engine returns `Error::PhaseOrder`.
 
 fn is_out_of_order(
-    result: &Result<Option<Interruption>, Error>,
+    result: &Result<Outcome, Error>,
     expected_called: Phase,
     expected_last: Option<Phase>,
 ) -> bool {
@@ -1115,4 +1122,60 @@ SecRule REQUEST_URI "@contains /" "id:2,phase:2,pass,msg:'removed'"
 "#;
     assert_eq!(ids(&run(rules, "/?a=evil")), Vec::<u32>::new());
     assert_eq!(ids(&run(rules, "/?a=fine")), [2]);
+}
+
+/// D85: one operation over thousands of values reads the clock as it goes, so it stops inside the operation and not
+/// after it. A deadline already passed is found by the step counter of the walk (`Deadline::step`), not by a read of its own.
+mod deadline {
+    use super::*;
+
+    const HEADERS: usize = 4_000;
+
+    /// Runs the one operation of `REQUEST_HEADERS @rx ^x` over `HEADERS` values with `deadline`.
+    fn run_op(deadline: Deadline) -> (Result<Option<usize>, Stop>, usize) {
+        let program = program(
+            "SecRuleEngine On\nSecRule REQUEST_HEADERS \"@rx ^x\" \"id:1,phase:1,pass,log\"\n",
+        );
+        let compiled = program.compiled();
+        let connection = Connection {
+            client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            client_port: 40_000,
+            server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            server_port: 80,
+        };
+        let names: Vec<Vec<u8>> = (0..HEADERS).map(|i| format!("h{i}").into_bytes()).collect();
+        let mut state = State::new(
+            &compiled.initial_tx,
+            &connection,
+            compiled.settings.argument_limit,
+            compiled.settings.body,
+        );
+        for name in &names {
+            state.collections.add_header(name, b"x");
+        }
+        let mut flow = Flow::new(RuleEngine::On, deadline);
+        let op = &compiled.phases[PhaseSlot::RequestHeaders.index()][0];
+        let result = eval_op(
+            compiled,
+            PhaseSlot::RequestHeaders,
+            op,
+            &mut state,
+            &mut flow,
+        );
+        (result, state.take_matched_rules().len())
+    }
+
+    #[test]
+    fn an_operation_over_many_values_stops_at_a_passed_deadline() {
+        let (result, matched) = run_op(Deadline::new(Some(Instant::now())));
+        assert!(matches!(result, Err(Stop::DeadlineExceeded)));
+        assert_eq!(matched, 0);
+    }
+
+    #[test]
+    fn the_same_operation_without_a_deadline_runs_to_its_end() {
+        let (result, matched) = run_op(Deadline::new(None));
+        assert!(matches!(result, Ok(None)));
+        assert_eq!(matched, 1);
+    }
 }

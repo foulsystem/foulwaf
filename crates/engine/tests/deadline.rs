@@ -1,9 +1,16 @@
 //! The evaluation deadline through the public API (D85): where the engine stops, and what the verdict keeps.
+//!
+//! The deadline is fixed when the transaction is built, so a test that needs it to pass between two phases gives a
+//! `BUDGET` and sleeps past it. Phase 1 on these rules takes microseconds; `BUDGET` is what a loaded runner can
+//! spare.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use foulwaf_engine::{Connection, Error, Program, Resolver, Source, Transaction};
+use foulwaf_engine::{
+    Connection, Interruption, Outcome, Phase, Program, Resolver, Source, Transaction,
+};
 
 struct NoFiles;
 
@@ -13,15 +20,26 @@ impl Resolver for NoFiles {
     }
 }
 
+/// How long a deadline that must still be ahead when phase 1 ends is given.
+const BUDGET: Duration = Duration::from_millis(200);
+
+/// What a test that waits for a deadline waits: past `BUDGET`.
+const PAST_BUDGET: Duration = Duration::from_millis(300);
+
+/// A bound a body walk that stops at its deadline stays far under, and a runner under `ASan` or coverage still meets.
+const BOUND: Duration = Duration::from_secs(5);
+
 /// Rule 1 matches in phase 1, rule 2 in phase 2, rule 5 in phase 5; rule 3 denies in phase 1 when the request asks,
-/// and rule 6 picks the JSON processor as CRS's 200001 does.
+/// rules 6 and 8 pick the JSON and XML processors as CRS's 200001 does, and rule 7 reads every text of an XML body.
 const RULES: &str = "SecRuleEngine On\n\
 SecRequestBodyAccess On\n\
-SecRequestBodyLimit 4194304\n\
+SecRequestBodyLimit 67108864\n\
 SecRule REQUEST_METHOD \"@streq POST\" \"id:1,phase:1,pass,log\"\n\
 SecRule REQUEST_HEADERS:X-Deny \"@streq yes\" \"id:3,phase:1,deny,status:403,log\"\n\
 SecRule REQUEST_HEADERS:Content-Type \"@streq application/json\" \"id:6,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n\
+SecRule REQUEST_HEADERS:Content-Type \"@streq text/xml\" \"id:8,phase:1,pass,nolog,ctl:requestBodyProcessor=XML\"\n\
 SecRule REQUEST_METHOD \"@streq POST\" \"id:2,phase:2,pass,log\"\n\
+SecRule XML:/* \"@rx ^y\" \"id:7,phase:2,pass,log\"\n\
 SecRule REQUEST_METHOD \"@streq POST\" \"id:5,phase:5,pass,log\"\n";
 
 fn program() -> Program {
@@ -32,13 +50,20 @@ fn program() -> Program {
     Program::compile(&sources, &NoFiles).expect("the rules compile")
 }
 
-fn transaction<'a>(program: &'a Program, headers: &[(&'a [u8], &'a [u8])]) -> Transaction<'a, 'a> {
-    let mut transaction = program.transaction(Connection {
-        client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        client_port: 40_000,
-        server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        server_port: 80,
-    });
+fn transaction<'a>(
+    program: &'a Program,
+    deadline: Option<Instant>,
+    headers: &[(&'a [u8], &'a [u8])],
+) -> Transaction<'a, 'a> {
+    let mut transaction = program.transaction(
+        Connection {
+            client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            client_port: 40_000,
+            server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            server_port: 80,
+        },
+        deadline,
+    );
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");
     for (name, value) in headers {
@@ -47,17 +72,20 @@ fn transaction<'a>(program: &'a Program, headers: &[(&'a [u8], &'a [u8])]) -> Tr
     transaction
 }
 
+fn budget() -> Instant {
+    Instant::now() + BUDGET
+}
+
 #[test]
 fn a_deadline_passed_before_phase_1_runs_no_rule() {
     let program = program();
-    let mut transaction = transaction(&program, &[]);
-    transaction.set_deadline(Instant::now());
-    assert!(matches!(
-        transaction.process_request_headers(),
-        Err(Error::DeadlineExceeded)
-    ));
+    let mut transaction = transaction(&program, Some(Instant::now()), &[]);
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::DeadlineExceeded
+    );
     let verdict = transaction.process_logging().expect("the verdict so far");
-    assert!(verdict.deadline_exceeded);
+    assert_eq!(verdict.deadline_exceeded, Some(Phase::RequestHeaders));
     assert_eq!(verdict.matched_rules, []);
     assert!(verdict.interruption.is_none());
 }
@@ -65,62 +93,171 @@ fn a_deadline_passed_before_phase_1_runs_no_rule() {
 #[test]
 fn the_rules_before_the_deadline_keep_their_matches_and_phase_5_does_not_run() {
     let program = program();
-    let mut transaction = transaction(&program, &[]);
-    transaction.process_request_headers().expect("phase 1");
-    transaction.set_deadline(Instant::now());
-    assert!(matches!(
-        transaction.process_request_body(),
-        Err(Error::DeadlineExceeded)
-    ));
+    let mut transaction = transaction(&program, Some(budget()), &[]);
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Continue
+    );
+    sleep(PAST_BUDGET);
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::DeadlineExceeded
+    );
     let verdict = transaction.process_logging().expect("the verdict so far");
-    assert!(verdict.deadline_exceeded);
+    assert_eq!(verdict.deadline_exceeded, Some(Phase::RequestBody));
     let ids: Vec<u32> = verdict.matched_rules.iter().map(|rule| rule.id).collect();
     assert_eq!(ids, [1]);
+}
+
+/// A caller that goes on after `DeadlineExceeded` gets it again, and the verdict names the phase that stopped first.
+#[test]
+fn a_passed_deadline_stays_passed_for_every_later_phase() {
+    let program = program();
+    let mut transaction = transaction(&program, Some(Instant::now()), &[]);
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::DeadlineExceeded
+    );
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::DeadlineExceeded
+    );
+    let verdict = transaction.process_logging().expect("the verdict so far");
+    assert_eq!(verdict.deadline_exceeded, Some(Phase::RequestHeaders));
+    assert_eq!(verdict.matched_rules, []);
+}
+
+/// The request was inspected and found clean: a deadline that passes only in phase 5 leaves phases 1 and 2 as
+/// they were, and the verdict says which phase it stopped.
+#[test]
+fn a_deadline_passing_only_in_phase_5_is_recorded_as_that_phase() {
+    let program = program();
+    let mut transaction = transaction(&program, Some(budget()), &[]);
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Continue
+    );
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::Continue
+    );
+    sleep(PAST_BUDGET);
+    let verdict = transaction.process_logging().expect("the verdict so far");
+    assert_eq!(verdict.deadline_exceeded, Some(Phase::Logging));
+    let ids: Vec<u32> = verdict.matched_rules.iter().map(|rule| rule.id).collect();
+    assert_eq!(ids, [1, 2]);
 }
 
 #[test]
 fn an_interruption_before_the_deadline_stands() {
     let program = program();
-    let mut transaction = transaction(&program, &[(b"X-Deny", b"yes")]);
-    transaction.process_request_headers().expect("phase 1");
-    transaction.set_deadline(Instant::now());
+    let mut transaction = transaction(&program, Some(budget()), &[(b"X-Deny", b"yes")]);
+    let interruption = Interruption {
+        rule_id: 3,
+        status: 403,
+        phase: Phase::RequestHeaders,
+    };
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Interrupted(interruption)
+    );
+    sleep(PAST_BUDGET);
     let verdict = transaction.process_logging().expect("the verdict");
-    let interruption = verdict.interruption.expect("rule 3 denied");
-    assert_eq!((interruption.rule_id, interruption.status), (3, 403));
+    assert_eq!(verdict.interruption, Some(interruption));
+    assert_eq!(verdict.deadline_exceeded, Some(Phase::Logging));
 }
 
 #[test]
 fn a_future_deadline_changes_nothing() {
     let program = program();
-    let mut transaction = transaction(&program, &[]);
-    transaction.set_deadline(Instant::now() + Duration::from_secs(3600));
-    transaction.process_request_headers().expect("phase 1");
-    transaction.process_request_body().expect("phase 2");
+    let mut transaction = transaction(
+        &program,
+        Some(Instant::now() + Duration::from_secs(3600)),
+        &[],
+    );
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Continue
+    );
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::Continue
+    );
     let verdict = transaction.process_logging().expect("phase 5");
-    assert!(!verdict.deadline_exceeded);
+    assert_eq!(verdict.deadline_exceeded, None);
     let ids: Vec<u32> = verdict.matched_rules.iter().map(|rule| rule.id).collect();
     assert_eq!(ids, [1, 2, 5]);
 }
 
-/// The quadratic JSON body of `docs/TODECIDE.md`: each level scans the rest of the body, so the walk reads the
-/// clock once per level and stops within a level of the deadline.
+#[test]
+fn no_deadline_never_stops_the_transaction() {
+    let program = program();
+    let mut transaction = transaction(&program, None, &[]);
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Continue
+    );
+    sleep(Duration::from_millis(5));
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::Continue
+    );
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(verdict.deadline_exceeded, None);
+}
+
+/// The quadratic JSON body of D63: each level scans the rest of the body, so the walk reads the clock once per level
+/// and stops within a level of the deadline.
 #[test]
 fn a_deeply_nested_json_body_stops_at_the_deadline() {
     let body = vec![b'['; 2 * 1024 * 1024];
     let program = program();
-    let mut transaction = transaction(&program, &[(b"Content-Type", b"application/json")]);
+    let start = Instant::now();
+    let mut transaction = transaction(
+        &program,
+        Some(start + Duration::from_millis(50)),
+        &[(b"Content-Type", b"application/json")],
+    );
     transaction.process_request_headers().expect("phase 1");
     transaction
         .request_body_chunk(&body)
         .expect("the body fits");
-    let start = Instant::now();
-    transaction.set_deadline(start + Duration::from_millis(10));
-    assert!(matches!(
-        transaction.process_request_body(),
-        Err(Error::DeadlineExceeded)
-    ));
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::DeadlineExceeded
+    );
     let took = start.elapsed();
     let verdict = transaction.process_logging().expect("the verdict so far");
-    assert!(verdict.deadline_exceeded);
-    assert!(took < Duration::from_secs(1), "the walk took {took:?}");
+    assert_eq!(verdict.deadline_exceeded, Some(Phase::RequestBody));
+    assert!(took < BOUND, "the walk took {took:?}");
+}
+
+/// A body of millions of one-value elements: `XML:/*` has no argument limit, so the read and the operation over
+/// its values both run long enough to pass the deadline, and each stops at it.
+#[test]
+fn a_large_xml_body_stops_at_the_deadline() {
+    let mut body = b"<r>".to_vec();
+    for _ in 0..4_000_000 {
+        body.extend_from_slice(b"<a>x</a>");
+    }
+    body.extend_from_slice(b"</r>");
+    let program = program();
+    let start = Instant::now();
+    let mut transaction = transaction(
+        &program,
+        Some(start + Duration::from_millis(50)),
+        &[(b"Content-Type", b"text/xml")],
+    );
+    transaction.process_request_headers().expect("phase 1");
+    transaction
+        .request_body_chunk(&body)
+        .expect("the body fits");
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::DeadlineExceeded
+    );
+    let took = start.elapsed();
+    let verdict = transaction.process_logging().expect("the verdict so far");
+    assert_eq!(verdict.deadline_exceeded, Some(Phase::RequestBody));
+    assert!(took < BOUND, "the read took {took:?}");
 }

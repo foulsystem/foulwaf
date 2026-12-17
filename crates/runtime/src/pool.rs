@@ -123,7 +123,7 @@ impl Pool {
                     TrySendError::Full(_) => Failure::QueueFull,
                     TrySendError::Disconnected(_) => Failure::Stopped,
                 };
-                self.counters.failure(&failure, Some(&application));
+                self.counters.failed_transaction(&failure, &application);
                 failed(failure)
             }
         }
@@ -173,7 +173,7 @@ impl Worker {
         let waited = arrived.elapsed();
         let answer = if waited > timeout {
             let failure = Failure::Expired;
-            self.counters.failure(&failure, Some(application));
+            self.counters.failed_transaction(&failure, application);
             Err(failure)
         } else {
             self.evaluate(&selected, &request, waited)
@@ -194,36 +194,44 @@ impl Worker {
         // The guard covers the metrics, the audit line and the summary too: a panic anywhere in the job answers
         // that one request and the thread keeps serving (D40).
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            // The deadline starts when the worker takes the job (D85); a budget past the end of time is none.
-            let deadline = Instant::now().checked_add(selected.evaluation_timeout);
+            // The deadline starts when the worker takes the job (D85).
+            let deadline = deadline_in(selected.evaluation_timeout);
             let evaluation = match (self.evaluator)(&selected.program, request, deadline) {
                 Ok(evaluation) => evaluation,
                 Err(failure) => {
-                    self.counters.failure(&failure, Some(application));
+                    self.counters.failed_transaction(&failure, application);
                     return Err(failure);
                 }
             };
             let answer = request::answer(&evaluation.verdict, selected.on_timeout);
+            // Built before any counter moves: a panic in it leaves the counters as they were.
+            let line = self
+                .audit
+                .as_ref()
+                .filter(|_| audit::is_logged(&evaluation.verdict))
+                .map(|audit| {
+                    let line = audit::line(
+                        SystemTime::now(),
+                        &selected.sha256,
+                        application,
+                        request,
+                        &evaluation,
+                        &answer,
+                        waited,
+                    );
+                    (audit, line)
+                });
             telemetry::transaction(application, &evaluation, &answer, waited);
-            if evaluation.verdict.deadline_exceeded {
+            // An evaluation that passed its deadline counts whatever `on_timeout` answered, phase 5 included.
+            if evaluation.verdict.deadline_exceeded.is_some() {
                 self.counters.timeout(application);
             }
             if let Err(failure) = &answer {
                 // The transaction is counted above, with the answer as its outcome.
-                self.counters.failure(failure, None);
+                self.counters.failure(failure);
             }
-            if let Some(audit) = &self.audit
-                && audit::is_logged(&evaluation.verdict)
-            {
-                audit.push(audit::line(
-                    SystemTime::now(),
-                    &selected.sha256,
-                    application,
-                    request,
-                    &evaluation,
-                    &answer,
-                    waited,
-                ));
+            if let Some((audit, line)) = line {
+                audit.push(line);
             }
             answer
         }));
@@ -231,7 +239,7 @@ impl Worker {
             Ok(answer) => answer,
             Err(payload) => {
                 let failure = Failure::Panicked;
-                self.counters.failure(&failure, Some(application));
+                self.counters.failed_transaction(&failure, application);
                 tracing::error!(
                     application,
                     id = %request.id,
@@ -242,6 +250,12 @@ impl Worker {
             }
         }
     }
+}
+
+/// The deadline of an evaluation that may take `budget` from now. `checked_add` overflows only past `Instant`'s range:
+/// there is no deadline then.
+fn deadline_in(budget: Duration) -> Option<Instant> {
+    Instant::now().checked_add(budget)
 }
 
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
@@ -417,6 +431,17 @@ mod schedules {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_budget_past_the_end_of_time_is_no_deadline() {
+        assert_eq!(deadline_in(Duration::MAX), None);
+        assert!(deadline_in(Duration::from_secs(1)).is_some());
+    }
+}
+
 /// Properties over any pool and any load (D73): every request gets exactly one answer, the one its evaluation
 /// gives or `QueueFull`, and the counters account for each. Shuttle (`schedules`) explores the interleavings of one
 /// shape; this explores the shapes.
@@ -444,6 +469,8 @@ mod properties {
         Fails,
         /// Panics.
         Panics,
+        /// Passes its deadline in phase 2 with no interruption, and is logged.
+        TimedOut,
     }
 
     struct NoIncludes;
@@ -520,8 +547,13 @@ mod properties {
                 Outcome::Logged,
                 Outcome::Fails,
                 Outcome::Panics,
+                Outcome::TimedOut,
             ][..],
         )
+    }
+
+    fn on_timeout() -> impl Strategy<Value = OnTimeout> {
+        prop::sample::select(&[OnTimeout::Error, OnTimeout::Pass, OnTimeout::Deny][..])
     }
 
     proptest! {
@@ -532,6 +564,7 @@ mod properties {
             audit_size in 1..4_usize,
             submitters in 1..4_usize,
             outcomes in prop::collection::vec(outcome(), 1..24),
+            on_timeout in on_timeout(),
         ) {
             let source = Source { name: "empty.conf", text: b"" };
             let program = Arc::new(Program::compile(&[source], &NoIncludes).expect("an empty program compiles"));
@@ -551,6 +584,10 @@ mod properties {
                         }),
                         Outcome::Fails => Err(Failure::UnknownApplication(request.id.clone())),
                         Outcome::Panics => panic!("the evaluation of {} panics", request.id),
+                        Outcome::TimedOut => Ok(Evaluation {
+                            verdict: Verdict { deadline_exceeded: Some(Phase::RequestBody), ..Verdict::default() },
+                            ..Evaluation::default()
+                        }),
                     }
                 })
             };
@@ -565,7 +602,7 @@ mod properties {
                 program,
                 sha256: Arc::from("h"),
                 evaluation_timeout: Duration::from_secs(3600),
-                on_timeout: OnTimeout::Error,
+                on_timeout,
             };
             let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..submitters)
@@ -582,7 +619,7 @@ mod properties {
                 handles.into_iter().flat_map(|handle| handle.join().expect("a submitter ends")).collect()
             });
             gate.open();
-            let (mut accepted, mut refused, mut logged, mut panics, mut fails) = (0_usize, 0_u64, 0_u64, 0_u64, 0_u64);
+            let (mut accepted, mut refused, mut logged, mut panics, mut fails, mut timed_out) = (0_usize, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
             for (index, reply) in replies {
                 // A oneshot holds one answer at most; `recv` fails if the job was dropped unanswered.
                 let answer = reply.recv().expect("an answer");
@@ -596,6 +633,8 @@ mod properties {
                     (Outcome::Logged, Ok(_)) => logged += 1,
                     (Outcome::Fails, Err(Failure::UnknownApplication(_))) => fails += 1,
                     (Outcome::Panics, Err(Failure::Panicked)) => panics += 1,
+                    (Outcome::TimedOut, Err(Failure::Timeout)) if on_timeout == OnTimeout::Error => { logged += 1; timed_out += 1; }
+                    (Outcome::TimedOut, Ok(_)) if on_timeout != OnTimeout::Error => { logged += 1; timed_out += 1; }
                     (outcome, answer) => prop_assert!(false, "{outcome:?} answered {answer:?}"),
                 }
             }
@@ -608,6 +647,9 @@ mod properties {
             prop_assert_eq!(stats.queue_rejected, refused);
             prop_assert_eq!(stats.panics, panics);
             prop_assert_eq!(stats.unknown_application, fails);
+            // Each timed-out evaluation counts once, and is an error only when `on_timeout` says so.
+            prop_assert_eq!(stats.timeouts, timed_out);
+            prop_assert_eq!(stats.timeout_errors, if on_timeout == OnTimeout::Error { timed_out } else { 0 });
             #[expect(clippy::naive_bytecount, reason = "a few short lines")]
             let lines = kept.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|byte| **byte == b'\n').count();
             prop_assert_eq!(u64::try_from(lines).expect("a few lines") + stats.audit_dropped, logged);

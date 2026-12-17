@@ -97,17 +97,17 @@ The engine mirrors Coraza's phase API, which integrations already understand:
 // `sources`: &[Source { name, text: &[u8] }], files already read; `resolver`: &dyn Resolver (D53). Immutable, Arc-able.
 let program = Program::compile(&sources, &resolver)?; // Err(CompileError::{Unsupported, Syntax, Unresolved, Invalid}), each with file and line
 for w in program.warnings() { /* phase 3-4 rules load and never run (D4): log one startup warning each */ }
-let mut tx = program.transaction(Connection { client_addr, client_port, server_addr, server_port }); // Transaction<'p, 'r>
+let mut tx = program.transaction(Connection { client_addr, client_port, server_addr, server_port }, deadline); // `deadline`: Option<Instant>, fixed for the transaction (D85); Transaction<'p, 'r>
 tx.request_line(method, uri, proto); // every argument is &'r [u8]: a client may send what is not UTF-8 (D7), and the buffers outlive `tx` (D57)
 tx.request_header(k, v); /* ... */
-if let Some(i) = tx.process_request_headers()? { return deny(i) } // Err(Error): the transaction cannot go on (D10, D40)
+match tx.process_request_headers()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} } // Err(Error): the transaction cannot go on (D10, D40)
 tx.request_body_chunk(bytes)?; /* respects limits and limit actions */
 tx.request_body_truncated(); // only when the integration knows the body was cut (D35)
-if let Some(i) = tx.process_request_body()? { return deny(i) }
-let verdict = tx.process_logging()?; // consumes the transaction; Verdict { interruption, would_interrupt, matched_rules, blocking_anomaly_score, detection_anomaly_score, deadline_exceeded }, for the runtime's audit line (D58)
+match tx.process_request_body()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} }
+let verdict = tx.process_logging()?; // consumes the transaction, and after a deadline runs no rule; Verdict { interruption, would_interrupt, matched_rules, blocking_anomaly_score, detection_anomaly_score, deadline_exceeded: Option<Phase>, rule_engine }, for the runtime's audit line (D58)
 ```
 
-An `Interruption` carries the rule id, the status and the `Phase` that produced it; under `SecRuleEngine DetectionOnly` no method returns one, and the first a rule asked for is `Verdict::would_interrupt` (D58); phases are an enum so response phases can be added without breaking callers (D4). `Resolver` returns file bytes owned, not borrowed: loading is not the request path (D51, D53).
+An `Interruption` carries the rule id, the status and the `Phase` that produced it; under `SecRuleEngine DetectionOnly` no phase returns `Outcome::Interrupted`, and the first a rule asked for is `Verdict::would_interrupt` (D58); phases are an enum so response phases can be added without breaking callers (D4). `Resolver` returns file bytes owned, not borrowed: loading is not the request path (D51, D53).
 
 The engine does no I/O and spawns no threads (D10, D12); the runtime and the integrations own both. An in-process embedding (tower, pingora) calls this API directly.
 

@@ -14,11 +14,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{self, IgnoredAny};
 
-/// The default `queue_timeout`: D37's `timeout processing 200ms`.
-const DEFAULT_QUEUE_TIMEOUT: Duration = Duration::from_millis(200);
+/// The default `queue_timeout`; with `DEFAULT_EVALUATION_TIMEOUT` it fits D37's `timeout processing` (D85).
+const DEFAULT_QUEUE_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// The default `evaluation_timeout` (D85).
-const DEFAULT_EVALUATION_TIMEOUT: Duration = Duration::from_millis(200);
+const DEFAULT_EVALUATION_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// The default `queue_size`.
 const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1023);
@@ -120,7 +120,7 @@ pub struct Application {
     /// config file.
     pub directives: String,
     /// `evaluation_timeout`, the application's or else the top-level one: how long an evaluation may run once a
-    /// worker took it (D85); default `200ms`.
+    /// worker took it; default `DEFAULT_EVALUATION_TIMEOUT` (D85).
     pub evaluation_timeout: Duration,
     /// `on_timeout`, the application's or else the top-level one; default `error`.
     pub on_timeout: OnTimeout,
@@ -148,7 +148,7 @@ pub struct Config {
     pub workers: NonZeroUsize,
     /// `queue_size`: the slots of the evaluation queue and of the audit channel (D40); default 1024.
     pub queue_size: NonZeroUsize,
-    /// `queue_timeout`: how long a job may wait in the queue (D40); default `200ms`.
+    /// `queue_timeout`: how long a job may wait in the queue (D40); default `DEFAULT_QUEUE_TIMEOUT` (D85).
     pub queue_timeout: Duration,
     /// `audit_log`: where the audit lines go (D13); unset, there is no audit log.
     pub audit_log: Option<AuditTarget>,
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(config.log_level, LogLevel::Info);
         assert_eq!(config.log_format, LogFormat::Console);
         assert_eq!(config.queue_size.get(), 1024);
-        assert_eq!(config.queue_timeout, Duration::from_millis(200));
+        assert_eq!(config.queue_timeout, DEFAULT_QUEUE_TIMEOUT);
         assert!(config.workers.get() >= 1);
         assert_eq!(config.applications, Vec::new());
         assert_eq!(config.audit_log, None);
@@ -606,7 +606,7 @@ mod tests {
         let defaults = parse("bind: 127.0.0.1:1\napplications:\n  - name: a\n").unwrap();
         assert_eq!(
             budget(&defaults.applications[0]),
-            (Duration::from_millis(200), OnTimeout::Error)
+            (DEFAULT_EVALUATION_TIMEOUT, OnTimeout::Error)
         );
         assert!(message("bind: 127.0.0.1:1\non_timeout: drop\n").contains("on_timeout"));
     }
@@ -880,7 +880,7 @@ mod properties {
                         evaluation_timeout: written
                             .evaluation_timeout
                             .or_else(|| evaluation_timeout.clone())
-                            .map_or(Duration::from_millis(200), |(_, duration)| duration),
+                            .map_or(DEFAULT_EVALUATION_TIMEOUT, |(_, duration)| duration),
                         on_timeout: written.on_timeout.or(on_timeout).map_or(OnTimeout::Error, |(_, answer)| answer),
                     })
                     .collect(),

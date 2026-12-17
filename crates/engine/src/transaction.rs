@@ -7,10 +7,10 @@ use crate::deadline::Deadline;
 use crate::eval::{self, Flow, PhaseSlot};
 use crate::operator::atoi;
 use crate::program::Program;
-use crate::seclang::{RuleEngine, Variable};
+use crate::seclang::Variable;
 use crate::state::State;
 
-pub use crate::seclang::Severity;
+pub use crate::seclang::{RuleEngine, Severity};
 
 /// The two ends of the connection a request arrived on.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +38,18 @@ pub enum Phase {
     /// Phase 5: logging. A rule there can ask for an interruption, and nobody is left to enforce it: the transaction
     /// ends in the same call, so [`Verdict::interruption`] is where it shows (D58).
     Logging,
+}
+
+/// How a phase ended (D85).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The phase ran to its end and no rule has interrupted: go on to the next.
+    Continue,
+    /// A rule interrupted, in this phase or an earlier one: the interruption to enforce.
+    Interrupted(Interruption),
+    /// The deadline passed (D85): the phase stopped, and no later phase runs a rule. The rules that ran keep their
+    /// effects, and [`Transaction::process_logging`] still returns the verdict.
+    DeadlineExceeded,
 }
 
 /// A rule's order to stop processing the request.
@@ -87,8 +99,12 @@ pub struct Verdict {
     /// `TX:detection_inbound_anomaly_score`: the score of every rule that ran, whatever the blocking paranoia
     /// level; 0 when no rule set it.
     pub detection_anomaly_score: u32,
-    /// The deadline passed (D85): the rest of the verdict is what the rules that ran before it made.
-    pub deadline_exceeded: bool,
+    /// The phase the deadline stopped (D85), the first if several did; the rest of the verdict is what the rules that
+    /// ran before it made. `None` when the deadline did not pass, or no deadline was given.
+    pub deadline_exceeded: Option<Phase>,
+    /// `SecRuleEngine` at the end of the transaction, after any `ctl:ruleEngine`: a runtime that enforces its own
+    /// answer, as `on_timeout: deny` does, enforces it only when this is [`RuleEngine::On`].
+    pub rule_engine: RuleEngine,
 }
 
 /// A body that could not be buffered.
@@ -123,10 +139,6 @@ pub enum Error {
         /// The phase that ran last.
         last: Option<Phase>,
     },
-    /// The deadline passed (D85): the phase stopped, and no later phase runs a rule. The rules that ran keep their
-    /// effects, and [`Transaction::process_logging`] still returns the verdict.
-    #[error("the evaluation deadline passed")]
-    DeadlineExceeded,
 }
 
 /// One request's evaluation state, owned by one thread. Call the methods in the order of the phases.
@@ -136,8 +148,8 @@ pub enum Error {
 /// Values derived from the body are owned, because chunks arrive across calls and none outlives its call.
 /// The program outlives the request (`'p: 'r`), because `TX` borrows the program's setup snapshot.
 ///
-/// After an [`Error`] the transaction is good for nothing but to be dropped, except after
-/// [`Error::DeadlineExceeded`]: [`Transaction::process_logging`] then returns the verdict so far.
+/// After an [`Error`] the transaction is good for nothing but to be dropped. After [`Outcome::DeadlineExceeded`] it
+/// is not an error: [`Transaction::process_logging`] returns the verdict so far.
 #[derive(Debug)]
 pub struct Transaction<'p: 'r, 'r> {
     program: &'p Program,
@@ -145,10 +157,12 @@ pub struct Transaction<'p: 'r, 'r> {
     flow: Flow,
     /// The last phase that ran: what [`Transaction::run`] checks the order against.
     last_phase: Option<Phase>,
+    /// The first phase the deadline stopped.
+    deadline_exceeded: Option<Phase>,
 }
 
 impl<'p: 'r, 'r> Transaction<'p, 'r> {
-    pub(crate) fn new(program: &'p Program, conn: Connection) -> Self {
+    pub(crate) fn new(program: &'p Program, conn: Connection, deadline: Option<Instant>) -> Self {
         let compiled = program.compiled();
         Self {
             program,
@@ -158,15 +172,10 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
                 compiled.settings.argument_limit,
                 compiled.settings.body,
             ),
-            flow: Flow::new(compiled.settings.rule_engine),
+            flow: Flow::new(compiled.settings.rule_engine, Deadline::new(deadline)),
             last_phase: None,
+            deadline_exceeded: None,
         }
-    }
-
-    /// Sets the deadline (D85): past it, the phase running returns [`Error::DeadlineExceeded`]. The clock is read
-    /// before each operation and every 1024 steps of the JSON and XML body walks.
-    pub fn set_deadline(&mut self, at: Instant) {
-        *self.flow.deadline() = Deadline::new(at);
     }
 
     /// Records the request line: method, request target as sent, and protocol (`HTTP/1.1`; empty if absent).
@@ -185,13 +194,13 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         &self.state.collections
     }
 
-    /// Runs phase 1. Returns the interruption, if a rule interrupts.
+    /// Runs phase 1. The [`Outcome`] says whether a rule interrupted or the deadline passed.
     ///
     /// # Errors
     ///
     /// Returns [`Error::PhaseOrder`] when a phase already ran, and another [`Error`] when the transaction cannot go
     /// on.
-    pub fn process_request_headers(&mut self) -> Result<Option<Interruption>, Error> {
+    pub fn process_request_headers(&mut self) -> Result<Outcome, Error> {
         self.run(PhaseSlot::RequestHeaders)
     }
 
@@ -228,13 +237,13 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     }
 
     /// Runs phase 2, unless phase 1 interrupted: parses the body with the processor `REQBODY_PROCESSOR` names, then
-    /// runs the rules. Returns the interruption, if there is one.
+    /// runs the rules. The [`Outcome`] says whether a rule interrupted or the deadline passed.
     ///
     /// # Errors
     ///
     /// Returns [`Error::PhaseOrder`] unless phase 1 ran and phase 2 did not, and another [`Error`] when the
     /// transaction cannot go on.
-    pub fn process_request_body(&mut self) -> Result<Option<Interruption>, Error> {
+    pub fn process_request_body(&mut self) -> Result<Outcome, Error> {
         self.run(PhaseSlot::RequestBody)
     }
 
@@ -245,12 +254,9 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] other than [`Error::DeadlineExceeded`] when the transaction cannot go on.
+    /// Returns an [`Error`] when the transaction cannot go on.
     pub fn process_logging(mut self) -> Result<Verdict, Error> {
-        match self.run(PhaseSlot::Logging) {
-            Ok(_) | Err(Error::DeadlineExceeded) => {}
-            Err(error) => return Err(error),
-        }
+        self.run(PhaseSlot::Logging)?;
         // Reporting only, and the one place the engine names a CRS variable (D58): a score that is absent, negative
         // or not a number reports as 0, one past `u32::MAX` as `u32::MAX`.
         let score = |key: &[u8]| {
@@ -268,7 +274,8 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
             matched_rules: self.state.take_matched_rules(),
             blocking_anomaly_score,
             detection_anomaly_score,
-            deadline_exceeded: self.flow.deadline().passed(),
+            deadline_exceeded: self.deadline_exceeded,
+            rule_engine: self.flow.rule_engine(),
         })
     }
 
@@ -278,7 +285,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     /// A call out of order is an error (D58). Coraza skips it silently on `lastPhase` (`transaction.go:933-937` for
     /// phase 1, `:1113-1127` for phase 2, set at `rulegroup.go:170`); an integration that calls twice or too early
     /// has a bug, and the engine surfaces it instead of masking it.
-    fn run(&mut self, phase: PhaseSlot) -> Result<Option<Interruption>, Error> {
+    fn run(&mut self, phase: PhaseSlot) -> Result<Outcome, Error> {
         let called = phase.phase();
         let in_order = matches!(
             (called, self.last_phase),
@@ -293,20 +300,34 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
             });
         }
         self.last_phase = Some(called);
-        if self.flow.rule_engine() != RuleEngine::Off {
-            if called == Phase::RequestBody && self.flow.interruption().is_none() {
-                self.state.collections.process_body(self.flow.deadline());
-                if self.flow.deadline().passed() {
-                    return Err(Error::DeadlineExceeded);
-                }
-            }
-            eval::run_phase(
-                self.program.compiled(),
-                phase,
-                &mut self.state,
-                &mut self.flow,
-            )?;
+        let outcome = self.evaluate(phase)?;
+        if outcome == Outcome::DeadlineExceeded {
+            self.deadline_exceeded.get_or_insert(called);
         }
-        Ok(self.flow.interruption())
+        Ok(outcome)
+    }
+
+    /// The body of [`Self::run`] once the order is checked: the body processor, then the rules of the phase.
+    fn evaluate(&mut self, phase: PhaseSlot) -> Result<Outcome, Error> {
+        if self.flow.rule_engine() == RuleEngine::Off {
+            return Ok(self.flow.outcome());
+        }
+        if phase == PhaseSlot::RequestBody && self.flow.interruption().is_none() {
+            // The clock is read before the parse, which can take as long as a phase of rules: the deadline may have
+            // passed in the last operation of phase 1, or before phase 2 began.
+            if self.flow.deadline().check() {
+                return Ok(Outcome::DeadlineExceeded);
+            }
+            self.state.collections.process_body(self.flow.deadline());
+            if self.flow.deadline().passed() {
+                return Ok(Outcome::DeadlineExceeded);
+            }
+        }
+        eval::run_phase(
+            self.program.compiled(),
+            phase,
+            &mut self.state,
+            &mut self.flow,
+        )
     }
 }

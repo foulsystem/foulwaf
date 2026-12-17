@@ -110,12 +110,15 @@ fn program(plugins: Vec<(&'static str, &'static str)>) -> Program {
 
 /// The ids that matched `GET uri`, in the order they ran.
 fn matched(program: &Program, uri: &str, headers: &[(&str, &str)]) -> Vec<u32> {
-    let mut transaction = program.transaction(Connection {
-        client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        client_port: 40_000,
-        server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        server_port: 80,
-    });
+    let mut transaction = program.transaction(
+        Connection {
+            client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            client_port: 40_000,
+            server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            server_port: 80,
+        },
+        None,
+    );
     transaction.request_line(b"GET", uri.as_bytes(), b"HTTP/1.1");
     for (name, value) in headers {
         transaction.request_header(name.as_bytes(), value.as_bytes());

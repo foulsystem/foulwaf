@@ -50,7 +50,7 @@ mod multipart;
 use super::*;
 use crate::program::{Program, Resolver, Source};
 use crate::state::entries::Entries;
-use crate::transaction::Connection;
+use crate::transaction::{Connection, Outcome};
 use crate::transform::Transformation;
 
 struct NoFiles;
@@ -287,12 +287,15 @@ fn ours(case: &Case) -> Ours {
         text: text.as_bytes(),
     }];
     let program = Program::compile(&sources, &NoFiles).expect("the directives compile");
-    let mut transaction = program.transaction(Connection {
-        client_addr: "192.0.2.1".parse().expect("an address"),
-        client_port: 51000,
-        server_addr: "198.51.100.7".parse().expect("an address"),
-        server_port: 80,
-    });
+    let mut transaction = program.transaction(
+        Connection {
+            client_addr: "192.0.2.1".parse().expect("an address"),
+            client_port: 51000,
+            server_addr: "198.51.100.7".parse().expect("an address"),
+            server_port: 80,
+        },
+        None,
+    );
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     for (name, value) in &case.headers {
         transaction.request_header(name, value);
@@ -303,10 +306,10 @@ fn ours(case: &Case) -> Ours {
             break;
         }
     }
-    let interruption = transaction
-        .process_request_body()
-        .expect("phase 2")
-        .map(|interruption| (interruption.rule_id, interruption.status));
+    let interruption = match transaction.process_request_body().expect("phase 2") {
+        Outcome::Interrupted(interruption) => Some((interruption.rule_id, interruption.status)),
+        Outcome::Continue | Outcome::DeadlineExceeded => None,
+    };
     let c = transaction.collections();
     let bytes = |variable| {
         c.scalar(variable)
