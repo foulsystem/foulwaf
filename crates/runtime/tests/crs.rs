@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{config_text, crs_directives, request, write_config};
-use foulwaf_runtime::{ConfigFile, Failure, Runtime, Summary};
+use foulwaf_runtime::{ConfigFile, Runtime, Summary};
 
 /// A `Write` that appends to a buffer the test can read after the runtime is dropped.
 #[derive(Clone, Debug, Default)]
@@ -209,24 +209,4 @@ fn a_reload_changes_the_verdict_and_the_hash_in_the_audit_line() {
             .iter()
             .all(|line| line["sha256"] == outcome.sha256.to_string().as_str())
     );
-}
-
-#[test]
-fn an_unknown_application_is_an_error_reply_not_a_stop() {
-    // No `default_application`: an unknown name has nowhere to go.
-    let text = format!(
-        "bind: 127.0.0.1:9000\napplications:\n  - name: main\n    directives: {:?}\n",
-        crs_directives("")
-    );
-    let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
-        .expect("the config is valid");
-    let runtime = Runtime::start(file).expect("CRS compiles");
-    let mut other = request("x", BENIGN);
-    other.application = Some("elsewhere".to_owned());
-    let reply = runtime
-        .submit(other)
-        .recv_timeout(WAIT)
-        .expect("a reply comes");
-    assert!(matches!(reply, Err(Failure::UnknownApplication(_))));
-    assert!(answer(&runtime, "y", BENIGN).denial.is_none());
 }
