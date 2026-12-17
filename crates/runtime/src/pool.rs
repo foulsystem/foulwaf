@@ -204,8 +204,8 @@ impl Worker {
                 }
             };
             let answer = request::answer(&evaluation.verdict, selected.on_timeout);
-            // The line is built and pushed before any counter moves: a panic in either leaves the counters as they were,
-            // so the panic arm below counts the request once.
+            // The line is built and pushed before any counter moves: a panic in either leaves the counters as they
+            // were, so the panic arm below counts the request once.
             if let Some(audit) = self
                 .audit
                 .as_ref()

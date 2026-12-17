@@ -1245,13 +1245,37 @@ mod deadline {
         assert_eq!(ran.matched, 1);
     }
 
-    /// Two headers are four steps; the clock is read at the fifth, the second hit's: the first hit has run its
-    /// actions, the second has not, and the operation stops.
+    /// Two headers are four steps; the clock is read at the fifth, the first hit's: that hit has run its actions, the
+    /// second has not, and the operation ends as matched, so its deny stands.
     #[test]
-    fn the_hits_after_the_first_stop_at_a_passed_deadline() {
-        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,nolog,setvar:tx.n=+1""#;
+    fn the_hits_after_a_passed_deadline_are_not_replayed_but_the_deny_stands() {
+        let rule =
+            r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,deny,status:403,log,setvar:tx.n=+1""#;
         let ran = run_op(rule, 2, passed_at_step(5, Instant::now()));
-        assert!(matches!(ran.result, Err(Stop::DeadlineExceeded)));
+        assert!(matches!(ran.result, Ok(None)));
+        assert_eq!(ran.interruption.map(|i| i.rule_id), Some(1));
         assert_eq!(ran.counter.as_deref(), Some("1"));
+        assert_eq!(ran.matched, 1);
+    }
+
+    /// One header is three steps on the first target, its hit included; the clock is read at the fourth, the first
+    /// step of the second target's `collect`: the link matched on the first target, so it ends as matched.
+    #[test]
+    fn a_deadline_found_in_the_next_target_keeps_the_match_of_the_first() {
+        let rule = r#"SecRule REQUEST_HEADERS|REQUEST_HEADERS_NAMES "@rx ^x" "id:1,phase:1,deny,status:403,log""#;
+        let ran = run_op(rule, 1, passed_at_step(4, Instant::now()));
+        assert!(matches!(ran.result, Ok(None)));
+        assert_eq!(ran.interruption.map(|i| i.rule_id), Some(1));
+        assert_eq!(ran.matched, 1);
+    }
+
+    /// Nothing matched before the deadline, so the operation stops: a passed deadline does not make a link match.
+    #[test]
+    fn an_operation_that_did_not_match_stops_at_the_deadline() {
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^y" "id:1,phase:1,deny,status:403,log""#;
+        let ran = run_op(rule, 1, passed_at_step(2, Instant::now()));
+        assert!(matches!(ran.result, Err(Stop::DeadlineExceeded)));
+        assert!(ran.interruption.is_none());
+        assert_eq!(ran.matched, 0);
     }
 }
