@@ -73,7 +73,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** compile-time work is free per request. The parser stays a thin front end, so a future CRSLang input is a second front end, not a rewrite.
 - **Revisit when:** CRSLang's target language is accepted upstream (today only its ADR-0008 and ADR-0009 are).
 
-## D10: A plain interpreter, with a transformation cache and a regex prefilter (amended by D46, D55, D56, D58)
+## D10: A plain interpreter, with a transformation cache and a regex prefilter (amended by D46, D55, D56, D58, D85)
 
 - **Decision:**
   - an interpreter over the flat program; no JIT and no `RegexSet` merging (rules differ in targets, transformations and side effects);

@@ -17,7 +17,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D7 [engine](engine.md) (amended by D57): `&[u8]` values (borrowed in phase 1, owned from the body), typed variables, `TX` as bytes
 - D8 [engine](engine.md) (amended by D36, D45, D67): `regex::bytes` in byte mode with the `\x{HH}` rewrite
 - D9 [engine](engine.md) (amended by D54): flat per-phase program, partially evaluated against the CRS setup
-- D10 [engine](engine.md) (amended by D46, D55, D56, D58): interpreter, per-match actions, transformation cache, regex prefilter; no I/O, threads, global state, `unsafe` or panics in the engine
+- D10 [engine](engine.md) (amended by D46, D55, D56, D58, D85): interpreter, per-match actions, transformation cache, regex prefilter; no I/O, threads, global state, `unsafe` or panics in the engine
 - D11 [engine](engine.md) (amended by D62): `barbacane-libinjection` pinned and audited behind a two-function seam
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
@@ -47,7 +47,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D37 [integration](integration.md): fail closed in deny mode (the `modsecurity-on-error` key through n42-gateway), open in detect mode
 - D38 [integration](integration.md): 403 by default, 400 for rules 200002–200009, one HAProxy rule per status
 - D39 [build](build.md) (amends D12; amended by D72): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
-- D40 [integration](integration.md) (amends D29, D30, D32; amended by D69): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
+- D40 [integration](integration.md) (amends D29, D30, D32; amended by D69, D85): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
 - D41 [integration](integration.md) (amends D29, D30, D32; amended by D81): `foulwaf-crowdsec` pulls the CrowdSec ban list and denies banned `src-ip` before CRS runs
 - D42 [conformance](conformance.md) (amends D22, D23, D33; amended by D67): no waf-checker in CI; its four ideas (benign near-misses, encoding mutations, placement matrix, payload past the cap) built into D22, D23 and D33
 - D43 [engine](engine.md) (amends D12; amended by D63, D65): `quick-xml` (planned, never added: D65's port instead) for XML bodies, a hand-written streaming JSON tokenizer
@@ -92,3 +92,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D82 [operations](operations.md): an application with no phase 1 or 2 operation fails the load
 - D83 [operations](operations.md): `--check` loads a config as a start would, without binding or fetching, and exits 0 or 1
 - D84 [integration](integration.md): `/healthz` and `/readyz` beside `/metrics`; readiness waits for the runtime and the listener, not the lists
+- D85 [operations](operations.md) (amends D10, D40): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine checks an `Instant` deadline before each operation and in body walks
