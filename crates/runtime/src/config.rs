@@ -17,6 +17,9 @@ use serde::de::{self, IgnoredAny};
 /// The default `queue_timeout`: D37's `timeout processing 200ms`.
 const DEFAULT_QUEUE_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// The default `evaluation_timeout` (D85).
+const DEFAULT_EVALUATION_TIMEOUT: Duration = Duration::from_millis(200);
+
 /// The default `queue_size`.
 const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1023);
 
@@ -95,7 +98,20 @@ pub enum AuditTarget {
     File(PathBuf),
 }
 
-/// One application: a name the integration selects, and its SecLang.
+/// What a request whose evaluation passed its deadline is answered with: `on_timeout` (D85).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OnTimeout {
+    /// An answer with `error` set (D37), the default.
+    #[default]
+    Error,
+    /// Pass.
+    Pass,
+    /// The normal deny (D38).
+    Deny,
+}
+
+/// One application: a name the integration selects, its SecLang, and its evaluation budget.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Application {
     /// `name`: unique and not empty.
@@ -103,6 +119,11 @@ pub struct Application {
     /// `directives`: inline SecLang, which may `Include` embedded files (D30) or files on disk, relative to the
     /// config file.
     pub directives: String,
+    /// `evaluation_timeout`, the application's or else the top-level one: how long an evaluation may run once a
+    /// worker took it (D85); default `200ms`.
+    pub evaluation_timeout: Duration,
+    /// `on_timeout`, the application's or else the top-level one; default `error`.
+    pub on_timeout: OnTimeout,
 }
 
 /// The checked config.
@@ -258,6 +279,8 @@ struct RawConfig {
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
     queue_timeout: Option<Interval>,
+    evaluation_timeout: Option<Interval>,
+    on_timeout: Option<OnTimeout>,
     audit_log: Option<PathBuf>,
     metrics: Option<RawMetrics>,
     reload: Option<RawReload>,
@@ -269,6 +292,8 @@ struct RawApplication {
     name: String,
     #[serde(default)]
     directives: String,
+    evaluation_timeout: Option<Interval>,
+    on_timeout: Option<OnTimeout>,
     response_check: Option<IgnoredAny>,
     transaction_ttl_ms: Option<IgnoredAny>,
     log_level: Option<IgnoredAny>,
@@ -334,6 +359,11 @@ impl TryFrom<RawConfig> for Config {
             applications.push(Application {
                 name: app.name,
                 directives: app.directives,
+                evaluation_timeout: app
+                    .evaluation_timeout
+                    .or(raw.evaluation_timeout)
+                    .map_or(DEFAULT_EVALUATION_TIMEOUT, |interval| interval.0),
+                on_timeout: app.on_timeout.or(raw.on_timeout).unwrap_or_default(),
             });
         }
         if let Some(default) = &raw.default_application
@@ -552,6 +582,36 @@ mod tests {
     }
 
     #[test]
+    fn an_application_overrides_the_top_level_evaluation_budget() {
+        let config = parse(
+            "bind: 127.0.0.1:1\n\
+             evaluation_timeout: 1s\n\
+             on_timeout: pass\n\
+             applications:\n\
+             \x20 - name: own\n\
+             \x20   evaluation_timeout: 50ms\n\
+             \x20   on_timeout: deny\n\
+             \x20 - name: inherited\n",
+        )
+        .unwrap();
+        let budget = |app: &Application| (app.evaluation_timeout, app.on_timeout);
+        assert_eq!(
+            budget(&config.applications[0]),
+            (Duration::from_millis(50), OnTimeout::Deny)
+        );
+        assert_eq!(
+            budget(&config.applications[1]),
+            (Duration::from_secs(1), OnTimeout::Pass)
+        );
+        let defaults = parse("bind: 127.0.0.1:1\napplications:\n  - name: a\n").unwrap();
+        assert_eq!(
+            budget(&defaults.applications[0]),
+            (Duration::from_millis(200), OnTimeout::Error)
+        );
+        assert!(message("bind: 127.0.0.1:1\non_timeout: drop\n").contains("on_timeout"));
+    }
+
+    #[test]
     fn unknown_keys_are_rejected_at_every_level() {
         assert!(message("bind: 127.0.0.1:1\nbogus: 1\n").contains("bogus"));
         assert!(
@@ -686,19 +746,50 @@ mod properties {
         "log_format",
     ];
 
-    fn applications() -> impl Strategy<Value = Vec<(Application, Vec<&'static str>)>> {
+    fn on_timeout() -> impl Strategy<Value = Option<(&'static str, OnTimeout)>> {
+        prop::option::of(prop::sample::select(
+            &[
+                ("error", OnTimeout::Error),
+                ("pass", OnTimeout::Pass),
+                ("deny", OnTimeout::Deny),
+            ][..],
+        ))
+    }
+
+    /// An application as written: its name, its directives, the ignored keys it sets, and its own
+    /// `evaluation_timeout` and `on_timeout` if any.
+    #[derive(Clone, Debug)]
+    struct Written {
+        name: String,
+        directives: String,
+        ignored: Vec<&'static str>,
+        evaluation_timeout: Option<(String, Duration)>,
+        on_timeout: Option<(&'static str, OnTimeout)>,
+    }
+
+    fn applications() -> impl Strategy<Value = Vec<Written>> {
         prop::collection::btree_map(
             ".{1,12}",
             (
                 ".{0,40}",
                 prop::sample::subsequence(&IGNORED[..], 0..=IGNORED.len()),
+                prop::option::of(interval()),
+                on_timeout(),
             ),
             0..4,
         )
         .prop_map(|applications| {
             applications
                 .into_iter()
-                .map(|(name, (directives, ignored))| (Application { name, directives }, ignored))
+                .map(
+                    |(name, (directives, ignored, evaluation_timeout, on_timeout))| Written {
+                        name,
+                        directives,
+                        ignored,
+                        evaluation_timeout,
+                        on_timeout,
+                    },
+                )
                 .collect()
         })
     }
@@ -715,6 +806,8 @@ mod properties {
             workers in 1..512_usize,
             queue_size in 1..65_536_usize,
             queue_timeout in interval(),
+            evaluation_timeout in prop::option::of(interval()),
+            on_timeout in on_timeout(),
             audit_log in prop::option::of(prop_oneof![
                 Just("/dev/stdout".to_owned()),
                 Just("/dev/stderr".to_owned()),
@@ -737,22 +830,34 @@ mod properties {
                 ignored.push("log_file".to_owned());
             }
             let default_application = (has_default && !applications.is_empty())
-                .then(|| applications[default.index(applications.len())].0.name.clone());
+                .then(|| applications[default.index(applications.len())].name.clone());
             if let Some(default) = &default_application {
                 line(format!("default_application: {}", quoted(default)));
             }
             line(if applications.is_empty() { "applications: []" } else { "applications:" }.to_owned());
-            for (application, keys) in &applications {
+            for application in &applications {
                 line(format!("  - name: {}", quoted(&application.name)));
                 line(format!("    directives: {}", quoted(&application.directives)));
-                for key in keys {
+                for key in &application.ignored {
                     line(format!("    {key}: 1"));
                     ignored.push(format!("applications.{}.{key}", application.name));
+                }
+                if let Some((interval, _)) = &application.evaluation_timeout {
+                    line(format!("    evaluation_timeout: {interval}"));
+                }
+                if let Some((answer, _)) = application.on_timeout {
+                    line(format!("    on_timeout: {answer}"));
                 }
             }
             line(format!("workers: {workers}"));
             line(format!("queue_size: {queue_size}"));
             line(format!("queue_timeout: {}", queue_timeout.0));
+            if let Some((interval, _)) = &evaluation_timeout {
+                line(format!("evaluation_timeout: {interval}"));
+            }
+            if let Some((answer, _)) = on_timeout {
+                line(format!("on_timeout: {answer}"));
+            }
             if let Some(path) = &audit_log {
                 line(format!("audit_log: {}", quoted(path)));
             }
@@ -767,7 +872,18 @@ mod properties {
                 log_level: log_level.1,
                 log_format: log_format.1,
                 default_application,
-                applications: applications.into_iter().map(|(application, _)| application).collect(),
+                applications: applications
+                    .into_iter()
+                    .map(|written| Application {
+                        name: written.name,
+                        directives: written.directives,
+                        evaluation_timeout: written
+                            .evaluation_timeout
+                            .or_else(|| evaluation_timeout.clone())
+                            .map_or(Duration::from_millis(200), |(_, duration)| duration),
+                        on_timeout: written.on_timeout.or(on_timeout).map_or(OnTimeout::Error, |(_, answer)| answer),
+                    })
+                    .collect(),
                 workers: NonZeroUsize::new(workers).expect("one or more"),
                 queue_size: NonZeroUsize::new(queue_size).expect("one or more"),
                 queue_timeout: queue_timeout.1,

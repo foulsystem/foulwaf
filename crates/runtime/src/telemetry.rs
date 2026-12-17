@@ -10,7 +10,7 @@ use metrics::{
     Unit, counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram,
 };
 
-use crate::request::{Evaluation, Failure};
+use crate::request::{Evaluation, Failure, Summary};
 
 /// The buckets of `foulwaf_inbound_anomaly_score`, coraza-spoa's (`internal/metrics.go:44`). The exporter is the
 /// app's, so it sets them.
@@ -30,6 +30,10 @@ pub struct Stats {
     pub panics: u64,
     /// Evaluations the engine refused.
     pub engine_errors: u64,
+    /// Evaluations that passed their deadline, whatever `on_timeout` answered (D85).
+    pub timeouts: u64,
+    /// Requests answered with an error because their evaluation passed its deadline under `on_timeout: error`.
+    pub timeout_errors: u64,
     /// Requests that named no known application and found no default.
     pub unknown_application: u64,
     /// Audit lines dropped: the channel was full, or the sink failed.
@@ -50,6 +54,8 @@ pub(crate) struct Counters {
     expired: AtomicU64,
     panics: AtomicU64,
     engine_errors: AtomicU64,
+    timeouts: AtomicU64,
+    timeout_errors: AtomicU64,
     unknown_application: AtomicU64,
     audit_dropped: AtomicU64,
     reloaded: AtomicU64,
@@ -71,6 +77,8 @@ impl Counters {
             expired: get(&self.expired),
             panics: get(&self.panics),
             engine_errors: get(&self.engine_errors),
+            timeouts: get(&self.timeouts),
+            timeout_errors: get(&self.timeout_errors),
             unknown_application: get(&self.unknown_application),
             audit_dropped: get(&self.audit_dropped),
             reloaded: get(&self.reloaded),
@@ -84,7 +92,8 @@ impl Counters {
         counter!("foulwaf_requests_total", "application" => application.to_owned()).increment(1);
     }
 
-    /// A failure that answers a request with `error` set (D40). The caller names the application when it knows it.
+    /// A failure that answers a request with `error` set (D40). The caller names the application when it knows it
+    /// and no finished transaction counted the request already.
     pub(crate) fn failure(&self, failure: &Failure, application: Option<&str>) {
         match failure {
             Failure::QueueFull => {
@@ -94,6 +103,7 @@ impl Counters {
             Failure::Expired => bump(&self.expired),
             Failure::Panicked => bump(&self.panics),
             Failure::Engine(_) => bump(&self.engine_errors),
+            Failure::Timeout => bump(&self.timeout_errors),
             Failure::UnknownApplication(_) => bump(&self.unknown_application),
             Failure::Stopped => {}
         }
@@ -112,6 +122,13 @@ impl Counters {
             )
             .increment(1);
         }
+    }
+
+    /// An evaluation of `application` that passed its deadline (D85).
+    pub(crate) fn timeout(&self, application: &str) {
+        bump(&self.timeouts);
+        counter!("foulwaf_evaluation_timeout_total", "application" => application.to_owned())
+            .increment(1);
     }
 
     pub(crate) fn audit_dropped(&self) {
@@ -174,17 +191,25 @@ impl ReloadResult {
 /// What a finished transaction records (coraza-spoa's `recordTransactionMetrics`,
 /// `internal/metrics.go:78-124`), and the engine time per phase.
 ///
-/// `outcome` is `deny` when the engine enforced an interruption and `allow` otherwise: the engine's interruption
-/// carries no action, so `drop` and `redirect` do not exist here. `mode` is `detect_only` when the engine recorded
+/// `outcome` is the `answer`: `deny` when it denies, `error` when it is an error (a timeout under `on_timeout:
+/// error`, D85) and `allow` otherwise. The engine's interruption carries no action, so `drop` and `redirect` do not
+/// exist here. `mode` is `detect_only` when the engine recorded
 /// an interruption it did not enforce, which is the only trace `DetectionOnly` leaves in a verdict. `suspicious` is
 /// an allowed request with a positive score the engine would not have denied: the engine does not expose
 /// CRS's threshold.
-pub(crate) fn transaction(application: &str, evaluation: &Evaluation, waited: Duration) {
+pub(crate) fn transaction(
+    application: &str,
+    evaluation: &Evaluation,
+    answer: &Result<Summary, Failure>,
+    waited: Duration,
+) {
     let verdict = &evaluation.verdict;
-    let outcome = if verdict.interruption.is_some() {
-        "deny"
-    } else {
-        "allow"
+    let outcome = match answer {
+        Ok(Summary {
+            denial: Some(_), ..
+        }) => "deny",
+        Ok(_) => "allow",
+        Err(_) => "error",
     };
     let mode = if verdict.would_interrupt.is_some() {
         "detect_only"
@@ -314,6 +339,10 @@ pub(crate) fn describe() {
     describe_counter!(
         "foulwaf_audit_dropped_total",
         "Audit lines dropped because the channel was full or the sink failed."
+    );
+    describe_counter!(
+        "foulwaf_evaluation_timeout_total",
+        "Evaluations that passed evaluation_timeout, whatever on_timeout answered."
     );
     describe_counter!(
         "foulwaf_errors_total",

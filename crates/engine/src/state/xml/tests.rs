@@ -3,6 +3,7 @@
 
 use super::tables::{AUTO_CLOSE, HTML_ENTITY};
 use super::{entity, in_character_range, is_name, proc_inst, quote, read};
+use crate::deadline::Deadline;
 
 fn texts(values: &[Vec<u8>]) -> Vec<String> {
     values
@@ -12,15 +13,17 @@ fn texts(values: &[Vec<u8>]) -> Vec<String> {
 }
 
 fn content(body: &str) -> Vec<String> {
-    read(body.as_bytes(), false).map_or_else(|_| vec!["<error>".into()], |p| texts(&p.content))
+    read(body.as_bytes(), false, &mut Deadline::default())
+        .map_or_else(|_| vec!["<error>".into()], |p| texts(&p.content))
 }
 
 fn attributes(body: &str) -> Vec<String> {
-    read(body.as_bytes(), false).map_or_else(|_| vec!["<error>".into()], |p| texts(&p.attributes))
+    read(body.as_bytes(), false, &mut Deadline::default())
+        .map_or_else(|_| vec!["<error>".into()], |p| texts(&p.attributes))
 }
 
 fn failure(body: &[u8]) -> String {
-    match read(body, false) {
+    match read(body, false, &mut Deadline::default()) {
         Ok(_) => "ok".into(),
         Err(error) => String::from_utf8_lossy(&error.message).into_owned(),
     }
@@ -100,7 +103,7 @@ fn billion_laughs_and_quadratic_blowup_stay_what_they_are() {
     body.push_str("\">]><a>");
     body.push_str(&"&x;".repeat(50_000));
     body.push_str("</a>");
-    let parsed = read(body.as_bytes(), false).ok();
+    let parsed = read(body.as_bytes(), false, &mut Deadline::default()).ok();
     assert_eq!(
         parsed.map(|p| p.content.iter().map(Vec::len).sum::<usize>()),
         Some(150_000)
@@ -172,17 +175,17 @@ fn invalid_utf8_and_forbidden_characters_fail() {
 
 #[test]
 fn a_failure_keeps_nothing_and_a_cut_ends_the_read() {
-    assert!(read(b"<a>x<![CDATA[ab", false).is_err());
-    let cut = read(b"<a>x<![CDATA[ab", true).ok();
+    assert!(read(b"<a>x<![CDATA[ab", false, &mut Deadline::default()).is_err());
+    let cut = read(b"<a>x<![CDATA[ab", true, &mut Deadline::default()).ok();
     assert_eq!(
         cut.map(|p| texts(&p.content)),
         Some(vec!["x".to_owned()]),
         "a CDATA the cut left open ends the read"
     );
-    assert!(read(b"<a>x\xe2\x82", false).is_err());
-    assert!(read(b"<a>x\xe2\x82", true).is_ok());
+    assert!(read(b"<a>x\xe2\x82", false, &mut Deadline::default()).is_err());
+    assert!(read(b"<a>x\xe2\x82", true, &mut Deadline::default()).is_ok());
     assert!(
-        read(b"<a></b>", true).is_err(),
+        read(b"<a></b>", true, &mut Deadline::default()).is_err(),
         "a cut does not excuse a wrong end tag"
     );
 }
@@ -219,7 +222,7 @@ fn a_long_name_costs_nothing_per_token() {
     let name = "a".repeat(100_000);
     let body = format!("<{name}>{}", "<!---->".repeat(50_000));
     let started = std::time::Instant::now();
-    assert!(read(body.as_bytes(), false).is_ok());
+    assert!(read(body.as_bytes(), false, &mut Deadline::default()).is_ok());
     assert!(
         started.elapsed() < std::time::Duration::from_secs(2),
         "{:?}",

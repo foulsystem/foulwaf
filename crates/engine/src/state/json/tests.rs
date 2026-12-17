@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
 use super::{Error, Limits, Outcome, flatten};
+use crate::deadline::Deadline;
 
 fn limit(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN)
@@ -18,6 +19,7 @@ fn run_with(body: &[u8], depth: usize, arguments: usize) -> (Vec<(String, String
             depth: limit(depth),
             arguments: limit(arguments),
         },
+        &mut Deadline::default(),
         |name, value| {
             entries.push((
                 String::from_utf8_lossy(name).into_owned(),

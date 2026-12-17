@@ -54,6 +54,7 @@ use std::fmt::Write as _;
 use super::gostr::quote;
 
 use self::tables::{AUTO_CLOSE, FIRST, HTML_ENTITY, SECOND};
+use crate::deadline::Deadline;
 
 /// What [`read`] found in a well-formed (or tolerated) document.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -73,14 +74,15 @@ pub(crate) struct Error {
 }
 
 /// `readXML`: the attributes and the content of `body`. `cut`: the integration cut the body short (D35), so the
-/// failures a cut causes end the read as `unexpected EOF` does.
+/// failures a cut causes end the read as `unexpected EOF` does. The read also ends, keeping what it read, once
+/// `deadline` passed (D85); each token is a step.
 ///
 /// # Errors
 ///
 /// [`Error`] when Go's decoder rejects the document, other than by its end coming too soon.
-pub(crate) fn read(body: &[u8], cut: bool) -> Result<Parsed, Error> {
+pub(crate) fn read(body: &[u8], cut: bool, deadline: &mut Deadline) -> Result<Parsed, Error> {
     let mut decoder = Decoder::new(body);
-    loop {
+    while !deadline.step(1) {
         match decoder.token() {
             Ok(()) => {}
             Err(Halt::End) => break,

@@ -9,6 +9,7 @@ use std::borrow::Cow;
 
 use super::{Collections, Variable};
 use crate::compile::BodyConfig;
+use crate::deadline::Deadline;
 use crate::seclang::LimitAction;
 
 /// The body going past `SecRequestBodyLimit` under the `Reject` action.
@@ -157,7 +158,9 @@ impl Collections<'_> {
     /// Nothing happens without `SecRequestBodyAccess On` or with an empty body. With no processor named, `ctl:
     /// forceRequestBodyVariable=On` makes it `URLENCODED`; a body with no processor stays unparsed. A processor
     /// that does not exist, or that fails, is `REQBODY_ERROR`, with the message rule 200002 logs ([`Self::fail_body`]).
-    pub(crate) fn process_body(&mut self) {
+    ///
+    /// The JSON and XML walks stop once `deadline` passed (D85); what they read until then is kept.
+    pub(crate) fn process_body(&mut self, deadline: &mut Deadline) {
         if !self.body.config.access || self.body.buffer.is_empty() {
             return;
         }
@@ -171,8 +174,8 @@ impl Collections<'_> {
         match processor {
             Processor::None => {}
             Processor::Urlencoded => self.parse_urlencoded(),
-            Processor::Json => self.parse_json(),
-            Processor::Xml => self.parse_xml(),
+            Processor::Json => self.parse_json(deadline),
+            Processor::Xml => self.parse_xml(deadline),
             Processor::Multipart => self.parse_multipart(),
             Processor::Unknown => self.fail_body(b"invalid body processor"),
         }
@@ -231,13 +234,13 @@ impl Collections<'_> {
     /// the cut is what made the document invalid, and Coraza, which fails every cut body, is the side D34 check 3
     /// excludes. A recursion or budget failure is a property of the prefix itself, so it is reported either way
     /// (the depth limit is the GHSA-6gcq protection).
-    fn parse_json(&mut self) {
+    fn parse_json(&mut self, deadline: &mut Deadline) {
         let body = std::mem::take(&mut self.body.buffer);
         let limits = super::json::Limits {
             depth: self.body.config.json_depth_limit,
             arguments: self.argument_limit,
         };
-        let outcome = super::json::flatten(&body, limits, |name, value| {
+        let outcome = super::json::flatten(&body, limits, deadline, |name, value| {
             self.args_post.push(
                 &mut self.ids,
                 Cow::Owned(name.to_vec()),
@@ -262,9 +265,9 @@ impl Collections<'_> {
     /// failure is [`Self::fail_body`], with Go's message. **`ARGS_POST`, `REQUEST_BODY` and `REQUEST_BODY_LENGTH`
     /// stay unset**: only `urlencoded` and `raw` set them. On a body the integration cut (D35) the failures the cut
     /// causes are not reported, as for `json`: [`super::xml::read`] ends the read there, and keeps what it read.
-    fn parse_xml(&mut self) {
+    fn parse_xml(&mut self, deadline: &mut Deadline) {
         let body = std::mem::take(&mut self.body.buffer);
-        match super::xml::read(&body, self.body.truncated) {
+        match super::xml::read(&body, self.body.truncated, deadline) {
             Ok(parsed) => {
                 for (name, values) in [
                     (&b"//@*"[..], parsed.attributes),

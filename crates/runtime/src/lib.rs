@@ -15,7 +15,7 @@ mod sync;
 mod telemetry;
 
 pub use config::{
-    Application, AuditTarget, Bind, Config, ConfigError, ConfigFile, LogFormat, LogLevel,
+    Application, AuditTarget, Bind, Config, ConfigError, ConfigFile, LogFormat, LogLevel, OnTimeout,
 };
 pub use loader::{ContentHash, LoadError};
 pub use pool::Reply;

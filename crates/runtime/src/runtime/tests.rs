@@ -3,6 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
 
 use foulwaf_engine::{Connection, Program};
 
@@ -64,20 +65,21 @@ impl Fake {
             started,
             release: Mutex::new(release),
         };
-        let evaluator: Arc<Evaluator> = Arc::new(move |_: &Program, request: &Request| {
-            assert_ne!(request.id, "boom", "a panic the test asked for");
-            fake.started
-                .send(request.id.clone())
-                .expect("the test listens");
-            if request.id.starts_with("hold") {
-                fake.release
-                    .lock()
-                    .expect("not poisoned")
-                    .recv_timeout(WAIT)
-                    .expect("the test releases");
-            }
-            Ok(Evaluation::default())
-        });
+        let evaluator: Arc<Evaluator> =
+            Arc::new(move |_: &Program, request: &Request, _: Option<Instant>| {
+                assert_ne!(request.id, "boom", "a panic the test asked for");
+                fake.started
+                    .send(request.id.clone())
+                    .expect("the test listens");
+                if request.id.starts_with("hold") {
+                    fake.release
+                        .lock()
+                        .expect("not poisoned")
+                        .recv_timeout(WAIT)
+                        .expect("the test releases");
+                }
+                Ok(Evaluation::default())
+            });
         (evaluator, started_rx, release_tx)
     }
 }
@@ -268,8 +270,8 @@ fn the_poller_reloads_when_the_content_changes() {
         format!("bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\n{MAIN}  - name: other\n    directives: '{RULE}'\n"),
     )
     .unwrap();
-    let deadline = std::time::Instant::now() + WAIT;
-    while runtime.sha256() == first && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + WAIT;
+    while runtime.sha256() == first && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_ne!(runtime.sha256(), first);

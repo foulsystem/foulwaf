@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use foulwaf_engine::{Connection, Program, Verdict};
+use foulwaf_engine::{Connection, Error, Program, Verdict};
+
+use crate::config::OnTimeout;
 
 /// One request to evaluate, in the engine's terms (D29): the integration has already decoded its wire contract.
 #[derive(Clone, Debug)]
@@ -89,9 +91,13 @@ pub enum Failure {
     /// The request names no known application and the config has no default.
     #[error("unknown application {0:?} and no default_application")]
     UnknownApplication(String),
+    /// The evaluation passed `evaluation_timeout` before any interruption, and the application's `on_timeout` is
+    /// `error` (D85).
+    #[error("the evaluation took longer than evaluation_timeout")]
+    Timeout,
     /// The engine refused the transaction.
     #[error("the engine failed: {0}")]
-    Engine(#[from] foulwaf_engine::Error),
+    Engine(#[from] Error),
     /// The runtime is shutting down.
     #[error("the runtime is stopped")]
     Stopped,
@@ -105,6 +111,7 @@ impl Failure {
             Self::Expired => "expired",
             Self::Panicked => "panic",
             Self::UnknownApplication(_) => "unknown_application",
+            Self::Timeout => "timeout",
             Self::Engine(_) => "engine",
             Self::Stopped => "stopped",
         }
@@ -126,27 +133,61 @@ impl Evaluation {
     }
 }
 
+/// What a request is answered with: the verdict's, unless the evaluation passed its deadline before any
+/// interruption, when `on_timeout` decides (D85).
+pub(crate) fn answer(verdict: &Verdict, on_timeout: OnTimeout) -> Result<Summary, Failure> {
+    let summary = Summary::of(verdict);
+    if !verdict.deadline_exceeded || verdict.interruption.is_some() {
+        return Ok(summary);
+    }
+    match on_timeout {
+        OnTimeout::Error => Err(Failure::Timeout),
+        OnTimeout::Pass => Ok(summary),
+        OnTimeout::Deny => Ok(Summary {
+            denial: Some(Denial {
+                status: 403,
+                rule_id: 0,
+            }),
+            ..summary
+        }),
+    }
+}
+
 /// Runs `request` through one transaction of `program`: headers, then the body unless the headers already
-/// interrupted, then logging.
-pub(crate) fn evaluate(program: &Program, request: &Request) -> Result<Evaluation, Failure> {
+/// interrupted or passed the `deadline`, then logging, which yields the verdict so far after a deadline (D85).
+pub(crate) fn evaluate(
+    program: &Program,
+    request: &Request,
+    deadline: Option<Instant>,
+) -> Result<Evaluation, Failure> {
     let mut transaction = program.transaction(request.connection);
+    if let Some(deadline) = deadline {
+        transaction.set_deadline(deadline);
+    }
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
         transaction.request_header(name, value);
     }
     let started = Instant::now();
-    let interrupted = transaction.process_request_headers()?.is_some();
+    let stopped = match transaction.process_request_headers() {
+        Ok(interruption) => interruption.is_some(),
+        Err(Error::DeadlineExceeded) => true,
+        Err(error) => return Err(error.into()),
+    };
     let request_headers = started.elapsed();
 
     let started = Instant::now();
-    if !interrupted {
+    if !stopped {
         // A body over `SecRequestBodyLimit` under `Reject` interrupts the transaction itself (D59): the phase
         // below returns that interruption, so the error carries nothing more.
         let _ = transaction.request_body_chunk(&request.body);
         if request.body_truncated {
             transaction.request_body_truncated();
         }
-        transaction.process_request_body()?;
+        match transaction.process_request_body() {
+            Ok(_) | Err(Error::DeadlineExceeded) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     let request_body = started.elapsed();
 
@@ -218,5 +259,93 @@ mod tests {
             ..Verdict::default()
         };
         assert_eq!(Summary::of(&verdict).denial, None);
+    }
+
+    /// `on_timeout` answers a timed-out evaluation, and only one that no interruption came before (D85).
+    #[test]
+    fn on_timeout_answers_a_timeout_without_interruption() {
+        let timed_out = Verdict {
+            matched_rules: vec![rule(942_100, "SQLi")],
+            deadline_exceeded: true,
+            ..Verdict::default()
+        };
+        assert!(matches!(
+            answer(&timed_out, OnTimeout::Error),
+            Err(Failure::Timeout)
+        ));
+        let passed = answer(&timed_out, OnTimeout::Pass).ok();
+        assert_eq!(passed.as_ref().map(|summary| summary.denial), Some(None));
+        assert_eq!(passed.map(|summary| summary.rule_ids), Some(vec![942_100]));
+        let denied = answer(&timed_out, OnTimeout::Deny)
+            .ok()
+            .and_then(|summary| summary.denial);
+        assert_eq!(
+            denied,
+            Some(Denial {
+                status: 403,
+                rule_id: 0
+            })
+        );
+
+        let interrupted = Verdict {
+            interruption: Some(Interruption {
+                rule_id: 949_110,
+                status: 403,
+                phase: Phase::RequestHeaders,
+            }),
+            ..timed_out
+        };
+        let denied = answer(&interrupted, OnTimeout::Error)
+            .ok()
+            .and_then(|summary| summary.denial);
+        assert_eq!(
+            denied,
+            Some(Denial {
+                status: 403,
+                rule_id: 949_110
+            })
+        );
+        assert!(
+            answer(&Verdict::default(), OnTimeout::Deny)
+                .is_ok_and(|summary| summary.denial.is_none())
+        );
+    }
+
+    /// A deadline already passed stops the evaluation before any rule, and still yields a verdict.
+    #[test]
+    fn a_passed_deadline_yields_the_verdict_so_far() {
+        struct NoFiles;
+        impl foulwaf_engine::Resolver for NoFiles {
+            fn resolve(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let rules = foulwaf_engine::Source {
+            name: "rules.conf",
+            text: b"SecRuleEngine On\nSecRule REQUEST_METHOD \"@streq GET\" \"id:1,phase:1,deny,status:403,log\"\n",
+        };
+        let program = Program::compile(&[rules], &NoFiles).expect("the rules compile");
+        let request = Request {
+            application: None,
+            id: "t".to_owned(),
+            connection: Connection {
+                client_addr: std::net::Ipv4Addr::LOCALHOST.into(),
+                client_port: 1,
+                server_addr: std::net::Ipv4Addr::LOCALHOST.into(),
+                server_port: 80,
+            },
+            method: b"GET".to_vec(),
+            uri: b"/".to_vec(),
+            proto: b"HTTP/1.1".to_vec(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            body_truncated: false,
+        };
+        let late = evaluate(&program, &request, Some(Instant::now())).expect("a verdict");
+        assert!(late.verdict.deadline_exceeded);
+        assert_eq!(late.verdict.interruption, None);
+        let in_time = evaluate(&program, &request, None).expect("a verdict");
+        assert!(!in_time.verdict.deadline_exceeded);
+        assert!(in_time.verdict.interruption.is_some());
     }
 }

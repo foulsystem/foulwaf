@@ -292,8 +292,9 @@ impl Runtime {
                     .applications
                     .iter()
                     .find(|loaded| *loaded.name == *app.name)
+                    .map(|loaded| (app, loaded))
             });
-        let Some(application) = selected else {
+        let Some((budget, application)) = selected else {
             let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
             self.state.counters.failure(&failure, None);
             return pool::failed(failure);
@@ -303,6 +304,8 @@ impl Runtime {
             application: Arc::clone(&application.name),
             program: Arc::clone(&application.program),
             sha256: Arc::clone(&active.loaded.hex),
+            evaluation_timeout: budget.evaluation_timeout,
+            on_timeout: budget.on_timeout,
         };
         self.pool.submit(selected, request, config.queue_timeout)
     }

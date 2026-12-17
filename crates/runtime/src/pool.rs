@@ -13,7 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 use foulwaf_engine::Program;
 
 use crate::audit::{self, AuditQueue};
-use crate::request::{Evaluation, Failure, Request, Summary};
+use crate::config::OnTimeout;
+use crate::request::{self, Evaluation, Failure, Request, Summary};
 use crate::sync::Mutex;
 use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use crate::sync::thread::{self, JoinHandle};
@@ -22,16 +23,20 @@ use crate::telemetry::{self, Counters};
 /// What a submitted request comes back through. It can be awaited by any executor or blocked on (`recv`).
 pub type Reply = oneshot::Receiver<Result<Summary, Failure>>;
 
-/// How the pool runs one request on one program. [`evaluate`](crate::request::evaluate) in production; a test puts
-/// its own to hold a thread or to panic.
-pub(crate) type Evaluator = dyn Fn(&Program, &Request) -> Result<Evaluation, Failure> + Send + Sync;
+/// How the pool runs one request on one program, up to a deadline (D85). [`evaluate`](crate::request::evaluate) in
+/// production; a test puts its own to hold a thread or to panic.
+pub(crate) type Evaluator =
+    dyn Fn(&Program, &Request, Option<Instant>) -> Result<Evaluation, Failure> + Send + Sync;
 
-/// The program a request was assigned at submission, and what identifies it.
+/// The program a request was assigned at submission, what identifies it, and its application's evaluation
+/// budget (D85).
 #[derive(Clone, Debug)]
 pub(crate) struct Selected {
     pub(crate) application: Arc<str>,
     pub(crate) program: Arc<Program>,
     pub(crate) sha256: Arc<str>,
+    pub(crate) evaluation_timeout: Duration,
+    pub(crate) on_timeout: OnTimeout,
 }
 
 struct Job {
@@ -189,8 +194,24 @@ impl Worker {
         // The guard covers the metrics, the audit line and the summary too: a panic anywhere in the job answers
         // that one request and the thread keeps serving (D40).
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let evaluation = (self.evaluator)(&selected.program, request)?;
-            telemetry::transaction(application, &evaluation, waited);
+            // The deadline starts when the worker takes the job (D85); a budget past the end of time is none.
+            let deadline = Instant::now().checked_add(selected.evaluation_timeout);
+            let evaluation = match (self.evaluator)(&selected.program, request, deadline) {
+                Ok(evaluation) => evaluation,
+                Err(failure) => {
+                    self.counters.failure(&failure, Some(application));
+                    return Err(failure);
+                }
+            };
+            let answer = request::answer(&evaluation.verdict, selected.on_timeout);
+            telemetry::transaction(application, &evaluation, &answer, waited);
+            if evaluation.verdict.deadline_exceeded {
+                self.counters.timeout(application);
+            }
+            if let Err(failure) = &answer {
+                // The transaction is counted above, with the answer as its outcome.
+                self.counters.failure(failure, None);
+            }
             if let Some(audit) = &self.audit
                 && audit::is_logged(&evaluation.verdict)
             {
@@ -200,17 +221,14 @@ impl Worker {
                     application,
                     request,
                     &evaluation,
+                    &answer,
                     waited,
                 ));
             }
-            Ok(Summary::of(&evaluation.verdict))
+            answer
         }));
         match outcome {
-            Ok(Ok(summary)) => Ok(summary),
-            Ok(Err(failure)) => {
-                self.counters.failure(&failure, Some(application));
-                Err(failure)
-            }
+            Ok(answer) => answer,
             Err(payload) => {
                 let failure = Failure::Panicked;
                 self.counters.failure(&failure, Some(application));
@@ -305,19 +323,20 @@ mod schedules {
             Arc::new(Program::compile(&[source], &NoIncludes).expect("an empty program compiles"));
         shuttle::check_random(
             move || {
-                let evaluator: Arc<Evaluator> = Arc::new(|_: &Program, _: &Request| {
-                    Ok(Evaluation {
-                        verdict: Verdict {
-                            would_interrupt: Some(Interruption {
-                                rule_id: 949_110,
-                                status: 403,
-                                phase: Phase::RequestHeaders,
-                            }),
-                            ..Verdict::default()
-                        },
-                        ..Evaluation::default()
-                    })
-                });
+                let evaluator: Arc<Evaluator> =
+                    Arc::new(|_: &Program, _: &Request, _: Option<Instant>| {
+                        Ok(Evaluation {
+                            verdict: Verdict {
+                                would_interrupt: Some(Interruption {
+                                    rule_id: 949_110,
+                                    status: 403,
+                                    phase: Phase::RequestHeaders,
+                                }),
+                                ..Verdict::default()
+                            },
+                            ..Evaluation::default()
+                        })
+                    });
                 let counters = Arc::new(Counters::default());
                 let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
                 let (queue, writer) =
@@ -331,6 +350,8 @@ mod schedules {
                     application: Arc::from("main"),
                     program: Arc::clone(&program),
                     sha256: Arc::from("h"),
+                    evaluation_timeout: Duration::from_secs(3600),
+                    on_timeout: OnTimeout::Error,
                 };
                 let submitters: Vec<_> = (0..3)
                     .map(|submitter| {
@@ -518,7 +539,7 @@ mod properties {
             let outcomes = Arc::new(outcomes);
             let evaluator: Arc<Evaluator> = {
                 let (gate, outcomes) = (Arc::clone(&gate), Arc::clone(&outcomes));
-                Arc::new(move |_: &Program, request: &Request| {
+                Arc::new(move |_: &Program, request: &Request, _: Option<Instant>| {
                     gate.wait();
                     let index: usize = request.id.parse().expect("an index");
                     let would_interrupt = Some(Interruption { rule_id: 949_110, status: 403, phase: Phase::RequestHeaders });
@@ -539,7 +560,13 @@ mod properties {
                 .expect("the writer starts");
             let pool = Pool::start(workers, queue_size, &evaluator, Some(&queue), Arc::clone(&counters))
                 .expect("the pool starts");
-            let selected = Selected { application: Arc::from("main"), program, sha256: Arc::from("h") };
+            let selected = Selected {
+                application: Arc::from("main"),
+                program,
+                sha256: Arc::from("h"),
+                evaluation_timeout: Duration::from_secs(3600),
+                on_timeout: OnTimeout::Error,
+            };
             let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..submitters)
                     .map(|submitter| {
