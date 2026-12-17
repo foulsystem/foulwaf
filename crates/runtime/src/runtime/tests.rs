@@ -150,7 +150,7 @@ fn a_panic_answers_one_request_and_the_thread_survives() {
 }
 
 #[test]
-fn an_unknown_application_without_default_fails() {
+fn an_unknown_application_without_default_fails_and_the_runtime_answers_on() {
     let (evaluator, _started, _release) = Fake::evaluator();
     let file = ConfigFile::from_bytes(
         PathBuf::from("/nonexistent/foulwaf.yaml"),
@@ -170,6 +170,11 @@ fn an_unknown_application_without_default_fails() {
         Err(Failure::UnknownApplication(name)) if name == "other"
     ));
     assert_eq!(runtime.stats().unknown_application, 1);
+
+    // The error answers that request only.
+    let mut after = request("z");
+    after.application = Some("main".to_owned());
+    assert!(runtime.submit(after).recv_timeout(WAIT).unwrap().is_ok());
 }
 
 fn write_config(path: &std::path::Path, directives: &str) {
