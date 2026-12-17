@@ -213,10 +213,14 @@ fn a_reload_changes_the_verdict_and_the_hash_in_the_audit_line() {
 
 #[test]
 fn an_unknown_application_is_an_error_reply_not_a_stop() {
-    let text = "bind: 127.0.0.1:9000\napplications:\n  - name: main\n";
-    let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.as_bytes().to_vec())
+    // No `default_application`: an unknown name has nowhere to go.
+    let text = format!(
+        "bind: 127.0.0.1:9000\napplications:\n  - name: main\n    directives: {:?}\n",
+        crs_directives("")
+    );
+    let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
         .expect("the config is valid");
-    let runtime = Runtime::start(file).expect("an empty application compiles");
+    let runtime = Runtime::start(file).expect("CRS compiles");
     let mut other = request("x", BENIGN);
     other.application = Some("elsewhere".to_owned());
     let reply = runtime

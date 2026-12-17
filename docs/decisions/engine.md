@@ -370,7 +370,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** about 1000 lines of the engine are a port, with its tables, and a Go release that changes `encoding/xml` is a diff to read (REFERENCES.md pins go1.26.1). A request with a deeply nested XML body holds the frames of its open elements until the body limit.
 - **Revisit when:** Coraza changes `readXML` or its decoder options; a CRS rule reads `XML` with another XPath (D2); the Go release Coraza builds with changes `encoding/xml`; a profile shows the port.
 
-## D66: Config-time exclusions and plugin loading: Coraza's directives pinned by tests, an empty `Include` glob loads nothing (amends D53, D54)
+## D66: Config-time exclusions and plugin loading: Coraza's directives pinned by tests, an empty `Include` glob loads nothing (amends D53, D54; amended by D91)
 
 - **Decision:** M1 item 8 adds tests and one rule; the five directives of D54 compile as they did. Two divergences from Coraza (`coraza 4e7f9751:internal/seclang/`), each pinned by a test:
   - **A list of ids updates every id.** `SecRuleUpdateTargetById 100 102 "!ARGS:foo"` and `SecRuleUpdateActionById` with several ids update each one, and every single id must exist (D54). Coraza returns after the first single id of the list (`directives.go:1486-1490,1587-1591`), which reads as a slip: ModSecurity takes one id, and CRS's documentation says nothing of a list.

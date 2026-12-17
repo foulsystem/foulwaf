@@ -11,6 +11,12 @@ use crate::request::Evaluation;
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// A rule of phase 2, so that an application has one (D82).
+const RULE: &str = r#"SecRule ARGS "@rx x" "id:1,phase:2,pass""#;
+
+/// `applications:` with one application, `main`, holding `RULE`.
+const MAIN: &str = "applications:\n  - name: main\n    directives: 'SecRule ARGS \"@rx x\" \"id:1,phase:2,pass\"'\n";
+
 fn request(id: &str) -> Request {
     let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
     Request {
@@ -32,6 +38,7 @@ fn request(id: &str) -> Request {
 }
 
 fn config_file(extra: &str, directives: &str) -> ConfigFile {
+    let directives = format!("{directives}\n{RULE}");
     let text = format!(
         "bind: 127.0.0.1:9000\n{extra}default_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
     );
@@ -145,10 +152,9 @@ fn a_panic_answers_one_request_and_the_thread_survives() {
 #[test]
 fn an_unknown_application_without_default_fails() {
     let (evaluator, _started, _release) = Fake::evaluator();
-    let text = "bind: 127.0.0.1:9000\napplications:\n  - name: main\n";
     let file = ConfigFile::from_bytes(
         PathBuf::from("/nonexistent/foulwaf.yaml"),
-        text.as_bytes().to_vec(),
+        bare_config(RULE).into_bytes(),
     )
     .unwrap();
     let runtime = start(file, &evaluator);
@@ -167,6 +173,7 @@ fn an_unknown_application_without_default_fails() {
 }
 
 fn write_config(path: &std::path::Path, directives: &str) {
+    let directives = format!("{directives}\n{RULE}");
     let text = format!(
         "bind: 127.0.0.1:9000\ndefault_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
     );
@@ -231,11 +238,7 @@ fn a_reload_reports_the_settings_that_need_a_restart() {
     let (evaluator, _started, _release) = Fake::evaluator();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
 
-    std::fs::write(
-        &path,
-        "bind: 127.0.0.1:9001\nworkers: 3\napplications:\n  - name: main\n",
-    )
-    .unwrap();
+    std::fs::write(&path, format!("bind: 127.0.0.1:9001\nworkers: 3\n{MAIN}")).unwrap();
     let outcome = runtime.reload().unwrap();
     assert!(outcome.changed);
     assert!(outcome.restart_required.contains(&"bind"));
@@ -248,7 +251,7 @@ fn the_poller_reloads_when_the_content_changes() {
     let path = dir.path().join("foulwaf.yaml");
     std::fs::write(
         &path,
-        "bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\napplications:\n  - name: main\n",
+        format!("bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\n{MAIN}"),
     )
     .unwrap();
     let (evaluator, _started, _release) = Fake::evaluator();
@@ -257,7 +260,7 @@ fn the_poller_reloads_when_the_content_changes() {
 
     std::fs::write(
         &path,
-        "bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\napplications:\n  - name: main\n    directives: SecRuleEngine Off\n",
+        format!("bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\n{MAIN}  - name: other\n    directives: '{RULE}'\n"),
     )
     .unwrap();
     let deadline = std::time::Instant::now() + WAIT;
@@ -265,4 +268,76 @@ fn the_poller_reloads_when_the_content_changes() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_ne!(runtime.sha256(), first);
+}
+
+/// A config with one application `main` holding exactly `directives`.
+fn bare_config(directives: &str) -> String {
+    format!("bind: 127.0.0.1:9000\napplications:\n  - name: main\n    directives: {directives:?}\n")
+}
+
+#[test]
+fn an_application_without_request_rules_fails_to_load() {
+    for directives in [
+        "",
+        "SecRuleEngine On\nSecRequestBodyAccess On",
+        "SecAction \"id:9,phase:5,pass\"",
+    ] {
+        let file = ConfigFile::from_bytes(
+            PathBuf::from("/nonexistent/foulwaf.yaml"),
+            bare_config(directives).into_bytes(),
+        )
+        .unwrap();
+        let error = crate::loader::load(&file).unwrap_err();
+        assert!(
+            matches!(&error, LoadError::NoRequestRules { application } if application == "main"),
+            "{directives:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_include_in_the_directives_that_matches_nothing_fails_to_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    std::fs::create_dir(dir.path().join("rules")).unwrap();
+    std::fs::write(
+        dir.path().join("rules/a.conf"),
+        format!("Include plugins/*-before.conf\n{RULE}\n"),
+    )
+    .unwrap();
+
+    // A typo in the directives fails, even beside rules of phase 1 or 2.
+    std::fs::write(&path, bare_config(&format!("Include rules/*.cof\n{RULE}"))).unwrap();
+    let error = crate::loader::load(&ConfigFile::read(&path).unwrap()).unwrap_err();
+    assert!(
+        matches!(&error, LoadError::IncludeMatchesNothing { application, pattern }
+            if application == "main" && pattern == "rules/*.cof"),
+        "{error}"
+    );
+
+    // An empty glob inside an included file loads nothing, as before (D66).
+    std::fs::write(&path, bare_config("Include rules/*.conf")).unwrap();
+    assert!(crate::loader::load(&ConfigFile::read(&path).unwrap()).is_ok());
+}
+
+#[test]
+fn a_reload_to_an_application_without_request_rules_keeps_the_old_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write_config(&path, "");
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let before = runtime.sha256();
+
+    std::fs::write(&path, bare_config("Include rules/*.cof")).unwrap();
+    assert!(matches!(
+        runtime.reload().unwrap_err(),
+        LoadError::IncludeMatchesNothing { .. }
+    ));
+    std::fs::write(&path, bare_config("SecRuleEngine On")).unwrap();
+    assert!(matches!(
+        runtime.reload().unwrap_err(),
+        LoadError::NoRequestRules { .. }
+    ));
+    assert_eq!(runtime.sha256(), before);
 }

@@ -54,6 +54,20 @@ pub enum LoadError {
         /// The engine's error.
         source: CompileError,
     },
+    /// An `Include` written in an application's directives matched no file (D91).
+    #[error("application {application:?}: Include {pattern:?} matches no file")]
+    IncludeMatchesNothing {
+        /// The application.
+        application: String,
+        /// The pattern, as written.
+        pattern: String,
+    },
+    /// An application compiled to no rule of phase 1 or 2, so it would pass every request (D82).
+    #[error("application {application:?} has no rule of phase 1 or 2 and would pass every request")]
+    NoRequestRules {
+        /// The application.
+        application: String,
+    },
 }
 
 /// The name prefix of a glob input: `glob:<dir>/<pattern>`, whose digest covers the names the glob matched.
@@ -124,6 +138,17 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
                 application: app.name.clone(),
                 source,
             })?;
+        if let Some(pattern) = resolver.unmatched.take() {
+            return Err(LoadError::IncludeMatchesNothing {
+                application: app.name.clone(),
+                pattern,
+            });
+        }
+        if program.request_ops() == 0 {
+            return Err(LoadError::NoRequestRules {
+                application: app.name.clone(),
+            });
+        }
         let never_run = program.warnings();
         if !never_run.is_empty() {
             tracing::warn!(
@@ -205,6 +230,8 @@ fn content_hash<'a>(
 struct DiskAndEmbedded<'a> {
     config_dir: &'a Path,
     inputs: RefCell<Vec<Input>>,
+    /// The first pattern of an application's own directives that matched no file, which fails its load (D91).
+    unmatched: RefCell<Option<String>>,
 }
 
 impl<'a> DiskAndEmbedded<'a> {
@@ -212,6 +239,7 @@ impl<'a> DiskAndEmbedded<'a> {
         Self {
             config_dir,
             inputs: RefCell::new(Vec::new()),
+            unmatched: RefCell::new(None),
         }
     }
 
@@ -267,7 +295,13 @@ impl Resolver for DiskAndEmbedded<'_> {
             _ => Vec::new(),
         };
         if found.is_empty() {
-            tracing::warn!(%pattern, %from, "an Include pattern matches no file: nothing is loaded for it");
+            if from.starts_with(INLINE_PREFIX) {
+                self.unmatched
+                    .borrow_mut()
+                    .get_or_insert_with(|| pattern.to_owned());
+            } else {
+                tracing::warn!(%pattern, %from, "an Include pattern matches no file: nothing is loaded for it");
+            }
         }
         found
     }
