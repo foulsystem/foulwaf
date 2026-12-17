@@ -4,13 +4,12 @@
 use std::time::Instant;
 
 /// How many steps go between two reads of the clock (D85).
-const STEPS: usize = 1024;
+pub(crate) const STEPS: usize = 1024;
 
 /// When a transaction must stop, and whether it has.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Deadline {
     /// No deadline: nothing stops the transaction.
-    #[default]
     None,
     /// The deadline is ahead, as far as the last read of the clock knows.
     Pending {
@@ -83,7 +82,7 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_reads_the_clock_every_1024_steps() {
+    fn the_clock_is_read_once_per_batch_of_steps() {
         let mut deadline = Deadline::new(Some(Instant::now()));
         for _ in 1..STEPS {
             assert!(!deadline.step(1));

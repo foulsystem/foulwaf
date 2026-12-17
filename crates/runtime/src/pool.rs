@@ -204,23 +204,23 @@ impl Worker {
                 }
             };
             let answer = request::answer(&evaluation.verdict, selected.on_timeout);
-            // Built before any counter moves: a panic in it leaves the counters as they were.
-            let line = self
+            // The line is built and pushed before any counter moves: a panic in either leaves the counters as they were,
+            // so the panic arm below counts the request once.
+            if let Some(audit) = self
                 .audit
                 .as_ref()
                 .filter(|_| audit::is_logged(&evaluation.verdict))
-                .map(|audit| {
-                    let line = audit::line(
-                        SystemTime::now(),
-                        &selected.sha256,
-                        application,
-                        request,
-                        &evaluation,
-                        &answer,
-                        waited,
-                    );
-                    (audit, line)
-                });
+            {
+                audit.push(audit::line(
+                    SystemTime::now(),
+                    &selected.sha256,
+                    application,
+                    request,
+                    &evaluation,
+                    &answer,
+                    waited,
+                ));
+            }
             telemetry::transaction(application, &evaluation, &answer, waited);
             // An evaluation that passed its deadline counts whatever `on_timeout` answered, phase 5 included.
             if evaluation.verdict.deadline_exceeded.is_some() {
@@ -229,9 +229,6 @@ impl Worker {
             if let Err(failure) = &answer {
                 // The transaction is counted above, with the answer as its outcome.
                 self.counters.failure(failure);
-            }
-            if let Some((audit, line)) = line {
-                audit.push(line);
             }
             answer
         }));
@@ -471,6 +468,8 @@ mod properties {
         Panics,
         /// Passes its deadline in phase 2 with no interruption, and is logged.
         TimedOut,
+        /// Passes its deadline in phase 5 only, and is logged: `on_timeout` does not apply.
+        TimedOutLate,
     }
 
     struct NoIncludes;
@@ -548,6 +547,7 @@ mod properties {
                 Outcome::Fails,
                 Outcome::Panics,
                 Outcome::TimedOut,
+                Outcome::TimedOutLate,
             ][..],
         )
     }
@@ -588,6 +588,10 @@ mod properties {
                             verdict: Verdict { deadline_exceeded: Some(Phase::RequestBody), ..Verdict::default() },
                             ..Evaluation::default()
                         }),
+                        Outcome::TimedOutLate => Ok(Evaluation {
+                            verdict: Verdict { deadline_exceeded: Some(Phase::Logging), ..Verdict::default() },
+                            ..Evaluation::default()
+                        }),
                     }
                 })
             };
@@ -619,7 +623,7 @@ mod properties {
                 handles.into_iter().flat_map(|handle| handle.join().expect("a submitter ends")).collect()
             });
             gate.open();
-            let (mut accepted, mut refused, mut logged, mut panics, mut fails, mut timed_out) = (0_usize, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+            let (mut accepted, mut refused, mut logged, mut panics, mut fails, mut timed_out, mut answered_by_timeout) = (0_usize, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
             for (index, reply) in replies {
                 // A oneshot holds one answer at most; `recv` fails if the job was dropped unanswered.
                 let answer = reply.recv().expect("an answer");
@@ -633,8 +637,11 @@ mod properties {
                     (Outcome::Logged, Ok(_)) => logged += 1,
                     (Outcome::Fails, Err(Failure::UnknownApplication(_))) => fails += 1,
                     (Outcome::Panics, Err(Failure::Panicked)) => panics += 1,
-                    (Outcome::TimedOut, Err(Failure::Timeout)) if on_timeout == OnTimeout::Error => { logged += 1; timed_out += 1; }
-                    (Outcome::TimedOut, Ok(_)) if on_timeout != OnTimeout::Error => { logged += 1; timed_out += 1; }
+                    (Outcome::TimedOut, Err(Failure::Timeout)) if on_timeout == OnTimeout::Error => { logged += 1; timed_out += 1; answered_by_timeout += 1; }
+                    // `pass` answers pass and `deny` answers the deny, as `on_timeout` says.
+                    (Outcome::TimedOut, Ok(summary)) if on_timeout != OnTimeout::Error && summary.denial.is_some() == (on_timeout == OnTimeout::Deny) => { logged += 1; timed_out += 1; }
+                    // A deadline that passes only in phase 5 leaves the answer as it was: counted, not answered.
+                    (Outcome::TimedOutLate, Ok(summary)) if summary.denial.is_none() => { logged += 1; timed_out += 1; }
                     (outcome, answer) => prop_assert!(false, "{outcome:?} answered {answer:?}"),
                 }
             }
@@ -647,9 +654,10 @@ mod properties {
             prop_assert_eq!(stats.queue_rejected, refused);
             prop_assert_eq!(stats.panics, panics);
             prop_assert_eq!(stats.unknown_application, fails);
-            // Each timed-out evaluation counts once, and is an error only when `on_timeout` says so.
+            // Each timed-out evaluation counts once, and is an error only when `on_timeout` says so and it stopped
+            // phase 1 or 2.
             prop_assert_eq!(stats.timeouts, timed_out);
-            prop_assert_eq!(stats.timeout_errors, if on_timeout == OnTimeout::Error { timed_out } else { 0 });
+            prop_assert_eq!(stats.timeout_errors, if on_timeout == OnTimeout::Error { answered_by_timeout } else { 0 });
             #[expect(clippy::naive_bytecount, reason = "a few short lines")]
             let lines = kept.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|byte| **byte == b'\n').count();
             prop_assert_eq!(u64::try_from(lines).expect("a few lines") + stats.audit_dropped, logged);

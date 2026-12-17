@@ -97,7 +97,7 @@ const DEFAULT_BODY_LIMIT: NonZeroUsize = match NonZeroUsize::new(134_217_728) {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            rule_engine: RuleEngine::default(),
+            rule_engine: RuleEngine::On,
             argument_limit: DEFAULT_ARGUMENT_LIMIT,
             body: BodyConfig::default(),
         }

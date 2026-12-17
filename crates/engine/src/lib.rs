@@ -41,6 +41,6 @@ pub use operator::libinjection;
 
 pub use program::{CompileError, Program, Resolver, Source, Warning};
 pub use transaction::{
-    BodyError, Connection, Error, Interruption, MatchedRule, Outcome, Phase, RuleEngine, Severity,
-    Transaction, Verdict,
+    BodyError, Connection, DEFAULT_DENY_STATUS, Error, Interruption, MatchedRule, Outcome, Phase,
+    RuleEngine, Severity, Transaction, Verdict,
 };

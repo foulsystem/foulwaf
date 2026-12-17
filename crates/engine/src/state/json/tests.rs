@@ -3,9 +3,10 @@
 
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
+use std::time::Instant;
 
 use super::{Error, Limits, Outcome, flatten};
-use crate::deadline::Deadline;
+use crate::deadline::{Deadline, STEPS};
 
 fn limit(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN)
@@ -19,7 +20,7 @@ fn run_with(body: &[u8], depth: usize, arguments: usize) -> (Vec<(String, String
             depth: limit(depth),
             arguments: limit(arguments),
         },
-        &mut Deadline::default(),
+        &mut Deadline::new(None),
         |name, value| {
             entries.push((
                 String::from_utf8_lossy(name).into_owned(),
@@ -285,6 +286,23 @@ fn the_flattened_form_has_a_byte_budget() {
             body.len()
         ))
     );
+}
+
+/// D85: the walk reads the clock once per batch of steps, so a deadline that passed ends it within one batch,
+/// with no outcome: no failure, and no cut to report.
+#[test]
+fn a_passed_deadline_ends_the_walk_within_one_batch_of_steps() {
+    let body = format!("[{}0]", "0,".repeat(STEPS * 4));
+    let limits = Limits {
+        depth: limit(1024),
+        arguments: limit(STEPS * 8),
+    };
+    let mut deadline = Deadline::new(Some(Instant::now()));
+    let mut emitted = 0_usize;
+    let outcome = flatten(body.as_bytes(), limits, &mut deadline, |_, _| emitted += 1);
+    assert!(deadline.passed());
+    assert_eq!(outcome, Outcome::default());
+    assert!(emitted <= STEPS, "{emitted} entries");
 }
 
 #[test]

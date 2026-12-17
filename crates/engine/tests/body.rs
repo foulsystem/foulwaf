@@ -47,7 +47,7 @@ fn run(
     if let Some(content_type) = content_type {
         transaction.request_header(b"Content-Type", content_type.as_bytes());
     }
-    transaction.process_request_headers().expect("phase 1");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
     let written = chunks
         .iter()
         .map(|chunk| transaction.request_body_chunk(chunk))
@@ -55,7 +55,7 @@ fn run(
     if truncated {
         transaction.request_body_truncated();
     }
-    transaction.process_request_body().expect("phase 2");
+    let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
     (written, transaction.process_logging().expect("phase 5"))
 }
 
@@ -200,7 +200,7 @@ fn reject_interrupts_with_413_and_no_rule() {
     let mut transaction = program.transaction(connection(), None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
-    transaction.process_request_headers().expect("phase 1");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
     assert!(transaction.request_body_chunk(b"a=1&b=2").is_ok());
     assert!(matches!(
         transaction.request_body_chunk(b"&attack=1"),

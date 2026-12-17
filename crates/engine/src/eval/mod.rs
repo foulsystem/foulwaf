@@ -56,7 +56,7 @@ use crate::deadline::Deadline;
 use crate::operator::{MacroSource, Scratch};
 use crate::seclang::{RuleEngine, Template};
 use crate::state::State;
-use crate::transaction::{Error, Interruption, MatchedRule, Outcome, Phase};
+use crate::transaction::{DEFAULT_DENY_STATUS, Error, Interruption, MatchedRule, Outcome, Phase};
 use crate::transform::CacheIdx;
 
 #[cfg(test)]
@@ -289,7 +289,9 @@ fn eval_op(
     if op.disposition == Disposition::Deny {
         flow.interrupt(Interruption {
             rule_id: op.id.0,
-            status: op.status.map_or(403, std::num::NonZeroU16::get),
+            status: op
+                .status
+                .map_or(DEFAULT_DENY_STATUS, std::num::NonZeroU16::get),
             phase: phase.phase(),
         });
     }

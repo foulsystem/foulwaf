@@ -42,15 +42,19 @@ pub enum Phase {
 
 /// How a phase ended (D85).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "enforce Outcome::Interrupted and handle DeadlineExceeded, or read both from the Verdict"]
 pub enum Outcome {
     /// The phase ran to its end and no rule has interrupted: go on to the next.
     Continue,
-    /// A rule interrupted, in this phase or an earlier one: the interruption to enforce.
+    /// The transaction was interrupted, in this phase or an earlier one: the interruption to enforce.
     Interrupted(Interruption),
     /// The deadline passed (D85): the phase stopped, and no later phase runs a rule. The rules that ran keep their
     /// effects, and [`Transaction::process_logging`] still returns the verdict.
     DeadlineExceeded,
 }
+
+/// The status of a deny that names none (D38, `coraza 4e7f9751:internal/actions/deny.go:36-42`).
+pub const DEFAULT_DENY_STATUS: u16 = 403;
 
 /// A rule's order to stop processing the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +62,7 @@ pub struct Interruption {
     /// The id of the rule that interrupted; 0 when no rule did: the body went past `SecRequestBodyLimit` under the
     /// `Reject` action, with status 413 (D59).
     pub rule_id: u32,
-    /// The HTTP status the rule asks for: its `status`, or 403 (`coraza
-    /// 4e7f9751:internal/actions/deny.go:36-42`).
+    /// The HTTP status the rule asks for: its `status`, or [`DEFAULT_DENY_STATUS`].
     pub status: u16,
     /// The phase the rule ran in.
     pub phase: Phase,
@@ -83,7 +86,7 @@ pub struct MatchedRule {
 }
 
 /// What [`Transaction::process_logging`] returns: what the transaction decided and what it matched.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     /// The interruption to enforce: the last one a rule asked for while `SecRuleEngine` was `On`. `None` under
     /// `DetectionOnly`.
@@ -105,6 +108,21 @@ pub struct Verdict {
     /// `SecRuleEngine` at the end of the transaction, after any `ctl:ruleEngine`: a runtime that enforces its own
     /// answer, as `on_timeout: deny` does, enforces it only when this is [`RuleEngine::On`].
     pub rule_engine: RuleEngine,
+}
+
+impl Default for Verdict {
+    /// A verdict with nothing matched and no deadline passed, under the engine's default mode, `SecRuleEngine On`.
+    fn default() -> Self {
+        Self {
+            interruption: None,
+            would_interrupt: None,
+            matched_rules: Vec::new(),
+            blocking_anomaly_score: 0,
+            detection_anomaly_score: 0,
+            deadline_exceeded: None,
+            rule_engine: RuleEngine::On,
+        }
+    }
 }
 
 /// A body that could not be buffered.
@@ -256,7 +274,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     ///
     /// Returns an [`Error`] when the transaction cannot go on.
     pub fn process_logging(mut self) -> Result<Verdict, Error> {
-        self.run(PhaseSlot::Logging)?;
+        let _ = self.run(PhaseSlot::Logging)?; // in the Verdict
         // Reporting only, and the one place the engine names a CRS variable (D58): a score that is absent, negative
         // or not a number reports as 0, one past `u32::MAX` as `u32::MAX`.
         let score = |key: &[u8]| {

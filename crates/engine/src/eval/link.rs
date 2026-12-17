@@ -34,7 +34,8 @@ pub(super) struct Hit {
 /// once per value).
 ///
 /// Each selected value and each hit is a step of the deadline (D85): one operation over a collection of millions of
-/// values stops at the deadline, not at its end.
+/// values stops at the deadline, not at its end. The first hit of a target is not a step: a match found before the
+/// deadline is always replayed, so a deny rule that matched still interrupts.
 pub(super) fn eval(
     compiled: &Compiled,
     op: &Op,
@@ -57,8 +58,8 @@ pub(super) fn eval(
         // for the next target (D51).
         let mut hits = std::mem::take(&mut flow.buffers.hits);
         collect(compiled, op, link, target, state, flow, &mut hits)?;
-        for hit in hits.drain(..) {
-            if flow.deadline.step(1) {
+        for (index, hit) in hits.drain(..).enumerate() {
+            if index > 0 && flow.deadline.step(1) {
                 return Err(Stop::DeadlineExceeded);
             }
             matched = true;

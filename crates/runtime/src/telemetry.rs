@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use foulwaf_engine::{MatchedRule, Severity};
+use foulwaf_engine::{MatchedRule, RuleEngine, Severity};
 use metrics::{
     Unit, counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram,
 };
@@ -197,10 +197,9 @@ impl ReloadResult {
 ///
 /// `outcome` is the `answer`: `deny` when it denies, `error` when it is an error (a timeout under `on_timeout:
 /// error`, D85) and `allow` otherwise. The engine's interruption carries no action, so `drop` and `redirect` do not
-/// exist here. `mode` is `detect_only` when the engine recorded
-/// an interruption it did not enforce, which is the only trace `DetectionOnly` leaves in a verdict. `suspicious` is
-/// an allowed request with a positive score the engine would not have denied: the engine does not expose
-/// CRS's threshold.
+/// exist here. `mode` is `detect_only` when the engine ended the transaction under `DetectionOnly`. `suspicious` is
+/// an allowed request with a positive score the engine would not have denied: the engine does not expose CRS's
+/// threshold.
 pub(crate) fn transaction(
     application: &str,
     evaluation: &Evaluation,
@@ -218,7 +217,7 @@ pub(crate) fn transaction(
         ),
         Err(_) => ("error", false),
     };
-    let mode = if verdict.would_interrupt.is_some() {
+    let mode = if verdict.rule_engine == RuleEngine::DetectionOnly {
         "detect_only"
     } else {
         "enforce"

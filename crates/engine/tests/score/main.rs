@@ -141,7 +141,7 @@ fn ours(request: &Request) -> Answer {
         Outcome::Interrupted(_)
     );
     if !stopped && transaction.request_body_chunk(&request.body).is_ok() {
-        transaction.process_request_body().expect("phase 2 runs");
+        let _ = transaction.process_request_body().expect("phase 2 runs"); // in the Verdict
     }
     let verdict = transaction.process_logging().expect("the transaction ends");
     Answer {
