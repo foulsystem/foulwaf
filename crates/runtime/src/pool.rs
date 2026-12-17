@@ -597,9 +597,12 @@ mod properties {
             };
             let counters = Arc::new(Counters::default());
             let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let (queue, writer) = audit::spawn(Box::new(Kept(Arc::clone(&kept))), audit_size, Arc::clone(&counters))
+            // One tuple, not two bindings: it drops the queue before the writer, whose drop waits for a thread that
+            // ends once the queue is gone. A failing case then unwinds instead of hanging, and proptest can shrink it.
+            let trail = audit::spawn(Box::new(Kept(Arc::clone(&kept))), audit_size, Arc::clone(&counters))
                 .expect("the writer starts");
-            let pool = Pool::start(workers, queue_size, &evaluator, Some(&queue), Arc::clone(&counters))
+            let (queue, _) = &trail;
+            let pool = Pool::start(workers, queue_size, &evaluator, Some(queue), Arc::clone(&counters))
                 .expect("the pool starts");
             let selected = Selected {
                 application: Arc::from("main"),
@@ -646,8 +649,7 @@ mod properties {
                 }
             }
             drop(pool);
-            drop(queue);
-            drop(writer);
+            drop(trail);
             prop_assert!(accepted >= outcomes.len().min(queue_size), "the queue holds {queue_size} jobs");
             prop_assert!(accepted <= workers + queue_size, "{accepted} accepted by {workers} workers");
             let stats = counters.stats();
