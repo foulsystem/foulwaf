@@ -8,7 +8,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** CRS, Coraza and ModSecurity are Apache-2.0; `barbacane-libinjection` is BSD-3, used as a dependency.
 - **Revisit when:** a dependency's licence conflicts.
 
-## D25: Workspace layout
+## D25: Workspace layout (amended by D80)
 
 - **Decision:** libraries in `crates/<name>` as package `foulwaf-<name>`; binaries in `apps/<name>`, one per integration, holding its wire contract and its `main` and nothing else (D29). Planned:
 
@@ -19,6 +19,7 @@ Repository conventions, Rust conventions, and how the work is done.
   | `crates/crowdsec` | `foulwaf-crowdsec` | CrowdSec ban list, behind the runtime's `crowdsec` feature (D41) |
   | `crates/oracle-client` | `foulwaf-oracle-client` | test support: the Rust client of `oracle/` for the parity tests; a dev-dependency only, never a dependency of the engine (D22) |
   | `apps/spoa` | `foulwaf-spoa` | the SPOE agent (D14–D18) |
+  | `apps/replay` | `foulwaf-replay` | replays captured requests against a config; the one app that is not an integration (D80) |
   | `conformance/` | — | in-process CRS regression runner and skip list (D21) |
   | `oracle/` | — | Go module running Coraza, and C libinjection through cgo (D62), for differential tests, never shipped (D22) |
   | `fuzz/` | `foulwaf-fuzz` | its own workspace, one target per parser (D22) |

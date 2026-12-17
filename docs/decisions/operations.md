@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77)
 
 - **Decision:** the agent reads one YAML file, given by `--config`. It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -63,7 +63,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.
 
-## D69: The runtime's pool, reload and reply (amends D29, D31, D40)
+## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78)
 
 - **Decision:** `foulwaf-runtime` is a library with one handle, `Runtime`; the apps own the process, the signals and the sockets.
   - **API:** `Runtime::start(ConfigFile)`, `submit(Request) -> oneshot::Receiver<Result<Summary, Failure>>`, `reload()`, `poll()`, `sha256()`, `stats()`. A `Request` is the engine's terms (method, target, headers, body, connection) plus the application name and the integration's id. A `Summary` is the denial (status, rule id), the attack-rule ids coraza-spoa exports (`internal/application.go:672-726`) and the blocking score. A `Failure` is what the integration answers with `error` set (D37): `QueueFull`, `Expired`, `Panicked`, `UnknownApplication`, `Engine`, `Stopped`.
@@ -83,7 +83,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** a build script, and the CRS checkout must exist at build time (the build fails naming the directory when it does not).
 - **Revisit when:** the runtime is published as a crates.io package: `third_party/` is outside the package, and the files must be vendored into the crate.
 
-## D71: The audit line (amends D13)
+## D71: The audit line (amends D13; amended by D79)
 
 - **Decision:** the audit writer (D13) logs a transaction when it matched a rule, was interrupted or would have been (DetectionOnly); a clean request leaves no line. A line is one JSON object, built by the evaluation thread so that the writer only does I/O:
   - `ts` (UTC, RFC 3339, milliseconds), `sha256` (the active content hash, D31), `application`, `id`, `client`, `client_port`, `method`, `uri`, `proto` (lossy UTF-8);
@@ -96,3 +96,70 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** a line per attack and none per clean request keeps the volume proportional to what an operator reads. The hash and the id tie a verdict to its rules and to its HAProxy request (D31). `serde_json` (in the lock already through D11's build script) does the escaping of untrusted bytes that we would otherwise hand-roll.
 - **Cost:** `serde_json` joins the runtime's dependencies. A false positive on a body cannot be reproduced from the log alone.
 - **Revisit when:** an operator needs the matched value or the headers in the line, or the log must be lossless (D40).
+
+
+## D77: Routes choose the application (amends D30, D69)
+
+- **Decision:** a top-level `routes:` list in the config (D30) chooses the application of each request inside the runtime.
+  - **A route:** `name` (unique; it labels the audit line and the metrics), `application`, the optional `shadow` and `shadow_sample` of D78, and a `match` of conditions. A route matches when every condition in its `match` holds; a condition given a list holds when one item does. An empty `match` matches every request, and is a load error unless the route is the last one.
+  - **Conditions,** on what every integration decodes before the body (D15):
+    - `host`: the `Host` header, lowercased, without its port or a trailing dot; `exact`, `suffix` (on a label boundary: `example.com` matches `a.example.com` and `example.com`, not `badexample.com`) or `regex`;
+    - `path`: the target before `?`, as sent; `exact`, `prefix` or `regex`;
+    - `query`: the target after `?`, as sent; `regex`;
+    - `method` and `proto`: exact values;
+    - `header`: `name` (case-insensitive) with `present`, `exact` or `regex`, holding when one of that header's values does;
+    - `client` and `server`: addresses or CIDR ranges of the connection; `server_port`: ports.
+
+    Regexes are `regex::bytes`, compiled at load with the crate's default size limit; they run in linear time. The body, cookies and arguments are not conditions: routing runs before evaluation, and reading them is the program's job.
+  - **Order:** the first route that matches wins. With none, the integration's application name (over SPOE, the `app` argument) applies as before, then `default_application`, then `UnknownApplication` (D30, D69).
+  - **Where:** in `Runtime::submit`, on the caller's thread, before the request is queued, so the program is still bound at submission (D69).
+  - **Load:** routes are parsed into typed matchers. An unknown application, a duplicate name, a bad regex, address or port, or an empty route not in last place fails the load, and a reload keeps the old state (D31).
+  - **Where it shows:** the audit line gains `route` when a route chose (D71); `transactions_total` gains a `route` label, empty when none did (D32).
+- **Because:** the user wants several pipelines in one agent, chosen by request, for integrations that cannot choose and so that every integration chooses the same way. HAProxy's ACLs stay usable through `app`. A typed list fails at load where VRL (`vectordotdev/vrl`) would fail at run time, and VRL is a language runtime evaluated on every request. CIDR parsing is hand-written (about 40 lines); `regex` is in the lock through the engine already (D8).
+- **Cost:** a route that loosens the rules by `path` can be evaded by a path the backend normalises differently (`/static/../admin`); the path is compared as sent, as the engine's `REQUEST_FILENAME` is. Every request pays one pass over the routes, on the integration's thread.
+- **Out of scope:** GeoIP conditions (TODECIDE), body conditions, computed routing.
+- **Revisit when:** a condition needs data the request does not carry, or the route list grows past what a linear pass costs.
+
+## D78: Shadow evaluation (amends D69)
+
+- **Decision:** a route may name `shadow` applications. A request that route chose is also evaluated by each of them, and their verdicts never reach the reply.
+  - **Sampling:** `shadow_sample` on the route, a percentage from 0 to 100, default 100. One counter per route picks evenly spaced requests (request n is mirrored when `⌊n·rate⌋` moves), with no randomness.
+  - **Threads:** shadow jobs go to their own `sync_channel` of `shadow_queue_size` slots (default `queue_size`), served by `shadow_workers` threads (default `workers`). The reply is sent when the routed application's job finishes, and never waits for a shadow job. A full shadow queue, or a shadow job older than `queue_timeout`, drops that job and counts `shadow_dropped_total{application,reason}`; nothing is answered with `error` for it.
+  - **Rules and request:** every evaluation of one request is bound to the same snapshot at submission (D69), so a reload cannot split them across versions. The request, owned by the runtime already, is shared as one `Arc<Request>`.
+  - **Output:** each shadow evaluation writes its own audit line, marked `shadow: true` with the routed application in `shadow_of`, and logs every request (D79). Metrics carry a `shadow` label. Lines of one request share its `id`, which is how a shadow verdict is compared with the enforced one.
+  - Panic isolation and catch-unwind apply as for any job (D40).
+- **Because:** the user wants to test a pipeline on live traffic without enforcing it, at 100 % by default, with the reply waiting only on the enforcing application. The runtime has no async executor (D29), so a separate bounded queue and threads keep shadow work from queueing ahead of enforcing work.
+- **Cost:** each shadow application adds one evaluation per mirrored request. Shadow threads share the CPU with the enforcing ones: without priorities, a saturated host slows enforcing evaluations, which `shadow_sample` and `shadow_workers` bound. Twice the threads by default. The `Arc` holds each mirrored request until its last evaluation ends.
+- **Revisit when:** a profile shows shadow threads delaying enforcing ones (give them `SCHED_IDLE`, through a decision on the syscall, since `unsafe` is denied), or an operator needs an online disagreement count rather than joining audit lines.
+
+## D79: Audit levels (amends D71)
+
+- **Decision:** what the audit writer (D71) logs is an `audit` level, set at the top level of the config and overridden per application:
+  - `relevant`: D71's rule, a line when a rule matched or the transaction was or would have been interrupted;
+  - `all`: a line for every transaction, clean ones included;
+  - `verbose`: `all`, plus the request headers in order and, in each rule of `rules`, its `matches` (`variable` with its key, as `ARGS:foo`, and the matched `value`). The body is never logged.
+
+  The default is `relevant` for an application whose program runs `SecRuleEngine On` and `all` for one running `DetectionOnly`; a shadow evaluation (D78) logs at its application's level, and at least `all`.
+  - **Redaction:** `audit_redact`, a list of header names (default `authorization`, `proxy-authorization`, `cookie`), replaces those headers' values with `[redacted]` in `headers`, and the matched value of a `REQUEST_HEADERS` key in the list, or of `REQUEST_COOKIES`, in `matches`. A matched argument value is logged as it is, as CRS's `logdata` already does in `data` (D71).
+  - **Engine:** a `MatchedRule` gains the variable, key and value of each match, copied when the rule matches (D57's snapshot-on-match), so no copy is made for a value that does not match.
+- **Because:** the user wants every request logged by an application that only audits, and a verbose level for everything. Matched values and headers make a false positive explainable from the log, which D71 named as its cost. Redaction keeps credentials out by default (`SECURITY.md`).
+- **Cost:** `all` and `verbose` write one line per request: the writer drops and counts lines when it cannot keep up (D71), so the log is not lossless. `verbose` writes request data on purpose: an operator turning it on accepts that the audit log holds what the redaction list does not cover. A `MatchedRule` grows by one allocation per match.
+- **Revisit when:** a deployment needs a lossless log (D40), or the body itself in the line.
+
+## D80: Capture and replay (amends D25)
+
+- **Decision:**
+  - **Capture:** a writer, separate from the audit log, that records whole requests into `capture.dir` as test files.
+    - **Triggers:** per application, `capture: matched` records a transaction that matched a rule, at most `capture.limit` per application and minute (default 60). On demand, `capture.requests`: entries with a `name`, a `match` in the grammar of D77, an optional `application` and a `count`, each recording the next `count` requests it matches; a reload (D31) adds, removes or restarts entries.
+    - **Content:** one file per request, `<dir>/<application>/<UTC timestamp>-<id>.yaml`, in go-ftw's test format, which the conformance runner reads (D21): one stage whose input is the request as received (`encoded_request`, base64 of the request line, headers and the body as far as it was sent), and whose output is the recorded verdict (`expect_ids`: every matched rule; `status` when denied). The file also records the content hash, the route, the application, the connection and whether the body was truncated.
+    - **Redaction:** the headers of `audit_redact` (D79) and every cookie lose their value, except a value a rule matched: an attack payload stays replayable and a session token does not.
+    - **Writer:** its own thread and bounded channel; a full channel or a failed write drops the capture and counts `capture_dropped_total{reason}`.
+  - **Replay:** a binary `foulwaf-replay` in `apps/replay`, the one app that is not an integration. It loads a config through the runtime and evaluates each capture file in process:
+    - against its recorded verdict: the matched rule ids must be the same set, and the status the same; it prints each difference and exits non-zero on any;
+    - with `--against <config>`: through both configs, printing each request whose application, matched ids or status differ;
+    - with `--update`: rewriting each file's recorded verdict to the one the config gives.
+
+    Captures are routed by the config's routes (D77), so a routing change shows too. A deployment keeps its captures in its own repository and runs the replay in its CI.
+- **Because:** the user wants requests from real traffic to become regression tests for rule and pipeline changes. The audit line has no headers or body (D71) and cannot be replayed; a separate writer keeps the audit log's content rules intact (`SECURITY.md`). go-ftw's format is what CRS's own regression tests use, so a capture also runs under go-ftw against a live stack.
+- **Cost:** request data lands on disk, redacted as above; arguments are not redacted. A replay judges a set of ids, which a rule set's normal evolution changes: a CRS bump (D21) needs recorded verdicts reviewed and rewritten (`--update`). A request whose body HAProxy cut replays as cut.
+- **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
