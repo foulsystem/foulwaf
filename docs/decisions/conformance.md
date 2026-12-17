@@ -2,7 +2,7 @@
 
 What proves foulwaf is CRS-compatible, the oracles the code is checked against, and the performance bar. Evidence: `docs/research/crs-inventory.md`, `docs/research/prior-art.md`. The bar itself is D34.
 
-## D21: The CRS regression suite gates CI from the first commit of code (amended by D52)
+## D21: The CRS regression suite gates CI from the first commit of code (amended by D52, D88)
 
 - **Decision:** run CRS's regression suite (`coreruleset/tests/regression/tests`, 5,328 tests at v4.31.0) at `BLOCKING_PARANOIA: 4` and at the pinned CRS tag: the newest CRS v4 release, today v4.31.0. A bump to a newer tag is a pull request that passes D34's checks. Two modes:
   - **in-process** (`conformance/`): a Rust runner that feeds the YAML stages to the engine and compares the matched rule ids with the test's expectations, on every pull request; request-side tests only (5,214, D4);
@@ -12,7 +12,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Because:** it is the one objective definition of "CRS-compatible", and the oracle that makes agent-written code converge (D28). zentinel runs the in-process mode in about 0.9 s.
 - **Revisit when:** CRS changes its test format, or CRSLang replaces SecLang upstream.
 
-## D22: Oracles exist before the code they check (amended by D42, D62)
+## D22: Oracles exist before the code they check (amended by D42, D62, D87)
 
 - **Decision:** before each component lands, its oracle does:
   - **Coraza differential** (`oracle/`, Go, test-only): transformations, body processors (urlencoded, multipart, JSON, XML) and the inbound anomaly score of every regression request, also under D42's encoding mutations and placement matrix; any difference is a bug until explained;
@@ -66,7 +66,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Because:** waf-checker judges only by status code and body phrases, so it cannot tell under-scoring from a match, counts D38's 400 and D37's 504 as bypasses, and changes its corpus every release. The same ideas against Coraza's score are a stronger oracle, inside checks we already run. Its GitHub Action cannot reach a local target and builds from `main` (`docs/research/waf-checker.md`).
 - **Revisit when:** the four checks are in place and production still finds bypasses they missed: then add waf-checker as a nightly, non-blocking `--compare` report against coraza-spoa.
 
-## D52: What passes in the in-process runner (amends D21, D34)
+## D52: What passes in the in-process runner (amends D21, D34; amended by D88)
 
 - **Decision:** the runner (`conformance/`) builds the request of a stage as go-ftw v2.8.0 does (defaults, header completion, form encoding, `encoded_request`; `conformance/src/request.rs`) and feeds the engine API as bytes. The runner shares no request type with the engine. It parses the test files and the override file strictly: an unknown key fails the parse, so a CRS bump that changes the format is caught.
   - **Rule mode.** The profile sets `SecRuleEngine DetectionOnly` explicitly (`conformance/src/profile.rs`), the mode of CRS's own rig (`third_party/coreruleset/tests/docker-compose.yml:16,60`) and the default of `coraza.conf-recommended:11`. Interruptions do not stop the evaluation, so the runner feeds every phase. M0.8 keeps this mode: the rig's ids are those of a run that was never interrupted (D58).
@@ -117,3 +117,20 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Measured:** the counts above, on the test profile. `@pm` (D61) shows no difference in 213,698 requests (D68's 280,200 add none); the test compares `matched_rules` as a sequence.
 - **Out of scope:** a mutator or a placement is test code, not a parser of outside data, so no fuzz target (D22). The benign near-miss corpus (D42 item 1) and the payload past the body cap (item 4) are D33's and D23's.
 - **Revisit when:** `@validateUrlEncoding` and `@validateUtf8Encoding` land (delete their two entries), an entry's count grows after a CRS bump.
+
+
+## D88: Test cases: one shape, several formats (amends D21, D52, D80)
+
+- **Decision:** the test case every tool shares, and its JSON lines, live in `foulwaf-format` with the ruleset (D87); go-ftw, a format that is not ours, has its own crate, `crates/ftw` (`foulwaf-ftw`), as SecLang has `foulwaf-seclang`.
+  - **`Case`:** a `name`, a `request` and an `expect`.
+    - `request` is the runtime's `Request` (connection, method, URI, protocol, headers in order, body, truncation, optional application and id), which moves into `foulwaf-format`, with the engine's `Connection`; the runtime and the engine re-export them.
+    - `expect` holds `rules`, either `exact` (the set of ids that match, no more and no fewer: what a capture recorded) or `matched` and `not_matched` (go-ftw's `expect_ids` and `no_expect_ids`), and an optional `status`.
+  - **JSON lines:** one object per line, each with `"v":1`: either a case (`name`, `request`, `expect`), or a record (D89), read as the case whose `request` it holds and whose `expect` is the exact set of its rule ids and its status when denied. A byte string is a JSON string when it is UTF-8, else `{"base64":"…"}` (as in D87). A record without headers, or whose `body_len` exceeds the body it holds, is not a case: readers skip it and count it.
+  - **go-ftw YAML** (`foulwaf-ftw`, on `foulwaf-format`, `serde` and `serde-saphyr`): a reader and a writer.
+    - Reading: each stage is a case named `<test title>/<stage>`, built as D52 says; that code moves to `foulwaf-ftw` from `conformance/`, which moves to `crates/conformance` (D25) and keeps its profile, skip list, overrides and baseline.
+    - Writing: a case becomes a test with one stage whose input is `encoded_request` (the request line, headers and body), and whose output is `expect_ids`, `no_expect_ids` and `status`. An `exact` set is written as `expect_ids`, which go-ftw cannot read as "no others".
+  - **Users:** the conformance runner (go-ftw in, D21), the replay (D80, any format in) and `foulwaf cases` (D90, any format in, JSON lines or go-ftw out).
+  - **Fuzz:** the JSON-lines reader and the go-ftw reader are targets (D22).
+- **Because:** the user wants replay and tests to read JSON lines, to keep reading the go-ftw tests that exist and to write them, and to use audit logs as a source, each as a format apart from our own representation. The runtime's `Request` is already what every integration decodes into, so a case replays it without re-parsing HTTP, and a record from the audit log or a capture needs no conversion.
+- **Cost:** the go-ftw code changes crate, and the engine builds types it does not use (cases, records); their JSON lines stay behind the `serde` feature, which the engine leaves off. A case written to go-ftw loses exactness, the connection and the truncation flag, so a run under go-ftw can pass where the replay fails. Headers are what HAProxy sent the agent, not what the client sent.
+- **Revisit when:** go-ftw's schema changes (REFERENCES.md pins it), or a third format is asked for.

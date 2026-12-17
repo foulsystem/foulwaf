@@ -8,19 +8,22 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** CRS, Coraza and ModSecurity are Apache-2.0; `barbacane-libinjection` is BSD-3, used as a dependency.
 - **Revisit when:** a dependency's licence conflicts.
 
-## D25: Workspace layout (amended by D80)
+## D25: Workspace layout (amended by D80, D90)
 
 - **Decision:** libraries in `crates/<name>` as package `foulwaf-<name>`; binaries in `apps/<name>`, one per integration, holding its wire contract and its `main` and nothing else (D29). Planned:
 
   | Path | Package | Role |
   |---|---|---|
-  | `crates/engine` | `foulwaf-engine` | SecLang subset parser, compiler, evaluator (D2–D12, D35, D36, D43, D45, D46) |
+  | `crates/engine` | `foulwaf-engine` | compiler and evaluator of a ruleset (D2–D12, D35, D36, D43, D45, D46, D87) |
   | `crates/runtime` | `foulwaf-runtime` | config, rule loading and reload, evaluation pool, audit-log writer, verdict summary, metrics and logs (D13, D29–D32, D40) |
   | `crates/crowdsec` | `foulwaf-crowdsec` | CrowdSec ban list, behind the runtime's `crowdsec` feature (D41) |
   | `crates/oracle-client` | `foulwaf-oracle-client` | test support: the Rust client of `oracle/` for the parity tests; a dev-dependency only, never a dependency of the engine (D22) |
   | `apps/spoa` | `foulwaf-spoa` | the SPOE agent (D14–D18) |
-  | `apps/replay` | `foulwaf-replay` | replays captured requests against a config; the one app that is not an integration (D80) |
-  | `conformance/` | — | in-process CRS regression runner and skip list (D21) |
+  | `crates/format` | `foulwaf-format` | our formats: the ruleset, the test case, the record, the connection, and their JSON lines (D87–D89) |
+  | `crates/seclang` | `foulwaf-seclang` | the SecLang frontend: parser, translation into a ruleset, normalised SecLang writer (D53, D87) |
+  | `crates/ftw` | `foulwaf-ftw` | go-ftw YAML tests read as cases and written from them (D52, D88) |
+  | `apps/cli` | `foulwaf-cli` | the `foulwaf` tool: `rules`, `cases`, `replay`, `check`; the one app that is not an integration (D80, D90) |
+  | `crates/conformance` | `foulwaf-conformance` | in-process CRS regression runner and skip list (D21); moved from `conformance/` (D88) |
   | `oracle/` | — | Go module running Coraza, and C libinjection through cgo (D62), for differential tests, never shipped (D22) |
   | `fuzz/` | `foulwaf-fuzz` | its own workspace, one target per parser (D22) |
   | `e2e/` | — | go-ftw through HAProxy 3.2 and the newest release (D23) |
@@ -199,3 +202,16 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the user wants no build for a change no code reads: nothing under `crates/`, `apps/` or `conformance/` reads a Markdown file or `docs/` (checked with `rg`, 2026-12-17). Path filters on the workflow would leave `required` unreported, and the ruleset would wait for it forever.
 - **Cost:** a Markdown file that code starts reading (`include_str!`, `#[doc = include_str!]`) must leave the list. Whether the `code_coverage` rule (D74) lets a pull request without a coverage upload merge is not verified; the first documentation-only pull request shows it.
 - **Revisit when:** code reads a documentation file, or the coverage rule blocks a documentation-only pull request.
+
+## D90: The `foulwaf` tool and its subcommands (amends D25, D80, D83)
+
+- **Decision:** `apps/cli` (package `foulwaf-cli`) builds one binary, `foulwaf`, for everything that is not an integration; it replaces `apps/replay` and `foulwaf-replay` (D80). Subcommands:
+  - `foulwaf rules (--config <file> --application <name> | <file>…) [--to ruleset|seclang]`: loads an application's rules as the runtime does (embedded `@` includes, D30), or files (`.jsonl` read as a ruleset, anything else as SecLang), and writes them to stdout as ruleset JSON lines (the default) or normalised SecLang (D87).
+  - `foulwaf cases <input>… [--to jsonl|ftw] [--out <dir>]`: reads cases in any format of D88 (JSON lines of cases or records, go-ftw YAML files or directories) and writes JSON lines to stdout (the default), or go-ftw files into `--out`.
+  - `foulwaf replay --config <file> <input>… [--against <config>] [--update]`: D80's replay over any input of D88. `--update` rewrites the `expect` of cases and the `verdict` of records in JSON-lines files; go-ftw files are read-only, convert them first.
+  - `foulwaf check --config <file>`: D83's check (`Runtime::check`), with its output and exit codes.
+
+  Arguments are parsed by hand, as `conformance/`'s are; no CLI crate. Exit codes: 0 done, 1 a difference (replay) or a failed check, 2 an error. Each integration keeps its `--check` flag (D83), so an image holding only the agent can check its config.
+- **Because:** the user asked for a subcommand to translate between rule formats. One tool keeps the integrations' binaries to their wire contract (D29), and rules, cases and replay share the loading code. A few subcommands with a few flags do not justify a dependency.
+- **Cost:** a hand-written parser to keep, with its tests. The tool links the whole runtime, without the integrations' features.
+- **Revisit when:** the subcommands outgrow a hand-written parser.

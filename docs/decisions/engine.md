@@ -59,7 +59,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** nine rules write `\x{HH}` with `HH` of 0x80 or more; D54 records how Coraza reads them and the one difference left. A rule that counts or negates over a multi-byte character reads bytes where Go reads runes (D67).
 - **Revisit when:** a regression test fails only because of byte semantics. Multi-line mode is D36.
 
-## D9: A flat compiled program, partially evaluated against the config (amended by D54)
+## D9: A flat compiled program, partially evaluated against the config (amended by D54, D87)
 
 - **Decision:** parse SecLang into an AST, then lower it to one flat `Vec<Op>` per phase:
   - chains folded into their starter;
@@ -73,7 +73,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** compile-time work is free per request. The parser stays a thin front end, so a future CRSLang input is a second front end, not a rewrite.
 - **Revisit when:** CRSLang's target language is accepted upstream (today only its ADR-0008 and ADR-0009 are).
 
-## D10: A plain interpreter, with a transformation cache and a regex prefilter (amended by D46, D55, D56, D58, D85)
+## D10: A plain interpreter, with a transformation cache and a regex prefilter (amended by D46, D55, D56, D58, D85, D87)
 
 - **Decision:**
   - an interpreter over the flat program; no JIT and no `RegexSet` merging (rules differ in targets, transformations and side effects);
@@ -104,7 +104,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - **Cost:** SQLi is about 4x slower than C (3x with the patch). SQLi plus XSS on 20 values costs about 86 µs (65 µs patched) against about 25 µs in C (`docs/research/libinjection.md`).
 - **Revisit when:** libinjection still dominates the profile after the patch, or the crate goes unmaintained: fix or fork the Rust crate. Binding C libinjection would need its own `-sys` crate outside the engine's `forbid(unsafe_code)` (D10), and a new decision.
 
-## D12: A closed list of engine dependencies (amended by D39, D43, D51, D65)
+## D12: A closed list of engine dependencies (amended by D39, D43, D51, D65, D87)
 
 - **Decision:** the engine depends on `regex`, `regex-syntax`, `aho-corasick`, `memchr`, `barbacane-libinjection` and `sha1`, plus `thiserror` for its error types (D39). `quick-xml` was planned for XML bodies (D43) and was never added: the XML processor is ours (D65). Any other crate needs a decision. It has no HTTP, async or file-watching dependency, and follows D10's no-I/O, no-threads, no-`unsafe` rule; integrations are separate crates (D29). WASM and `no_std` are not goals, but those constraints keep a WASM build (proxy-wasm) possible.
 - **Because:** the user asked for small, simple and fast, and "easiest, simplest, most efficient" over WASM.
@@ -153,7 +153,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** in Coraza the prefilter only answers "definitely no match" or "maybe", and every "maybe" falls through to the full regex (`coraza v3.8.1+50:docs/adr/0049-rx-literal-prefilter.md:22-24`, `internal/seclang/directives.go:1818-1823`). Switching it off changes no rule match.
 - **Revisit when:** a prefilter bug makes a user want to switch it off: then `Off` disables it.
 
-## D50: SecLang is the only rule input; the compiled program stays internal (amended by D53)
+## D50: SecLang is the only rule input; the compiled program stays internal (amended by D53, D87)
 
 - **Decision:** rules enter the engine only as SecLang in the CRS profile (D2). The compiled program (D9) is the single internal representation: unstable across versions, never serialized, never authored directly. The parser → AST → compiler seam stays explicit, so a second frontend (CRSLang, or a native format) can be added later without touching the compiler or the evaluator.
 - **Because:** CRS ships as SecLang, and every oracle (D21, D22, D34) judges SecLang in, verdict out, so the SecLang frontend must exist regardless; a program compiles once per load, and D33 only asks to load no slower than coraza-spoa, so an ahead-of-time or cached format solves no measured problem; a stable serialized format would add a version contract, one more parser of outside data with its fuzz target (D22), and a drift risk between frontends.
@@ -167,7 +167,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** `zerocopy` is a sizeable dependency (a core crate plus a proc-macro) for what a plain slice read often does; guarding its use behind "a real copy disappears" keeps it from spreading. Profile-gated optimisation means some known-slower code ships first; that is intended (D28's small increments).
 - **Revisit when:** a profile shows the discipline misses the actual bottleneck, or `zerocopy`'s MSRV or audit status conflicts with D39.
 
-## D53: The parser's shape: a private owned AST, three error kinds, a two-method resolver (amends D50; amended by D66)
+## D53: The parser's shape: a private owned AST, three error kinds, a two-method resolver (amends D50; amended by D66, D87)
 
 - **Decision:** `engine/src/seclang` is the SecLang frontend of D50. `parse(sources, resolver)` returns the directives of every source in load order, `Include` expanded in place, each as a `Node` with its source name and the line its logical line starts on. The AST is crate-private and unstable (D50); only `CompileError`, `Resolver` and `Source` are public. Its nodes own their data: loading is not the request path (D51), and an owned tree is the simpler contract for the compiler. It is typed, so a state the profile excludes cannot be written: a `Variable`, an `Operator`, an `Action`, a `Transformation` and a `Ctl` are enums of exactly what CRS, its exclusion mechanisms and `coraza.conf-recommended` use (`docs/research/crs-inventory.md`); regex and selector keys stay text, and `%{...}` macros become segments, literal or variable (D46).
   - The parser is total and dumb: it compiles no regex and resolves no `skipAfter`, `chain`, `SecMarker`, `SecDefaultAction` or exclusion directive, which stay as written for the compiler (M0.5). Anything outside the profile is a value of `CompileError::Unsupported`, never a panic: an unknown directive, operator, action, variable, `ctl` form, `setvar` collection, transformation or XML path.
@@ -405,3 +405,34 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Measured:** conformance, request side, PL4: **5045 to 5159 of 5214** passing (confirmed 3947 to 4061; vacuous 1098; failures 122 to 8), against D65's baseline; no id left the passing set. By family, flipped: 920 27 (`920120` 20, `920121` 6, `920410` 1), **922 26** (`922100` 5, `922110` 17, `922120` 1, `922130` 3), 930 2, 932 2, 933 11 (`933110` 4, `933111` 5, `933220` 2), 944 46 (`944120` 32, `944140` 2, `944210` 12): 114 of the 122 failures D65 left were multipart's. The 8 left are 920 (`920240` 3, `920250` 4, `920290` 1: the two deferred operators, D67, and a non-multipart one). **Score parity (D67):** the suite is 5,334 requests, 47 differ, all explained (D67's five entries: the same 47); the full matrix is 280,200 requests (3,909 payloads × 9 mutations × 9 placements, 3,794 pairs dropped), 372 s, 13,144 differ, **all explained**: `deferred-validate-utf8-encoding` 8,406, `byte-regexes-read-bytes` 4,573 (+12 that also hold the first), `c-xss-name-prefix` 153. The two multipart placements added 66,502 requests and one new difference, of a known class (932237 on a full-width path, the rune count of D8, now in `byte-regexes-read-bytes`); none came from the processor. `just check` samples 1 in 40: 6,969 requests, 351 differ, all explained, 9 s.
 - **Cost:** about 1,700 lines of the engine are a port, and a Go release that changes `mime/multipart`, `textproto` or `mime` is a diff to read (REFERENCES.md pins go1.26.1). A multipart body is held whole until the request ends (a part's content is copied into `ARGS_POST` when it is a field).
 - **Revisit when:** Coraza changes `multipart.go`, or fills a variable a CRS rule reads (`FILES_SIZES`, `MULTIPART_FILENAME`, `MULTIPART_NAME`, D2); the Go release Coraza builds with changes `mime/multipart`; a profile shows the port.
+
+
+## D87: The ruleset, our rule format; SecLang is one frontend (amends D9, D10, D12, D22, D30, D50, D53)
+
+- **Decision:** rules reach the program through a `Ruleset`, our own description of them, which a frontend produces and the compiler alone reads: `SecLang text → foulwaf-seclang → Ruleset → foulwaf-engine → Program`.
+  - **Crates:**
+    - `crates/format` (`foulwaf-format`): our formats, and only ours: the `Ruleset` and the vocabulary it is made of (variables, operators, transformations, actions, `ctl`, macros, settings), the test case and the record (D88, D89), the connection, and their JSON lines behind a `serde` feature;
+    - `crates/seclang` (`foulwaf-seclang`): the SecLang frontend (D53's parser, moved from `engine/src/seclang`), its translation into a `Ruleset`, and the writer of normalised SecLang; on `foulwaf-format`;
+    - `crates/engine` (`foulwaf-engine`): the compiler and the evaluator; on `foulwaf-format`, without its `serde` feature. It knows no SecLang.
+
+    D10 (no I/O, threads, `unsafe` or panics) and D12 (a closed list of dependencies) hold for all three.
+  - **Load:** `foulwaf_seclang::load(&sources, &resolver)` returns a `Ruleset`, or D53's `Unsupported`, `Syntax` and `Unresolved` errors; `Resolver` and `Source` move with it. `Program::compile(&ruleset)` returns a `Program`, or `Invalid` (a bad regex, an unknown marker), which names the rule's origin.
+  - **`Ruleset`:** public, owned and typed over the CRS profile (D2, D3), so it cannot hold what the profile does not. An ordered list of entries:
+    - `setting`: a directive the engine reads (rule engine mode, body access and limits, body processors, D5, D9);
+    - `rule`: id, phase, metadata (`msg`, `tags`, `severity`, `ver`, `logdata`), links (a chain is one rule with several links; each link has its targets with selectors and exceptions, its operator and argument, its transformations, its effects, `ctl` included), its disposition (`deny` with a status, `pass`, `allow`), its log flags, the marker its `skipAfter` names, and an optional `origin` (source name and line);
+    - `marker`.
+
+    It is resolved: `SecDefaultAction` and `block` are applied, exclusions (`SecRuleRemove*`, `SecRuleUpdate*`) are applied, the no-op directives of D4 and D5 are gone. Variable, operator, transformation and action names and macros (`%{tx.x}`) keep their SecLang spelling: they are the profile's vocabulary, not its syntax.
+  - **Compiler:** reads a `Ruleset` only: it splits phases, resolves markers to indices, interns transformation chains and macros, compiles regexes and their prefilter, and pre-evaluates the setup (D8–D10, D54). The `Program` stays internal, unstable and never serialized (D50).
+  - **Text form:** JSON lines. The first line is `{"foulwaf_ruleset":1}`, then one entry per line, in order. A byte string is a JSON string when it is UTF-8, else `{"base64":"…"}`. An unknown field, an unknown version or a bad line fails the load with its line number (D2). Before 1.0 only the current version is read; a change of shape bumps it.
+  - **Input:** an application gives `directives` (SecLang, D30) or `ruleset` (the path of a ruleset file), not both; the file enters the content hash (D31). The exclusions of a `ruleset` application are edits of its file.
+  - **Translation, both ways:** `Ruleset` to JSON lines and back (`foulwaf-format`); SecLang to `Ruleset`, and `Ruleset` to SecLang, normalised (`foulwaf-seclang`): the settings as directives, one `SecRule` or `SecAction` per rule with its chain and every action explicit, the markers, and no `SecDefaultAction` or exclusion directive. `foulwaf rules` runs them (D90).
+  - **Tests,** over the conformance profile (D21: CRS at PL4 with its setup and `coraza.conf-recommended`):
+    - round trips: SecLang → `Ruleset` → JSON lines → `Ruleset`, and `Ruleset` → SecLang → `Ruleset`, give back the same `Ruleset`;
+    - a snapshot: the profile's `Ruleset` as JSON lines is committed (`crates/seclang/tests/crs.ruleset.jsonl`) and compared, so a frontend change or a CRS bump (D21) is a diff of rules in review; a `just` recipe rewrites it;
+    - the conformance runner meets its baseline (D21) loading CRS from that file too;
+    - an oracle (D22): Coraza (`oracle/`) runs the regression suite against CRS and against its normalised SecLang, and must match the same rules on every request, so the translation keeps the meaning Coraza gives it;
+    - fuzz targets (D22): the SecLang parser (moved) and the ruleset JSON-lines reader.
+- **Because:** the user wants SecLang to be one parser among possible others, apart from a lean format of our own that is also an input, with translation both ways, and the translation testable on its own: `foulwaf-seclang` tests build no compiler and no evaluator. One crate for our formats keeps them together and apart from the foreign ones (SecLang, go-ftw, D88). A resolved, typed ruleset keeps the compiler free of SecLang, which D50 promised only as a seam. Origins keep compile errors pointing at the SecLang line. One rule per line makes a CRS bump a reviewable diff.
+- **Cost:** what D50 avoided: a second input, its version contract and its fuzz target. Moving the SecLang-specific half of the compiler into the frontend, and the parser's types into `foulwaf-format`, is a refactor of most of the engine's load path. The snapshot is a file of a few MB, rewritten at each CRS bump. Normalised SecLang loses comments, layout and `SecDefaultAction`. A rule written as JSON lines reaches the Coraza oracle only once translated to SecLang.
+- **Revisit when:** a second frontend arrives (CRSLang), an older ruleset version must be read, or an application needs SecLang exclusions over a ruleset file.

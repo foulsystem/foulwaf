@@ -2,7 +2,7 @@
 
 foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layers, plus optional runtime subsystems in their own crates (D29, D41):
 
-1. **Engine.** A library that loads the slice of SecLang that CRS uses, compiles it into a flat program per phase, and evaluates requests against it. It knows no proxy and does no I/O (D1–D12, D35, D36, D43, D45, D46).
+1. **Engine.** Three libraries: `foulwaf-format`, our formats (the ruleset, test cases, records); `foulwaf-seclang`, which loads the slice of SecLang that CRS uses into a ruleset; `foulwaf-engine`, which compiles a ruleset into a flat program per phase and evaluates requests against it. They know no proxy and do no I/O (D1–D12, D35, D36, D43, D45, D46, D87).
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
@@ -33,8 +33,12 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *application* | A named rule set in the config (`applications[]`, D30), compiled into one program; a request is evaluated by the application a route, the integration or `default_application` chooses (D77). |
 | *route* | An entry of `routes:` that chooses the application of the requests it matches, first match wins (D77). |
 | *shadow evaluation* | An evaluation of a request by a route's `shadow` application, besides the routed one, whose verdict is logged and never returned (D78). |
-| *capture* | A request recorded whole, as a go-ftw test file with its verdict, apart from the audit log (D80). |
-| *replay* | Evaluating captures in process against a config, compared with their recorded verdict or another config (`foulwaf-replay`, D80). |
+| *ruleset* | Our description of a rule set: settings, rules and markers, resolved and typed, written as JSON lines; what a frontend produces and the compiler reads, and an input too (D87). |
+| *frontend* | What turns a rule language into a ruleset; SecLang's is the only one (D87). |
+| *record* | One JSON object per evaluated request, `request` and `verdict`: an audit line, or a capture when it holds the body (D89). |
+| *case* | A request and what its evaluation must match, read from JSON lines, records or go-ftw YAML (D88). |
+| *capture* | A record with the request's headers and body, written apart from the audit log (D80, D89). |
+| *replay* | Evaluating captures in process against a config, compared with their recorded verdict or another config (`foulwaf replay`, D80, D88, D90). |
 | *list* | A named set of addresses and ranges, filled from `file`, `http` or `crowdsec` sources, that routes match the client against (D81). |
 | *integration* | A binary in `apps/` that connects one proxy to the runtime by translating that proxy's *wire contract* (D29). |
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
@@ -62,15 +66,17 @@ These words have one meaning everywhere: in code, docs, logs and commits.
    each another apps/<name> on the same runtime   │  routes, lists (D77, D81)           │
                                                   └─────────────────────────────────────┘
 
-  foulwaf-engine:  SecLang files ─► parser ─► AST ─► compiler ─► Program ─► Transaction
+  foulwaf-seclang: SecLang files ─► parser ─► AST ─► translation ─► Ruleset ─► foulwaf-engine: compiler ─► Program ─► Transaction
+                   ruleset JSON lines (foulwaf-format) ────────────────┘
                    (load time: unsupported feature = error)        (request time: no I/O)
 ```
 
-- **Parser:** reads SecLang sources, handles continuations and quoting, and produces an AST of owned nodes, one per directive, each with its file and line. It splits macros into literal and variable segments (D46) and keeps `chain`, `skipAfter` and `SecMarker` as written: it compiles no regex and resolves nothing, which is the compiler's job. `Include` goes through the `Resolver` the runtime supplies (a pattern in, names out; a name in, bytes out); the parser never touches the file system. Anything outside the CRS profile is a `CompileError` naming the feature, its file and its line (D53).
-- **Compiler:** applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains, resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode with `(?sm)` (D8, D36) and pre-evaluates the CRS setup (D9, D54).
+- **Parser:** reads SecLang sources, handles continuations and quoting, and produces an AST of owned nodes, one per directive, each with its file and line. It splits macros into literal and variable segments (D46) and keeps `chain`, `skipAfter` and `SecMarker` as written: it compiles no regex and resolves nothing, which is the frontend's and the compiler's job. `Include` goes through the `Resolver` the runtime supplies (a pattern in, names out; a name in, bytes out); the parser never touches the file system. Anything outside the CRS profile is a `CompileError` naming the feature, its file and its line (D53).
+- **Translation** (`foulwaf-seclang`, with the parser): turns the AST into a ruleset: applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains. A ruleset also loads from JSON lines, and translates back to SecLang (D87).
+- **Compiler** (`foulwaf-engine`): reads a ruleset only: resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode with `(?sm)` (D8, D36) and pre-evaluates the CRS setup (D9, D54).
 - **Transaction:** fills the collections from the request line, headers and body, runs a phase's program, and returns an interruption and the matched rules. Body processors: urlencoded, multipart, JSON (our own tokenizer, D43) and XML (a port of Go's `encoding/xml` decoder, two pseudo-XPaths only, D65); a truncated body is inspected as far as it goes (D35).
 - **Detectors:** `@detectSQLi` and `@detectXSS` through `barbacane-libinjection` behind a two-function seam (D11).
-- **Runtime:** reads the YAML config (D30) and compiles one program per application, chooses each request's application through the routes (D77), mirrors it to shadow applications on their own threads (D78), reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread at each application's audit level (D79), captures requests as test files (D80), summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades. A panic, an expired job or an evaluation past its deadline (D85) fails only its own request (D13, D29–D32, D40). It keeps the lists of addresses the routes read, filled from files, URLs (`lists-http` feature) and CrowdSec (`crowdsec` feature, through `foulwaf-crowdsec`); a route with an `allow` or `deny` action answers before the request is queued, and CRS does not run (D41, D77, D81).
+- **Runtime:** reads the YAML config (D30) and compiles one program per application, chooses each request's application through the routes (D77), mirrors it to shadow applications on their own threads (D78), reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread at each application's audit level (D79), captures requests as records with their body (D80, D89), summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades. A panic, an expired job or an evaluation past its deadline (D85) fails only its own request (D13, D29–D32, D40). It keeps the lists of addresses the routes read, filled from files, URLs (`lists-http` feature) and CrowdSec (`crowdsec` feature, through `foulwaf-crowdsec`); a route with an `allow` or `deny` action answers before the request is queued, and CRS does not run (D41, D77, D81).
 - **SPOE agent:** negotiates the HELLO, decodes NOTIFY arguments under coraza-spoa's names into a request, submits it to the runtime, and encodes the verdict summary as `set-var` actions (D14–D18).
 
 ## Flows
