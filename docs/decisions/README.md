@@ -37,7 +37,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D27 [build](build.md) (amended by D49, D72, D74, D75): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
-- D30 [operations](operations.md) (amended by D40, D41, D77, D87): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
+- D30 [operations](operations.md) (amended by D40, D41, D77, D85, D87): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
 - D31 [operations](operations.md) (amends D13; amended by D69): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
 - D32 [operations](operations.md) (amended by D40, D41): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md) (amended by D42, D49): performance targets relative to coraza-spoa, measured by `bench/`
@@ -92,7 +92,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D82 [operations](operations.md) (amended by D91): an application with no phase 1 or 2 operation fails the load
 - D83 [operations](operations.md) (amended by D90): `--check` loads a config as a start would, without binding or fetching, and exits 0 or 1
 - D84 [integration](integration.md): `/healthz` and `/readyz` beside `/metrics`; readiness waits for the runtime and the listener, not the lists
-- D85 [operations](operations.md) (amends D10, D40, D71): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine checks an `Instant` deadline before each operation and in body walks
+- D85 [operations](operations.md) (amends D10, D30, D40, D71): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine takes an `Instant` deadline at construction, checks it before each operation and in body walks, and returns `Outcome::DeadlineExceeded`
 - D87 [engine](engine.md) (amends D9, D10, D12, D22, D30, D50, D53): the `Ruleset`, our resolved rule format, an input too (`ruleset:`), translated both ways; crates `foulwaf-format` (our formats), `foulwaf-seclang` (frontend), `foulwaf-engine` (compiler, evaluator); committed CRS snapshot; Coraza runs the normalised CRS
 - D88 [conformance](conformance.md) (amends D21, D52, D80): one `Case` in `foulwaf-format` (the runtime's `Request`, an `exact` or `matched`/`not_matched` expectation), read from JSON lines, records and go-ftw YAML (`foulwaf-ftw`), written to JSON lines and go-ftw
 - D89 [operations](operations.md) (amends D71, D79, D80): audit lines and captures are one record (`request`, `verdict`); levels choose headers, captures add the body; matched cookie and header values kept; captures as daily JSON-lines files

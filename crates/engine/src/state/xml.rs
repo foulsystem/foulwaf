@@ -74,8 +74,8 @@ pub(crate) struct Error {
 }
 
 /// `readXML`: the attributes and the content of `body`. `cut`: the integration cut the body short (D35), so the
-/// failures a cut causes end the read as `unexpected EOF` does. The read also ends, keeping what it read, once
-/// `deadline` passed (D85); each token is a step.
+/// failures a cut causes end the read as `unexpected EOF` does. The read also ends once `deadline`
+/// passed (D85), with what it read so far, which the caller drops; each token is a step.
 ///
 /// # Errors
 ///

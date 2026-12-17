@@ -80,7 +80,8 @@ pub(crate) struct Limits {
 /// reaches them, then checks the body (`json.go:132-177`).
 ///
 /// An entry is emitted before the failure is known: a body that fails still gives what its valid part holds, and
-/// a rule can act on it.
+/// a rule can act on it. Once `deadline` passed (D85) the walk and the check end, and the outcome is the default:
+/// no rule runs on what the walk gave.
 pub(crate) fn flatten<'a>(
     body: &'a [u8],
     limits: Limits,
@@ -172,9 +173,9 @@ impl<'e, 'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<'e, 'a, F> {
         }
     }
 
-    /// Stops, with the outcome so far, once `deadline` passed (D85). A step weighs the bytes `squash` scanned for
-    /// it, so that a deep nesting, which scans the rest of the body once per level, reads the clock as often as it
-    /// costs.
+    /// Stops, with no outcome, once `deadline` passed (D85): no rule reads what the walk gave. A step weighs the
+    /// bytes `squash` scanned for it, so that a deep nesting, which scans the rest of the body once per level, reads
+    /// the clock as often as it costs.
     fn run(mut self, body: &'a [u8], deadline: &mut Deadline) -> Outcome {
         let Some(root) = Items::root(body) else {
             return Outcome::default();
@@ -192,10 +193,7 @@ impl<'e, 'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<'e, 'a, F> {
                         Value::Scalar(_) => 1,
                     };
                     if deadline.step(scanned) {
-                        return Outcome {
-                            truncated: frame.truncated,
-                            error: None,
-                        };
+                        return Outcome::default();
                     }
                     self.item(frame, key, value)
                 }

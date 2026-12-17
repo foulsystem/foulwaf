@@ -56,7 +56,7 @@ use crate::deadline::Deadline;
 use crate::operator::{MacroSource, Scratch};
 use crate::seclang::{RuleEngine, Template};
 use crate::state::State;
-use crate::transaction::{Error, Interruption, MatchedRule, Phase};
+use crate::transaction::{Error, Interruption, MatchedRule, Outcome, Phase};
 use crate::transform::CacheIdx;
 
 #[cfg(test)]
@@ -101,7 +101,23 @@ pub(crate) struct Flow {
     overlay: Overlay,
     /// Kept from one rule to the next so that expanding and matching stop allocating (D51).
     buffers: Buffers,
+    /// Fixed when the transaction is built (D85).
     deadline: Deadline,
+}
+
+/// Why the evaluation of a phase ends before its last operation.
+#[derive(Debug)]
+enum Stop {
+    /// The deadline passed (D85): an outcome of the phase, not a failure.
+    DeadlineExceeded,
+    /// The transaction cannot go on.
+    Failed(Error),
+}
+
+impl From<Error> for Stop {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
 }
 
 /// Where macros are expanded to, and the scratch a link works in.
@@ -122,7 +138,7 @@ struct Buffers {
 }
 
 impl Flow {
-    pub(crate) fn new(rule_engine: RuleEngine) -> Self {
+    pub(crate) fn new(rule_engine: RuleEngine, deadline: Deadline) -> Self {
         Self {
             rule_engine,
             phase: PhaseSlot::RequestHeaders,
@@ -130,7 +146,7 @@ impl Flow {
             would_interrupt: None,
             overlay: Overlay::default(),
             buffers: Buffers::default(),
-            deadline: Deadline::default(),
+            deadline,
         }
     }
 
@@ -144,6 +160,14 @@ impl Flow {
 
     pub(crate) const fn interruption(&self) -> Option<Interruption> {
         self.interruption
+    }
+
+    /// How a phase that ran to its end ended.
+    pub(crate) const fn outcome(&self) -> Outcome {
+        match self.interruption {
+            Some(interruption) => Outcome::Interrupted(interruption),
+            None => Outcome::Continue,
+        }
     }
 
     pub(crate) const fn would_interrupt(&self) -> Option<Interruption> {
@@ -175,18 +199,31 @@ impl Flow {
     }
 }
 
-/// Runs the ops of `phase`.
+/// Runs the ops of `phase`: the [`Outcome::DeadlineExceeded`] when the deadline passed before or inside an
+/// operation (D85), the interruption or [`Outcome::Continue`] otherwise.
 ///
 /// # Errors
 ///
-/// An [`Error`] when a rule reaches `initcol`, the program names a table entry it lacks, or the deadline passed
-/// before an operation.
+/// An [`Error`] when a rule reaches `initcol` or the program names a table entry it lacks.
 pub(crate) fn run_phase(
     compiled: &Compiled,
     phase: PhaseSlot,
     state: &mut State<'_>,
     flow: &mut Flow,
-) -> Result<(), Error> {
+) -> Result<Outcome, Error> {
+    match run_ops(compiled, phase, state, flow) {
+        Ok(()) => Ok(flow.outcome()),
+        Err(Stop::DeadlineExceeded) => Ok(Outcome::DeadlineExceeded),
+        Err(Stop::Failed(error)) => Err(error),
+    }
+}
+
+fn run_ops(
+    compiled: &Compiled,
+    phase: PhaseSlot,
+    state: &mut State<'_>,
+    flow: &mut Flow,
+) -> Result<(), Stop> {
     let ops = compiled
         .phases
         .get(phase.index())
@@ -198,7 +235,7 @@ pub(crate) fn run_phase(
             break;
         }
         if flow.deadline.check() {
-            return Err(Error::DeadlineExceeded);
+            return Err(Stop::DeadlineExceeded);
         }
         // `rulegroup.go:206-218`: a removed rule is skipped before anything of it runs, so it does not empty
         // `MATCHED_VARS` and its `skipAfter` does not jump.
@@ -231,7 +268,7 @@ fn eval_op(
     op: &Op,
     state: &mut State<'_>,
     flow: &mut Flow,
-) -> Result<Option<usize>, Error> {
+) -> Result<Option<usize>, Stop> {
     let single = op.links.len() == 1;
     let mut picked = Picked::default();
     for (position, link) in op.links.iter().enumerate() {

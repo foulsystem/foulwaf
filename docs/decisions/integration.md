@@ -99,7 +99,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 
 - **Decision:** the runtime of D29 also:
   - **isolates panics:** each evaluation thread runs one transaction inside `std::panic::catch_unwind`. A panic answers that request with `error` set, counts `errors_total{kind="panic"}`, and the thread keeps serving. This needs `panic = "unwind"` in release builds;
-  - **drops expired jobs:** each job carries its arrival `Instant`. At dequeue, a job older than `queue_timeout` (D30; default 200 ms, D37's `timeout processing`) is answered with `error` set without being evaluated, and counted as `errors_total{kind="expired"}`;
+  - **drops expired jobs:** each job carries its arrival `Instant`. At dequeue, a job older than `queue_timeout` (D30; default in D85) is answered with `error` set without being evaluated, and counted as `errors_total{kind="expired"}`;
   - **bounds the audit channel:** the channel to the audit writer has `queue_size` slots. When it is full, the line is dropped and `audit_dropped_total` is counted;
   - **answers through the `oneshot` crate:** its sender works from a plain thread and its receiver can be awaited or blocked on, so the runtime needs no tokio.
 - **Because:**

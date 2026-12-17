@@ -92,9 +92,9 @@ impl Counters {
         counter!("foulwaf_requests_total", "application" => application.to_owned()).increment(1);
     }
 
-    /// A failure that answers a request with `error` set (D40). The caller names the application when it knows it
-    /// and no finished transaction counted the request already.
-    pub(crate) fn failure(&self, failure: &Failure, application: Option<&str>) {
+    /// A failure that answers a request with `error` set (D40), counted in `errors_total` and its own counter. A
+    /// request whose transaction is not counted yet goes through [`Self::failed_transaction`].
+    pub(crate) fn failure(&self, failure: &Failure) {
         match failure {
             Failure::QueueFull => {
                 bump(&self.queue_rejected);
@@ -108,20 +108,24 @@ impl Counters {
             Failure::Stopped => {}
         }
         counter!("foulwaf_errors_total", "kind" => failure.kind()).increment(1);
-        if let Some(application) = application {
-            let outcome = match failure {
-                Failure::Expired => "expired",
-                _ => "error",
-            };
-            counter!(
-                "foulwaf_transactions_total",
-                "application" => application.to_owned(),
-                "mode" => "enforce",
-                "outcome" => outcome,
-                "suspicious" => "false",
-            )
-            .increment(1);
-        }
+    }
+
+    /// A request of `application` that a failure ended before any finished transaction counted it: the failure, and
+    /// the transaction with the `error` or `expired` outcome.
+    pub(crate) fn failed_transaction(&self, failure: &Failure, application: &str) {
+        self.failure(failure);
+        let outcome = match failure {
+            Failure::Expired => "expired",
+            _ => "error",
+        };
+        counter!(
+            "foulwaf_transactions_total",
+            "application" => application.to_owned(),
+            "mode" => "enforce",
+            "outcome" => outcome,
+            "suspicious" => "false",
+        )
+        .increment(1);
     }
 
     /// An evaluation of `application` that passed its deadline (D85).
@@ -204,21 +208,21 @@ pub(crate) fn transaction(
     waited: Duration,
 ) {
     let verdict = &evaluation.verdict;
-    let outcome = match answer {
+    let (outcome, suspicious) = match answer {
         Ok(Summary {
             denial: Some(_), ..
-        }) => "deny",
-        Ok(_) => "allow",
-        Err(_) => "error",
+        }) => ("deny", false),
+        Ok(_) => (
+            "allow",
+            verdict.blocking_anomaly_score > 0 && verdict.would_interrupt.is_none(),
+        ),
+        Err(_) => ("error", false),
     };
     let mode = if verdict.would_interrupt.is_some() {
         "detect_only"
     } else {
         "enforce"
     };
-    let suspicious = outcome == "allow"
-        && verdict.blocking_anomaly_score > 0
-        && verdict.would_interrupt.is_none();
     counter!(
         "foulwaf_transactions_total",
         "application" => application.to_owned(),

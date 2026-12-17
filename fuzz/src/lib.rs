@@ -248,7 +248,7 @@ pub fn request_line(data: &[u8]) {
         .unwrap_or(data.len());
     let (method, rest) = data.split_at(at);
     let target = rest.get(1..).unwrap_or_default();
-    let mut transaction = program.transaction(CLIENT);
+    let mut transaction = program.transaction(CLIENT, None);
     transaction.request_line(method, target, b"HTTP/1.1");
     drop(transaction.process_request_headers());
     drop(transaction.process_logging());
@@ -263,7 +263,7 @@ pub fn cookies(data: &[u8]) {
     let Some(program) = compiled(&COOKIES_PROGRAM, COOKIES_RULES) else {
         return;
     };
-    let mut transaction = program.transaction(CLIENT);
+    let mut transaction = program.transaction(CLIENT, None);
     transaction.request_line(b"GET", b"/", b"HTTP/1.1");
     transaction.request_header(b"Cookie", data);
     drop(transaction.process_request_headers());
@@ -285,7 +285,7 @@ fn request_body(
     let Some(program) = compiled(program, &format!("{BODY_RULES}{extra}")) else {
         return;
     };
-    let mut transaction = program.transaction(CLIENT);
+    let mut transaction = program.transaction(CLIENT, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", content_type);
     if transaction.process_request_headers().is_err() {

@@ -4,7 +4,8 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use foulwaf_engine::{
-    BodyError, CompileError, Connection, Interruption, Phase, Program, Resolver, Source, Verdict,
+    BodyError, CompileError, Connection, Interruption, Outcome, Phase, Program, Resolver, Source,
+    Verdict,
 };
 
 struct NoFiles;
@@ -40,7 +41,7 @@ fn run(
     chunks: &[&[u8]],
     truncated: bool,
 ) -> (Vec<Result<(), BodyError>>, Verdict) {
-    let mut transaction = program.transaction(connection());
+    let mut transaction = program.transaction(connection(), None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");
     if let Some(content_type) = content_type {
@@ -196,7 +197,7 @@ fn reject_interrupts_with_413_and_no_rule() {
     let program = program(&format!(
         "{ACCESS_ON}SecRequestBodyLimit 10\n{ARGS_RULE}{BODY_ERROR_RULES}"
     ));
-    let mut transaction = program.transaction(connection());
+    let mut transaction = program.transaction(connection(), None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
     transaction.process_request_headers().expect("phase 1");
@@ -216,7 +217,7 @@ fn reject_interrupts_with_413_and_no_rule() {
     };
     assert_eq!(
         transaction.process_request_body().expect("phase 2"),
-        Some(expected)
+        Outcome::Interrupted(expected)
     );
     let verdict = transaction.process_logging().expect("phase 5");
     assert_eq!(verdict.interruption, Some(expected));

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use foulwaf_engine::{Connection, Error, Program, Verdict};
+use foulwaf_engine::{Connection, Error, Outcome, Phase, Program, RuleEngine, Verdict};
 
 use crate::config::OnTimeout;
 
@@ -31,12 +31,15 @@ pub struct Request {
     pub body_truncated: bool,
 }
 
+/// The status of the normal deny (D38): the one `on_timeout: deny` answers with.
+pub(crate) const DENY_STATUS: u16 = 403;
+
 /// The enforced interruption, for the integration to answer with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Denial {
     /// The HTTP status to answer with (D38).
     pub status: u16,
-    /// The rule that interrupted; 0 when no rule did (a body over the limit, 413).
+    /// The rule that interrupted; 0 when no rule did (a body over the limit, 413, or `on_timeout: deny`, D85).
     pub rule_id: u32,
 }
 
@@ -44,7 +47,8 @@ pub struct Denial {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
     /// `Some` when the request is to be denied. Under `DetectionOnly` the engine enforces nothing, so it is `None`
-    /// and the audit line holds the interruption it would have made.
+    /// and the audit line holds the interruption it would have made; `on_timeout: deny` denies only while
+    /// `SecRuleEngine` is `On` (D85).
     pub denial: Option<Denial>,
     /// The ids of the attack rules that matched, as coraza-spoa exports them: rules with a message, with an id in
     /// 910000..960000 or 190000..200000 (`coraza-spoa v0.9.1+15:internal/application.go:672-726`).
@@ -133,47 +137,45 @@ impl Evaluation {
     }
 }
 
-/// What a request is answered with: the verdict's, unless the evaluation passed its deadline before any
-/// interruption, when `on_timeout` decides (D85).
+/// What a request is answered with: the verdict's, unless the deadline stopped phase 1 or 2 before any
+/// interruption, when `on_timeout` decides (D85). A deadline that passed only in phase 5 leaves the verdict as it is.
+/// `deny` enforces only while `SecRuleEngine` is `On`; `error` answers whatever it is.
 pub(crate) fn answer(verdict: &Verdict, on_timeout: OnTimeout) -> Result<Summary, Failure> {
     let summary = Summary::of(verdict);
-    if !verdict.deadline_exceeded || verdict.interruption.is_some() {
+    let decided = matches!(
+        verdict.deadline_exceeded,
+        Some(Phase::RequestHeaders | Phase::RequestBody)
+    );
+    if !decided || verdict.interruption.is_some() {
         return Ok(summary);
     }
     match on_timeout {
         OnTimeout::Error => Err(Failure::Timeout),
-        OnTimeout::Pass => Ok(summary),
-        OnTimeout::Deny => Ok(Summary {
+        OnTimeout::Deny if verdict.rule_engine == RuleEngine::On => Ok(Summary {
             denial: Some(Denial {
-                status: 403,
+                status: DENY_STATUS,
                 rule_id: 0,
             }),
             ..summary
         }),
+        OnTimeout::Pass | OnTimeout::Deny => Ok(summary),
     }
 }
 
-/// Runs `request` through one transaction of `program`: headers, then the body unless the headers already
-/// interrupted or passed the `deadline`, then logging, which yields the verdict so far after a deadline (D85).
+/// Runs `request` through one transaction of `program`, which stops at `deadline` (D85): headers, then the body
+/// unless the headers already interrupted or passed the deadline, then logging, which yields the verdict so far.
 pub(crate) fn evaluate(
     program: &Program,
     request: &Request,
     deadline: Option<Instant>,
 ) -> Result<Evaluation, Failure> {
-    let mut transaction = program.transaction(request.connection);
-    if let Some(deadline) = deadline {
-        transaction.set_deadline(deadline);
-    }
+    let mut transaction = program.transaction(request.connection, deadline);
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
         transaction.request_header(name, value);
     }
     let started = Instant::now();
-    let stopped = match transaction.process_request_headers() {
-        Ok(interruption) => interruption.is_some(),
-        Err(Error::DeadlineExceeded) => true,
-        Err(error) => return Err(error.into()),
-    };
+    let stopped = transaction.process_request_headers()? != Outcome::Continue;
     let request_headers = started.elapsed();
 
     let started = Instant::now();
@@ -184,10 +186,8 @@ pub(crate) fn evaluate(
         if request.body_truncated {
             transaction.request_body_truncated();
         }
-        match transaction.process_request_body() {
-            Ok(_) | Err(Error::DeadlineExceeded) => {}
-            Err(error) => return Err(error.into()),
-        }
+        // The outcome is in the verdict.
+        transaction.process_request_body()?;
     }
     let request_body = started.elapsed();
 
@@ -203,7 +203,7 @@ pub(crate) fn evaluate(
 
 #[cfg(test)]
 mod tests {
-    use foulwaf_engine::{Interruption, MatchedRule, Phase};
+    use foulwaf_engine::{Interruption, MatchedRule};
 
     use super::*;
 
@@ -266,7 +266,7 @@ mod tests {
     fn on_timeout_answers_a_timeout_without_interruption() {
         let timed_out = Verdict {
             matched_rules: vec![rule(942_100, "SQLi")],
-            deadline_exceeded: true,
+            deadline_exceeded: Some(Phase::RequestBody),
             ..Verdict::default()
         };
         assert!(matches!(
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(
             denied,
             Some(Denial {
-                status: 403,
+                status: DENY_STATUS,
                 rule_id: 0
             })
         );
@@ -309,6 +309,37 @@ mod tests {
             answer(&Verdict::default(), OnTimeout::Deny)
                 .is_ok_and(|summary| summary.denial.is_none())
         );
+    }
+
+    /// `on_timeout: deny` enforces only under `SecRuleEngine On`; `error` answers whatever the engine is (D85).
+    #[test]
+    fn on_timeout_deny_is_enforced_only_while_the_engine_is_on() {
+        for rule_engine in [RuleEngine::DetectionOnly, RuleEngine::Off] {
+            let timed_out = Verdict {
+                deadline_exceeded: Some(Phase::RequestHeaders),
+                rule_engine,
+                ..Verdict::default()
+            };
+            assert!(
+                answer(&timed_out, OnTimeout::Deny).is_ok_and(|summary| summary.denial.is_none())
+            );
+            assert!(matches!(
+                answer(&timed_out, OnTimeout::Error),
+                Err(Failure::Timeout)
+            ));
+        }
+    }
+
+    /// A deadline that passed only in phase 5 changes no answer: the request was inspected (D85).
+    #[test]
+    fn a_deadline_passed_only_in_phase_5_does_not_decide_the_answer() {
+        let late = Verdict {
+            deadline_exceeded: Some(Phase::Logging),
+            ..Verdict::default()
+        };
+        for on_timeout in [OnTimeout::Error, OnTimeout::Pass, OnTimeout::Deny] {
+            assert!(answer(&late, on_timeout).is_ok_and(|summary| summary.denial.is_none()));
+        }
     }
 
     /// A deadline already passed stops the evaluation before any rule, and still yields a verdict.
@@ -342,10 +373,10 @@ mod tests {
             body_truncated: false,
         };
         let late = evaluate(&program, &request, Some(Instant::now())).expect("a verdict");
-        assert!(late.verdict.deadline_exceeded);
+        assert_eq!(late.verdict.deadline_exceeded, Some(Phase::RequestHeaders));
         assert_eq!(late.verdict.interruption, None);
         let in_time = evaluate(&program, &request, None).expect("a verdict");
-        assert!(!in_time.verdict.deadline_exceeded);
+        assert_eq!(in_time.verdict.deadline_exceeded, None);
         assert!(in_time.verdict.interruption.is_some());
     }
 }
