@@ -3,7 +3,7 @@ name: ci
 # The required check of every pull request and push to main (D27): `just check` on the pinned stable, the musl
 # builds, tests and checks in an Alpine container on a native runner of each architecture (D49), line coverage (D74),
 # and `cargo check` on the MSRV (D39). The `required` job is the one status the branch ruleset names; it fails when any job it needs does
-# not succeed.
+# not succeed. A pull request that changes documentation only skips every job but `changes` and `required` (D86).
 # Ported from speculaire `.github/workflows/ci.yml` at 397c06bd (D24).
 on:
   push:
@@ -29,7 +29,36 @@ env:
   CARGO_SHEAR_VERSION: "1.14.1"
 
 jobs:
+  # Whether the change touches anything but documentation (D86). Pushes to main always run everything: they give the
+  # coverage baseline (D74).
+  changes:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      # The merge commit and its first parent, the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo code=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          other=$(git diff --name-only HEAD^1 HEAD -- . ':(exclude,glob)**/*.md' ':(exclude)docs' ':(exclude)LICENSE' ':(exclude).github/CODEOWNERS')
+          printf '%s\n' "$other"
+          if [ -n "$other" ]; then echo code=true; else echo code=false; fi >> "$GITHUB_OUTPUT"
+
   check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -72,6 +101,8 @@ jobs:
           if-no-files-found: error
 
   musl:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: musl (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -103,6 +134,8 @@ jobs:
   # requests the coverage it compares. The rule does not wait for an upload, so `required` needs this job; under 90 %
   # of lines `just cov` fails (D74). Ported from speculaire `.github/workflows/ci.yml` at 397c06bd (D24).
   coverage:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -145,6 +178,8 @@ jobs:
           label: code-coverage/llvm-cov
 
   msrv:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -166,14 +201,17 @@ jobs:
 
   required:
     if: always()
-    needs: [check, musl, coverage, msrv]
+    needs: [changes, check, musl, coverage, msrv]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
+      # A skipped job passes only when `changes` found documentation alone.
       - name: Every needed job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "::error::\(.key): \(.value.result)"' <<< "$NEEDS")
+          failed=$(jq -r '(.changes.outputs.code == "false") as $docs | to_entries[]
+            | select(.value.result != "success" and (.value.result != "skipped" or ($docs | not) or .key == "changes"))
+            | "::error::\(.key): \(.value.result)"' <<< "$NEEDS")
           [ -z "$failed" ] || { echo "$failed"; exit 1; }

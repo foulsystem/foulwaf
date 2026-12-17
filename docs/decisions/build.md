@@ -46,7 +46,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** one source of truth per fact, readable by humans and coding agents.
 - **Revisit when:** the decisions outgrow one file per topic.
 
-## D27: CI grows with the code (amended by D49, D72, D74, D75)
+## D27: CI grows with the code (amended by D49, D72, D74, D75, D86)
 
 - **Decision:** CI is added in this order:
   1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
@@ -192,3 +192,10 @@ Repository conventions, Rust conventions, and how the work is done.
   - CII-Best-Practices 0: no OpenSSF Best Practices badge.
   - Packaging and Signed-Releases: not scored until the first release (D72's stage 5).
 - **Revisit when:** the first release, for Packaging and Signed-Releases; a second maintainer, for the review checks and Silver.
+
+## D86: A documentation-only pull request skips the build (amends D27, D74)
+
+- **Decision:** `ci.yml` starts with a `changes` job. On a pull request, it lists the files the merge commit changes from its base; when every one is a `*.md` file, under `docs/`, `LICENSE` or `.github/CODEOWNERS`, `check`, `musl`, `coverage` and `msrv` are skipped, and `required` passes. A push to `main` runs everything. The other pull request workflows already filter by path.
+- **Because:** the user wants no build for a change no code reads: nothing under `crates/`, `apps/` or `conformance/` reads a Markdown file or `docs/` (checked with `rg`, 2026-12-17). Path filters on the workflow would leave `required` unreported, and the ruleset would wait for it forever.
+- **Cost:** a Markdown file that code starts reading (`include_str!`, `#[doc = include_str!]`) must leave the list. Whether the `code_coverage` rule (D74) lets a pull request without a coverage upload merge is not verified; the first documentation-only pull request shows it.
+- **Revisit when:** code reads a documentation file, or the coverage rule blocks a documentation-only pull request.
