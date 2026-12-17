@@ -21,9 +21,10 @@ pub(crate) fn crs_directives(extra: &str) -> String {
 
 /// The config text of one application `main` running `directives`, plus `top_level` keys.
 pub(crate) fn config_text(top_level: &str, directives: &str) -> String {
-    // The default `queue_timeout` expires jobs under `just valgrind`; the deadline is `WAIT`, so 10m is just far above.
+    // The default deadlines expire jobs and stop evaluations under `just valgrind`; the tests' deadline is `WAIT`, so
+    // 10m is just far above.
     format!(
-        "bind: 127.0.0.1:9000\nqueue_timeout: 10m\n{top_level}default_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
+        "bind: 127.0.0.1:9000\nqueue_timeout: 10m\nevaluation_timeout: 10m\n{top_level}default_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
     )
 }
 

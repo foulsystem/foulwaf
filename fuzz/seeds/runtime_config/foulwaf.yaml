@@ -3,11 +3,15 @@ default_application: main
 workers: 4
 queue_size: 256
 queue_timeout: 200ms
+evaluation_timeout: 200ms
+on_timeout: error
 audit_log: stdout
 reload:
   check_interval: 5s
 applications:
   - name: main
+    on_timeout: deny
+    evaluation_timeout: 50ms
     directives: "Include @owasp_crs/*.conf\n"
     files:
       - rules/local.conf

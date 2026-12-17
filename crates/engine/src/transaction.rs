@@ -1,7 +1,9 @@
 //! The transaction: one request's evaluation state, and what it returns.
 
 use std::net::IpAddr;
+use std::time::Instant;
 
+use crate::deadline::Deadline;
 use crate::eval::{self, Flow, PhaseSlot};
 use crate::operator::atoi;
 use crate::program::Program;
@@ -85,6 +87,8 @@ pub struct Verdict {
     /// `TX:detection_inbound_anomaly_score`: the score of every rule that ran, whatever the blocking paranoia
     /// level; 0 when no rule set it.
     pub detection_anomaly_score: u32,
+    /// The deadline passed (D85): the rest of the verdict is what the rules that ran before it made.
+    pub deadline_exceeded: bool,
 }
 
 /// A body that could not be buffered.
@@ -119,6 +123,10 @@ pub enum Error {
         /// The phase that ran last.
         last: Option<Phase>,
     },
+    /// The deadline passed (D85): the phase stopped, and no later phase runs a rule. The rules that ran keep their
+    /// effects, and [`Transaction::process_logging`] still returns the verdict.
+    #[error("the evaluation deadline passed")]
+    DeadlineExceeded,
 }
 
 /// One request's evaluation state, owned by one thread. Call the methods in the order of the phases.
@@ -128,7 +136,8 @@ pub enum Error {
 /// Values derived from the body are owned, because chunks arrive across calls and none outlives its call.
 /// The program outlives the request (`'p: 'r`), because `TX` borrows the program's setup snapshot.
 ///
-/// After an [`Error`] the transaction is good for nothing but to be dropped.
+/// After an [`Error`] the transaction is good for nothing but to be dropped, except after
+/// [`Error::DeadlineExceeded`]: [`Transaction::process_logging`] then returns the verdict so far.
 #[derive(Debug)]
 pub struct Transaction<'p: 'r, 'r> {
     program: &'p Program,
@@ -152,6 +161,12 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
             flow: Flow::new(compiled.settings.rule_engine),
             last_phase: None,
         }
+    }
+
+    /// Sets the deadline (D85): past it, the phase running returns [`Error::DeadlineExceeded`]. The clock is read
+    /// before each operation and every 1024 steps of the JSON and XML body walks.
+    pub fn set_deadline(&mut self, at: Instant) {
+        *self.flow.deadline() = Deadline::new(at);
     }
 
     /// Records the request line: method, request target as sent, and protocol (`HTTP/1.1`; empty if absent).
@@ -225,13 +240,17 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
 
     /// Ends the transaction and returns its [`Verdict`]: the decision, the matched rules and the anomaly scores.
     /// Runs phase 5 first, which runs even after an interruption (D4), and after any earlier phase: an integration
-    /// that stops at an interruption skips the body.
+    /// that stops at an interruption skips the body. Once the deadline passed, in this phase or an earlier one, no
+    /// rule of phase 5 runs and the verdict says [`Verdict::deadline_exceeded`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] when the transaction cannot go on.
+    /// Returns an [`Error`] other than [`Error::DeadlineExceeded`] when the transaction cannot go on.
     pub fn process_logging(mut self) -> Result<Verdict, Error> {
-        self.run(PhaseSlot::Logging)?;
+        match self.run(PhaseSlot::Logging) {
+            Ok(_) | Err(Error::DeadlineExceeded) => {}
+            Err(error) => return Err(error),
+        }
         // Reporting only, and the one place the engine names a CRS variable (D58): a score that is absent, negative
         // or not a number reports as 0, one past `u32::MAX` as `u32::MAX`.
         let score = |key: &[u8]| {
@@ -249,6 +268,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
             matched_rules: self.state.take_matched_rules(),
             blocking_anomaly_score,
             detection_anomaly_score,
+            deadline_exceeded: self.flow.deadline().passed(),
         })
     }
 
@@ -275,7 +295,10 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         self.last_phase = Some(called);
         if self.flow.rule_engine() != RuleEngine::Off {
             if called == Phase::RequestBody && self.flow.interruption().is_none() {
-                self.state.collections.process_body();
+                self.state.collections.process_body(self.flow.deadline());
+                if self.flow.deadline().passed() {
+                    return Err(Error::DeadlineExceeded);
+                }
             }
             eval::run_phase(
                 self.program.compiled(),

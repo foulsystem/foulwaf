@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use foulwaf_engine::{Interruption, Verdict};
 use serde::Serialize;
 
-use crate::request::{Evaluation, Request};
+use crate::request::{Evaluation, Failure, Request, Summary};
 use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use crate::sync::thread::{self, JoinHandle};
 use crate::telemetry::{Counters, severity_name};
@@ -116,11 +116,13 @@ fn write_lines(receiver: &Receiver<Vec<u8>>, mut sink: Box<dyn Write + Send>, co
     }
 }
 
-/// Whether a transaction is worth a line: it matched a rule that logs, or it was, or would have been, interrupted.
+/// Whether a transaction is worth a line: it matched a rule that logs, it was, or would have been, interrupted, or
+/// its evaluation passed the deadline (D85).
 pub(crate) fn is_logged(verdict: &Verdict) -> bool {
     !verdict.matched_rules.is_empty()
         || verdict.interruption.is_some()
         || verdict.would_interrupt.is_some()
+        || verdict.deadline_exceeded
 }
 
 #[derive(Serialize)]
@@ -141,6 +143,8 @@ struct Line<'a> {
     interrupted_by: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     would_deny: Option<WouldDeny>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    timeout: bool,
     blocking_score: u32,
     detection_score: u32,
     rules: Vec<RuleLine<'a>>,
@@ -180,9 +184,11 @@ pub(crate) fn line(
     application: &str,
     request: &Request,
     evaluation: &Evaluation,
+    answer: &Result<Summary, Failure>,
     waited: Duration,
 ) -> Vec<u8> {
     let verdict = &evaluation.verdict;
+    let denial = answer.as_ref().ok().and_then(|summary| summary.denial);
     let line = Line {
         ts: rfc3339(now),
         sha256,
@@ -193,16 +199,17 @@ pub(crate) fn line(
         method: String::from_utf8_lossy(&request.method),
         uri: String::from_utf8_lossy(&request.uri),
         proto: String::from_utf8_lossy(&request.proto),
-        action: if verdict.interruption.is_some() {
-            "deny"
-        } else {
-            "pass"
+        action: match (answer, denial) {
+            (Err(_), _) => "error",
+            (Ok(_), Some(_)) => "deny",
+            (Ok(_), None) => "pass",
         },
-        status: verdict.interruption.map(|interruption| interruption.status),
+        status: denial.map(|denial| denial.status),
         interrupted_by: verdict
             .interruption
             .map(|interruption| interruption.rule_id),
         would_deny: verdict.would_interrupt.map(WouldDeny::from),
+        timeout: verdict.deadline_exceeded,
         blocking_score: verdict.blocking_anomaly_score,
         detection_score: verdict.detection_anomaly_score,
         rules: verdict
@@ -267,6 +274,7 @@ mod tests {
     use foulwaf_engine::{Connection, MatchedRule, Phase, Severity};
 
     use super::*;
+    use crate::request::Denial;
 
     fn at(seconds: u64, millis: u32) -> SystemTime {
         UNIX_EPOCH + Duration::new(seconds, millis * 1_000_000)
@@ -329,6 +337,7 @@ mod tests {
             "app",
             &request(),
             &evaluation,
+            &Ok(Summary::of(&evaluation.verdict)),
             Duration::from_micros(7),
         );
         assert_eq!(bytes.split(|byte| *byte == b'\n').count(), 2);
@@ -346,6 +355,7 @@ mod tests {
         assert_eq!(json["status"], 403);
         assert_eq!(json["interrupted_by"], 949_110);
         assert_eq!(json.get("would_deny"), None);
+        assert_eq!(json.get("timeout"), None);
         assert_eq!(json["blocking_score"], 5);
         assert_eq!(json["queue_us"], 7);
         assert_eq!(json["eval_us"], 60);
@@ -375,6 +385,7 @@ mod tests {
             "app",
             &request(),
             &evaluation,
+            &Ok(Summary::of(&evaluation.verdict)),
             Duration::ZERO,
         );
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -382,6 +393,50 @@ mod tests {
         assert_eq!(json["would_deny"]["rule_id"], 949_110);
         assert_eq!(json.get("status"), None);
         assert!(!is_logged(&Verdict::default()));
+    }
+
+    /// A timeout is always logged, with the answer `on_timeout` gave as its action (D85).
+    #[test]
+    fn a_timeout_line_says_timeout_and_the_answer() {
+        let evaluation = Evaluation {
+            verdict: Verdict {
+                deadline_exceeded: true,
+                ..Verdict::default()
+            },
+            ..Evaluation::default()
+        };
+        assert!(is_logged(&evaluation.verdict));
+        let json = |answer: &Result<Summary, Failure>| -> serde_json::Value {
+            let bytes = line(
+                at(0, 0),
+                "h",
+                "app",
+                &request(),
+                &evaluation,
+                answer,
+                Duration::ZERO,
+            );
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let error = json(&Err(Failure::Timeout));
+        assert_eq!(
+            (&error["action"], &error["timeout"]),
+            (&"error".into(), &true.into())
+        );
+        assert_eq!(error.get("status"), None);
+        let denied = Summary {
+            denial: Some(Denial {
+                status: 403,
+                rule_id: 0,
+            }),
+            ..Summary::default()
+        };
+        let deny = json(&Ok(denied));
+        assert_eq!(
+            (&deny["action"], &deny["status"]),
+            (&"deny".into(), &403.into())
+        );
+        assert_eq!(deny.get("interrupted_by"), None);
     }
 
     /// A sink that holds every write until released, then keeps the bytes.

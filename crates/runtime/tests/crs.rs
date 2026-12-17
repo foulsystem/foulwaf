@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{config_text, crs_directives, request, write_config};
-use foulwaf_runtime::{ConfigFile, Runtime, Summary};
+use foulwaf_runtime::{ConfigFile, Failure, Runtime, Summary};
 
 /// A `Write` that appends to a buffer the test can read after the runtime is dropped.
 #[derive(Clone, Debug, Default)]
@@ -209,4 +209,60 @@ fn a_reload_changes_the_verdict_and_the_hash_in_the_audit_line() {
             .iter()
             .all(|line| line["sha256"] == outcome.sha256.to_string().as_str())
     );
+}
+
+/// An evaluation past its deadline is answered as its application's `on_timeout` says, the top-level budget applying
+/// where the application sets none, and leaves an audit line that says so (D85). The body is the quadratic JSON of
+/// `docs/TODECIDE.md`, which no host walks within a millisecond.
+#[test]
+fn an_evaluation_past_its_deadline_is_answered_by_on_timeout() {
+    let directives = format!("{:?}", crs_directives(""));
+    let text = format!(
+        "bind: 127.0.0.1:9000\nqueue_timeout: 10m\nevaluation_timeout: 1ms\napplications:\n  \
+         - name: main\n    directives: {directives}\n  \
+         - name: strict\n    on_timeout: deny\n    directives: {directives}\n"
+    );
+    let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
+        .expect("the config is valid");
+    let sink = Sink::default();
+    let runtime =
+        Runtime::start_with_audit_sink(file, Box::new(sink.clone())).expect("the CRS compiles");
+    let nested = |application: &str| {
+        let mut request = request(application, "/api");
+        request.application = Some(application.to_owned());
+        request.method = b"POST".to_vec();
+        request
+            .headers
+            .push((b"Content-Type".to_vec(), b"application/json".to_vec()));
+        request.body = vec![b'['; 1024 * 1024];
+        runtime
+            .submit(request)
+            .recv_timeout(WAIT)
+            .expect("a reply comes")
+    };
+    assert!(matches!(nested("main"), Err(Failure::Timeout)));
+    let denial = nested("strict").expect("an answer").denial.expect("a deny");
+    assert_eq!((denial.status, denial.rule_id), (403, 0));
+    let stats = runtime.stats();
+    assert_eq!((stats.timeouts, stats.timeout_errors), (2, 1));
+    drop(runtime);
+
+    let lines: BTreeMap<String, serde_json::Value> = sink
+        .text()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).expect("one JSON object per line")
+        })
+        .map(|line| {
+            (
+                line["application"].as_str().unwrap_or_default().to_owned(),
+                line,
+            )
+        })
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for (application, action) in [("main", "error"), ("strict", "deny")] {
+        assert_eq!(lines[application]["timeout"], true, "{application}");
+        assert_eq!(lines[application]["action"], action, "{application}");
+    }
 }

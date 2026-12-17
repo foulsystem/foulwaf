@@ -37,6 +37,7 @@ use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 use self::lexer::{Items, Key, Value};
+use crate::deadline::Deadline;
 
 /// The flattened names start with this (`json.go:136`).
 const ROOT: &[u8] = b"json";
@@ -83,10 +84,11 @@ pub(crate) struct Limits {
 pub(crate) fn flatten<'a>(
     body: &'a [u8],
     limits: Limits,
+    deadline: &mut Deadline,
     mut emit: impl FnMut(&[u8], Cow<'a, [u8]>),
 ) -> Outcome {
-    let walked = Walk::new(body.len(), limits, &mut emit).run(body);
-    if walked.error.is_some() {
+    let walked = Walk::new(body.len(), limits, &mut emit).run(body, deadline);
+    if walked.error.is_some() || deadline.passed() {
         return walked;
     }
     let error = if valid::nesting_exceeds(body, limits.depth.get()) {
@@ -170,7 +172,10 @@ impl<'e, 'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<'e, 'a, F> {
         }
     }
 
-    fn run(mut self, body: &'a [u8]) -> Outcome {
+    /// Stops, with the outcome so far, once `deadline` passed (D85). A step weighs the bytes `squash` scanned for
+    /// it, so that a deep nesting, which scans the rest of the body once per level, reads the clock as often as it
+    /// costs.
+    fn run(mut self, body: &'a [u8], deadline: &mut Deadline) -> Outcome {
         let Some(root) = Items::root(body) else {
             return Outcome::default();
         };
@@ -181,7 +186,19 @@ impl<'e, 'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<'e, 'a, F> {
         }
         while let Some(frame) = stack.last_mut() {
             let step = match frame.items.next_item() {
-                Some((key, value)) => self.item(frame, key, value),
+                Some((key, value)) => {
+                    let scanned = match &value {
+                        Value::Container(json) => json.len(),
+                        Value::Scalar(_) => 1,
+                    };
+                    if deadline.step(scanned) {
+                        return Outcome {
+                            truncated: frame.truncated,
+                            error: None,
+                        };
+                    }
+                    self.item(frame, key, value)
+                }
                 None => Step::FrameDone(self.close(frame)),
             };
             let settled = match step {

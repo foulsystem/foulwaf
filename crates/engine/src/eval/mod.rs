@@ -52,6 +52,7 @@ mod setvar;
 use self::overlay::Overlay;
 use crate::compile::Compiled;
 use crate::compile::ir::{Disposition, Op};
+use crate::deadline::Deadline;
 use crate::operator::{MacroSource, Scratch};
 use crate::seclang::{RuleEngine, Template};
 use crate::state::State;
@@ -100,6 +101,7 @@ pub(crate) struct Flow {
     overlay: Overlay,
     /// Kept from one rule to the next so that expanding and matching stop allocating (D51).
     buffers: Buffers,
+    deadline: Deadline,
 }
 
 /// Where macros are expanded to, and the scratch a link works in.
@@ -128,7 +130,12 @@ impl Flow {
             would_interrupt: None,
             overlay: Overlay::default(),
             buffers: Buffers::default(),
+            deadline: Deadline::default(),
         }
+    }
+
+    pub(crate) const fn deadline(&mut self) -> &mut Deadline {
+        &mut self.deadline
     }
 
     pub(crate) const fn rule_engine(&self) -> RuleEngine {
@@ -172,7 +179,8 @@ impl Flow {
 ///
 /// # Errors
 ///
-/// An [`Error`] when a rule reaches `initcol` or the program names a table entry it lacks.
+/// An [`Error`] when a rule reaches `initcol`, the program names a table entry it lacks, or the deadline passed
+/// before an operation.
 pub(crate) fn run_phase(
     compiled: &Compiled,
     phase: PhaseSlot,
@@ -188,6 +196,9 @@ pub(crate) fn run_phase(
     while let Some(op) = ops.get(next) {
         if flow.interruption.is_some() && phase != PhaseSlot::Logging {
             break;
+        }
+        if flow.deadline.check() {
+            return Err(Error::DeadlineExceeded);
         }
         // `rulegroup.go:206-218`: a removed rule is skipped before anything of it runs, so it does not empty
         // `MATCHED_VARS` and its `skipAfter` does not jump.

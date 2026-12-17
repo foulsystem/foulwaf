@@ -83,11 +83,11 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** a build script, and the CRS checkout must exist at build time (the build fails naming the directory when it does not).
 - **Revisit when:** the runtime is published as a crates.io package: `third_party/` is outside the package, and the files must be vendored into the crate.
 
-## D71: The audit line (amends D13; amended by D79, D89)
+## D71: The audit line (amends D13; amended by D79, D85, D89)
 
 - **Decision:** the audit writer (D13) logs a transaction when it matched a rule, was interrupted or would have been (DetectionOnly); a clean request leaves no line. A line is one JSON object, built by the evaluation thread so that the writer only does I/O:
   - `ts` (UTC, RFC 3339, milliseconds), `sha256` (the active content hash, D31), `application`, `id`, `client`, `client_port`, `method`, `uri`, `proto` (lossy UTF-8);
-  - `action` (`deny` or `pass`), with `status` and `interrupted_by` when denied, and `would_deny` (`rule_id`, `status`) when DetectionOnly recorded an interruption;
+  - `action` (`deny` or `pass`, or `error` when a timeout is answered with an error, D85), with `status` when denied and `interrupted_by` when a rule denied, and `would_deny` (`rule_id`, `status`) when DetectionOnly recorded an interruption;
   - `blocking_score`, `detection_score`;
   - `rules`: for each matched rule `id`, `severity` (when set), `msg`, `data`, `tags`;
   - `queue_us`, `eval_us`: the wait in the queue and the engine time, in microseconds.
@@ -202,16 +202,16 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
 - **Revisit when:** a check needs the remote lists.
 
-## D85: Evaluation timeout (amends D10, D40)
+## D85: Evaluation timeout (amends D10, D40, D71)
 
 - **Decision:** an evaluation stops at a deadline.
   - **Settings:** `evaluation_timeout` (default 200 ms) and `on_timeout` (`error`, the default, `pass` or `deny`), at the top level of the config and overridden per application. `queue_timeout` keeps its meaning, the wait before evaluation (D40); the two are separate budgets.
-  - **Deadline:** set when a worker takes the job, `evaluation_timeout` later. A shadow job (D78) has its own application'"'"'s deadline.
-  - **Engine:** a `Transaction` takes an optional deadline (an `Instant`) and compares it with `Instant::now()` before each operation and every few thousand steps of a body walk. Past it, the phase returns `Error::DeadlineExceeded`; the rules that already ran keep their effects, and `process_logging` still yields the verdict so far, which no later phase changes. An interruption reached before the deadline is answered as usual.
+  - **Deadline:** set when a worker takes the job, `evaluation_timeout` later. A shadow job (D78) has its own application's deadline.
+  - **Engine:** a `Transaction` takes an optional deadline (an `Instant`) and compares it with `Instant::now()` before each operation and every 1024 steps of the JSON and XML body walks (a JSON container weighs the bytes its skip scanned, so the quadratic nesting of D63 reads the clock once per level); the other body processors are single linear passes and are not checked. Past it, the phase returns `Error::DeadlineExceeded`; the rules that already ran keep their effects, and `process_logging` runs no rule and still yields the verdict so far, with `Verdict::deadline_exceeded` set. An interruption reached before the deadline is answered as usual.
   - **Answer:** `error` answers with `error` set, so HAProxy denies in deny mode and passes in detect mode (D37); `pass` answers pass; `deny` answers the normal deny (D38). A shadow job answers nothing.
-  - **Output:** the audit line is written at every audit level, with `timeout: true` and the rules matched so far (D79); `evaluation_timeout_total{application}` counts it.
+  - **Output:** the audit line is written at every audit level, with `timeout: true` and the rules matched so far (D79), and its `action` is the answer: `error`, `pass` or `deny` (D71). `evaluation_timeout_total{application}` counts every timeout, whatever the answer; under `error`, `errors_total{kind="timeout"}` counts it too, and `transactions_total` takes `outcome="error"`.
 - **Because:** nothing bounded an evaluation once it started: a large or deeply nested body holds a worker for seconds (TODECIDE, D63), long after HAProxy stopped waiting, and a few such requests starve the pool. The user wants the budget and the answer per application. Reading the monotonic clock is not I/O, so the engine stays within D10.
-- **Cost:** one clock read per operation, about 20 ns through the vDSO. The answer after a timeout depends on where the deadline fell, so a timed-out request is not reproducible. `on_timeout: pass` lets an attacker skip the remaining rules with an expensive request; `deny` blocks a legitimate large request. `queue_timeout` plus `evaluation_timeout` must stay within HAProxy'"'"'s `timeout processing` for the answer to matter. A loop that never reaches a check, an engine bug, is not stopped.
+- **Cost:** one clock read per operation, about 20 ns through the vDSO. The answer after a timeout depends on where the deadline fell, so a timed-out request is not reproducible. `on_timeout: pass` lets an attacker skip the remaining rules with an expensive request; `deny` blocks a legitimate large request. `queue_timeout` plus `evaluation_timeout` must stay within HAProxy's `timeout processing` for the answer to matter. A loop that never reaches a check, an engine bug, is not stopped.
 - **Revisit when:** a profile shows the clock reads, or a stuck worker is seen: then a watchdog metric of workers busy past their deadline.
 
 

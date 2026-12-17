@@ -21,6 +21,7 @@
     reason = "fields the evaluator does not read yet: `audit_log`, `ver`, `site` and `stats`; `required_literal`, which D10's prefilter would read and a profile has not asked for (D33); `Deferred`, the operators of M1"
 )]
 mod compile;
+mod deadline;
 mod eval;
 mod operator;
 mod program;

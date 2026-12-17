@@ -60,7 +60,7 @@ fn form<'s>(snapshot: &'s Snapshot, body: &[u8]) -> Collections<'s> {
     let mut c = collections(snapshot, on());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.write_body(body).expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     c
 }
 
@@ -113,7 +113,7 @@ fn the_argument_limit_cuts_the_body_arguments_and_sets_the_flag() {
     c.argument_limit = NonZeroUsize::new(2).expect("a non-zero limit");
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.write_body(b"a=1&b=2&c=3").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
     assert_eq!(scalar(&c, Variable::ArgumentsLimitReached), "1");
 }
@@ -129,7 +129,7 @@ fn the_content_type_selects_the_processor_whatever_its_case_and_parameters() {
         b"  Application/X-WWW-Form-Urlencoded; charset=UTF-8",
     );
     c.write_body(b"a=1").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "URLENCODED");
     assert_eq!(post(&c), [pair("a", "1")]);
 }
@@ -141,7 +141,7 @@ fn a_body_without_a_processor_is_not_parsed() {
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"text/plain");
     c.write_body(b"a=1").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(post(&c), []);
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "");
@@ -156,7 +156,7 @@ fn forcing_the_body_variable_names_urlencoded_only_when_no_processor_is_named() 
     c.add_header(b"Content-Type", b"text/plain");
     c.force_body_variable(true);
     c.write_body(b"a=1&b=2").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "URLENCODED");
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
 
@@ -164,7 +164,7 @@ fn forcing_the_body_variable_names_urlencoded_only_when_no_processor_is_named() 
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=x");
     c.force_body_variable(true);
     c.write_body(b"a=1").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "MULTIPART");
     assert_eq!(post(&c), []);
 }
@@ -177,7 +177,7 @@ fn the_ctl_form_names_the_processor() {
     c.add_header(b"Content-Type", b"application/json");
     c.set_body_processor("urlencoded");
     c.write_body(b"a=1").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "URLENCODED");
     assert_eq!(post(&c), [pair("a", "1")]);
 }
@@ -188,7 +188,7 @@ fn json<'s>(snapshot: &'s Snapshot, config: BodyConfig, body: &[u8]) -> Collecti
     let mut c = collections(snapshot, config);
     c.set_body_processor("JSON");
     c.write_body(body).expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     c
 }
 
@@ -242,7 +242,7 @@ fn json_cut_by_the_integration_has_its_prefix_and_no_body_error() {
     c.set_body_processor("JSON");
     c.write_body(br#"{"a":1,"b":[2"#).expect("under the limit");
     c.mark_body_truncated();
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(
         post(&c),
         [
@@ -268,7 +268,7 @@ fn json_cut_by_the_integration_still_fails_past_the_depth_limit() {
     c.set_body_processor("JSON");
     c.write_body(b"[[[").expect("under the limit");
     c.mark_body_truncated();
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
     assert_eq!(
         scalar(&c, Variable::ReqbodyErrorMsg),
@@ -287,7 +287,7 @@ fn a_multipart_body_fills_its_own_collections_and_not_request_body() {
         b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\n\r\nhello\r\n--B--\r\n",
     )
     .expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "MULTIPART");
     assert_eq!(post(&c), [pair("a", "1")]);
     let values = |entries: &Entries<'_>| -> Vec<String> {
@@ -319,7 +319,7 @@ fn a_multipart_body_that_fails_sets_the_error_and_keeps_what_was_read() {
         b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nbad\r\n\r\n",
     )
     .expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(post(&c), [pair("a", "1")]);
     assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
     assert_eq!(scalar(&c, Variable::MultipartStrictError), "1");
@@ -345,7 +345,7 @@ fn an_xml_body_fills_the_xml_collection_and_nothing_else() {
     c.set_body_processor("XML");
     c.write_body(b"<a x=\"1\">hi<b y='2'> there </b></a>")
         .expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(
         xml_entries(&c),
         [
@@ -370,7 +370,7 @@ fn a_malformed_xml_body_is_a_body_error_and_keeps_nothing() {
     c.set_body_processor("XML");
     c.write_body(b"<a x=\"1\">hi</b></a>")
         .expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(xml_entries(&c), []);
     assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
     assert_eq!(
@@ -389,7 +389,7 @@ fn an_xml_body_cut_by_the_integration_reports_only_what_the_prefix_gets_wrong() 
         c.set_body_processor("XML");
         c.write_body(body).expect("under the limit");
         c.mark_body_truncated();
-        c.process_body();
+        c.process_body(&mut Deadline::default());
         (xml_entries(&c), scalar(&c, Variable::ReqbodyError))
     };
     assert_eq!(run(b"<a>x<![CDATA[ab"), (vec![pair("/*", "x")], "0".into()));
@@ -404,7 +404,7 @@ fn an_unknown_processor_is_a_body_error_with_coraza_s_message() {
     let mut c = collections(&snap, on());
     c.set_body_processor("foo");
     c.write_body(b"a=1").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
     assert_eq!(
         scalar(&c, Variable::ReqbodyErrorMsg),
@@ -419,7 +419,7 @@ fn nothing_is_kept_or_parsed_without_request_body_access() {
     let mut c = collections(&snap, BodyConfig::default());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.write_body(b"a=1").expect("not kept");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(post(&c), []);
     assert_eq!(scalar(&c, Variable::RequestBody), "");
 }
@@ -429,7 +429,7 @@ fn an_empty_body_is_not_parsed_and_names_no_processor_under_force() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.force_body_variable(true);
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "");
 }
 
@@ -468,7 +468,7 @@ fn process_partial_keeps_what_fits_and_parses_it() {
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     assert_eq!(c.write_body(b"a=1&b=2&c=3"), Ok(()));
     assert_eq!(c.write_body(b"&d=4"), Ok(()));
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
@@ -484,7 +484,7 @@ fn a_truncated_body_sets_inbound_data_error_and_no_body_error() {
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.write_body(b"a=1&b=%4").expect("under the limit");
     c.mark_body_truncated();
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
     assert_eq!(scalar(&c, Variable::ReqbodyErrorMsg), "");
@@ -510,7 +510,7 @@ fn process_partial_keeps_a_body_of_exactly_the_limit_and_drops_the_next_chunk() 
     assert_eq!(c.write_body(b"a=1&b=2"), Ok(()));
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
     assert_eq!(c.write_body(b"&c=3"), Ok(()));
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
     assert_eq!(scalar(&c, Variable::RequestBody), "a=1&b=2");
 }
@@ -523,7 +523,7 @@ fn chunks_under_the_limit_make_one_body() {
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     assert_eq!(c.write_body(b"a=1&b="), Ok(()));
     assert_eq!(c.write_body(b"2&c=3"), Ok(()));
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::InboundDataError), "");
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2"), pair("c", "3")]);
     assert_eq!(scalar(&c, Variable::RequestBody), "a=1&b=2&c=3");
@@ -546,7 +546,7 @@ fn the_first_content_type_header_wins() {
     c.add_header(b"Content-Type", b"text/plain");
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.write_body(b"a=1").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "");
     assert_eq!(post(&c), []);
 
@@ -554,7 +554,7 @@ fn the_first_content_type_header_wins() {
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.add_header(b"content-type", b"text/plain");
     c.write_body(b"a=1").expect("under the limit");
-    c.process_body();
+    c.process_body(&mut Deadline::default());
     assert_eq!(post(&c), [pair("a", "1")]);
 }
 
@@ -599,7 +599,7 @@ mod properties {
             c.write_body(&body[start..end]).expect("under the limit");
             start = end;
         }
-        c.process_body();
+        c.process_body(&mut Deadline::default());
         c
     }
 
