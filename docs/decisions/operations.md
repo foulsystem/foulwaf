@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D87)
 
 - **Decision:** the agent reads one YAML file, given by `--config`. It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -83,7 +83,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** a build script, and the CRS checkout must exist at build time (the build fails naming the directory when it does not).
 - **Revisit when:** the runtime is published as a crates.io package: `third_party/` is outside the package, and the files must be vendored into the crate.
 
-## D71: The audit line (amends D13; amended by D79)
+## D71: The audit line (amends D13; amended by D79, D89)
 
 - **Decision:** the audit writer (D13) logs a transaction when it matched a rule, was interrupted or would have been (DetectionOnly); a clean request leaves no line. A line is one JSON object, built by the evaluation thread so that the writer only does I/O:
   - `ts` (UTC, RFC 3339, milliseconds), `sha256` (the active content hash, D31), `application`, `id`, `client`, `client_port`, `method`, `uri`, `proto` (lossy UTF-8);
@@ -134,7 +134,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** each shadow application adds one evaluation per mirrored request. Shadow threads share the CPU with the enforcing ones: without priorities, a saturated host slows enforcing evaluations, which `shadow_sample` and `shadow_workers` bound. Twice the threads by default. The `Arc` holds each mirrored request until its last evaluation ends.
 - **Revisit when:** a profile shows shadow threads delaying enforcing ones (give them `SCHED_IDLE`, through a decision on the syscall, since `unsafe` is denied), or an operator needs an online disagreement count rather than joining audit lines.
 
-## D79: Audit levels (amends D71)
+## D79: Audit levels (amends D71; amended by D89)
 
 - **Decision:** what the audit writer (D71) logs is an `audit` level, set at the top level of the config and overridden per application:
   - `relevant`: D71's rule, a line when a rule matched or the transaction was or would have been interrupted;
@@ -148,7 +148,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** `all` and `verbose` write one line per request: the writer drops and counts lines when it cannot keep up (D71), so the log is not lossless. `verbose` writes request data on purpose: an operator turning it on accepts that the audit log holds what the redaction list does not cover. A `MatchedRule` grows by one allocation per match.
 - **Revisit when:** a deployment needs a lossless log (D40), or the body itself in the line.
 
-## D80: Capture and replay (amends D25)
+## D80: Capture and replay (amends D25; amended by D88, D89, D90)
 
 - **Decision:**
   - **Capture:** a writer, separate from the audit log, that records whole requests into `capture.dir` as test files.
@@ -194,7 +194,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** a config holding an application kept empty on purpose must drop it or give it a rule.
 - **Revisit when:** an application needs to run phase 5 rules only.
 
-## D83: `--check` validates a config without starting
+## D83: `--check` validates a config without starting (amended by D90)
 
 - **Decision:** every binary takes `--check --config <file>`. It loads the config as a start would (parse, compile every application, routes, the `file` sources of lists), without binding, fetching an `http` or `crowdsec` source, or starting a thread. It prints the warnings (D4) and the errors, and exits 0 when the load succeeds, 1 when it fails. The runtime exposes it as `Runtime::check(ConfigFile) -> Result<Vec<Warning>, LoadError>`.
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
@@ -211,3 +211,22 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** nothing bounded an evaluation once it started: a large or deeply nested body holds a worker for seconds (TODECIDE, D63), long after HAProxy stopped waiting, and a few such requests starve the pool. The user wants the budget and the answer per application. Reading the monotonic clock is not I/O, so the engine stays within D10.
 - **Cost:** one clock read per operation, about 20 ns through the vDSO. The answer after a timeout depends on where the deadline fell, so a timed-out request is not reproducible. `on_timeout: pass` lets an attacker skip the remaining rules with an expensive request; `deny` blocks a legitimate large request. `queue_timeout` plus `evaluation_timeout` must stay within HAProxy'"'"'s `timeout processing` for the answer to matter. A loop that never reaches a check, an engine bug, is not stopped.
 - **Revisit when:** a profile shows the clock reads, or a stuck worker is seen: then a watchdog metric of workers busy past their deadline.
+
+
+## D89: One record for the audit log and captures (amends D71, D79, D80)
+
+- **Decision:** an audit line (D71) and a capture (D80) are the same JSON object, a record, which D88 reads as a test case.
+  - **Shape:** `v` (1), `ts`, `sha256`, `id`, `route`, `application`, `shadow_of` (D78), then:
+    - `request`: `client` and `server` (address and port), `method`, `uri`, `proto`, `headers`, `body`, `body_len`, `body_truncated`;
+    - `verdict`: `action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout` (D85) and `rules` (D71, with D79's `matches`);
+    - `queue_us`, `eval_us`.
+
+    Byte strings are written as D88 says, not lossily.
+  - **What a record holds:** the audit levels `relevant` and `all` (D79) leave out `headers` and `body`; `verbose` adds `headers`; a capture adds `headers` and `body`. `body_len` is always there, so a reader knows what is missing. The audit log never holds a body.
+  - **Redaction, one rule for both:** the headers of `audit_redact` lose their value, and so does each cookie of `Cookie`, except a value a rule matched, in `headers` and in `matches` alike. A verbose line therefore keeps a matched cookie or header, as a capture does (D80), so it replays a detection on it.
+  - **Type:** the record is defined in `foulwaf-format` (D87, D88), which reads it; the runtime fills and writes it.
+  - **Captures:** appended to `<capture.dir>/<application>/<UTC date>.jsonl`, one record per line, instead of one go-ftw file per request; triggers, limits and the writer stay D80's.
+  - **Replay:** reads audit logs and captures alike (D88): a `verbose` line of a request without a body replays exactly; a line without headers, or missing its body, is skipped and counted.
+- **Because:** the user wants audit logs to be a source of test cases, captures and audit lines in one format, and the matched values kept in verbose lines. A capture is then a verbose record with its body, written where bodies may go, so the audit log, which is shipped to log collectors, still holds none (`SECURITY.md`).
+- **Cost:** the audit line's fields move (`client` and `client_port` become `request.client`), a breaking change before 1.0. A matched cookie or header value, a session token among them when a rule matched it, now lands in a verbose audit log. A replayed redacted cookie is `[redacted]`, so a rule that reads it may match differently than it did live.
+- **Revisit when:** a log collector needs the flat shape, or a deployment must keep matched credentials out of the log.
