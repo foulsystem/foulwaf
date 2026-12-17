@@ -150,6 +150,8 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 
 ## D80: Capture and replay (amends D25; amended by D88, D89, D90)
 
+Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ftw YAML, and the replay is `foulwaf replay` (D90), not `foulwaf-replay`.
+
 - **Decision:**
   - **Capture:** a writer, separate from the audit log, that records whole requests into `capture.dir` as test files.
     - **Triggers:** per application, `capture: matched` records a transaction that matched a rule, at most `capture.limit` per application and minute (default 60). On demand, `capture.requests`: entries with a `name`, a `match` in the grammar of D77, an optional `application` and a `count`, each recording the next `count` requests it matches; a reload (D31) adds, removes or restarts entries.
