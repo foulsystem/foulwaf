@@ -24,9 +24,10 @@
 //!
 //! # One phase
 //!
-//! Ops run in order (`rulegroup.go:184-312`). A skip is an index jump (`skipAfter` is compiled to one, D54). Before
-//! each op the loop stops if the request is interrupted, except in the logging phase (`:188`); `MATCHED_VARS` is
-//! emptied (`:281-283`); after it, the loop stops if `ctl:ruleEngine=Off` ran (`:305-311`).
+//! Ops run in order (`rulegroup.go:184-312`). A skip is a count of ops to advance, never zero, so a jump cannot go
+//! back (`skipAfter` is compiled to one, D54). Before each op the loop stops if the request is interrupted, except
+//! in the logging phase (`:188`); `MATCHED_VARS` is emptied (`:281-283`); after it, the loop stops if
+//! `ctl:ruleEngine=Off` ran (`:305-311`).
 //!
 //! # Removals
 //!
@@ -48,6 +49,8 @@
 mod link;
 mod overlay;
 mod setvar;
+
+use std::num::NonZeroUsize;
 
 use self::overlay::Overlay;
 use crate::compile::Compiled;
@@ -244,11 +247,11 @@ fn run_ops(
             continue;
         }
         state.collections.reset_matched_vars();
-        let jump = eval_op(compiled, phase, op, state, flow)?;
+        let skip = eval_op(compiled, phase, op, state, flow)?;
         if flow.rule_engine == RuleEngine::Off {
             break;
         }
-        next = jump.unwrap_or_else(|| next.saturating_add(1));
+        next = next.saturating_add(skip.map_or(1, NonZeroUsize::get));
     }
     Ok(())
 }
@@ -261,14 +264,14 @@ struct Picked {
     log_data: Vec<u8>,
 }
 
-/// Evaluates one op. Returns the op index to jump to when the whole chain matched and the rule says `skipAfter`.
+/// Evaluates one op. Returns how many ops to advance when the whole chain matched and the rule says `skipAfter`.
 fn eval_op(
     compiled: &Compiled,
     phase: PhaseSlot,
     op: &Op,
     state: &mut State<'_>,
     flow: &mut Flow,
-) -> Result<Option<usize>, Stop> {
+) -> Result<Option<NonZeroUsize>, Stop> {
     let single = op.links.len() == 1;
     let mut picked = Picked::default();
     for (position, link) in op.links.iter().enumerate() {
@@ -304,7 +307,7 @@ fn eval_op(
             log_data: picked.log_data,
         });
     }
-    Ok(op.skip_to)
+    Ok(op.skip)
 }
 
 /// Expands the op's `msg` and, with it, its `logdata`, unless a match gave a message already.

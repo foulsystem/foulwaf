@@ -234,10 +234,10 @@ struct Skip {
     marker: Box<str>,
 }
 
-/// Buckets the rules by phase and resolves each `skipAfter` into the index of the first op after the first
-/// `SecMarker` of that name that follows it, in the rule's own phase (`SecMarker` is a no-op rule of every phase in
-/// Coraza: `coraza 4e7f9751:internal/corazawaf/rulegroup.go`, the `SkipAfter` handling of `Eval`). The marker
-/// disappears: the jump is an index.
+/// Buckets the rules by phase and resolves each `skipAfter` into the number of ops from the rule to the first op
+/// after the first `SecMarker` of that name that follows it, in the rule's own phase (`SecMarker` is a no-op rule of
+/// every phase in Coraza: `coraza 4e7f9751:internal/corazawaf/rulegroup.go`, the `SkipAfter` handling of `Eval`).
+/// The marker disappears: the jump is a count, and a marker that does not follow the rule gives no count.
 fn split(placed: Vec<Placed>) -> Result<[Box<[Op]>; PHASES], CompileError> {
     let mut ops: [Vec<Op>; PHASES] = Default::default();
     let mut skips: [Vec<Skip>; PHASES] = Default::default();
@@ -268,10 +268,13 @@ fn split(placed: Vec<Placed>) -> Result<[Box<[Op]>; PHASES], CompileError> {
     }
     for ((list, waiting), at) in ops.iter_mut().zip(&skips).zip(&markers) {
         for skip in waiting {
-            let target = at
-                .iter()
-                .find(|(name, after)| *name == skip.marker && *after > skip.op)
-                .map(|(_, after)| *after);
+            let target = at.iter().find_map(|(name, after)| {
+                if *name == skip.marker {
+                    after.checked_sub(skip.op).and_then(NonZeroUsize::new)
+                } else {
+                    None
+                }
+            });
             let Some(op) = list.get_mut(skip.op) else {
                 continue;
             };
@@ -285,7 +288,7 @@ fn split(placed: Vec<Placed>) -> Result<[Box<[Op]>; PHASES], CompileError> {
                     line: op.site.line,
                 });
             };
-            op.skip_to = Some(target);
+            op.skip = Some(target);
         }
     }
     Ok(ops.map(Vec::into_boxed_slice))

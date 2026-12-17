@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use super::ir::{Disposition, Effect, Matcher, Selector, SetVar};
@@ -317,7 +317,7 @@ fn the_phase_2_default_applies_without_a_directive() {
 // skipAfter.
 
 #[test]
-fn skip_after_resolves_to_the_op_index_after_the_marker() {
+fn skip_after_counts_the_ops_to_the_one_after_the_marker() {
     let program = build(
         "SecRule ARGS \"@rx a\" \"id:1,phase:1,pass,skipAfter:END\"\n\
          SecRule ARGS \"@rx b\" \"id:2,phase:1,pass\"\n\
@@ -327,7 +327,7 @@ fn skip_after_resolves_to_the_op_index_after_the_marker() {
     .expect("compiles");
     let list = ops(&program, 1);
     assert_eq!(list.len(), 3, "the marker leaves no op");
-    assert_eq!(list.first().and_then(|op| op.skip_to), Some(2));
+    assert_eq!(list.first().and_then(|op| op.skip), NonZeroUsize::new(2));
 }
 
 #[test]
@@ -337,7 +337,10 @@ fn skip_after_at_the_end_jumps_past_the_last_op() {
          SecMarker END\n",
     )
     .expect("compiles");
-    assert_eq!(ops(&program, 1).first().and_then(|op| op.skip_to), Some(1));
+    assert_eq!(
+        ops(&program, 1).first().and_then(|op| op.skip),
+        NonZeroUsize::new(1)
+    );
 }
 
 #[test]
@@ -350,7 +353,10 @@ fn skip_after_names_the_first_marker_after_the_rule() {
          SecRule ARGS \"@rx c\" \"id:3,phase:1,pass\"\n",
     )
     .expect("compiles");
-    assert_eq!(ops(&program, 1).first().and_then(|op| op.skip_to), Some(2));
+    assert_eq!(
+        ops(&program, 1).first().and_then(|op| op.skip),
+        NonZeroUsize::new(2)
+    );
 }
 
 #[test]
