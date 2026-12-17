@@ -1,5 +1,11 @@
 # foulwaf
 
+[![CI](https://github.com/foulsystem/foulwaf/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/foulsystem/foulwaf/actions/workflows/ci.yml?query=branch%3Amain)
+[![Fuzz](https://github.com/foulsystem/foulwaf/actions/workflows/fuzz.yml/badge.svg)](https://github.com/foulsystem/foulwaf/actions/workflows/fuzz.yml)
+[![CRS tests passed](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Ffoulsystem%2Ffoulwaf%2Fmain%2Fconformance%2Fbaseline.json&query=%24.passed&label=CRS%20tests%20passed&color=informational)](conformance/baseline.json)
+[![MSRV](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Ffoulsystem%2Ffoulwaf%2Fmain%2FCargo.toml&query=%24.workspace.package%5B%27rust-version%27%5D&label=MSRV&color=informational)](Cargo.toml)
+[![License](https://img.shields.io/github/license/foulsystem/foulwaf)](LICENSE)
+![Platforms: Linux x86_64 | aarch64 (musl)](https://img.shields.io/badge/platforms-Linux%20x86__64%20%7C%20aarch64%20(musl)-informational)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/foulsystem/foulwaf/badge)](https://scorecard.dev/viewer/?uri=github.com/foulsystem/foulwaf)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18263/badge)](https://www.bestpractices.dev/projects/18263)
 
