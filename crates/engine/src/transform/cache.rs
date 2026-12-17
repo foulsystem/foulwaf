@@ -90,7 +90,7 @@ impl TransformCache {
 
     /// The number of (chain, value) pairs held.
     #[cfg(test)]
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 }

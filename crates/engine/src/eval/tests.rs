@@ -1165,16 +1165,18 @@ mod deadline {
     }
 
     /// What one operation left behind.
-    struct Ran {
-        result: Result<Option<std::num::NonZeroUsize>, Stop>,
-        interruption: Option<Interruption>,
-        matched: usize,
+    pub(super) struct Ran {
+        pub(super) result: Result<Option<std::num::NonZeroUsize>, Stop>,
+        pub(super) interruption: Option<Interruption>,
+        pub(super) matched: usize,
         /// `TX:n`.
-        counter: Option<String>,
+        pub(super) counter: Option<String>,
+        /// The (chain, value) pairs the transform cache holds.
+        pub(super) cached: usize,
     }
 
     /// Runs the one operation of `rule` over `headers` headers, each `x`, with `deadline`.
-    fn run_op(rule: &str, headers: usize, deadline: Deadline) -> Ran {
+    pub(super) fn run_op(rule: &str, headers: usize, deadline: Deadline) -> Ran {
         let program = program(&format!("SecRuleEngine On\n{rule}\n"));
         let compiled = program.compiled();
         let connection = Connection {
@@ -1209,6 +1211,7 @@ mod deadline {
         Ran {
             result,
             interruption: flow.interruption(),
+            cached: state.cache.len(),
             matched: state.take_matched_rules().len(),
             counter,
         }
@@ -1277,5 +1280,34 @@ mod deadline {
         assert!(matches!(ran.result, Err(Stop::DeadlineExceeded)));
         assert!(ran.interruption.is_none());
         assert_eq!(ran.matched, 0);
+    }
+}
+
+/// Which links go through the transform cache (D51, `rule.go:427-431`): a link with a chain, and not `multiMatch`.
+/// The cache is invisible in a verdict, so these read how many pairs it holds after one operation over one header.
+mod cache {
+    use super::deadline::run_op;
+    use super::*;
+
+    fn cached(rule: &str) -> usize {
+        run_op(rule, 1, Deadline::new(None)).cached
+    }
+
+    #[test]
+    fn a_link_with_a_chain_transforms_through_the_cache() {
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:lowercase""#;
+        assert_eq!(cached(rule), 1);
+    }
+
+    #[test]
+    fn a_link_without_a_chain_does_not_use_the_cache() {
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:none""#;
+        assert_eq!(cached(rule), 0);
+    }
+
+    #[test]
+    fn a_multi_match_link_does_not_use_the_cache() {
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:lowercase,multiMatch""#;
+        assert_eq!(cached(rule), 0);
     }
 }
