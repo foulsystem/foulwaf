@@ -151,6 +151,40 @@ fn ctl_request_body_processor_after_phase_1_does_nothing() {
     assert_eq!(ids(&verdict), [2]);
 }
 
+/// A phase 5 rule over the parsed body: it matches only when the body processor ran.
+const LOGGING_RULE: &str = "SecRule ARGS:attack \"@streq <script>\" \"id:5,phase:5,pass,log\"\n";
+
+const ATTACK_BODY: &[u8] = b"attack=%3Cscript%3E";
+
+/// Phase 2 does not parse the body of a transaction phase 1 interrupted: an integration may still call it (D58).
+#[test]
+fn the_body_is_not_parsed_after_phase_1_interrupts() {
+    let deny = "SecRule REQUEST_METHOD \"@streq POST\" \"id:2,phase:1,deny,status:403,log\"\n";
+    let with_deny = program(&format!("{ACCESS_ON}{deny}{LOGGING_RULE}"));
+    let (_, verdict) = run(&with_deny, Some(FORM), &[ATTACK_BODY], false);
+    assert_eq!(ids(&verdict), [2]);
+    // The control: the same body, parsed, trips the phase 5 rule.
+    let without_deny = program(&format!("{ACCESS_ON}{LOGGING_RULE}"));
+    let (_, verdict) = run(&without_deny, Some(FORM), &[ATTACK_BODY], false);
+    assert_eq!(ids(&verdict), [5]);
+}
+
+/// Only phase 2 parses the body: an integration that goes from phase 1 to phase 5 leaves it unparsed.
+#[test]
+fn the_body_is_parsed_in_phase_2_only() {
+    let program = program(&format!("{ACCESS_ON}{LOGGING_RULE}"));
+    let mut transaction = program.transaction(connection(), None);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Host", b"localhost");
+    transaction.request_header(b"Content-Type", FORM.as_bytes());
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    transaction
+        .request_body_chunk(ATTACK_BODY)
+        .expect("within the limit");
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(ids(&verdict), []);
+}
+
 /// Rule 200002 reads `REQBODY_ERROR`, and logs `REQBODY_ERROR_MSG`.
 #[test]
 fn an_unknown_processor_trips_rule_200002() {
