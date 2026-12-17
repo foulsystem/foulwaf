@@ -101,22 +101,24 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 ## D77: Routes choose the application (amends D30, D69)
 
 - **Decision:** a top-level `routes:` list in the config (D30) chooses the application of each request inside the runtime.
-  - **A route:** `name` (unique; it labels the audit line and the metrics), `application`, the optional `shadow` and `shadow_sample` of D78, and a `match` of conditions. A route matches when every condition in its `match` holds; a condition given a list holds when one item does. An empty `match` matches every request, and is a load error unless the route is the last one.
+  - **A route:** `name` (unique; it labels the audit line and the metrics), a `match` of conditions, and either an `application` (with the optional `shadow` and `shadow_sample` of D78) or an `action`. A route matches when every condition in its `match` holds; a condition given a list holds when one item does. An empty `match` matches every request, and is a load error unless the route is the last one.
   - **Conditions,** on what every integration decodes before the body (D15):
     - `host`: the `Host` header, lowercased, without its port or a trailing dot; `exact`, `suffix` (on a label boundary: `example.com` matches `a.example.com` and `example.com`, not `badexample.com`) or `regex`;
     - `path`: the target before `?`, as sent; `exact`, `prefix` or `regex`;
     - `query`: the target after `?`, as sent; `regex`;
     - `method` and `proto`: exact values;
     - `header`: `name` (case-insensitive) with `present`, `exact` or `regex`, holding when one of that header's values does;
-    - `client` and `server`: addresses or CIDR ranges of the connection; `server_port`: ports.
+    - `client` and `server`: addresses or CIDR ranges of the connection; `server_port`: ports;
+    - `client_list`: names of lists (D81) holding the client address.
 
     Regexes are `regex::bytes`, compiled at load with the crate's default size limit; they run in linear time. The body, cookies and arguments are not conditions: routing runs before evaluation, and reading them is the program's job.
-  - **Order:** the first route that matches wins. With none, the integration's application name (over SPOE, the `app` argument) applies as before, then `default_application`, then `UnknownApplication` (D30, D69).
+  - **Actions:** `deny` answers with the integration's normal deny (403, D38) and `allow` answers pass; neither evaluates the request. The summary names the route. A `deny` is logged at every audit level, an `allow` under `all` and `verbose` (D79, the top-level level).
+  - **Order:** the first route that matches wins, so an allow route placed before a deny route exempts its clients from it. With none, the integration's application name (over SPOE, the `app` argument) applies as before, then `default_application`, then `UnknownApplication` (D30, D69).
   - **Where:** in `Runtime::submit`, on the caller's thread, before the request is queued, so the program is still bound at submission (D69).
-  - **Load:** routes are parsed into typed matchers. An unknown application, a duplicate name, a bad regex, address or port, or an empty route not in last place fails the load, and a reload keeps the old state (D31).
+  - **Load:** routes are parsed into typed matchers. An unknown application or list, a duplicate name, a bad regex, address or port, a route with both or neither of `application` and `action`, `shadow` on an action route, or an empty route not in last place fails the load, and a reload keeps the old state (D31).
   - **Where it shows:** the audit line gains `route` when a route chose (D71); `transactions_total` gains a `route` label, empty when none did (D32).
 - **Because:** the user wants several pipelines in one agent, chosen by request, for integrations that cannot choose and so that every integration chooses the same way. HAProxy's ACLs stay usable through `app`. A typed list fails at load where VRL (`vectordotdev/vrl`) would fail at run time, and VRL is a language runtime evaluated on every request. CIDR parsing is hand-written (about 40 lines); `regex` is in the lock through the engine already (D8).
-- **Cost:** a route that loosens the rules by `path` can be evaded by a path the backend normalises differently (`/static/../admin`); the path is compared as sent, as the engine's `REQUEST_FILENAME` is. Every request pays one pass over the routes, on the integration's thread.
+- **Cost:** a route that loosens the rules by `path` can be evaded by a path the backend normalises differently (`/static/../admin`); the path is compared as sent, as the engine's `REQUEST_FILENAME` is. An `allow` route skips CRS for its traffic. The client address is the connection's: behind a CDN or another proxy, HAProxy must restore the real one first (`http-request set-src` from trusted networks, in the reference config), or `client` and `client_list` see the proxy. Every request pays one pass over the routes, on the integration's thread.
 - **Out of scope:** GeoIP conditions (TODECIDE), body conditions, computed routing.
 - **Revisit when:** a condition needs data the request does not carry, or the route list grows past what a linear pass costs.
 
@@ -163,3 +165,37 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user wants requests from real traffic to become regression tests for rule and pipeline changes. The audit line has no headers or body (D71) and cannot be replayed; a separate writer keeps the audit log's content rules intact (`SECURITY.md`). go-ftw's format is what CRS's own regression tests use, so a capture also runs under go-ftw against a live stack.
 - **Cost:** request data lands on disk, redacted as above; arguments are not redacted. A replay judges a set of ids, which a rule set's normal evolution changes: a CRS bump (D21) needs recorded verdicts reviewed and rewritten (`--update`). A request whose body HAProxy cut replays as cut.
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
+
+
+## D81: Lists of addresses, from several sources (amends D41)
+
+- **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
+  - **Sources:** a list is the union of its sources:
+    - `file`: a path, read at load; it enters the content hash (D31), so a changed file reloads like any include;
+    - `http`: an `https` URL, fetched every `interval` (default 1 h) with `If-None-Match` and `If-Modified-Since`, at most `max_bytes` (default 32 MiB);
+    - `crowdsec`: D41's puller (LAPI stream, deltas, expiry), its settings moved under the source; its `ban` decisions on the `Ip` and `Range` scopes fill the list.
+  - **Formats** of `file` and `http`: `text`, one address or range per line, the first whitespace-separated token, `#` and `;` starting a comment; `jsonl`, one JSON object per line, the address read from the key `field` names.
+  - **Checks:** a line that does not parse, and an entry broader than `/8` for IPv4 or `/32` for IPv6 (a list's `min_prefix` overrides), are skipped and counted, not the whole source. IPv4-mapped IPv6 addresses are stored and looked up as IPv4.
+  - **Lookup:** per family, the ranges merged into sorted, disjoint `(start, end)` pairs (`u32`, `u128`), searched by binary search. A changed source rebuilds its list off the request path and swaps it in whole (`arc-swap`, D31), so a lookup takes no lock.
+  - **Fetching:** one thread for every `http` source, blocking `ureq` (D41); the CrowdSec puller keeps its own thread. Startup does not wait for a fetch: an `http` list starts empty, and a failed fetch keeps the last good copy, logged and counted. A reload that changes a list's sources restarts that list's fetchers; one that leaves them unchanged keeps them and their data (D41's rule).
+  - **Features:** the `http` source is behind the runtime's `lists-http` feature (`ureq`, rustls), `crowdsec` behind `crowdsec` (D41). A config naming a source whose feature is not built fails at load.
+  - **Metrics:** `list_entries{list,source}`, `list_fetch_total{list,source,result}`, `list_rejected_total{list,source,reason}`; D41's CrowdSec metrics stay.
+- **Because:** the user wants allow and block lists, downloaded from several sources. Making them route conditions gives one mechanism for applications, lists and CrowdSec, instead of a module with its own place in the request path, and lets a list pick a stricter application rather than block. Merged ranges and binary search need no dependency, which replaces D41's `HashMap` and `prefix-trie`. The prefix cap keeps a broken or hostile list from covering the internet.
+- **Cost:**
+  - whoever serves a deny list can block your clients, and whoever serves an allow list can exempt any address from the WAF: `https` only, and the prefix cap;
+  - after a restart, an `http` list is empty until its first fetch succeeds, since nothing is cached on disk; a deny list fails open, an allow list fails closed;
+  - fetched contents are not in the content hash (D31): their state shows in the metrics only.
+- **Revisit when:** lists of AS numbers or countries are wanted (GeoIP, TODECIDE), a restart must not lose the lists (a disk cache), or a source format is missing.
+
+## D82: An application without request rules fails to load
+
+- **Decision:** an application whose program has no operation in phases 1 and 2 (`Program::request_ops`) fails the load (`LoadError::NoRequestRules`), and a reload keeps the old state (D31). This covers an empty `directives`, an `Include` glob that matched nothing (D66, D70) and a file holding only setup.
+- **Because:** such a program passes every request: a typo (`Include rules/*.cof`) turned the WAF off without an error. A deliberate pass-through is a route with `action: allow` (D77), which says so.
+- **Cost:** a config holding an application kept empty on purpose must drop it or give it a rule.
+- **Revisit when:** an application needs to run phase 5 rules only.
+
+## D83: `--check` validates a config without starting
+
+- **Decision:** every binary takes `--check --config <file>`. It loads the config as a start would (parse, compile every application, routes, the `file` sources of lists), without binding, fetching an `http` or `crowdsec` source, or starting a thread. It prints the warnings (D4) and the errors, and exits 0 when the load succeeds, 1 when it fails. The runtime exposes it as `Runtime::check(ConfigFile) -> Result<Vec<Warning>, LoadError>`.
+- **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
+- **Revisit when:** a check needs the remote lists.

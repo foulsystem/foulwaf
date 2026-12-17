@@ -111,7 +111,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Revisit when:** the audit log must be lossless: apply back-pressure instead.
 
 
-## D41: CrowdSec ban list, minimal (amends D29, D30, D32)
+## D41: CrowdSec ban list, minimal (amends D29, D30, D32; amended by D81)
 
 - **Decision:** a crate `foulwaf-crowdsec` (`crates/crowdsec`), wired in by `foulwaf-runtime` behind a `crowdsec` cargo feature and configured under a `crowdsec:` key (D30):
   - pulls decisions from the CrowdSec LAPI with `GET /v1/decisions/stream` only: `startup=true` once, then deltas every 10 s by default; API key or client certificate; blocking `ureq` on its own thread, since the runtime has no async executor (D29);
@@ -130,3 +130,10 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - behind another proxy, `src-ip` is that proxy unless HAProxy restores the client address first.
 - **Out of scope:** captcha, challenges, AppSec forwarding, GeoIP, per-host config, per-request LAPI queries, the bouncer's `crowdsec-tcp` contract.
 - **Revisit when:** a user migrates from cs-haproxy-spoa-bouncer (speak its contract, about 100 lines), or the ban check must run before the body is buffered (a separate message on `on-frontend-tcp-request` or `on-frontend-http-request` without the body).
+
+
+## D84: Health endpoints
+
+- **Decision:** each integration serves `/healthz` and `/readyz` beside `/metrics` on `metrics.bind` (D32). `/healthz` answers 200 while the process serves. `/readyz` answers 200 once the runtime has started and the integration listens, and 503 from the start of a graceful shutdown. Neither waits for an `http` or `crowdsec` list (D81). The app serves the three paths itself, rendering `/metrics` through the exporter's handle; the HTTP server crate is picked at implementation, preferring one already in the lock through the exporter.
+- **Because:** the user wants the agent deployable on Kubernetes, which probes these. Readiness on the listener, not on the lists, keeps the agent's start independent of a third party, as D41 does.
+- **Revisit when:** readiness must account for queue saturation.

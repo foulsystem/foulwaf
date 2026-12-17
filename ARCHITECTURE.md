@@ -11,7 +11,7 @@ The scaffold, the oracles, the conformance runner, the engine (parser, compiler,
 **Scope:**
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
 - request inspection only, phases 1–2, plus phase 5 for logging (D4);
-- an optional CrowdSec ban list, checked before CRS (D41);
+- allow and block lists of addresses, from files, URLs and CrowdSec, checked by routes before CRS (D41, D81);
 - HAProxy 3.2 and later (D16), first deployed through n42-gateway with an external HAProxy (D19);
 - Linux on x86_64 and aarch64, as static musl binaries (D49);
 - other integrations later, on the same engine and runtime (D29);
@@ -35,6 +35,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *shadow evaluation* | An evaluation of a request by a route's `shadow` application, besides the routed one, whose verdict is logged and never returned (D78). |
 | *capture* | A request recorded whole, as a go-ftw test file with its verdict, apart from the audit log (D80). |
 | *replay* | Evaluating captures in process against a config, compared with their recorded verdict or another config (`foulwaf-replay`, D80). |
+| *list* | A named set of addresses and ranges, filled from `file`, `http` or `crowdsec` sources, that routes match the client against (D81). |
 | *integration* | A binary in `apps/` that connects one proxy to the runtime by translating that proxy's *wire contract* (D29). |
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
 | *request* | The engine's normalised input: connection, request line, headers, body and whether it is truncated. Every integration decodes into it. |
@@ -58,7 +59,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
   └──────────────────────────────┘                │  bounded queue → N eval threads     │
                                                   │    └ foulwaf-engine (Arc<Program>)  │
    future: Envoy ext_proc, nginx, Traefik …       │  audit writer thread → JSON lines   │
-   each another apps/<name> on the same runtime   │  ban list (foulwaf-crowdsec, D41)   │
+   each another apps/<name> on the same runtime   │  routes, lists (D77, D81)           │
                                                   └─────────────────────────────────────┘
 
   foulwaf-engine:  SecLang files ─► parser ─► AST ─► compiler ─► Program ─► Transaction
@@ -69,7 +70,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 - **Compiler:** applies the exclusion directives, resolves `SecDefaultAction` for `block`, folds chains, resolves `skipAfter`, interns transformation chains and macros, compiles regexes in byte mode with `(?sm)` (D8, D36) and pre-evaluates the CRS setup (D9, D54).
 - **Transaction:** fills the collections from the request line, headers and body, runs a phase's program, and returns an interruption and the matched rules. Body processors: urlencoded, multipart, JSON (our own tokenizer, D43) and XML (a port of Go's `encoding/xml` decoder, two pseudo-XPaths only, D65); a truncated body is inspected as far as it goes (D35).
 - **Detectors:** `@detectSQLi` and `@detectXSS` through `barbacane-libinjection` behind a two-function seam (D11).
-- **Runtime:** reads the YAML config (D30) and compiles one program per application, chooses each request's application through the routes (D77), mirrors it to shadow applications on their own threads (D78), reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread at each application's audit level (D79), captures requests as test files (D80), summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades. A panic or an expired job fails only its own request (D13, D29–D32, D40). With the `crowdsec` feature, it pulls the CrowdSec ban list through `foulwaf-crowdsec` and denies a banned `src-ip` before the request is queued; CRS does not run (D41).
+- **Runtime:** reads the YAML config (D30) and compiles one program per application, chooses each request's application through the routes (D77), mirrors it to shadow applications on their own threads (D78), reloads them on SIGHUP or a changed SHA-256 with an atomic swap (D31), runs transactions on a bounded pool of evaluation threads (a full queue fails the request fast), writes the audit log from one thread at each application's audit level (D79), captures requests as test files (D80), summarises verdicts, and records metrics and logs through the `metrics` and `tracing` facades. A panic or an expired job fails only its own request (D13, D29–D32, D40). It keeps the lists of addresses the routes read, filled from files, URLs (`lists-http` feature) and CrowdSec (`crowdsec` feature, through `foulwaf-crowdsec`); a route with an `allow` or `deny` action answers before the request is queued, and CRS does not run (D41, D77, D81).
 - **SPOE agent:** negotiates the HELLO, decodes NOTIFY arguments under coraza-spoa's names into a request, submits it to the runtime, and encodes the verdict summary as `set-var` actions (D14–D18).
 
 ## Flows
@@ -77,7 +78,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 ### Request through the SPOE agent
 
 1. HAProxy buffers the body (`option http-buffer-request`) and sends one `coraza-req` NOTIFY with the client address, method, `url`, version, headers (`req.hdrs_bin`, D15), the body capped to fit the frame, and its lengths (D18).
-2. The agent decodes the arguments into a request and submits it to the runtime, which picks the application: the first matching route, else the `app` argument, else `default_application` (D77). With the `crowdsec` feature, a banned `src-ip` is answered `deny` at once (D41). A full queue, or a job older than `queue_timeout`, is answered with `error` set (D29, D40); in deny mode HAProxy's rule on `txn.coraza.error` rejects it (D37).
+2. The agent decodes the arguments into a request and submits it to the runtime, which picks the application: the first matching route, else the `app` argument, else `default_application` (D77). A matching route with an action answers `allow` or `deny` at once, for example a client in a block list (D81). A full queue, or a job older than `queue_timeout`, is answered with `error` set (D29, D40); in deny mode HAProxy's rule on `txn.coraza.error` rejects it (D37).
 3. A runtime thread creates a transaction on the shared program and runs phase 1, then phase 2 if there is no interruption. A truncated body is inspected as far as it goes and sets `INBOUND_DATA_ERROR` (D35).
 4. The agent ACKs with at least one `set-var`, even on pass (D15). The runtime thread sends the audit line to the writer thread at the application's audit level (D79); shadow evaluations (D78) run on their own threads and never delay the ACK.
 5. HAProxy logs `txn.coraza.anomaly_score` and `txn.coraza.rule_ids`. In deny mode, one rule per status denies on `txn.coraza.action` (403 by default, 400 for 200002–200009, D38), and a rule on `txn.coraza.error` rejects when the agent errors, times out or is unreachable (`option set-on-error error`, `timeout processing 200ms`, D37).
