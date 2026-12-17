@@ -54,8 +54,8 @@ fn run(rules: &str, uri: &str) -> Verdict {
     let mut transaction = transaction(&program);
     transaction.request_line(b"GET", uri.as_bytes(), b"HTTP/1.1");
     transaction.request_header(b"Host", b"example.test");
-    transaction.process_request_headers().expect("phase 1");
-    transaction.process_request_body().expect("phase 2");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
     transaction.process_logging().expect("phase 5")
 }
 
@@ -293,6 +293,26 @@ SecRule REQUEST_URI "@contains x" "id:3,phase:2,pass,msg:'still runs'"
     assert_eq!(ids(&verdict), [2, 3]);
 }
 
+/// D85: the runtime enforces its own answer only while the engine is `On`, so the verdict says what the mode was at
+/// the end: the directive's, then the last `ctl:ruleEngine` that ran.
+#[test]
+fn the_verdict_holds_the_rule_engine_at_the_end_of_the_transaction() {
+    let mode = |directive: &str, ctl: &str| {
+        let rules = format!(
+            "SecRuleEngine {directive}\nSecRule REQUEST_URI \"@contains x\" \"id:1,phase:1,pass,nolog,{ctl}\"\n"
+        );
+        run(&rules, "/x").rule_engine
+    };
+    assert_eq!(mode("On", "t:none"), RuleEngine::On);
+    assert_eq!(mode("DetectionOnly", "t:none"), RuleEngine::DetectionOnly);
+    assert_eq!(mode("On", "ctl:ruleEngine=Off"), RuleEngine::Off);
+    assert_eq!(
+        mode("On", "ctl:ruleEngine=DetectionOnly"),
+        RuleEngine::DetectionOnly
+    );
+    assert_eq!(mode("DetectionOnly", "ctl:ruleEngine=On"), RuleEngine::On);
+}
+
 #[test]
 fn a_nolog_rule_is_not_in_the_verdict_but_runs() {
     let verdict = run(
@@ -469,7 +489,7 @@ fn phase_1_twice_is_an_error() {
     let program = program("SecRuleEngine On\n");
     let mut transaction = transaction(&program);
     transaction.request_line(b"GET", b"/", b"HTTP/1.1");
-    transaction.process_request_headers().expect("first call");
+    let _ = transaction.process_request_headers().expect("first call"); // in the Verdict
     assert!(is_out_of_order(
         &transaction.process_request_headers(),
         Phase::RequestHeaders,
@@ -481,8 +501,8 @@ fn phase_1_twice_is_an_error() {
 fn phase_2_twice_is_an_error() {
     let program = program("SecRuleEngine On\n");
     let mut transaction = transaction(&program);
-    transaction.process_request_headers().expect("phase 1");
-    transaction.process_request_body().expect("first call");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    let _ = transaction.process_request_body().expect("first call"); // in the Verdict
     assert!(is_out_of_order(
         &transaction.process_request_body(),
         Phase::RequestBody,
@@ -505,8 +525,8 @@ fn the_body_before_the_headers_is_an_error() {
 fn the_headers_after_the_body_are_an_error() {
     let program = program("SecRuleEngine On\n");
     let mut transaction = transaction(&program);
-    transaction.process_request_headers().expect("phase 1");
-    transaction.process_request_body().expect("phase 2");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
     assert!(is_out_of_order(
         &transaction.process_request_headers(),
         Phase::RequestHeaders,
@@ -524,7 +544,7 @@ SecAction "id:1,phase:1,pass,nolog,setvar:tx.blocking_inbound_anomaly_score=+5"
 "#,
     );
     let mut transaction = transaction(&program);
-    transaction.process_request_headers().expect("phase 1");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
     transaction
         .process_request_headers()
         .expect_err("phase 1 again");
@@ -538,7 +558,7 @@ fn logging_runs_after_any_phase_or_none() {
     let program = program("SecRuleEngine On\n");
     transaction(&program).process_logging().expect("no phase");
     let mut headers_only = transaction(&program);
-    headers_only.process_request_headers().expect("phase 1");
+    let _ = headers_only.process_request_headers().expect("phase 1"); // in the Verdict
     headers_only.process_logging().expect("after phase 1");
 }
 
@@ -1008,8 +1028,8 @@ SecRule ARGS "@contains evil" "id:3,phase:2,pass,msg:'argument'"
         let mut transaction = transaction(&program);
         transaction.request_line(b"GET", uri, b"HTTP/1.1");
         transaction.request_header(b"Host", b"example.test");
-        transaction.process_request_headers().expect("phase 1");
-        transaction.process_request_body().expect("phase 2");
+        let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+        let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
         transaction.process_logging().expect("phase 5")
     };
     assert_eq!(ids(&verdict_of(b"/x?a=evil")), Vec::<u32>::new());
@@ -1055,7 +1075,7 @@ fn a_removed_rule_leaves_matched_vars_untouched() {
         let mut transaction = transaction(&program);
         transaction.request_line(b"GET", b"/x", b"HTTP/1.1");
         transaction.request_header(b"Host", b"example.test");
-        transaction.process_request_headers().expect("phase 1");
+        let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
         transaction
             .collections()
             .first_value(Variable::MatchedVars, Some(b"REQUEST_URI"))
@@ -1124,18 +1144,38 @@ SecRule REQUEST_URI "@contains /" "id:2,phase:2,pass,msg:'removed'"
     assert_eq!(ids(&run(rules, "/?a=fine")), [2]);
 }
 
-/// D85: one operation over thousands of values reads the clock as it goes, so it stops inside the operation and not
-/// after it. A deadline already passed is found by the step counter of the walk (`Deadline::step`), not by a read of its own.
+/// D85: where the deadline falls inside one operation, which the tests through the public API cannot place: they
+/// have no clock to set. These build the `Deadline` by hand, already passed and with its step counter wound, so that
+/// the clock is read at the step the test names, and drive one operation, which has no check of its own before it.
+///
+/// A deadline that falls between two operations of one phase is not tested: the check before an operation reads the
+/// clock itself, so it cannot be placed without a clock the test controls.
 mod deadline {
     use super::*;
+    use crate::deadline::STEPS;
 
     const HEADERS: usize = 4_000;
 
-    /// Runs the one operation of `REQUEST_HEADERS @rx ^x` over `HEADERS` values with `deadline`.
-    fn run_op(deadline: Deadline) -> (Result<Option<usize>, Stop>, usize) {
-        let program = program(
-            "SecRuleEngine On\nSecRule REQUEST_HEADERS \"@rx ^x\" \"id:1,phase:1,pass,log\"\n",
-        );
+    /// A deadline already passed that reads the clock at the `steps`-th step it counts.
+    const fn passed_at_step(steps: usize, now: Instant) -> Deadline {
+        Deadline::Pending {
+            at: now,
+            steps: STEPS - steps,
+        }
+    }
+
+    /// What one operation left behind.
+    struct Ran {
+        result: Result<Option<usize>, Stop>,
+        interruption: Option<Interruption>,
+        matched: usize,
+        /// `TX:n`.
+        counter: Option<String>,
+    }
+
+    /// Runs the one operation of `rule` over `headers` headers, each `x`, with `deadline`.
+    fn run_op(rule: &str, headers: usize, deadline: Deadline) -> Ran {
+        let program = program(&format!("SecRuleEngine On\n{rule}\n"));
         let compiled = program.compiled();
         let connection = Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -1143,7 +1183,7 @@ mod deadline {
             server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
             server_port: 80,
         };
-        let names: Vec<Vec<u8>> = (0..HEADERS).map(|i| format!("h{i}").into_bytes()).collect();
+        let names: Vec<Vec<u8>> = (0..headers).map(|i| format!("h{i}").into_bytes()).collect();
         let mut state = State::new(
             &compiled.initial_tx,
             &connection,
@@ -1162,20 +1202,56 @@ mod deadline {
             &mut state,
             &mut flow,
         );
-        (result, state.take_matched_rules().len())
+        let counter = state
+            .collections
+            .first_value(Variable::Tx, Some(b"n"))
+            .map(|value| text(&value));
+        Ran {
+            result,
+            interruption: flow.interruption(),
+            matched: state.take_matched_rules().len(),
+            counter,
+        }
     }
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    const LOG: &str = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,log""#;
 
     #[test]
     fn an_operation_over_many_values_stops_at_a_passed_deadline() {
-        let (result, matched) = run_op(Deadline::new(Some(Instant::now())));
-        assert!(matches!(result, Err(Stop::DeadlineExceeded)));
-        assert_eq!(matched, 0);
+        let ran = run_op(LOG, HEADERS, Deadline::new(Some(Instant::now())));
+        assert!(matches!(ran.result, Err(Stop::DeadlineExceeded)));
+        assert_eq!(ran.matched, 0);
     }
 
     #[test]
     fn the_same_operation_without_a_deadline_runs_to_its_end() {
-        let (result, matched) = run_op(Deadline::new(None));
-        assert!(matches!(result, Ok(None)));
-        assert_eq!(matched, 1);
+        let ran = run_op(LOG, HEADERS, Deadline::new(None));
+        assert!(matches!(ran.result, Ok(None)));
+        assert_eq!(ran.matched, 1);
+    }
+
+    /// The clock is read at the step of the first hit, and finds the deadline passed: the match was found before
+    /// the deadline, so a deny rule still interrupts. One header is two steps (transform, match), the hit the third.
+    #[test]
+    fn a_match_found_before_the_deadline_is_replayed_and_its_deny_stands() {
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,deny,status:403,log""#;
+        let ran = run_op(rule, 1, passed_at_step(3, Instant::now()));
+        assert!(matches!(ran.result, Ok(None)));
+        assert_eq!(ran.interruption.map(|i| i.rule_id), Some(1));
+        assert_eq!(ran.matched, 1);
+    }
+
+    /// Two headers are four steps; the clock is read at the fifth, the second hit's: the first hit has run its
+    /// actions, the second has not, and the operation stops.
+    #[test]
+    fn the_hits_after_the_first_stop_at_a_passed_deadline() {
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,nolog,setvar:tx.n=+1""#;
+        let ran = run_op(rule, 2, passed_at_step(5, Instant::now()));
+        assert!(matches!(ran.result, Err(Stop::DeadlineExceeded)));
+        assert_eq!(ran.counter.as_deref(), Some("1"));
     }
 }

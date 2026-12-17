@@ -11,7 +11,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
-use foulwaf_engine::{Connection, Program, Resolver, Source};
+use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source};
 
 /// CRS's `rules/` from the checkout, and the plugin files of one test, listed in any order.
 struct Tree {
@@ -123,8 +123,14 @@ fn matched(program: &Program, uri: &str, headers: &[(&str, &str)]) -> Vec<u32> {
     for (name, value) in headers {
         transaction.request_header(name.as_bytes(), value.as_bytes());
     }
-    transaction.process_request_headers().expect("phase 1");
-    transaction.process_request_body().expect("phase 2");
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Continue
+    );
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::Continue
+    );
     transaction
         .process_logging()
         .expect("phase 5")

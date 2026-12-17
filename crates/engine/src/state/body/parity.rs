@@ -300,7 +300,7 @@ fn ours(case: &Case) -> Ours {
     for (name, value) in &case.headers {
         transaction.request_header(name, value);
     }
-    transaction.process_request_headers().expect("phase 1");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
     for chunk in case.chunks() {
         if transaction.request_body_chunk(chunk).is_err() {
             break;

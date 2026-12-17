@@ -1,9 +1,11 @@
 //! The reading against what Coraza gives, case by case. The oracle differential (`state/body/parity.rs`) covers the
 //! rest; these are the shapes `xml_test.go` of Coraza and the quirks of Go's decoder make worth a name.
 
+use std::time::Instant;
+
 use super::tables::{AUTO_CLOSE, HTML_ENTITY};
 use super::{entity, in_character_range, is_name, proc_inst, quote, read};
-use crate::deadline::Deadline;
+use crate::deadline::{Deadline, STEPS};
 
 fn texts(values: &[Vec<u8>]) -> Vec<String> {
     values
@@ -13,17 +15,17 @@ fn texts(values: &[Vec<u8>]) -> Vec<String> {
 }
 
 fn content(body: &str) -> Vec<String> {
-    read(body.as_bytes(), false, &mut Deadline::default())
+    read(body.as_bytes(), false, &mut Deadline::new(None))
         .map_or_else(|_| vec!["<error>".into()], |p| texts(&p.content))
 }
 
 fn attributes(body: &str) -> Vec<String> {
-    read(body.as_bytes(), false, &mut Deadline::default())
+    read(body.as_bytes(), false, &mut Deadline::new(None))
         .map_or_else(|_| vec!["<error>".into()], |p| texts(&p.attributes))
 }
 
 fn failure(body: &[u8]) -> String {
-    match read(body, false, &mut Deadline::default()) {
+    match read(body, false, &mut Deadline::new(None)) {
         Ok(_) => "ok".into(),
         Err(error) => String::from_utf8_lossy(&error.message).into_owned(),
     }
@@ -103,7 +105,7 @@ fn billion_laughs_and_quadratic_blowup_stay_what_they_are() {
     body.push_str("\">]><a>");
     body.push_str(&"&x;".repeat(50_000));
     body.push_str("</a>");
-    let parsed = read(body.as_bytes(), false, &mut Deadline::default()).ok();
+    let parsed = read(body.as_bytes(), false, &mut Deadline::new(None)).ok();
     assert_eq!(
         parsed.map(|p| p.content.iter().map(Vec::len).sum::<usize>()),
         Some(150_000)
@@ -175,17 +177,17 @@ fn invalid_utf8_and_forbidden_characters_fail() {
 
 #[test]
 fn a_failure_keeps_nothing_and_a_cut_ends_the_read() {
-    assert!(read(b"<a>x<![CDATA[ab", false, &mut Deadline::default()).is_err());
-    let cut = read(b"<a>x<![CDATA[ab", true, &mut Deadline::default()).ok();
+    assert!(read(b"<a>x<![CDATA[ab", false, &mut Deadline::new(None)).is_err());
+    let cut = read(b"<a>x<![CDATA[ab", true, &mut Deadline::new(None)).ok();
     assert_eq!(
         cut.map(|p| texts(&p.content)),
         Some(vec!["x".to_owned()]),
         "a CDATA the cut left open ends the read"
     );
-    assert!(read(b"<a>x\xe2\x82", false, &mut Deadline::default()).is_err());
-    assert!(read(b"<a>x\xe2\x82", true, &mut Deadline::default()).is_ok());
+    assert!(read(b"<a>x\xe2\x82", false, &mut Deadline::new(None)).is_err());
+    assert!(read(b"<a>x\xe2\x82", true, &mut Deadline::new(None)).is_ok());
     assert!(
-        read(b"<a></b>", true, &mut Deadline::default()).is_err(),
+        read(b"<a></b>", true, &mut Deadline::new(None)).is_err(),
         "a cut does not excuse a wrong end tag"
     );
 }
@@ -222,7 +224,7 @@ fn a_long_name_costs_nothing_per_token() {
     let name = "a".repeat(100_000);
     let body = format!("<{name}>{}", "<!---->".repeat(50_000));
     let started = std::time::Instant::now();
-    assert!(read(body.as_bytes(), false, &mut Deadline::default()).is_ok());
+    assert!(read(body.as_bytes(), false, &mut Deadline::new(None)).is_ok());
     assert!(
         started.elapsed() < std::time::Duration::from_secs(2),
         "{:?}",
@@ -259,6 +261,21 @@ fn proc_inst_finds_a_quoted_parameter() {
     assert_eq!(proc_inst(b"a", b"xml version=\"1.0\" a='b'"), b"b");
     assert_eq!(proc_inst(b"a", b"xml a=b"), b"");
     assert_eq!(proc_inst(b"a", b"xml"), b"");
+}
+
+/// D85: the read reads the clock once per batch of tokens, so a deadline that passed ends it within one batch,
+/// with the tokens it had read and no failure.
+#[test]
+fn a_passed_deadline_ends_the_read_within_one_batch_of_tokens() {
+    let body = format!("<r>{}</r>", "<a>x</a>".repeat(STEPS * 4));
+    let mut deadline = Deadline::new(Some(Instant::now()));
+    let parsed = read(body.as_bytes(), false, &mut deadline).expect("a stop is no failure");
+    assert!(deadline.passed());
+    assert!(
+        parsed.content.len() <= STEPS,
+        "{} values",
+        parsed.content.len()
+    );
 }
 
 #[test]

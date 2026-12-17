@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use foulwaf_engine::{Connection, Error, Outcome, Phase, Program, RuleEngine, Verdict};
+use foulwaf_engine::{
+    Connection, DEFAULT_DENY_STATUS, Error, Outcome, Phase, Program, RuleEngine, Verdict,
+};
 
 use crate::config::OnTimeout;
 
@@ -30,9 +32,6 @@ pub struct Request {
     /// Whether the integration knows the body was cut (D35).
     pub body_truncated: bool,
 }
-
-/// The status of the normal deny (D38): the one `on_timeout: deny` answers with.
-pub(crate) const DENY_STATUS: u16 = 403;
 
 /// The enforced interruption, for the integration to answer with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +152,7 @@ pub(crate) fn answer(verdict: &Verdict, on_timeout: OnTimeout) -> Result<Summary
         OnTimeout::Error => Err(Failure::Timeout),
         OnTimeout::Deny if verdict.rule_engine == RuleEngine::On => Ok(Summary {
             denial: Some(Denial {
-                status: DENY_STATUS,
+                status: DEFAULT_DENY_STATUS,
                 rule_id: 0,
             }),
             ..summary
@@ -186,8 +185,7 @@ pub(crate) fn evaluate(
         if request.body_truncated {
             transaction.request_body_truncated();
         }
-        // The outcome is in the verdict.
-        transaction.process_request_body()?;
+        let _ = transaction.process_request_body()?; // in the Verdict
     }
     let request_body = started.elapsed();
 
@@ -282,7 +280,7 @@ mod tests {
         assert_eq!(
             denied,
             Some(Denial {
-                status: DENY_STATUS,
+                status: DEFAULT_DENY_STATUS,
                 rule_id: 0
             })
         );

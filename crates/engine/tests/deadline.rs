@@ -2,7 +2,10 @@
 //!
 //! The deadline is fixed when the transaction is built, so a test that needs it to pass between two phases gives a
 //! `BUDGET` and sleeps past it. Phase 1 on these rules takes microseconds; `BUDGET` is what a loaded runner can
-//! spare.
+//! spare. The tests that wait for a deadline are red, not green, when the runner is too slow: a run under mutation
+//! testing or coverage may have to raise `BUDGET`, and the body tests rely on the work taking longer than their 50 ms.
+//! Where the deadline falls inside a phase is tested in the engine's own unit tests (`eval::tests::deadline`, the
+//! body walks), which build the deadline by hand.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::thread::sleep;
@@ -218,7 +221,10 @@ fn a_deeply_nested_json_body_stops_at_the_deadline() {
         Some(start + Duration::from_millis(50)),
         &[(b"Content-Type", b"application/json")],
     );
-    transaction.process_request_headers().expect("phase 1");
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Continue
+    );
     transaction
         .request_body_chunk(&body)
         .expect("the body fits");
@@ -232,8 +238,8 @@ fn a_deeply_nested_json_body_stops_at_the_deadline() {
     assert!(took < BOUND, "the walk took {took:?}");
 }
 
-/// A body of millions of one-value elements: `XML:/*` has no argument limit, so the read and the operation over
-/// its values both run long enough to pass the deadline, and each stops at it.
+/// A body of millions of one-value elements: the read runs long enough to pass the deadline and stops at it, or the
+/// first check of rule 7 does. The walk's own stop is pinned by the unit test of `state::xml`.
 #[test]
 fn a_large_xml_body_stops_at_the_deadline() {
     let mut body = b"<r>".to_vec();
@@ -248,7 +254,10 @@ fn a_large_xml_body_stops_at_the_deadline() {
         Some(start + Duration::from_millis(50)),
         &[(b"Content-Type", b"text/xml")],
     );
-    transaction.process_request_headers().expect("phase 1");
+    assert_eq!(
+        transaction.process_request_headers().expect("phase 1"),
+        Outcome::Continue
+    );
     transaction
         .request_body_chunk(&body)
         .expect("the body fits");

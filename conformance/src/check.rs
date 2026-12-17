@@ -187,11 +187,11 @@ fn drive<'r>(
     for (name, value) in &request.headers {
         transaction.request_header(name, value);
     }
-    transaction.process_request_headers()?;
+    let _ = transaction.process_request_headers()?; // in the Verdict
     if !request.body.is_empty() {
         transaction.request_body_chunk(&request.body)?;
     }
-    transaction.process_request_body()?;
+    let _ = transaction.process_request_body()?; // in the Verdict
     Ok(())
 }
 

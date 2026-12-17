@@ -230,6 +230,9 @@ impl Collections<'_> {
     /// Cutting the walk sets `ARGUMENTS_LIMIT_REACHED`. **`REQUEST_BODY` and `REQUEST_BODY_LENGTH` stay unset**, as
     /// in Coraza, where only `urlencoded` and `raw` set them (`urlencoded.go:37-38`, `raw.go:26-27`).
     ///
+    /// The walk collects into a scratch list, and the collections take it only when the walk finishes: once
+    /// `deadline` passed (D85) it ends and nothing is kept, as for [`Self::parse_xml`].
+    ///
     /// A failure is [`Self::fail_body`]. On a body the integration cut (D35) only `invalid JSON` is suppressed:
     /// the cut is what made the document invalid, and Coraza, which fails every cut body, is the side D34 check 3
     /// excludes. A recursion or budget failure is a property of the prefix itself, so it is reported either way
@@ -240,15 +243,16 @@ impl Collections<'_> {
             depth: self.body.config.json_depth_limit,
             arguments: self.argument_limit,
         };
+        let mut found = Vec::new();
         let outcome = super::json::flatten(&body, limits, deadline, |name, value| {
-            self.args_post.push(
-                &mut self.ids,
-                Cow::Owned(name.to_vec()),
-                Cow::Owned(value.into_owned()),
-            );
+            found.push((name.to_vec(), value.into_owned()));
         });
         if deadline.passed() {
             return;
+        }
+        for (name, value) in found {
+            self.args_post
+                .push(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
         }
         if outcome.truncated {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
