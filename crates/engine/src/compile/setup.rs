@@ -80,7 +80,7 @@ pub(super) fn pre_evaluate(placed: &mut Vec<Placed>, tables: &Tables) -> (Snapsh
 /// rule before it then changes nothing the rule can observe. It may deny: a request it interrupts goes on to phase 5
 /// with the setup values in `TX` instead of without them, which changes no verdict (D54).
 fn harmless(op: &Op, jumps: bool, tables: &Tables) -> bool {
-    // `op.skip_to` is not set yet: `split` resolves it after this pass, so the rule's `skipAfter` is the guard.
+    // `op.skip` is not set yet: `split` resolves it after this pass, so the rule's `skipAfter` is the guard.
     !jumps
         && op.links.iter().all(|link| {
             !link.capture

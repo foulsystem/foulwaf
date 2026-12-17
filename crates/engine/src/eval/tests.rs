@@ -1166,7 +1166,7 @@ mod deadline {
 
     /// What one operation left behind.
     struct Ran {
-        result: Result<Option<usize>, Stop>,
+        result: Result<Option<std::num::NonZeroUsize>, Stop>,
         interruption: Option<Interruption>,
         matched: usize,
         /// `TX:n`.

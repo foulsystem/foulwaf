@@ -4,7 +4,7 @@
 //! behind interior mutability. Names that repeat across rules are indexes into the program's tables
 //! ([`TransformationChainId`], [`TemplateId`], [`RegexId`]), never copies.
 
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
 use crate::operator::{ByteRange, PhraseSet};
@@ -47,9 +47,9 @@ pub(crate) struct Op {
     /// What `block` or the rule's own disruptive action comes to, after the `SecDefaultAction` merge.
     pub(crate) disposition: Disposition,
     pub(crate) status: Option<NonZeroU16>,
-    /// `skipAfter`: the index, in the same phase's op list, of the first op to run next. Always after this op's own
-    /// index; the list's length means "past the last op".
-    pub(crate) skip_to: Option<usize>,
+    /// `skipAfter`: how many ops to advance from this one in the same phase's list. Never zero, so a jump goes
+    /// forward only; landing on the list's length ends the phase.
+    pub(crate) skip: Option<NonZeroUsize>,
     pub(crate) log: bool,
     pub(crate) audit_log: bool,
     pub(crate) severity: Option<Severity>,
