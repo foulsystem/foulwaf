@@ -172,7 +172,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** two more tools to install in CI, pinned and bumped by Renovate.
 - **Revisit when:** a doctest appears (`just test` then runs `cargo test --doc` too), or a test needs the shared process of `cargo test`.
 
-## D76: OpenSSF Scorecard and Best Practices badges, `main` without bypass (amends D26, D72)
+## D76: OpenSSF Scorecard and Best Practices badges, `main` without bypass (amends D26, D72; amended by D93)
 
 - **Decision:**
   - `scorecard.yml` runs ossf/scorecard-action (v2.6.0) after each push to `main`, every Monday and when a branch protection rule changes, publishes the results to api.scorecard.dev and uploads them to code scanning. The README shows the published score.
@@ -208,3 +208,9 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the user asked for a subcommand to translate between rule formats. One tool keeps the integrations' binaries to their wire contract (D29), and rules, cases and replay share the loading code. A few subcommands with a few flags do not justify a dependency.
 - **Cost:** a hand-written parser to keep, with its tests. The tool links the whole runtime, without the integrations' features.
 - **Revisit when:** the subcommands outgrow a hand-written parser.
+
+## D93: No CODEOWNERS (amends D76)
+
+- **Decision:** the repository has no `.github/CODEOWNERS`; D76's file naming the maintainer is gone.
+- **Because:** the `foulsystem` organisation has one member and the `main` ruleset requires neither an approval nor a code owner's review (D76), so the file enforced nothing. It only made GitHub request the maintainer's review on every pull request someone else opens, Renovate's included. An outside contributor's pull request still notifies the maintainer, who administers and watches the repository.
+- **Revisit when:** a second maintainer, and with it a ruleset that requires a code owner's review.
