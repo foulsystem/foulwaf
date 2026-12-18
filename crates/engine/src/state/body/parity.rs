@@ -1,7 +1,7 @@
 //! The body intake and the `urlencoded`, `json`, `xml` and `multipart` processors against Coraza's, through the
 //! oracle (D22, D28; plan M0.11 task 6, M1 items 3 and 4, M2 item 1).
 //!
-//! Nine corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
+//! Eleven corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
 //! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:948-955`). Both run
 //! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rule 200000 chooses
@@ -23,7 +23,10 @@
 //! 9. a seeded random corpus of XML text under the `Content-Type` values that choose `XML` and those that do not;
 //! 10. the `multipart` corpora of [`multipart`]: documents of every shape the reader has a branch for (D68), each cut
 //!     at every byte and written in two chunks at every byte, under every `Content-Type` and body limit, and a
-//!     seeded random corpus.
+//!     seeded random corpus;
+//! 11. the random corpus of 2 again, with this engine given a prefix of the body and the whole length through
+//!     `request_body_truncated` (D92), Coraza the whole body: only the refusal and `INBOUND_DATA_ERROR` are compared,
+//!     since a prefix does not parse as the whole does.
 //!
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it the test skips
 //! locally and fails when `CI` is set (`foulwaf_oracle_client`).
@@ -195,6 +198,9 @@ struct Case {
     arguments_limit: Option<usize>,
     /// `SecRequestBodyJsonDepthLimit`; `None` keeps the 1024 of `coraza.conf-recommended`.
     json_depth_limit: Option<usize>,
+    /// This engine is given only this many bytes of the body, in one chunk, then `request_body_truncated` with the
+    /// whole length (D92); the oracle gets the whole body. `None` gives both the whole body.
+    kept: Option<usize>,
 }
 
 impl Case {
@@ -208,7 +214,13 @@ impl Case {
             split: None,
             arguments_limit: None,
             json_depth_limit: None,
+            kept: None,
         }
+    }
+
+    /// The size `SecRequestBodyLimit` has in the oracle: the 134217728 of Coraza's default when the case sets none.
+    fn limit_or_default(&self) -> usize {
+        self.limit.unwrap_or(134_217_728)
     }
 
     fn to_request(&self) -> BodyRequest {
@@ -264,7 +276,8 @@ struct Ours {
 }
 
 /// Runs `case` through a [`Transaction`] of a program with the limit and the action of the case, as the integration
-/// would: the headers, each chunk, then phase 2. A chunk that is refused ends the writes, as the oracle's do.
+/// would: the headers, each chunk, then phase 2. A chunk that is refused ends the writes, as the oracle's do. For a
+/// case that [`Case::kept`], the one chunk is the prefix, and the call that reports the whole length follows it.
 fn ours(case: &Case) -> Ours {
     let limit = case.limit.map_or_else(String::new, |limit| {
         format!("SecRequestBodyLimit {limit}\n")
@@ -301,9 +314,17 @@ fn ours(case: &Case) -> Ours {
         transaction.request_header(name, value);
     }
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
-    for chunk in case.chunks() {
-        if transaction.request_body_chunk(chunk).is_err() {
-            break;
+    if let Some(kept) = case.kept {
+        let prefix = case.body.get(..kept).unwrap_or(&case.body);
+        if transaction.request_body_chunk(prefix).is_ok() {
+            let whole = u64::try_from(case.body.len()).expect("a length");
+            let _ = transaction.request_body_truncated(whole); // in the Verdict
+        }
+    } else {
+        for chunk in case.chunks() {
+            if transaction.request_body_chunk(chunk).is_err() {
+                break;
+            }
         }
     }
     let interruption = match transaction.process_request_body().expect("phase 2") {
@@ -446,6 +467,32 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
             found.push(format!("{what}: ours {ours}, Coraza {theirs}"));
         }
     };
+    if case.kept.is_some() {
+        // A prefix does not parse as the whole body does: only what the size alone decides is compared (D92). The
+        // refusal is the interruption of no rule, and the flag is set by a size that reaches the limit, as for a
+        // chunk; below it this engine sets the flag for the truncation, and Coraza has none.
+        let refusal =
+            |interruption: Option<(u32, u16)>| interruption.filter(|(rule, _)| *rule == 0);
+        let theirs_refusal = theirs
+            .interruption
+            .as_ref()
+            .map(|interruption| (interruption.rule_id, interruption.status));
+        check(
+            "refusal",
+            refusal(ours.interruption) == refusal(theirs_refusal),
+            format!("{:?}", ours.interruption),
+            format!("{:?}", theirs.interruption),
+        );
+        if case.body.len() >= case.limit_or_default() {
+            check(
+                "INBOUND_DATA_ERROR",
+                ours.inbound_data_error == theirs.inbound_data_error,
+                ours.inbound_data_error.to_string(),
+                theirs.inbound_data_error.to_string(),
+            );
+        }
+        return found;
+    }
     let their_processor = String::from_utf8_lossy(&theirs.processor).into_owned();
     // The intake does not depend on the processor: the interruption (status 413, rule id 0) and the flag are compared
     // for every `Content-Type`.
@@ -620,12 +667,13 @@ fn compare(cases: impl IntoIterator<Item = Case>) -> usize {
         let found = differences(&case, &theirs);
         assert!(
             found.is_empty(),
-            "body {:?} with headers {:?}, limit {:?} {:?}, split {:?}:\n{}",
+            "body {:?} with headers {:?}, limit {:?} {:?}, split {:?}, kept {:?}:\n{}",
             String::from_utf8_lossy(&case.body),
             case.headers,
             case.limit,
             case.action,
             case.split,
+            case.kept,
             found.join("\n")
         );
         count += 1;
@@ -704,6 +752,23 @@ fn random_cases() -> Vec<Case> {
                 action,
                 split,
                 ..Case::json(b"", b"")
+            }
+        })
+        .collect()
+}
+
+/// The random corpus of [`random_cases`], with this engine given a prefix of each body and the whole length (D92).
+/// The prefix is cut anywhere, the ends included, from the same seed so that the cuts are reproducible.
+fn truncated_random_cases() -> Vec<Case> {
+    let mut rng = Rng(SEED ^ 0x92);
+    random_cases()
+        .into_iter()
+        .map(|case| {
+            let kept = rng.below(case.body.len().saturating_add(1));
+            Case {
+                split: None,
+                kept: Some(kept),
+                ..case
             }
         })
         .collect()
@@ -1337,6 +1402,12 @@ fn the_regression_suite_bodies_parse_as_coraza_parses_them() {
 fn random_bodies_parse_as_coraza_parses_them() {
     let count = compare(random_cases());
     eprintln!("compared {count} random requests");
+}
+
+#[test]
+fn a_truncated_body_is_refused_as_coraza_refuses_the_whole_one() {
+    let count = compare(truncated_random_cases());
+    eprintln!("compared {count} truncated random requests");
 }
 
 #[test]
