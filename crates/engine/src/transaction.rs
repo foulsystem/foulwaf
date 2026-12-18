@@ -88,11 +88,12 @@ pub struct MatchedRule {
 /// What [`Transaction::process_logging`] returns: what the transaction decided and what it matched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
-    /// The interruption to enforce: the last one a rule asked for while `SecRuleEngine` was `On`. `None` under
-    /// `DetectionOnly`.
+    /// The interruption to enforce: the last one a rule or the body limit asked for while `SecRuleEngine` was `On`.
+    /// `None` under `DetectionOnly`.
     pub interruption: Option<Interruption>,
-    /// Under `DetectionOnly`, the first interruption a rule asked for and the engine did not enforce
-    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-352`); `None` when the engine is `On`.
+    /// Under `DetectionOnly`, the first interruption a rule or the body limit asked for and the engine did not enforce
+    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-352`, D92 for the body limit); `None` when the engine
+    /// is `On`.
     pub would_interrupt: Option<Interruption>,
     /// The rules that matched and are logged, in the order they matched: a `nolog` rule is not here, and a chain is
     /// here once, as its starter. It is the set the tests' `expect_ids` and `no_expect_ids` are read against (D52).
@@ -228,9 +229,11 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     ///
     /// # Errors
     ///
-    /// Returns [`BodyError::LimitExceeded`] when the body reached the limit and the action is `Reject`. The
-    /// transaction is then interrupted with status 413 and no rule id, and [`Transaction::process_request_body`]
-    /// returns that interruption without running the phase.
+    /// Returns [`BodyError::LimitExceeded`] when the body reached the limit and the action is `Reject`: later
+    /// chunks are dropped too. With `SecRuleEngine On` the transaction is interrupted with status 413 and no rule id,
+    /// and [`Transaction::process_request_body`] returns that interruption without running the phase. Under
+    /// `DetectionOnly` nothing is interrupted: the 413 is [`Verdict::would_interrupt`], and phase 2 runs on the bytes
+    /// kept (D92).
     pub fn request_body_chunk(&mut self, chunk: &[u8]) -> Result<(), BodyError> {
         if self.flow.rule_engine() == RuleEngine::Off {
             return Ok(());
@@ -238,11 +241,11 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         self.state
             .collections
             .write_body(chunk)
-            .map_err(|_| self.refuse_body())
+            .map_err(|_| self.reject_body())
     }
 
-    /// The body reached the limit under `Reject`: interrupted with 413 (D59).
-    fn refuse_body(&mut self) -> BodyError {
+    /// The body reached the limit under `Reject`: 413, enforced or recorded as the engine mode says (D59, D92).
+    fn reject_body(&mut self) -> BodyError {
         self.flow.reject_body();
         BodyError::LimitExceeded
     }
@@ -258,7 +261,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     /// # Errors
     ///
     /// Returns [`BodyError::LimitExceeded`] when `sent` reaches `SecRequestBodyLimit` and the action is `Reject`, as
-    /// [`Transaction::request_body_chunk`] does: the transaction is interrupted with status 413 and no rule id.
+    /// [`Transaction::request_body_chunk`] does: 413 and no rule id, enforced or recorded as the engine mode says.
     pub fn request_body_truncated(&mut self, sent: u64) -> Result<(), BodyError> {
         if self.flow.rule_engine() == RuleEngine::Off {
             return Ok(());
@@ -266,7 +269,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         self.state
             .collections
             .mark_body_truncated(sent)
-            .map_err(|_| self.refuse_body())
+            .map_err(|_| self.reject_body())
     }
 
     /// Runs phase 2, unless phase 1 interrupted: parses the body with the processor `REQBODY_PROCESSOR` names, then
