@@ -91,7 +91,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 
 ## D38: 403 by default, 400 for body and protocol errors, 413 for a body over the limit (amended by D92)
 
-- **Decision:** HAProxy cannot take the status of a deny from a variable (D14), so our own HAProxy config has one deny rule per status: 403 by default, 400 for rules 200002–200009, 413 for a body at or past `SecRequestBodyLimit` under `Reject`, which no rule makes (rule id 0, D92), and one rule for each other `status:` value CRS uses. The agent sets `txn.coraza.status` to the rule's status, and each rule matches its value. Through n42-gateway's template, every verdict deny is 403 and every agent error 504 (`docs/research/haproxy-2.8-n42.md`).
+- **Decision:** HAProxy cannot take the status of a deny from a variable (D14), so our own HAProxy config has one deny rule per status: 403 by default, 400 for rules 200002–200009, 413 for a body over the limit (D92), and one rule for each other `status:` value CRS uses. The agent sets `txn.coraza.status` to the rule's status, and each rule matches its value. Through n42-gateway's template, every verdict deny is 403 and every agent error 504 (`docs/research/haproxy-2.8-n42.md`).
 - **Because:** 403 is what n42-gateway's template returns. A malformed body (200002–200009) is a client error, and 400 says so to the client; a body over the limit is Coraza's 413 (D59, D92).
 - **Revisit when:** a client depends on another status, or n42-gateway's template supports a status from the agent.
 

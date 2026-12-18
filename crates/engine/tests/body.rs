@@ -260,8 +260,8 @@ fn reject_interrupts_with_413_and_no_rule() {
     assert_eq!(ids(&verdict), []);
 }
 
-/// A program with a body limit of 10 bytes under `action`, and the rules of D92's cases: one phase 2 rule that marks
-/// that the phase ran.
+/// A program with a body limit of 10 bytes under `action`, and the rules of D92's cases: rule 7 marks that phase 2
+/// ran, and 200002 and 200003 read the body flags.
 fn limited(directives: &str, action: &str) -> Program {
     program(&format!(
         "{directives}SecRequestBodyLimit 10\nSecRequestBodyLimitAction {action}\n\
@@ -329,12 +329,44 @@ fn a_truncated_body_past_the_limit_under_process_partial_only_sets_inbound_data_
 }
 
 /// D92: a size below the bytes received is no reason to refuse them: they are under the limit, or a chunk refused them.
+/// Guards against a future check that takes `sent < received` for an error.
 #[test]
 fn a_truncated_body_reported_smaller_than_what_came_is_not_refused() {
     let program = limited(ACCESS_ON, "Reject");
     let (reported, outcome, verdict) = truncated_body(&program, b"a=1&b=2&c", 1);
     assert!(reported.is_ok());
     assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(ids(&verdict), [7, 200_003]);
+}
+
+/// D92: under `DetectionOnly` the refusal is recorded and never enforced, whether a chunk or the size the client sent
+/// reaches the limit: `INBOUND_DATA_ERROR` is 1, the 413 of no rule is `would_interrupt`, and phase 2 runs on the bytes
+/// kept.
+#[test]
+fn under_detection_only_a_body_that_reaches_the_limit_is_recorded_and_never_enforced() {
+    let program = limited(
+        &format!("{ACCESS_ON}SecRuleEngine DetectionOnly\n"),
+        "Reject",
+    );
+    let (reported, outcome, verdict) = truncated_body(&program, b"a=1", 10);
+    assert!(matches!(reported, Err(BodyError::LimitExceeded)));
+    assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(verdict.interruption, None);
+    assert_eq!(verdict.would_interrupt, Some(REJECTED));
+    assert_eq!(ids(&verdict), [7, 200_003]);
+
+    let mut transaction = program.transaction(connection(), None);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Content-Type", FORM.as_bytes());
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    assert!(transaction.request_body_chunk(b"a=1&b=2&c=3").is_err());
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::Continue
+    );
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(verdict.interruption, None);
+    assert_eq!(verdict.would_interrupt, Some(REJECTED));
     assert_eq!(ids(&verdict), [7, 200_003]);
 }
 
