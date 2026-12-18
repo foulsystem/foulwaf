@@ -51,6 +51,7 @@ use foulwaf_oracle_client::{
 mod multipart;
 
 use super::*;
+use crate::compile::DEFAULT_BODY_LIMIT;
 use crate::program::{Program, Resolver, Source};
 use crate::state::entries::Entries;
 use crate::transaction::{Connection, Outcome};
@@ -218,9 +219,9 @@ impl Case {
         }
     }
 
-    /// The size `SecRequestBodyLimit` has in the oracle: the 134217728 of Coraza's default when the case sets none.
+    /// The size `SecRequestBodyLimit` has in the oracle: Coraza's default when the case sets none, `DEFAULT_BODY_LIMIT`.
     fn limit_or_default(&self) -> usize {
-        self.limit.unwrap_or(134_217_728)
+        self.limit.unwrap_or(DEFAULT_BODY_LIMIT.get())
     }
 
     fn to_request(&self) -> BodyRequest {
