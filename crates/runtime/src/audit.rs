@@ -395,6 +395,38 @@ mod tests {
         assert!(!is_logged(&Verdict::default()));
     }
 
+    /// D92: a body refused for its size is a transaction no rule matched, and it is logged: `interrupted_by` is 0, the
+    /// rule list is empty. The size the client sent is in the record of D89 only.
+    #[test]
+    fn a_body_refused_for_its_size_is_logged_as_a_413_of_no_rule() {
+        let evaluation = Evaluation {
+            verdict: Verdict {
+                interruption: Some(Interruption {
+                    rule_id: 0,
+                    status: 413,
+                    phase: Phase::RequestBody,
+                }),
+                ..Verdict::default()
+            },
+            ..Evaluation::default()
+        };
+        assert!(is_logged(&evaluation.verdict));
+        let bytes = line(
+            at(0, 0),
+            "h",
+            "app",
+            &request(),
+            &evaluation,
+            &Ok(Summary::of(&evaluation.verdict)),
+            Duration::ZERO,
+        );
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["action"], "deny");
+        assert_eq!(json["status"], 413);
+        assert_eq!(json["interrupted_by"], 0);
+        assert_eq!(json["rules"], serde_json::json!([]));
+    }
+
     /// A timeout is always logged, with the answer `on_timeout` gave as its action (D85).
     #[test]
     fn a_timeout_line_says_timeout_and_the_answer() {

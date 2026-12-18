@@ -180,11 +180,11 @@ pub(crate) fn evaluate(
 
     let started = Instant::now();
     if !stopped {
-        // A body over `SecRequestBodyLimit` under `Reject` interrupts the transaction itself (D59): the phase
-        // below returns that interruption, so the error carries nothing more.
+        // A body over `SecRequestBodyLimit` under `Reject` interrupts the transaction itself, or records the 413
+        // under `DetectionOnly` (D59, D92): the verdict holds it, so the error carries nothing more.
         let _ = transaction.request_body_chunk(&request.body);
         if let Some(sent) = request.body_truncated {
-            // The same interruption as above: phase 2 returns it.
+            // The same refusal as above.
             let _ = transaction.request_body_truncated(sent);
         }
         let _ = transaction.process_request_body()?; // in the Verdict

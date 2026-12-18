@@ -100,44 +100,51 @@ fn a_body_past_the_argument_limit_is_denied_by_rule_200005() {
     assert_eq!(at.denial, None);
 }
 
+/// The text of a body around `value`.
+type Body = fn(&str) -> String;
+
 /// D35: a truncated body is read as far as it goes. Rules 200002 and 200003 do not deny what is cut off mid-token or
-/// mid-part, for each processor.
+/// mid-part, and the CRS denies the attack in the part received: the body was parsed, not skipped, for each
+/// processor.
 #[test]
-fn a_truncated_body_passes_rules_200002_and_200003() {
+fn a_truncated_body_is_parsed_and_passes_rules_200002_and_200003() {
     let runtime = start("");
-    let multipart = b"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--X\r\n\
-Content-Disposition: form-data; name=\"b\"\r\n\r\nwor";
-    let bodies: [(&str, &[u8]); 3] = [
-        ("application/json", br#"{"a":1,"b":[2,"#),
+    let json = |value: &str| format!(r#"{{"q":"{value}","b":[2,"#);
+    let multipart = |value: &str| {
+        format!(
+            "--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n{value}\r\n--X\r\n\
+Content-Disposition: form-data; name=\"b\"\r\n\r\nwor"
+        )
+    };
+    let xml = |value: &str| format!("<a><b>{value}</b><c>te");
+    let bodies: [(&str, Body); 3] = [
+        ("application/json", json),
         ("multipart/form-data; boundary=X", multipart),
-        ("text/xml", b"<a><b>text</b><c>te"),
+        ("text/xml", xml),
     ];
     for (content_type, body) in bodies {
-        let summary = answer(&runtime, post(content_type, body, Some(SENT)));
-        assert_eq!(summary.denial, None, "{content_type}");
+        let clean = post(content_type, body("hello").as_bytes(), Some(SENT));
+        assert_eq!(answer(&runtime, clean).denial, None, "{content_type}");
+        let attack = post(content_type, body(SQLI).as_bytes(), Some(SENT));
+        assert_eq!(
+            answer(&runtime, attack).denial,
+            Some(denial(403, 949_110)),
+            "{content_type}"
+        );
     }
 }
 
-/// What is received of a truncated body is still inspected: the attack in it is denied by the CRS.
-#[test]
-fn an_attack_in_the_part_received_of_a_truncated_json_body_is_denied() {
-    let runtime = start("");
-    let body = format!(r#"{{"q":"{SQLI}","b":[2,"#);
-    let summary = answer(
-        &runtime,
-        post("application/json", body.as_bytes(), Some(SENT)),
-    );
-    assert_eq!(summary.denial, Some(denial(403, 949_110)));
-}
-
 /// D92: the size the integration reports is judged against `SecRequestBodyLimit` as Coraza judges a body
-/// (`>=`): 413 of no rule at the limit, a pass one byte under.
+/// (`>=`): 413 of no rule at the limit, a pass one byte under. The 413 has no rule and no score: its size shows in
+/// the audit record only (D89).
 #[test]
 fn a_truncated_body_whose_size_reaches_the_limit_is_denied_with_413() {
     let runtime = start("");
     let body = br#"{"a":1,"b":[2,"#;
     let at = answer(&runtime, post("application/json", body, Some(BODY_LIMIT)));
     assert_eq!(at.denial, Some(denial(413, 0)));
+    assert_eq!(at.rule_ids, Vec::<u32>::new());
+    assert_eq!(at.anomaly_score, 0);
     let under = answer(
         &runtime,
         post("application/json", body, Some(BODY_LIMIT - 1)),
@@ -157,6 +164,15 @@ fn process_partial_inspects_the_body_up_to_the_limit_only() {
     assert_eq!(denied.denial, Some(denial(403, 949_110)));
     let missed = answer(&runtime, post(FORM, after.as_bytes(), None));
     assert_eq!(missed.denial, None);
-    let truncated = answer(&runtime, post(FORM, after.as_bytes(), Some(BODY_LIMIT)));
+    let truncated = answer(&runtime, post(FORM, after.as_bytes(), Some(SENT)));
     assert_eq!(truncated.denial, None);
+}
+
+/// D92: under `DetectionOnly` nothing is denied, the 413 of a size that reaches the limit included.
+#[test]
+fn under_detection_only_a_truncated_body_whose_size_reaches_the_limit_is_not_denied() {
+    let runtime = start("SecRuleEngine DetectionOnly");
+    let body = br#"{"a":1,"b":[2,"#;
+    let at = answer(&runtime, post("application/json", body, Some(BODY_LIMIT)));
+    assert_eq!(at.denial, None);
 }
