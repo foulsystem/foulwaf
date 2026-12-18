@@ -168,11 +168,38 @@ fn process_partial_inspects_the_body_up_to_the_limit_only() {
     assert_eq!(truncated.denial, None);
 }
 
-/// D92: under `DetectionOnly` nothing is denied, the 413 of a size that reaches the limit included.
+/// D92: under `DetectionOnly` nothing is denied, the 413 of a size that reaches the limit included: the summary says
+/// pass, and the audit line records the 413 of no rule as `would_deny` (D71).
 #[test]
 fn under_detection_only_a_truncated_body_whose_size_reaches_the_limit_is_not_denied() {
-    let runtime = start("SecRuleEngine DetectionOnly");
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("foulwaf.yaml");
+    let audit = dir.path().join("audit.jsonl");
+    write_config(
+        &path,
+        &format!("audit_log: {}\n", audit.display()),
+        &crs_directives("SecRuleEngine DetectionOnly"),
+    );
+    let file = ConfigFile::read(&path).expect("the config is valid");
+    let runtime = Runtime::start(file).expect("the CRS compiles");
     let body = br#"{"a":1,"b":[2,"#;
     let at = answer(&runtime, post("application/json", body, Some(BODY_LIMIT)));
     assert_eq!(at.denial, None);
+    assert_eq!(at.rule_ids, Vec::<u32>::new());
+    assert_eq!(at.anomaly_score, 0);
+    // Dropping the runtime drains and flushes the audit channel.
+    drop(runtime);
+
+    let text = std::fs::read_to_string(&audit).expect("the audit log is written");
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is one JSON object"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let line = &lines[0];
+    assert_eq!(line["action"], "pass");
+    assert_eq!(line.get("status"), None);
+    assert_eq!(line.get("interrupted_by"), None);
+    assert_eq!(line["would_deny"]["rule_id"], 0);
+    assert_eq!(line["would_deny"]["status"], 413);
 }

@@ -395,6 +395,39 @@ mod tests {
         assert!(!is_logged(&Verdict::default()));
     }
 
+    /// D92: under `DetectionOnly` a body refused for its size is only recorded: the line passes and says the 413 of no
+    /// rule would have denied.
+    #[test]
+    fn detection_only_line_records_a_body_refused_for_its_size() {
+        let evaluation = Evaluation {
+            verdict: Verdict {
+                would_interrupt: Some(Interruption {
+                    rule_id: 0,
+                    status: 413,
+                    phase: Phase::RequestBody,
+                }),
+                ..Verdict::default()
+            },
+            ..Evaluation::default()
+        };
+        assert!(is_logged(&evaluation.verdict));
+        let bytes = line(
+            at(0, 0),
+            "h",
+            "app",
+            &request(),
+            &evaluation,
+            &Ok(Summary::of(&evaluation.verdict)),
+            Duration::ZERO,
+        );
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["action"], "pass");
+        assert_eq!(json["would_deny"]["rule_id"], 0);
+        assert_eq!(json["would_deny"]["status"], 413);
+        assert_eq!(json.get("status"), None);
+        assert_eq!(json.get("interrupted_by"), None);
+    }
+
     /// D92: a body refused for its size is a transaction no rule matched, and it is logged: `interrupted_by` is 0, the
     /// rule list is empty. The size the client sent is in the record of D89 only.
     #[test]
