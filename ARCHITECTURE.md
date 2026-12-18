@@ -101,8 +101,8 @@ let mut tx = program.transaction(Connection { client_addr, client_port, server_a
 tx.request_line(method, uri, proto); // every argument is &'r [u8]: a client may send what is not UTF-8 (D7), and the buffers outlive `tx` (D57)
 tx.request_header(k, v); /* ... */
 match tx.process_request_headers()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} } // Err(Error): the transaction cannot go on (D10, D40)
-tx.request_body_chunk(bytes)?; /* respects limits and limit actions */
-tx.request_body_truncated(sent)?; // only for a truncated body; `sent` is the size the client sent, at least (D35, D92)
+let _ = tx.request_body_chunk(bytes); // respects limits and limit actions; an Err (a refusal) is no reason to stop: the interruption comes from process_request_body, and under DetectionOnly as Verdict::would_interrupt (D59, D92)
+let _ = tx.request_body_truncated(sent); // only for a truncated body; `sent` is the size the client sent, at least; refuses as above (D35, D92)
 match tx.process_request_body()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} }
 let verdict = tx.process_logging()?; // consumes the transaction, and after a deadline runs no rule; Verdict { interruption, would_interrupt, matched_rules, blocking_anomaly_score, detection_anomaly_score, deadline_exceeded: Option<Phase>, rule_engine }, for the runtime's audit line (D58)
 ```
