@@ -235,23 +235,39 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         if self.flow.rule_engine() == RuleEngine::Off {
             return Ok(());
         }
-        self.state.collections.write_body(chunk).map_err(|_| {
-            self.flow.reject_body();
-            BodyError::LimitExceeded
-        })
+        self.state
+            .collections
+            .write_body(chunk)
+            .map_err(|_| self.refuse_body())
     }
 
-    /// Tells the engine that the body it got is not the whole body (D35): `INBOUND_DATA_ERROR` is 1. Call it only
-    /// when the integration knows. What came is parsed as it stands, and a cut body is no body error.
+    /// The body reached the limit under `Reject`: interrupted with 413 (D59).
+    fn refuse_body(&mut self) -> BodyError {
+        self.flow.reject_body();
+        BodyError::LimitExceeded
+    }
+
+    /// Tells the engine that the body it got is not the whole body, and that the client sent `sent` bytes, at least
+    /// (D35, D92): `INBOUND_DATA_ERROR` is 1. Call it only when the integration knows. What came is parsed as it
+    /// stands, and a cut body is no body error. `sent` is exact from a `Content-Length` and a lower bound for a chunked
+    /// body.
     ///
     /// It does nothing when `SecRuleEngine` is `Off` or without `SecRequestBodyAccess On`: Coraza's own flag is set
     /// past the checks of those two (`coraza 4e7f9751:internal/corazawaf/transaction.go:961-967`, `:993`), so a body
     /// nobody reads is no body error either (D59).
-    pub fn request_body_truncated(&mut self) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BodyError::LimitExceeded`] when `sent` reaches `SecRequestBodyLimit` and the action is `Reject`, as
+    /// [`Transaction::request_body_chunk`] does: the transaction is interrupted with status 413 and no rule id.
+    pub fn request_body_truncated(&mut self, sent: u64) -> Result<(), BodyError> {
         if self.flow.rule_engine() == RuleEngine::Off {
-            return;
+            return Ok(());
         }
-        self.state.collections.mark_body_truncated();
+        self.state
+            .collections
+            .mark_body_truncated(sent)
+            .map_err(|_| self.refuse_body())
     }
 
     /// Runs phase 2, unless phase 1 interrupted: parses the body with the processor `REQBODY_PROCESSOR` names, then

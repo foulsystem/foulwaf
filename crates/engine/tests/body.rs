@@ -53,7 +53,9 @@ fn run(
         .map(|chunk| transaction.request_body_chunk(chunk))
         .collect();
     if truncated {
-        transaction.request_body_truncated();
+        transaction
+            .request_body_truncated(100)
+            .expect("under the limit");
     }
     let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
     (written, transaction.process_logging().expect("phase 5"))
@@ -256,6 +258,97 @@ fn reject_interrupts_with_413_and_no_rule() {
     let verdict = transaction.process_logging().expect("phase 5");
     assert_eq!(verdict.interruption, Some(expected));
     assert_eq!(ids(&verdict), []);
+}
+
+/// A program with a body limit of 10 bytes under `action`, and the rules of D92's cases: one phase 2 rule that marks
+/// that the phase ran.
+fn limited(directives: &str, action: &str) -> Program {
+    program(&format!(
+        "{directives}SecRequestBodyLimit 10\nSecRequestBodyLimitAction {action}\n\
+         SecRule REQUEST_METHOD \"@streq POST\" \"id:7,phase:2,pass,log\"\n{BODY_ERROR_RULES}"
+    ))
+}
+
+/// Phase 1, a body of `received` bytes cut by the integration, which reports `sent`, phase 2 and phase 5: what
+/// `request_body_truncated` answered, what phase 2 answered, and the verdict.
+fn cut(program: &Program, received: &[u8], sent: u64) -> (Result<(), BodyError>, Outcome, Verdict) {
+    let mut transaction = program.transaction(connection(), None);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Content-Type", FORM.as_bytes());
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    transaction
+        .request_body_chunk(received)
+        .expect("under the limit");
+    let reported = transaction.request_body_truncated(sent);
+    let outcome = transaction.process_request_body().expect("phase 2");
+    (
+        reported,
+        outcome,
+        transaction.process_logging().expect("phase 5"),
+    )
+}
+
+const REJECTED: Interruption = Interruption {
+    rule_id: 0,
+    status: 413,
+    phase: Phase::RequestBody,
+};
+
+/// D92: under `Reject` the size the client sent is judged as a chunk is (`transaction.go:992`, `>=`): at the limit the
+/// body is refused with 413 and phase 2 does not run; one byte under, and the cut flag alone.
+#[test]
+fn a_cut_body_whose_size_reaches_the_limit_under_reject_interrupts_with_413() {
+    let program = limited(ACCESS_ON, "Reject");
+    for sent in [10, 11, u64::MAX] {
+        let (reported, outcome, verdict) = cut(&program, b"a=1", sent);
+        assert!(matches!(reported, Err(BodyError::LimitExceeded)), "{sent}");
+        assert_eq!(outcome, Outcome::Interrupted(REJECTED), "{sent}");
+        assert_eq!(verdict.interruption, Some(REJECTED), "{sent}");
+        assert_eq!(ids(&verdict), [], "phase 2 ran for {sent}");
+    }
+    let (reported, outcome, verdict) = cut(&program, b"a=1", 9);
+    assert!(reported.is_ok());
+    assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(ids(&verdict), [7, 200_003]);
+    assert_eq!(verdict.interruption, None);
+}
+
+/// D92: `ProcessPartial` has no refusal to make: a size past the limit sets `INBOUND_DATA_ERROR` and phase 2 runs.
+#[test]
+fn a_cut_body_past_the_limit_under_process_partial_only_sets_inbound_data_error() {
+    let program = limited(ACCESS_ON, "ProcessPartial");
+    let (reported, outcome, verdict) = cut(&program, b"a=1", u64::MAX);
+    assert!(reported.is_ok());
+    assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(ids(&verdict), [7, 200_003]);
+    assert_eq!(verdict.interruption, None);
+}
+
+/// D92: a size below the bytes received is no reason to refuse them: they are under the limit, or a chunk refused them.
+#[test]
+fn a_cut_body_reported_smaller_than_what_came_is_not_refused() {
+    let program = limited(ACCESS_ON, "Reject");
+    let (reported, outcome, verdict) = cut(&program, b"a=1&b=2&c", 1);
+    assert!(reported.is_ok());
+    assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(ids(&verdict), [7, 200_003]);
+}
+
+/// D92: without `SecRequestBodyAccess On` Coraza returns before its limit (`transaction.go:965-967`): nothing is
+/// refused or flagged, and with `SecRuleEngine Off` the engine does nothing at all.
+#[test]
+fn a_cut_body_past_the_limit_is_ignored_without_access_or_with_the_engine_off() {
+    let no_access = limited("", "Reject");
+    let (reported, outcome, verdict) = cut(&no_access, b"a=1", 11);
+    assert!(reported.is_ok());
+    assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(ids(&verdict), [7]);
+    let off = limited(&format!("{ACCESS_ON}SecRuleEngine Off\n"), "Reject");
+    let (reported, outcome, verdict) = cut(&off, b"a=1", 11);
+    assert!(reported.is_ok());
+    assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(ids(&verdict), []);
+    assert_eq!(verdict.interruption, None);
 }
 
 #[test]

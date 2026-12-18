@@ -29,8 +29,9 @@ pub struct Request {
     pub headers: Vec<(Vec<u8>, Vec<u8>)>,
     /// The body the integration has; empty for none.
     pub body: Vec<u8>,
-    /// Whether the integration knows the body was cut (D35).
-    pub body_truncated: bool,
+    /// The size the client sent, at least, when the integration cut the body (D35, D92): exact from a
+    /// `Content-Length`, a lower bound for a chunked body. `None` for a whole body.
+    pub body_cut: Option<u64>,
 }
 
 /// The enforced interruption, for the integration to answer with.
@@ -182,8 +183,9 @@ pub(crate) fn evaluate(
         // A body over `SecRequestBodyLimit` under `Reject` interrupts the transaction itself (D59): the phase
         // below returns that interruption, so the error carries nothing more.
         let _ = transaction.request_body_chunk(&request.body);
-        if request.body_truncated {
-            transaction.request_body_truncated();
+        if let Some(sent) = request.body_cut {
+            // The same interruption as above: phase 2 returns it.
+            let _ = transaction.request_body_truncated(sent);
         }
         let _ = transaction.process_request_body()?; // in the Verdict
     }
@@ -388,7 +390,7 @@ mod tests {
             proto: b"HTTP/1.1".to_vec(),
             headers: Vec::new(),
             body: Vec::new(),
-            body_truncated: false,
+            body_cut: None,
         };
         let late = evaluate(&program, &request, Some(Instant::now())).expect("a verdict");
         assert_eq!(late.verdict.deadline_exceeded, Some(Phase::RequestHeaders));
