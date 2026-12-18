@@ -57,7 +57,7 @@ jobs:
           go-version-file: oracle/go.mod
           cache: true
           cache-dependency-path: oracle/go.sum
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-vet@${{ env.CARGO_VET_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }},cargo-shear@${{ env.CARGO_SHEAR_VERSION }}
       - run: just check
@@ -133,7 +133,7 @@ jobs:
           go-version-file: oracle/go.mod
           cache: true
           cache-dependency-path: oracle/go.sum
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       - run: just cov --cobertura --output-path target/cobertura.xml
