@@ -1,0 +1,162 @@
+//! The limits of `coraza.conf-recommended` over the embedded CRS, end to end (D92): the argument limit, a body the
+//! integration cut, a size that reaches `SecRequestBodyLimit`, and `ProcessPartial`.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{crs_directives, request, write_config};
+use foulwaf_runtime::{ConfigFile, Denial, Request, Runtime, Summary};
+
+const WAIT: Duration = Duration::from_secs(60);
+
+/// `SecArgumentsLimit` and `SecRequestBodyLimit` of `coraza.conf-recommended`.
+const ARGUMENTS_LIMIT: usize = 1000;
+const BODY_LIMIT: u64 = 13_107_200;
+
+/// A size well past what SPOE sends and under the limit: the client sent 1 MiB.
+const SENT: u64 = 1 << 20;
+
+/// `1' OR '1'='1`, which CRS scores 5 at once through libinjection (942100).
+const SQLI: &str = "1' OR '1'='1";
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+fn start(extra: &str) -> Runtime {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("foulwaf.yaml");
+    write_config(&path, "", &crs_directives(extra));
+    let file = ConfigFile::read(&path).expect("the config is valid");
+    Runtime::start(file).expect("the CRS compiles")
+}
+
+fn answer(runtime: &Runtime, request: Request) -> Summary {
+    runtime
+        .submit(request)
+        .recv_timeout(WAIT)
+        .expect("a reply comes")
+        .expect("the request is evaluated")
+}
+
+/// A POST of `body`; `cut` is what the integration reports when it cut the body.
+fn post(content_type: &str, body: &[u8], cut: Option<u64>) -> Request {
+    let length = cut.unwrap_or_else(|| u64::try_from(body.len()).expect("a length"));
+    let mut request = request("limits", "/upload");
+    request.method = b"POST".to_vec();
+    request
+        .headers
+        .push((b"Content-Type".to_vec(), content_type.as_bytes().to_vec()));
+    request
+        .headers
+        .push((b"Content-Length".to_vec(), length.to_string().into_bytes()));
+    request.body = body.to_vec();
+    request.body_cut = cut;
+    request
+}
+
+fn denial(status: u16, rule_id: u32) -> Denial {
+    Denial { status, rule_id }
+}
+
+/// `count` pairs, `k0=1&k1=1` and so on.
+fn pairs(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("k{i}=1"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Rule 200004 (phase 1): one argument past `SecArgumentsLimit` of the query denies with 400, the limit itself does
+/// not.
+#[test]
+fn a_query_past_the_argument_limit_is_denied_by_rule_200004() {
+    let runtime = start("");
+    let over = request("over", &format!("/search?{}", pairs(ARGUMENTS_LIMIT + 1)));
+    assert_eq!(answer(&runtime, over).denial, Some(denial(400, 200_004)));
+    let at = request("at", &format!("/search?{}", pairs(ARGUMENTS_LIMIT)));
+    assert_eq!(answer(&runtime, at).denial, None);
+}
+
+/// Rule 200005 (phase 2): the body's arguments count the same, whether the body is a form or JSON.
+#[test]
+fn a_body_past_the_argument_limit_is_denied_by_rule_200005() {
+    let runtime = start("");
+    let form = pairs(ARGUMENTS_LIMIT + 1);
+    let json = format!(
+        "{{{}}}",
+        (0..=ARGUMENTS_LIMIT)
+            .map(|i| format!("\"k{i}\":1"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for (content_type, body) in [(FORM, form), ("application/json", json)] {
+        let summary = answer(&runtime, post(content_type, body.as_bytes(), None));
+        assert_eq!(summary.denial, Some(denial(400, 200_005)), "{content_type}");
+    }
+    let at = answer(
+        &runtime,
+        post(FORM, pairs(ARGUMENTS_LIMIT).as_bytes(), None),
+    );
+    assert_eq!(at.denial, None);
+}
+
+/// D35: a cut body is read as far as it goes. Rules 200002 and 200003 do not deny what is cut off mid-token or
+/// mid-part, for each processor.
+#[test]
+fn a_cut_body_passes_rules_200002_and_200003() {
+    let runtime = start("");
+    let multipart = b"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--X\r\n\
+Content-Disposition: form-data; name=\"b\"\r\n\r\nwor";
+    let bodies: [(&str, &[u8]); 3] = [
+        ("application/json", br#"{"a":1,"b":[2,"#),
+        ("multipart/form-data; boundary=X", multipart),
+        ("text/xml", b"<a><b>text</b><c>te"),
+    ];
+    for (content_type, body) in bodies {
+        let summary = answer(&runtime, post(content_type, body, Some(SENT)));
+        assert_eq!(summary.denial, None, "{content_type}");
+    }
+}
+
+/// What is received of a cut body is still inspected: the attack in it is denied by the CRS.
+#[test]
+fn an_attack_in_the_part_received_of_a_cut_json_body_is_denied() {
+    let runtime = start("");
+    let body = format!(r#"{{"q":"{SQLI}","b":[2,"#);
+    let summary = answer(
+        &runtime,
+        post("application/json", body.as_bytes(), Some(SENT)),
+    );
+    assert_eq!(summary.denial, Some(denial(403, 949_110)));
+}
+
+/// D92: the size the integration reports is judged against `SecRequestBodyLimit` as Coraza judges a body
+/// (`>=`): 413 of no rule at the limit, a pass one byte under.
+#[test]
+fn a_cut_body_whose_size_reaches_the_limit_is_denied_with_413() {
+    let runtime = start("");
+    let body = br#"{"a":1,"b":[2,"#;
+    let at = answer(&runtime, post("application/json", body, Some(BODY_LIMIT)));
+    assert_eq!(at.denial, Some(denial(413, 0)));
+    let under = answer(
+        &runtime,
+        post("application/json", body, Some(BODY_LIMIT - 1)),
+    );
+    assert_eq!(under.denial, None);
+}
+
+/// Under `ProcessPartial` the body is read up to the limit: an attack before it is denied, one after it is not. A
+/// size past the limit does not refuse it either.
+#[test]
+fn process_partial_inspects_the_body_up_to_the_limit_only() {
+    let runtime = start("SecRequestBodyLimit 200\nSecRequestBodyLimitAction ProcessPartial");
+    let padding = "p".repeat(300);
+    let before = format!("q={}&pad={padding}", SQLI.replace(' ', "+"));
+    let after = format!("pad={padding}&q={}", SQLI.replace(' ', "+"));
+    let denied = answer(&runtime, post(FORM, before.as_bytes(), None));
+    assert_eq!(denied.denial, Some(denial(403, 949_110)));
+    let missed = answer(&runtime, post(FORM, after.as_bytes(), None));
+    assert_eq!(missed.denial, None);
+    let cut = answer(&runtime, post(FORM, after.as_bytes(), Some(BODY_LIMIT)));
+    assert_eq!(cut.denial, None);
+}
