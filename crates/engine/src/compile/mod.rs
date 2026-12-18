@@ -89,7 +89,7 @@ const DEFAULT_ARGUMENT_LIMIT: NonZeroUsize = match NonZeroUsize::new(1000) {
 };
 
 /// `SecRequestBodyLimit` when no directive says (`waf.go:359`).
-const DEFAULT_BODY_LIMIT: NonZeroUsize = match NonZeroUsize::new(134_217_728) {
+pub(crate) const DEFAULT_BODY_LIMIT: NonZeroUsize = match NonZeroUsize::new(134_217_728) {
     Some(limit) => limit,
     None => NonZeroUsize::MIN,
 };
