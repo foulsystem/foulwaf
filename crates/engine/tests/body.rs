@@ -370,6 +370,31 @@ fn under_detection_only_a_body_that_reaches_the_limit_is_recorded_and_never_enfo
     assert_eq!(ids(&verdict), [7, 200_003]);
 }
 
+/// D92, D35: under `DetectionOnly` phase 2 parses the prefix a refused chunk leaves; the cut tail is no body error, so
+/// 200002 stays quiet and the flag rule 200003 alone matches.
+#[test]
+fn under_detection_only_the_prefix_a_refused_chunk_leaves_is_no_body_error() {
+    let program = limited(
+        &format!(
+            "{ACCESS_ON}SecRuleEngine DetectionOnly\n\
+             SecRule REQUEST_METHOD \"@streq POST\" \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n"
+        ),
+        "Reject",
+    );
+    let mut transaction = program.transaction(connection(), None);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    assert!(transaction.request_body_chunk(br#"{"a":"bcd"#).is_ok());
+    assert!(transaction.request_body_chunk(br#"ef"}"#).is_err());
+    assert_eq!(
+        transaction.process_request_body().expect("phase 2"),
+        Outcome::Continue
+    );
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(verdict.would_interrupt, Some(REJECTED));
+    assert_eq!(ids(&verdict), [7, 200_003]);
+}
+
 /// D92: a size reported after phase 2 is ignored: it would replace the interruption of a rule with the 413.
 #[test]
 fn a_size_reported_after_phase_2_is_ignored() {

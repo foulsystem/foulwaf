@@ -25,8 +25,8 @@ pub(super) struct Body {
     rejected: bool,
     /// `ctl:forceRequestBodyVariable=On`.
     force_variable: bool,
-    /// The integration cut the body short ([`Collections::mark_body_truncated`], D35): a processor that finds the
-    /// cut tail malformed does not report it.
+    /// The body kept is a prefix: the integration cut it short ([`Collections::mark_body_truncated`], D35) or a
+    /// refused chunk left what came before it (D92). A processor that finds the cut tail malformed does not report it.
     truncated: bool,
 }
 
@@ -91,8 +91,8 @@ impl Collections<'_> {
     ///
     /// # Errors
     ///
-    /// [`OverLimit`] when the action is `Reject` and the body reached the limit: the caller interrupts with 413
-    /// (`transaction.go:948-955`).
+    /// [`OverLimit`] when the action is `Reject` and the body reached the limit: the caller rejects the body, 413
+    /// enforced or recorded (D92, `transaction.go:948-955`).
     pub(crate) fn write_body(&mut self, chunk: &[u8]) -> Result<(), OverLimit> {
         if !self.body.config.access {
             return Ok(());
@@ -116,6 +116,8 @@ impl Collections<'_> {
             match self.body.config.action {
                 LimitAction::Reject => {
                     self.body.rejected = true;
+                    // The bytes kept are a prefix of the body: no body error for a cut tail (D35).
+                    self.body.truncated = true;
                     return Err(OverLimit);
                 }
                 // `chunk.len() >= room` here, so the `min` never bites: it only keeps the split in range.
@@ -138,7 +140,8 @@ impl Collections<'_> {
     ///
     /// # Errors
     ///
-    /// [`OverLimit`] when the action is `Reject` and `sent` reached the limit: the caller interrupts with 413.
+    /// [`OverLimit`] when the action is `Reject` and `sent` reached the limit: the caller rejects the body, 413
+    /// enforced or recorded (D92).
     pub(crate) fn mark_body_truncated(&mut self, sent: u64) -> Result<(), OverLimit> {
         self.body.truncated = true;
         if !self.body.config.access {
