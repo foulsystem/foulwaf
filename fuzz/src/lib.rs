@@ -272,7 +272,8 @@ pub fn cookies(data: &[u8]) {
 
 /// Runs one POST through the program of `extra` rules after [`BODY_RULES`]: the first byte of `data` picks how the
 /// body arrives, the rest is the body. The request line is fixed (`POST /`): the target and the headers have their
-/// own targets, [`request_line`] and [`cookies`].
+/// own targets, [`request_line`] and [`cookies`]. [`BODY_RULES`] set `ProcessPartial`, so the reported size never
+/// reaches the `Reject` refusal (D92): the target covers the truncation call, not that refusal.
 fn request_body(
     program: &OnceLock<Option<Program>>,
     extra: &str,
