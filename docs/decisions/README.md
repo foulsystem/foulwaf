@@ -98,4 +98,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D89 [operations](operations.md) (amends D71, D79, D80; amended by D92): audit lines and captures are one record (`request`, `verdict`); levels choose headers, captures add the body; matched cookie and header values kept; captures as daily JSON-lines files
 - D90 [build](build.md) (amends D25, D80, D83): the `foulwaf` tool (`apps/cli`): `rules`, `cases`, `replay`, `check`; replaces `foulwaf-replay`
 - D91 [operations](operations.md) (amends D66, D82): an `Include` written in an application's `directives` that matches no file fails the load; nested ones only warn
-- D92 [engine](engine.md) (amends D35, D38, D59, D89): a cut body is refused from the size the client sent when it reaches `SecRequestBodyLimit` under `Reject`: `request_body_truncated(sent)`, `Request::body_cut`, 413 in the HAProxy rules
+- D92 [engine](engine.md) (amends D35, D38, D59, D89): a truncated body is refused from the size the client sent when it reaches `SecRequestBodyLimit` under `Reject`: `request_body_truncated(sent)`, `Request::body_truncated`, 413 in the HAProxy rules

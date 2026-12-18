@@ -126,12 +126,12 @@ impl Collections<'_> {
         Ok(())
     }
 
-    /// The integration cut the body short and the client sent `sent` bytes, at least (D35, D92): `INBOUND_DATA_ERROR`,
-    /// as for a body past the limit. The bytes that came are processed, and a cut body is not a body error.
+    /// The body is truncated and the client sent `sent` bytes, at least (D35, D92): `INBOUND_DATA_ERROR`, as for a
+    /// body past the limit. The bytes that came are processed, and a truncated body is not a body error.
     ///
     /// `sent` is judged as `write_body` judges a chunk (`transaction.go:992`: `>=`): at the limit under `Reject` the
-    /// body is refused, as every later chunk is. The bytes that came need no `max` with `sent`: under `Reject` they
-    /// are fewer than the limit, or the body was refused already.
+    /// body is refused, as every later chunk is. `write_body` judges the bytes that came whenever they come, so `sent`
+    /// only adds a refusal and needs no `max` with them.
     ///
     /// Without `SecRequestBodyAccess On` nothing is flagged or refused, as in Coraza: `WriteRequestBody` returns at
     /// `transaction.go:965-967`, before `:992` and `:993`. The caller handles `SecRuleEngine Off`.

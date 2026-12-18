@@ -54,6 +54,6 @@ pub(crate) fn request(id: &str, target: &str) -> Request {
             header("Accept", "*/*"),
         ],
         body: Vec::new(),
-        body_cut: None,
+        body_truncated: None,
     }
 }

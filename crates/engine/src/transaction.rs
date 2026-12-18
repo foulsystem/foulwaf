@@ -247,10 +247,9 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         BodyError::LimitExceeded
     }
 
-    /// Tells the engine that the body it got is not the whole body, and that the client sent `sent` bytes, at least
-    /// (D35, D92): `INBOUND_DATA_ERROR` is 1. Call it only when the integration knows. What came is parsed as it
-    /// stands, and a cut body is no body error. `sent` is exact from a `Content-Length` and a lower bound for a chunked
-    /// body.
+    /// Tells the engine that the body it got is truncated, and that the client sent `sent` bytes, at least (D35, D92):
+    /// `INBOUND_DATA_ERROR` is 1. Call it only when the integration knows. What came is parsed as it stands, and a
+    /// truncated body is no body error. `sent` is exact from a `Content-Length` and a lower bound for a chunked body.
     ///
     /// It does nothing when `SecRuleEngine` is `Off` or without `SecRequestBodyAccess On`: Coraza's own flag is set
     /// past the checks of those two (`coraza 4e7f9751:internal/corazawaf/transaction.go:961-967`, `:993`), so a body

@@ -317,7 +317,7 @@ mod schedules {
             proto: b"HTTP/1.1".to_vec(),
             headers: Vec::new(),
             body: Vec::new(),
-            body_cut: None,
+            body_truncated: None,
         }
     }
 
@@ -535,7 +535,7 @@ mod properties {
             proto: b"HTTP/1.1".to_vec(),
             headers: Vec::new(),
             body: Vec::new(),
-            body_cut: None,
+            body_truncated: None,
         }
     }
 
