@@ -370,6 +370,28 @@ fn under_detection_only_a_body_that_reaches_the_limit_is_recorded_and_never_enfo
     assert_eq!(ids(&verdict), [7, 200_003]);
 }
 
+/// D92: a size reported after phase 2 is ignored: it would replace the interruption of a rule with the 413.
+#[test]
+fn a_size_reported_after_phase_2_is_ignored() {
+    let program = program(&format!(
+        "{ACCESS_ON}SecRequestBodyLimit 10\nSecRule REQUEST_METHOD \"@streq POST\" \"id:8,phase:2,deny,status:403\"\n"
+    ));
+    let mut transaction = program.transaction(connection(), None);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Content-Type", FORM.as_bytes());
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    let denied = transaction.process_request_body().expect("phase 2");
+    let rule = Interruption {
+        rule_id: 8,
+        status: 403,
+        phase: Phase::RequestBody,
+    };
+    assert_eq!(denied, Outcome::Interrupted(rule));
+    assert!(transaction.request_body_truncated(10).is_ok());
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(verdict.interruption, Some(rule));
+}
+
 /// D92: without `SecRequestBodyAccess On` Coraza returns before its limit (`transaction.go:965-967`): nothing is
 /// refused or flagged, and with `SecRuleEngine Off` the engine does nothing at all.
 #[test]

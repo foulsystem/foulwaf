@@ -256,14 +256,16 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     ///
     /// It does nothing when `SecRuleEngine` is `Off` or without `SecRequestBodyAccess On`: Coraza's own flag is set
     /// past the checks of those two (`coraza 4e7f9751:internal/corazawaf/transaction.go:961-967`, `:993`), so a body
-    /// nobody reads is no body error either (D59).
+    /// nobody reads is no body error either (D59). It does nothing either once phase 2 ran: the body was judged, and
+    /// a late call would replace the interruption of a rule (D92).
     ///
     /// # Errors
     ///
     /// Returns [`BodyError::LimitExceeded`] when `sent` reaches `SecRequestBodyLimit` and the action is `Reject`, as
     /// [`Transaction::request_body_chunk`] does: 413 and no rule id, enforced or recorded as the engine mode says.
     pub fn request_body_truncated(&mut self, sent: u64) -> Result<(), BodyError> {
-        if self.flow.rule_engine() == RuleEngine::Off {
+        let judged = !matches!(self.last_phase, None | Some(Phase::RequestHeaders));
+        if judged || self.flow.rule_engine() == RuleEngine::Off {
             return Ok(());
         }
         self.state
