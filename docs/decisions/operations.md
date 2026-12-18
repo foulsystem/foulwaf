@@ -216,11 +216,11 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** a profile shows the clock reads, or a stuck worker is seen: then a watchdog metric of workers busy past their deadline.
 
 
-## D89: One record for the audit log and captures (amends D71, D79, D80)
+## D89: One record for the audit log and captures (amends D71, D79, D80; amended by D92)
 
 - **Decision:** an audit line (D71) and a capture (D80) are the same JSON object, a record, which D88 reads as a test case.
   - **Shape:** `v` (1), `ts`, `sha256`, `id`, `route`, `application`, `shadow_of` (D78), then:
-    - `request`: `client` and `server` (address and port), `method`, `uri`, `proto`, `headers`, `body`, `body_len`, `body_truncated`;
+    - `request`: `client` and `server` (address and port), `method`, `uri`, `proto`, `headers`, `body`, `body_len`, `body_cut` (the size the client sent, at least, only for a cut body: D92);
     - `verdict`: `action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout` (D85) and `rules` (D71, with D79's `matches`);
     - `queue_us`, `eval_us`.
 

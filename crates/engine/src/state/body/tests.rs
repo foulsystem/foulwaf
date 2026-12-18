@@ -243,7 +243,7 @@ fn json_cut_by_the_integration_has_its_prefix_and_no_body_error() {
     let mut c = collections(&snap, on());
     c.set_body_processor("JSON");
     c.write_body(br#"{"a":1,"b":[2"#).expect("under the limit");
-    c.mark_body_truncated();
+    c.mark_body_truncated(100).expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(
         post(&c),
@@ -269,7 +269,7 @@ fn json_cut_by_the_integration_still_fails_past_the_depth_limit() {
     let mut c = collections(&snap, config);
     c.set_body_processor("JSON");
     c.write_body(b"[[[").expect("under the limit");
-    c.mark_body_truncated();
+    c.mark_body_truncated(100).expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
     assert_eq!(
@@ -422,7 +422,7 @@ fn an_xml_body_cut_by_the_integration_reports_only_what_the_prefix_gets_wrong() 
         let mut c = collections(&snap, on());
         c.set_body_processor("XML");
         c.write_body(body).expect("under the limit");
-        c.mark_body_truncated();
+        c.mark_body_truncated(100).expect("under the limit");
         c.process_body(&mut Deadline::new(None));
         (xml_entries(&c), scalar(&c, Variable::ReqbodyError))
     };
@@ -517,7 +517,7 @@ fn a_truncated_body_sets_inbound_data_error_and_no_body_error() {
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.write_body(b"a=1&b=%4").expect("under the limit");
-    c.mark_body_truncated();
+    c.mark_body_truncated(100).expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
@@ -530,8 +530,43 @@ fn a_truncated_body_sets_inbound_data_error_and_no_body_error() {
 fn a_truncated_body_without_request_body_access_sets_no_flag() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, BodyConfig::default());
-    c.mark_body_truncated();
+    assert_eq!(c.mark_body_truncated(u64::MAX), Ok(()));
     assert_eq!(scalar(&c, Variable::InboundDataError), "");
+}
+
+/// D92: the size the client sent is judged as a chunk is (`transaction.go:992`, `>=`): at the limit under `Reject` the
+/// body is refused, one byte under it is not, and a refused body refuses every later chunk.
+#[test]
+fn a_cut_body_whose_size_reaches_the_limit_under_reject_is_refused() {
+    let snap = Snapshot::new();
+    for (sent, refused) in [(9, false), (10, true), (11, true), (u64::MAX, true)] {
+        let mut c = collections(&snap, limited(10, LimitAction::Reject));
+        c.write_body(b"abc").expect("under the limit");
+        let expected = if refused { Err(OverLimit) } else { Ok(()) };
+        assert_eq!(c.mark_body_truncated(sent), expected, "{sent}");
+        assert_eq!(scalar(&c, Variable::InboundDataError), "1", "{sent}");
+        assert_eq!(c.write_body(b"d").is_err(), refused, "{sent}");
+    }
+}
+
+/// A body a chunk already refused stays refused, whatever size the integration reports.
+#[test]
+fn a_refused_body_stays_refused_when_it_is_reported_cut() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, limited(10, LimitAction::Reject));
+    assert_eq!(c.write_body(b"0123456789"), Err(OverLimit));
+    assert_eq!(c.mark_body_truncated(1), Err(OverLimit));
+}
+
+/// `ProcessPartial` keeps what fits and refuses nothing: a size past the limit only sets the flag.
+#[test]
+fn a_cut_body_past_the_limit_under_process_partial_only_sets_the_flag() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, limited(10, LimitAction::ProcessPartial));
+    c.write_body(b"abc").expect("under the limit");
+    assert_eq!(c.mark_body_truncated(u64::MAX), Ok(()));
+    assert_eq!(scalar(&c, Variable::InboundDataError), "1");
+    assert_eq!(c.write_body(b"d"), Ok(()));
 }
 
 /// `ProcessPartial` with a body of exactly the limit: `>=` flags it, the whole body fits and is kept, and the next

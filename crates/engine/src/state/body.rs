@@ -126,16 +126,32 @@ impl Collections<'_> {
         Ok(())
     }
 
-    /// The integration cut the body short (D35): `INBOUND_DATA_ERROR`, as for a body past the limit. Nothing else
-    /// changes: the bytes that came are processed, and a cut body is not a body error.
+    /// The integration cut the body short and the client sent `sent` bytes, at least (D35, D92): `INBOUND_DATA_ERROR`,
+    /// as for a body past the limit. The bytes that came are processed, and a cut body is not a body error.
     ///
-    /// Without `SecRequestBodyAccess On` the flag stays unset, as Coraza's own intake flag does: `WriteRequestBody`
-    /// returns at `transaction.go:965-967`, before `:993` sets it. The caller handles `SecRuleEngine Off`.
-    pub(crate) fn mark_body_truncated(&mut self) {
+    /// `sent` is judged as `write_body` judges a chunk (`transaction.go:992`: `>=`): at the limit under `Reject` the
+    /// body is refused, as every later chunk is. The bytes that came need no `max` with `sent`: under `Reject` they
+    /// are fewer than the limit, or the body was refused already.
+    ///
+    /// Without `SecRequestBodyAccess On` nothing is flagged or refused, as in Coraza: `WriteRequestBody` returns at
+    /// `transaction.go:965-967`, before `:992` and `:993`. The caller handles `SecRuleEngine Off`.
+    ///
+    /// # Errors
+    ///
+    /// [`OverLimit`] when the action is `Reject` and `sent` reached the limit: the caller interrupts with 413.
+    pub(crate) fn mark_body_truncated(&mut self, sent: u64) -> Result<(), OverLimit> {
         self.body.truncated = true;
-        if self.body.config.access {
-            self.set_scalar(Variable::InboundDataError, Cow::Borrowed(b"1"));
+        if !self.body.config.access {
+            return Ok(());
         }
+        self.set_scalar(Variable::InboundDataError, Cow::Borrowed(b"1"));
+        let reached =
+            usize::try_from(sent).map_or(true, |sent| sent >= self.body.config.limit.get());
+        if self.body.rejected || (reached && self.body.config.action == LimitAction::Reject) {
+            self.body.rejected = true;
+            return Err(OverLimit);
+        }
+        Ok(())
     }
 
     /// `ctl:requestBodyProcessor=name`: `REQBODY_PROCESSOR` is the name in upper case (`coraza

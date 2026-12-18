@@ -44,7 +44,9 @@ fn a_request_runs_through_every_step_and_matches_nothing() {
     transaction
         .request_body_chunk(b"a=b")
         .expect("under the limit");
-    transaction.request_body_truncated();
+    transaction
+        .request_body_truncated(3)
+        .expect("under the limit");
     assert_eq!(
         transaction.process_request_body().expect("body ok"),
         Outcome::Continue

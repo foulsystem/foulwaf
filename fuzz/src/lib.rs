@@ -297,7 +297,7 @@ fn request_body(
         drop(transaction.request_body_chunk(second));
     }
     if pick & 2 == 2 {
-        transaction.request_body_truncated();
+        drop(transaction.request_body_truncated(u64::from(pick) << 6));
     }
     drop(transaction.process_request_body());
     drop(transaction.process_logging());

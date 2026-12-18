@@ -102,7 +102,7 @@ tx.request_line(method, uri, proto); // every argument is &'r [u8]: a client may
 tx.request_header(k, v); /* ... */
 match tx.process_request_headers()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} } // Err(Error): the transaction cannot go on (D10, D40)
 tx.request_body_chunk(bytes)?; /* respects limits and limit actions */
-tx.request_body_truncated(); // only when the integration knows the body was cut (D35)
+tx.request_body_truncated(sent)?; // only when the integration knows the body was cut; `sent` is the size the client sent, at least (D35, D92)
 match tx.process_request_body()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} }
 let verdict = tx.process_logging()?; // consumes the transaction, and after a deadline runs no rule; Verdict { interruption, would_interrupt, matched_rules, blocking_anomaly_score, detection_anomaly_score, deadline_exceeded: Option<Phase>, rule_engine }, for the runtime's audit line (D58)
 ```
