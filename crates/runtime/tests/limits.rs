@@ -1,5 +1,5 @@
-//! The limits of `coraza.conf-recommended` over the embedded CRS, end to end (D92): the argument limit, a body the
-//! integration cut, a size that reaches `SecRequestBodyLimit`, and `ProcessPartial`.
+//! The limits of `coraza.conf-recommended` over the embedded CRS, end to end (D92): the argument limit, a truncated
+//! body, a size that reaches `SecRequestBodyLimit`, and `ProcessPartial`.
 
 mod common;
 
@@ -38,9 +38,9 @@ fn answer(runtime: &Runtime, request: Request) -> Summary {
         .expect("the request is evaluated")
 }
 
-/// A POST of `body`; `cut` is what the integration reports when it cut the body.
-fn post(content_type: &str, body: &[u8], cut: Option<u64>) -> Request {
-    let length = cut.unwrap_or_else(|| u64::try_from(body.len()).expect("a length"));
+/// A POST of `body`; `truncated` is what the integration reports when the body is truncated.
+fn post(content_type: &str, body: &[u8], truncated: Option<u64>) -> Request {
+    let length = truncated.unwrap_or_else(|| u64::try_from(body.len()).expect("a length"));
     let mut request = request("limits", "/upload");
     request.method = b"POST".to_vec();
     request
@@ -50,7 +50,7 @@ fn post(content_type: &str, body: &[u8], cut: Option<u64>) -> Request {
         .headers
         .push((b"Content-Length".to_vec(), length.to_string().into_bytes()));
     request.body = body.to_vec();
-    request.body_cut = cut;
+    request.body_truncated = truncated;
     request
 }
 
@@ -100,10 +100,10 @@ fn a_body_past_the_argument_limit_is_denied_by_rule_200005() {
     assert_eq!(at.denial, None);
 }
 
-/// D35: a cut body is read as far as it goes. Rules 200002 and 200003 do not deny what is cut off mid-token or
+/// D35: a truncated body is read as far as it goes. Rules 200002 and 200003 do not deny what is cut off mid-token or
 /// mid-part, for each processor.
 #[test]
-fn a_cut_body_passes_rules_200002_and_200003() {
+fn a_truncated_body_passes_rules_200002_and_200003() {
     let runtime = start("");
     let multipart = b"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--X\r\n\
 Content-Disposition: form-data; name=\"b\"\r\n\r\nwor";
@@ -118,9 +118,9 @@ Content-Disposition: form-data; name=\"b\"\r\n\r\nwor";
     }
 }
 
-/// What is received of a cut body is still inspected: the attack in it is denied by the CRS.
+/// What is received of a truncated body is still inspected: the attack in it is denied by the CRS.
 #[test]
-fn an_attack_in_the_part_received_of_a_cut_json_body_is_denied() {
+fn an_attack_in_the_part_received_of_a_truncated_json_body_is_denied() {
     let runtime = start("");
     let body = format!(r#"{{"q":"{SQLI}","b":[2,"#);
     let summary = answer(
@@ -133,7 +133,7 @@ fn an_attack_in_the_part_received_of_a_cut_json_body_is_denied() {
 /// D92: the size the integration reports is judged against `SecRequestBodyLimit` as Coraza judges a body
 /// (`>=`): 413 of no rule at the limit, a pass one byte under.
 #[test]
-fn a_cut_body_whose_size_reaches_the_limit_is_denied_with_413() {
+fn a_truncated_body_whose_size_reaches_the_limit_is_denied_with_413() {
     let runtime = start("");
     let body = br#"{"a":1,"b":[2,"#;
     let at = answer(&runtime, post("application/json", body, Some(BODY_LIMIT)));
@@ -157,6 +157,6 @@ fn process_partial_inspects_the_body_up_to_the_limit_only() {
     assert_eq!(denied.denial, Some(denial(403, 949_110)));
     let missed = answer(&runtime, post(FORM, after.as_bytes(), None));
     assert_eq!(missed.denial, None);
-    let cut = answer(&runtime, post(FORM, after.as_bytes(), Some(BODY_LIMIT)));
-    assert_eq!(cut.denial, None);
+    let truncated = answer(&runtime, post(FORM, after.as_bytes(), Some(BODY_LIMIT)));
+    assert_eq!(truncated.denial, None);
 }

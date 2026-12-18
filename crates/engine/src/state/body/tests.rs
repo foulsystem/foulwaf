@@ -537,7 +537,7 @@ fn a_truncated_body_without_request_body_access_sets_no_flag() {
 /// D92: the size the client sent is judged as a chunk is (`transaction.go:992`, `>=`): at the limit under `Reject` the
 /// body is refused, one byte under it is not, and a refused body refuses every later chunk.
 #[test]
-fn a_cut_body_whose_size_reaches_the_limit_under_reject_is_refused() {
+fn a_truncated_body_whose_size_reaches_the_limit_under_reject_is_refused() {
     let snap = Snapshot::new();
     for (sent, refused) in [(9, false), (10, true), (11, true), (u64::MAX, true)] {
         let mut c = collections(&snap, limited(10, LimitAction::Reject));
@@ -551,7 +551,7 @@ fn a_cut_body_whose_size_reaches_the_limit_under_reject_is_refused() {
 
 /// A body a chunk already refused stays refused, whatever size the integration reports.
 #[test]
-fn a_refused_body_stays_refused_when_it_is_reported_cut() {
+fn a_refused_body_stays_refused_when_it_is_reported_truncated() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(10, LimitAction::Reject));
     assert_eq!(c.write_body(b"0123456789"), Err(OverLimit));
@@ -560,7 +560,7 @@ fn a_refused_body_stays_refused_when_it_is_reported_cut() {
 
 /// `ProcessPartial` keeps what fits and refuses nothing: a size past the limit only sets the flag.
 #[test]
-fn a_cut_body_past_the_limit_under_process_partial_only_sets_the_flag() {
+fn a_truncated_body_past_the_limit_under_process_partial_only_sets_the_flag() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(10, LimitAction::ProcessPartial));
     c.write_body(b"abc").expect("under the limit");

@@ -42,7 +42,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *list* | A named set of addresses and ranges, filled from `file`, `http` or `crowdsec` sources, that routes match the client against (D81). |
 | *integration* | A binary in `apps/` that connects one proxy to the runtime by translating that proxy's *wire contract* (D29). |
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
-| *request* | The engine's normalised input: connection, request line, headers, body and whether it is truncated. Every integration decodes into it. |
+| *request* | The engine's normalised input: connection, request line, headers, body and, for a truncated body, the size the client sent. Every integration decodes into it. |
 | *verdict* | The engine's output (interruption, matched rules, anomaly scores), summarised by the runtime as action (`deny` or none; the wire contract's `redirect` and `drop` are never produced), status, rule ids, score and error, which each integration encodes; over SPOE as `txn.coraza.*` variables (D15, D29). |
 | *detect mode* | HAProxy logs the verdict but never enforces it (`waf-mode: detect` in n42-gateway, D19). |
 | *deny mode* | HAProxy enforces the verdict with its own `deny` rules (D18, D37, D38). |
@@ -102,7 +102,7 @@ tx.request_line(method, uri, proto); // every argument is &'r [u8]: a client may
 tx.request_header(k, v); /* ... */
 match tx.process_request_headers()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} } // Err(Error): the transaction cannot go on (D10, D40)
 tx.request_body_chunk(bytes)?; /* respects limits and limit actions */
-tx.request_body_truncated(sent)?; // only when the integration knows the body was cut; `sent` is the size the client sent, at least (D35, D92)
+tx.request_body_truncated(sent)?; // only for a truncated body; `sent` is the size the client sent, at least (D35, D92)
 match tx.process_request_body()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} }
 let verdict = tx.process_logging()?; // consumes the transaction, and after a deadline runs no rule; Verdict { interruption, would_interrupt, matched_rules, blocking_anomaly_score, detection_anomaly_score, deadline_exceeded: Option<Phase>, rule_engine }, for the runtime's audit line (D58)
 ```
