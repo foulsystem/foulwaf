@@ -370,6 +370,24 @@ fn under_detection_only_a_body_that_reaches_the_limit_is_recorded_and_never_enfo
     assert_eq!(ids(&verdict), [7, 200_003]);
 }
 
+/// D92: `ctl:ruleEngine=DetectionOnly` in phase 1 under `SecRuleEngine On` is the same mode: the size at the limit is
+/// recorded, never enforced: the refusal reads the mode `ctl:ruleEngine` left in the flow (D58).
+#[test]
+fn ctl_rule_engine_detection_only_records_the_refusal_of_a_size_at_the_limit() {
+    let program = limited(
+        &format!(
+            "{ACCESS_ON}SecRule REQUEST_METHOD \"@streq POST\" \"id:2,phase:1,pass,nolog,ctl:ruleEngine=DetectionOnly\"\n"
+        ),
+        "Reject",
+    );
+    let (reported, outcome, verdict) = truncated_body(&program, b"a=1", 10);
+    assert!(matches!(reported, Err(BodyError::LimitExceeded)));
+    assert_eq!(outcome, Outcome::Continue);
+    assert_eq!(verdict.interruption, None);
+    assert_eq!(verdict.would_interrupt, Some(REJECTED));
+    assert_eq!(ids(&verdict), [7, 200_003]);
+}
+
 /// D92, D35: under `DetectionOnly` phase 2 parses the prefix a refused chunk leaves; the cut tail is no body error, so
 /// 200002 stays quiet and the flag rule 200003 alone matches.
 #[test]
