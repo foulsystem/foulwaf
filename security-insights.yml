@@ -107,7 +107,7 @@ repository:
         results: {}
       - name: cargo-mutants
         type: other
-        comment: Mutation testing of the code a pull request changes, informational (mutants.yml, D72).
+        comment: Mutation testing of the code a pull request changes (mutants.yml, D72) and of a seventh of the tree each night (mutants-nightly.yml, D96), informational.
         rulesets: [.cargo/mutants.toml]
         integration: { adhoc: true, ci: true, release: false }
         results: {}

@@ -1,12 +1,12 @@
 name: alert
 
-# Keeps one issue open per scheduled workflow that fails (D72, D76, D94): a failed scheduled run of `fuzz`, `oracle`,
-# `rapx`, `advisories`, `scorecard` or `betterleaks-github` opens it, or comments on it, and the next passing scheduled
-# run closes it. The run's page links its artifacts, the crashing inputs of `fuzz` among them. It reads the run's
-# metadata only and checks out nothing.
+# Keeps one issue open per scheduled workflow that fails (D72, D76, D94, D96): a failed scheduled run of `fuzz`,
+# `oracle`, `rapx`, `advisories`, `scorecard`, `betterleaks-github` or `mutants-nightly` opens it, or comments on it,
+# and the next passing scheduled run closes it. The run's page links its artifacts, the crashing inputs of `fuzz` among
+# them. It reads the run's metadata only and checks out nothing.
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] runs no code and reads no artifact of the run it follows
-    workflows: [fuzz, oracle, rapx, advisories, scorecard, betterleaks-github]
+    workflows: [fuzz, oracle, rapx, advisories, scorecard, betterleaks-github, mutants-nightly]
     types: [completed]
 
 # One update at a time per workflow, so two runs never open two issues; none is cancelled.
