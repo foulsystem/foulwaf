@@ -30,6 +30,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Egress audited for now; blocked, with this job's endpoints listed, once they are known (D94).
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -56,6 +60,10 @@ jobs:
     outputs:
       targets: ${{ steps.list.outputs.targets }}
     steps:
+      # Egress audited for now; blocked, with this job's endpoints listed, once they are known (D94).
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -78,6 +86,10 @@ jobs:
       # renovate: datasource=crate depName=cargo-fuzz
       CARGO_FUZZ_VERSION: "0.13.2"
     steps:
+      # Egress audited for now; blocked, with this job's endpoints listed, once they are known (D94).
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
