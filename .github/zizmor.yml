@@ -4,8 +4,8 @@ rules:
   # actionlint rejects the `$/...` self-repository syntax.
   self-repository:
     disable: true
-  # spnngl/.github workflows are called at `@main` on purpose: they ship to every repository at once.
+  # foulsystem/.github workflows are called at `@main` on purpose: they ship to every repository at once (D94).
   unpinned-uses:
     config:
       policies:
-        "spnngl/*": ref-pin
+        "foulsystem/*": ref-pin

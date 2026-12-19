@@ -1,10 +1,10 @@
 name: ci
 
-# The required check of every pull request and push to main (D27): `just check` on the pinned stable, the musl
-# builds, tests and checks in an Alpine container on a native runner of each architecture (D49), line coverage (D74),
-# and `cargo check` on the MSRV (D39). The `required` job is the one status the branch ruleset names; it fails when any job it needs does
-# not succeed.
-# Ported from speculaire `.github/workflows/ci.yml` at 397c06bd (D24).
+# The required check of every pull request and push to main (D27, D94): foulsystem/.github's rust-ci.yml runs the
+# justfile's recipes: `just check` on the pinned stable, with the Go oracle and the conformance report as an artifact;
+# `just cov`, line coverage uploaded for the ruleset's `code_coverage` rule (D74); `just msrv` (D39); and `just musl`
+# per target, in an Alpine container on a native runner of each architecture (D49). The `required` job is the one
+# status the branch ruleset names; it fails unless the call succeeded.
 on:
   push:
     branches:
@@ -17,160 +17,41 @@ concurrency:
 
 permissions: {}
 
-env:
-  CARGO_TERM_COLOR: always
-  # renovate: datasource=crate depName=cargo-deny
-  CARGO_DENY_VERSION: "0.22.3"
-  # renovate: datasource=crate depName=cargo-vet
-  CARGO_VET_VERSION: "0.10.3"
-  # renovate: datasource=crate depName=cargo-nextest
-  CARGO_NEXTEST_VERSION: "0.9.154"
-  # renovate: datasource=crate depName=cargo-shear
-  CARGO_SHEAR_VERSION: "1.14.1"
-
 jobs:
-  check:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
+  rust-ci:
     permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # The CRS arrives as a submodule in M0.2; the checkout is ready for it.
-          submodules: true
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
-      - run: just toolchains
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: |
-            .
-            fuzz
-      # The Go oracle (D22): `just check` builds and tests it, and the parity tests of foulwaf-oracle-client run on it.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: oracle/go.mod
-          cache: true
-          cache-dependency-path: oracle/go.sum
-      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
-        with:
-          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-vet@${{ env.CARGO_VET_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }},cargo-shear@${{ env.CARGO_SHEAR_VERSION }}
-      - run: just check
-      # The report of `just conformance` (D21): the pass counts per test file, and every failure with its reason. It
-      # exists once the conformance step of `just check` ran, whether it passed or not; before that there is none to
-      # upload, and the failure to report is the earlier one.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && hashFiles('target/conformance-report.json') != '' }}
-        with:
-          name: conformance-report
-          path: target/conformance-report.json
-          if-no-files-found: error
-
-  musl:
-    name: musl (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-26.04
-            target: x86_64-unknown-linux-musl
-          - runner: ubuntu-26.04-arm
-            target: aarch64-unknown-linux-musl
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: true
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
-      # The recipe builds in a rust:<channel>-alpine container (D49): the runner needs docker and just, not a toolchain.
-      - run: just musl "$TARGET"
-        env:
-          TARGET: ${{ matrix.target }}
-
-  # Line coverage, in the log and for the ruleset's `code_coverage` rule: pushes to main upload the baseline, pull
-  # requests the coverage it compares. The rule does not wait for an upload, so `required` needs this job; under 90 %
-  # of lines `just cov` fails (D74). Ported from speculaire `.github/workflows/ci.yml` at 397c06bd (D24).
-  coverage:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
+      # Only rust-ci.yml's upload job, which runs none of this repository's code, uses it.
       code-quality: write
-    env:
-      # renovate: datasource=crate depName=cargo-llvm-cov
-      CARGO_LLVM_COV_VERSION: "0.9.4"
-    steps:
-      # The pull request's head, not the merge commit: the report's lines must be the head's.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-          submodules: true
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: coverage
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The parity tests of foulwaf-oracle-client run on the Go oracle, as in `check`.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: oracle/go.mod
-          cache: true
-          cache-dependency-path: oracle/go.sum
-      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
-        with:
-          tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
-      - run: just cov --cobertura --output-path target/cobertura.xml
-      # Pull requests from forks get no upload: the action skips them.
-      - uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4
-        with:
-          file: target/cobertura.xml
-          language: Rust
-          label: code-coverage/llvm-cov
-
-  msrv:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: true
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: msrv
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just msrv
+    uses: foulsystem/.github/.github/workflows/rust-ci.yml@main
+    with:
+      toolchain-recipe: toolchains
+      # One line each: the shared Renovate preset bumps the `tool@version` pins of `tools` and `coverage-tools`.
+      tools: cargo-deny@0.22.3,cargo-vet@0.10.3,cargo-nextest@0.9.154,cargo-shear@1.14.1
+      coverage-tools: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.154
+      # The CRS (third_party/), which the runtime embeds.
+      submodules: "true"
+      # The Go oracle (D22): `just check` builds and tests it, and the parity tests of foulwaf-oracle-client run on it.
+      go-version-file: oracle/go.mod
+      cache-workspaces: fuzz
+      # The report of `just conformance` (D21): the pass counts per test file, and every failure with its reason.
+      check-artifact-path: target/conformance-report.json
+      check-artifact-name: conformance-report
+      # No `allowed-endpoints` yet: the recipe jobs' egress is audited until their runs list it, then blocked (D94).
 
+  # The ruleset requires this job's status (`required`, from GitHub Actions). A skipped required check counts as
+  # passed, so `always()`, and anything but success fails: a cancelled run included.
   required:
     if: always()
-    needs: [check, musl, coverage, msrv]
+    needs: [rust-ci]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
+      # It makes no request: every egress is blocked.
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
       - name: Every needed job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
