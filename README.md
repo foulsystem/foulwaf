@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/foulsystem/foulwaf/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/foulsystem/foulwaf/actions/workflows/ci.yml?query=branch%3Amain)
 [![Fuzz](https://github.com/foulsystem/foulwaf/actions/workflows/fuzz.yml/badge.svg)](https://github.com/foulsystem/foulwaf/actions/workflows/fuzz.yml)
+[![Mutants caught](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Ffoulsystem%2Ffoulwaf%2Fbadges%2Fmutants.json)](https://github.com/foulsystem/foulwaf/actions/workflows/mutants-nightly.yml)
 [![CRS tests passed](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Ffoulsystem%2Ffoulwaf%2Fmain%2Fconformance%2Fbaseline.json&query=%24.passed&label=CRS%20tests%20passed&color=informational)](conformance/baseline.json)
 [![MSRV](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Ffoulsystem%2Ffoulwaf%2Fmain%2FCargo.toml&query=%24.workspace.package%5B%27rust-version%27%5D&label=MSRV&color=informational)](Cargo.toml)
 [![License](https://img.shields.io/github/license/foulsystem/foulwaf)](LICENSE)

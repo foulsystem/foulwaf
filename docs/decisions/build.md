@@ -109,7 +109,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -244,3 +244,14 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** a new or newly shipped dependency then fails CI until someone records why it is accepted, so it cannot enter unnoticed. Exemptions cost nothing to start with and list what is not audited. Bytecode Alliance, Mozilla and ISRG trust Dan Gohman's releases; an entry that expires is reconsidered rather than kept by inertia.
 - **Cost:** most of the tree is exempted, not audited (`just vet` on 2026-12-19: 27 crates fully audited, 6 partially, 78 exempted), so the check records consent more than review.
 - **Revisit when:** a trust entry reaches its end (renew it or exempt the crates); a dependency is to be audited by us, `barbacane-libinjection` first (D11).
+
+## D96: The whole tree's mutants, a seventh each night (amends D72)
+
+- **Decision:**
+  - `mutants-nightly.yml`, at 00:30 UTC and on demand: cargo-mutants splits the tree's mutants in 56 shards (`--shard k/56`, contiguous slices), and the night of weekday d (Monday 0) runs shards 8d to 8d + 7, eight jobs, so the whole tree once a week. Amends D72, whose whole-tree runs were local only.
+  - Each shard runs `just mutants-twice`: every mutant against its own package's tests, then the missed and timed-out ones against the workspace's. `--iterate` drops the caught mutants before `--shard` splits the rest, so the second pass counts every other mutant of the tree as caught and takes no filter. `mutants.yml`'s shards and `just mutants-diff` run the same two passes, as D72 described them.
+  - A missed mutant or a timeout fails nothing; an error does, and `alert.yml` keeps an issue open.
+  - The last job, the only one with `contents: write`, which checks out no code, commits each seventh's counts and lists (`mutants/seventh-<d>.json`, `-missed.txt`, `-timeout.txt`) to the orphan branch `badges`, and `mutants.json`, a shields endpoint: caught over caught, missed and timed out in the last result of every seventh, green from 90 %, yellow from 75 %, red below. README's `mutants caught` badge reads it.
+- **Because:** the tree has 2993 mutants (2026-12-19) and a pull request's shards took 1.4 to 2.1 minutes a mutant against the workspace's tests: 70 to 105 runner-hours a full run, beyond a night of the organisation's 20 concurrent jobs and their 6-hour limit. A seventh is about 430 mutants, near two hours on eight jobs before the first pass's savings. The first full runs miss many mutants, so failing on them would only keep an issue open; the score shows the trend.
+- **Cost:** a seventh is cut from the list of the night it runs, so a week's commits can move a mutant out of every seventh, or into two. The badge mixes up to seven commits. `badges` is outside the `main` ruleset.
+- **Revisit when:** a seventh takes more than four hours (more shards a night); the score has settled (fail on a missed mutant in what a night tests).
