@@ -233,3 +233,14 @@ Repository conventions, Rust conventions, and how the work is done.
   - A change to `foulsystem/.github` changes this repository's required check without a pull request here. D76's Pinned-Dependencies finding grows from four to nine workflows called at `@main`.
   - Minor and 0.x updates wait for a person.
 - **Revisit when:** the audits have listed each job's endpoints (move to `block`); a change in `foulsystem/.github` breaks `required` here (pin it to a commit).
+
+## D95: Dependencies vetted by cargo-vet, exempted until audited (amends D11)
+
+- **Decision:**
+  - `supply-chain/` holds cargo-vet's state, and `just vet` (part of `just check`, so of `ci.yml`'s required job) fails on any dependency that meets none of its criteria: `safe-to-deploy` for what a binary ships, `safe-to-run` for what only builds or tests use.
+  - The audits of `bytecode-alliance`, `embark-studios`, `google`, `isrg`, `mozilla` and `zcash` are imported. A dependency none of them covers is exempted at its version: `just vet-exempt` regenerates the exemptions and prunes the stale ones, in the change that adds or moves the dependency.
+  - A publisher is trusted only through a decision, for named crates, `safe-to-deploy`, for one year (cargo-vet's default end). Trusted: Dan Gohman (sunfishcode) for `rustix` and `linux-raw-sys`, until 2027-12-19.
+  - Amends D11: `barbacane-libinjection` is exempted at `0.1.4`, not audited.
+- **Because:** a new or newly shipped dependency then fails CI until someone records why it is accepted, so it cannot enter unnoticed. Exemptions cost nothing to start with and list what is not audited. Bytecode Alliance, Mozilla and ISRG trust Dan Gohman's releases; an entry that expires is reconsidered rather than kept by inertia.
+- **Cost:** most of the tree is exempted, not audited (`just vet` on 2026-12-19: 27 crates fully audited, 6 partially, 78 exempted), so the check records consent more than review.
+- **Revisit when:** a trust entry reaches its end (renew it or exempt the crates); a dependency is to be audited by us, `barbacane-libinjection` first (D11).

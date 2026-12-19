@@ -18,7 +18,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D8 [engine](engine.md) (amended by D36, D45, D67): `regex::bytes` in byte mode with the `\x{HH}` rewrite
 - D9 [engine](engine.md) (amended by D54, D87): flat per-phase program, partially evaluated against the CRS setup
 - D10 [engine](engine.md) (amended by D46, D55, D56, D58, D85, D87): interpreter, per-match actions, transformation cache, regex prefilter; no I/O, threads, global state, `unsafe` or panics in the engine
-- D11 [engine](engine.md) (amended by D62): `barbacane-libinjection` pinned and audited behind a two-function seam
+- D11 [engine](engine.md) (amended by D62, D95): `barbacane-libinjection` pinned and vetted behind a two-function seam
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65, D87): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
@@ -101,3 +101,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D92 [engine](engine.md) (amends D35, D38, D59, D89): a truncated body is refused from the size the client sent when it reaches `SecRequestBodyLimit` under `Reject`: `request_body_truncated(sent)`, `Request::body_truncated`, 413 in the HAProxy rules; under `DetectionOnly` the refusal is only recorded
 - D93 [build](build.md) (amends D76): no `.github/CODEOWNERS`; with one maintainer and no required review it enforced nothing and only requested the maintainer's review on every pull request, Renovate's included
 - D94 [build](build.md) (amends D27, D72, D74, D76): CI calls the reusable workflows of `foulsystem/.github` at `@main`: `rust-ci.yml` behind `ci.yml`'s `required` job, commit, workflow, secret and Renovate-config checks, and new Trivy, dependency-review, betterleaks-github and Security Insights scans; the shared Renovate preset and its automerge policy, foulwaf's broader automerge dropped; harden-runner on every job, auditing egress until it blocks
+- D95 [build](build.md) (amends D11): cargo-vet in `just check`: imported audits, exemptions for the rest (`just vet-exempt`), a publisher trusted only through a decision, for one year: sunfishcode for `rustix` and `linux-raw-sys`
