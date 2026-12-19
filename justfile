@@ -276,9 +276,50 @@ mutants *args:
     cd "$tree"
     CARGO_TARGET_DIR="$build" cargo mutants --in-place --timeout 300 --output "$out" "$@"
 
-# Mutation testing of the code changed since the branch left `base` (`--in-diff`). Two passes: each mutant against its
-# own package's tests, then those it missed or timed out on against every package's. Exit 2 is missed mutants, 3
-# timeouts. Ported from speculaire `justfile` at 397c06bd (D24).
+# Mutation testing in two passes, of the mutants cargo-mutants' arguments choose (`--in-diff`, `--shard`, `-f`): each
+# against its own package's tests, then those it missed or timed out on against every package's. The counts of both
+# passes go to target/mutants/outcomes.json. Exit 2 is missed mutants, 3 timeouts; with `--list`, only lists. Ported
+# from speculaire `justfile` at 397c06bd (D24).
+[positional-arguments]
+mutants-twice *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for arg; do
+        if [ "$arg" = --list ]; then exec {{ just_executable() }} mutants "$@"; fi
+    done
+    out=target/mutants
+    first="$out/mutants.out"
+    # A diff without mutants leaves no `mutants.out`: none may be left from an earlier run.
+    rm -rf "$first" "$out/outcomes.json"
+    status=0
+    {{ just_executable() }} mutants --test-workspace=false "$@" || status=$?
+    case $status in
+    0)
+        if [ -d "$first" ]; then
+            jq '{total_mutants, caught, missed, timeout, unviable}' "$first/outcomes.json" > "$out/outcomes.json"
+        fi
+        exit 0
+        ;;
+    2 | 3) ;;
+    *) exit "$status" ;;
+    esac
+    # `--iterate` drops the previously caught mutants before `--shard` splits the rest, so the second pass marks every
+    # mutant of the tree but the first pass's missed and timed-out ones as caught, and is given no filter.
+    {{ just_executable() }} mutants --list | { grep -vxF -f <(cat "$first/missed.txt" "$first/timeout.txt") || [ $? -eq 1 ]; } \
+        > "$first/previously_caught.txt"
+    status=0
+    {{ just_executable() }} mutants --iterate || status=$?
+    case $status in
+    0 | 2 | 3) ;;
+    *) exit "$status" ;;
+    esac
+    jq -s '.[0] as $a | .[1] as $b | {total_mutants: $a.total_mutants, caught: ($a.caught + $b.caught),
+        missed: $b.missed, timeout: $b.timeout, unviable: ($a.unviable + $b.unviable)}' \
+        "$out/mutants.out.old/outcomes.json" "$out/mutants.out/outcomes.json" > "$out/outcomes.json"
+    exit "$status"
+
+# Mutation testing of the code changed since the branch left `base` (`--in-diff`), in `mutants-twice`'s two passes.
+# Ported from speculaire `justfile` at 397c06bd (D24).
 [positional-arguments]
 mutants-diff base="origin/main" *args:
     #!/usr/bin/env bash
@@ -286,14 +327,7 @@ mutants-diff base="origin/main" *args:
     shift
     mkdir -p target/mutants
     git diff "{{ base }}...HEAD" > target/mutants/branch.diff
-    diff="$(pwd)/target/mutants/branch.diff"
-    status=0
-    {{ just_executable() }} mutants --in-diff "$diff" --test-workspace=false "$@" || status=$?
-    case $status in
-    0) ;;
-    2 | 3) {{ just_executable() }} mutants --in-diff "$diff" --iterate "$@" ;;
-    *) exit "$status" ;;
-    esac
+    {{ just_executable() }} mutants-twice --in-diff "$(pwd)/target/mutants/branch.diff" "$@"
 
 # Install RAPx at `rapx_rev` and what it builds on: `rapx_nightly`'s rustc-dev, rust-src and llvm-tools, and Z3 (on
 # macOS from Homebrew, `brew install z3`; on Linux, libz3-dev). Ported from speculaire `justfile` at 397c06bd (D24).
