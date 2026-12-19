@@ -49,7 +49,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** one source of truth per fact, readable by humans and coding agents.
 - **Revisit when:** the decisions outgrow one file per topic.
 
-## D27: CI grows with the code (amended by D49, D72, D74, D75)
+## D27: CI grows with the code (amended by D49, D72, D74, D75, D94)
 
 - **Decision:** CI is added in this order:
   1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
@@ -109,7 +109,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -141,7 +141,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured:** `just properties` takes 7 min 42 s on an Apple M-series laptop, 444 s of it the engine's.
 - **Revisit when:** the nightly job passes 30 minutes, or a parser gains a generator the fuzz targets could share.
 
-## D74: Line coverage gates pull requests (amends D27; amended by D75)
+## D74: Line coverage gates pull requests (amends D27; amended by D75, D94)
 
 - **Decision:**
   - `just cov` runs the workspace's tests under `cargo llvm-cov` (0.9.4), prints a summary, fails under 90 % of lines, and writes the report its arguments ask for. `rust-toolchain.toml` lists `llvm-tools`.
@@ -172,7 +172,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** two more tools to install in CI, pinned and bumped by Renovate.
 - **Revisit when:** a doctest appears (`just test` then runs `cargo test --doc` too), or a test needs the shared process of `cargo test`.
 
-## D76: OpenSSF Scorecard and Best Practices badges, `main` without bypass (amends D26, D72; amended by D93)
+## D76: OpenSSF Scorecard and Best Practices badges, `main` without bypass (amends D26, D72; amended by D93, D94)
 
 - **Decision:**
   - `scorecard.yml` runs ossf/scorecard-action (v2.6.0) after each push to `main`, every Monday and when a branch protection rule changes, publishes the results to api.scorecard.dev and uploads them to code scanning. The README shows the published score.
@@ -214,3 +214,22 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Decision:** the repository has no `.github/CODEOWNERS`; D76's file naming the maintainer is gone.
 - **Because:** the `foulsystem` organisation has one member and the `main` ruleset requires neither an approval nor a code owner's review (D76), so the file enforced nothing. It only made GitHub request the maintainer's review on every pull request someone else opens, Renovate's included. An outside contributor's pull request still notifies the maintainer, who administers and watches the repository.
 - **Revisit when:** a second maintainer, and with it a ruleset that requires a code owner's review.
+
+## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76)
+
+- **Decision:**
+  - The shared workflows come from `foulsystem/.github` at `@main`, no longer from `spnngl/.github` (D27's stage 1). `commit-check.yml`, `lint-workflows.yml`, `betterleaks.yml` and `renovate-config.yml` call the reusable workflow of their name; the first, second and fourth were `commit.yml`, `lint.yml` and `renovate.yml`. `.github/zizmor.yml` lets `foulsystem/*` through at a branch ref.
+  - `ci.yml` calls `rust-ci.yml` in place of its `check`, `coverage`, `msrv` and `musl` jobs (D27's stage 2), with the same recipes: `just toolchains`, then `just check` with the CRS submodule, Go from `oracle/go.mod`, the `fuzz/` workspace cached and `target/conformance-report.json` uploaded as `conformance-report`; `just cov --cobertura --output-path <file>`; `just msrv`; `just musl <target>` for both targets on a runner of each architecture (D49). The tool versions are one-line `tool@version` lists in the `tools` and `coverage-tools` inputs, which the shared Renovate preset bumps. The `required` job stays, the one status the `main` ruleset requires: it needs the call and fails unless it succeeded.
+  - Amends D74: `rust-ci.yml`'s `coverage` job runs `just cov` at the pull request's head, and its upload job, the only one with `code-quality: write` and running none of this repository's code, uploads the report with the label `code-coverage/llvm-cov`. `required` waits for both through the call.
+  - New scans, none required: `trivy-fs.yml`, Trivy on the lockfiles and the configuration on pull requests and pushes to `main`, failing on a High or Critical vulnerability with a fixed version; `dependency-review.yml`, the dependencies a pull request adds; `betterleaks-github.yml`, the secrets in pull requests, issues and comments, daily; `security-insights.yml`, the root `security-insights.yml` (OpenSSF Security Insights 2.2.0) checked against its schema.
+  - Amends D72: `alert.yml` also follows `betterleaks-github`. The workflows that run on pull requests only are `deep.yml`, `mutants.yml`, `commit-check.yml`, `dependency-review.yml` and `security-insights.yml`; `betterleaks.yml` now runs on pushes to `main` too.
+  - Renovate extends `github>foulsystem/.github:renovate.default.json5` and takes its automerge policy: patch, digest and pin updates from 1.0.0, and non-major updates of the workflows. The rule that automerged every minor update and every 0.x update, and the one that kept majors from automerging, which the preset never does, are gone. The weekly `crates` group and the `barbacane-libinjection` rule (D11) stay.
+  - `step-security/harden-runner` (v2.24.1) is the first step of every job of this repository's workflows, with `egress-policy: audit`; `ci.yml` sets no `allowed-endpoints`, so `rust-ci.yml`'s recipe jobs audit too. A job moves to `block`, its endpoints listed, once its audited runs have shown them. Amends D76: harden-runner is one of the steps the Scorecard API allows in a publishing workflow, so `scorecard.yml` publishes as before.
+- **Because:**
+  - One repository maintains the Rust CI, the scans and the Renovate preset of every `foulsystem` repository, foulwaf's home; a fix or a hardening there (blocked egress, `install-action` without fallback) reaches this one without a copy.
+  - A 0.x or minor update may change behaviour: a person reads it before it merges.
+  - Blocking before the endpoints are known would fail jobs that fetch toolchains, Go modules, Alpine packages or Docker images; the audit lists them first.
+- **Cost:**
+  - A change to `foulsystem/.github` changes this repository's required check without a pull request here. D76's Pinned-Dependencies finding grows from four to nine workflows called at `@main`.
+  - Minor and 0.x updates wait for a person.
+- **Revisit when:** the audits have listed each job's endpoints (move to `block`); a change in `foulsystem/.github` breaks `required` here (pin it to a commit).
