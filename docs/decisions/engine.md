@@ -86,7 +86,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** with 50 chains mostly prefixed `t:none,t:urlDecodeUni`, the cache is the biggest algorithmic win; Coraza has it, neither Rust engine does. Per-rule actions under-score whenever several values match (parapet, `docs/research/prior-art.md`).
 - **Revisit when:** a profile shows a different bottleneck.
 
-## D11: libinjection from `barbacane-libinjection`, behind a two-function seam (amended by D62)
+## D11: libinjection from `barbacane-libinjection`, behind a two-function seam (amended by D62, D95)
 
 - **Decision:** depend on `barbacane-libinjection` (pure Rust, BSD-3, library name `libinjectionrs`; dependencies `bitflags` and `smallvec` (default feature), and an offline build script with a `serde_json` build-dependency) through
 
@@ -97,7 +97,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 
   Keep a differential test against C libinjection at a pinned tag in CI (D22). Upstream the keyword-lookup allocation fix (`barbacane-libinjection 0.1.4:src/generated_data.rs:9642`).
 
-  **Exception to dependency vetting:** the crate has a single maintainer and is at 0.1.x. It is pinned `=0.1.4`, audited with cargo-vet in `supply-chain/`, and used with `default-features = false, features = ["std"]` unless `smallvec` is measured to help.
+  **Exception to dependency vetting:** the crate has a single maintainer and is at 0.1.x. It is pinned `=0.1.4`, exempted in cargo-vet's `supply-chain/` (D95), and used with `default-features = false, features = ["std"]` unless `smallvec` is measured to help.
 - **Because:**
   - **Measured:** 0 differences against C v4.0.3 in SQLi verdict, fingerprint and XSS verdict over 2,319,447 inputs (`docs/research/libinjection.md`).
   - Writing our own is porting about 4.5k lines of byte-exact C for no gain. The FFI crates run git, make, bindgen or python at build time.
