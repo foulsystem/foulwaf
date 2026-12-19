@@ -1,0 +1,175 @@
+# OpenSSF Security Insights (https://github.com/ossf/security-insights) of this repository. CI validates it against
+# the schema (security-insights.yml workflow, D94). Update `last-updated` with any change, `last-reviewed` with every
+# review, even one changing nothing.
+
+header:
+  schema-version: 2.2.0
+  last-updated: "2026-12-19"
+  last-reviewed: "2026-12-19"
+  url: https://raw.githubusercontent.com/foulsystem/foulwaf/main/security-insights.yml
+
+project:
+  name: foulwaf
+  administrators:
+    - name: Lola Delannoy
+      social: https://github.com/spnngl
+      primary: true
+  repositories:
+    - name: foulwaf
+      url: https://github.com/foulsystem/foulwaf
+      comment: |
+        A web application firewall in Rust that runs the OWASP Core Rule Set v4 behind a proxy, first HAProxy as an
+        SPOE agent.
+  vulnerability-reporting:
+    reports-accepted: true
+    bug-bounty-available: false
+    policy: https://github.com/foulsystem/foulwaf/blob/main/SECURITY.md
+    comment: |
+      Report privately through GitHub's private vulnerability reporting:
+      https://github.com/foulsystem/foulwaf/security/advisories/new
+  documentation:
+    detailed-guide: https://github.com/foulsystem/foulwaf/blob/main/README.md
+
+repository:
+  # Nothing is released yet (SECURITY.md).
+  status: WIP
+  url: https://github.com/foulsystem/foulwaf
+  accepts-change-request: true
+  # Renovate.
+  accepts-automated-change-request: true
+  core-team:
+    - name: Lola Delannoy
+      social: https://github.com/spnngl
+      primary: true
+  license:
+    url: https://github.com/foulsystem/foulwaf/blob/main/LICENSE
+    expression: Apache-2.0
+  documentation:
+    security-policy: https://github.com/foulsystem/foulwaf/blob/main/SECURITY.md
+  security:
+    assessments:
+      self:
+        name: OpenSSF Best Practices
+        comment: Self-certification against the Passing criteria, in progress.
+        evidence: https://www.bestpractices.dev/projects/18263
+    # Pull requests and `main` (`just check` in ci.yml, D27, D94), the slow checks of pull requests (D72) and the
+    # scheduled runs alert.yml watches. No release.
+    tools:
+      - name: Clippy
+        type: SAST
+        comment: Every warning fails (`just check`, D39).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: cargo-deny
+        type: SCA
+        comment: |
+          Licenses, bans and sources in `just check`; RustSec advisories daily and when Cargo.lock changes
+          (advisories.yml).
+        rulesets: [deny.toml]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: cargo-vet
+        type: SCA
+        comment: Every dependency audited or exempted (`just check`).
+        rulesets: [supply-chain/]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: CRS regression suite
+        type: other
+        comment: The Core Rule Set's own tests; the pass count never falls (`just check`, D21).
+        rulesets: [conformance/baseline.json]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: Coraza differential
+        type: other
+        comment: The Go oracle against Coraza, on pull requests and in full nightly (oracle.yml, D22).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: cargo-fuzz
+        type: fuzzing
+        comment: libFuzzer on every target nightly (fuzz.yml, D72); stable smoke tests in `just check`.
+        rulesets: [fuzz/fuzz_targets/]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: cargo-llvm-cov
+        type: other
+        comment: Line coverage, gated by the ruleset's code_coverage rule (ci.yml, D74).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: cargo-careful, Shuttle, Kani, Valgrind
+        type: other
+        comment: The slow checks of pull requests, informational (deep.yml, D72).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: cargo-mutants
+        type: other
+        comment: Mutation testing of the code a pull request changes, informational (mutants.yml, D72).
+        rulesets: [.cargo/mutants.toml]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: RAPx
+        type: SAST
+        comment: On pull requests that change Rust and weekly (rapx.yml, D72).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: CodeQL
+        type: SAST
+        comment: GitHub's default setup; gated by the ruleset's code_scanning rule.
+        rulesets: [default]
+        integration: { adhoc: false, ci: true, release: false }
+        results: {}
+      - name: betterleaks
+        type: secret
+        comment: |
+          Git history on pull requests and `main` (betterleaks.yml), gated by the ruleset's code_scanning rule; pull
+          requests, issues and comments daily (betterleaks-github.yml).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: Trivy
+        type: SCA
+        comment: Vulnerable dependencies and misconfigurations (trivy-fs.yml).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
+      - name: dependency-review-action
+        type: SCA
+        comment: Vulnerable dependencies a pull request adds (dependency-review.yml).
+        rulesets: [default]
+        integration: { adhoc: false, ci: true, release: false }
+        results: {}
+      - name: actionlint
+        type: other
+        comment: Workflow linter (lint-workflows.yml).
+        rulesets: [.github/actionlint.yaml]
+        integration: { adhoc: false, ci: true, release: false }
+        results: {}
+      - name: zizmor
+        type: SAST
+        comment: Workflow security audits (lint-workflows.yml).
+        rulesets: [.github/zizmor.yml]
+        integration: { adhoc: false, ci: true, release: false }
+        results: {}
+      - name: OpenSSF Scorecard
+        type: other
+        comment: After each push to main and weekly, published and in code scanning (scorecard.yml, D76).
+        rulesets: [default]
+        integration: { adhoc: true, ci: false, release: false }
+        results: {}
+      - name: Renovate
+        type: other
+        comment: Dependency and pinned digest updates (renovate.json5, D94).
+        rulesets: [renovate.json5]
+        integration: { adhoc: true, ci: false, release: false }
+        results: {}
+      - name: harden-runner
+        type: other
+        comment: Egress of every job, audited; blocked once each job's endpoints are listed (D94).
+        rulesets: [default]
+        integration: { adhoc: true, ci: true, release: false }
+        results: {}
