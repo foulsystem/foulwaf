@@ -14,7 +14,7 @@ mimalloc.workspace = true
 
 # D47: the prctl that turns transparent huge pages off.
 [target.'cfg(target_os = "linux")'.dependencies]
-nix.workspace = true
+rustix.workspace = true
 
 [lints]
 workspace = true
