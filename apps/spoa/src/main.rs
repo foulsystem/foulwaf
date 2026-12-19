@@ -20,7 +20,7 @@ fn huge_pages_off() {
     let allowed =
         std::env::vars_os().any(|(name, _)| name.eq_ignore_ascii_case("MIMALLOC_ALLOW_THP"));
     if !allowed {
-        let _ = nix::sys::prctl::set_thp_disable(true);
+        let _ = rustix::thread::disable_transparent_huge_pages(true);
     }
 }
 
