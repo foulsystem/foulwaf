@@ -1,0 +1,3 @@
+# betterleaks findings that are not secrets, one SHA-256 fingerprint per line; the alert gives it.
+# fuzz/seeds/request_line/absolute-form.bin:2, at 7840388: the made-up userinfo of an absolute-form request target.
+30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4
