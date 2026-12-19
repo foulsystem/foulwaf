@@ -24,7 +24,7 @@ A small, fast web application firewall in Rust that runs the [OWASP Core Rule Se
 
 ```sh
 git clone --recurse-submodules https://github.com/foulsystem/foulwaf
-just check   # everything CI's required job runs
+just check   # everything CI's check job runs
 ```
 
 An existing clone gets the CRS submodule with `git submodule update --init`.

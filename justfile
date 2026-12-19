@@ -26,7 +26,7 @@ rapx_rev := "8d9d0a2f0389f48891b9e8bd3321a70a932e2e90"
 default:
     @just --list
 
-# Everything `ci.yml`'s required job runs. Advisories stay out: a new advisory must not fail an unrelated pull
+# Everything the `check` job of `ci.yml` runs. Advisories stay out: a new advisory must not fail an unrelated pull
 # request, so `advisories.yml` runs them on a schedule.
 check: fmt-check clippy shear test (conformance '--report' 'target/conformance-report.json') oracle fuzz-smoke (deny 'licenses' 'bans' 'sources') vet
 
@@ -56,8 +56,8 @@ shear:
 test:
     cargo nextest run --workspace --locked
 
-# Ported from speculaire `justfile` at 397c06bd (D24). `ci.yml`'s `coverage` job writes `just cov --cobertura
-# --output-path target/cobertura.xml`. Under 90 % of lines, the ruleset's minimum, it fails (D74).
+# Ported from speculaire `justfile` at 397c06bd (D24). The `coverage` job of `ci.yml` (rust-ci.yml, D94) runs `just cov
+# --cobertura --output-path <file>`. Under 90 % of lines, the ruleset's minimum, it fails (D74).
 # Line coverage of the workspace's tests: a summary, and the report the arguments ask for.
 cov *report:
     #!/usr/bin/env bash

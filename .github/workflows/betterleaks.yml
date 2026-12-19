@@ -1,12 +1,17 @@
-# Secret scanning of the git history, on each pull request and by hand; findings in code scanning.
+# Secret scanning of the git history (D94), on each pull request, each push to main and by hand; findings in code
+# scanning, where the ruleset's `code_scanning` rule reads them (tool `betterleaks`). The pushes to main upload the
+# analysis code scanning compares a pull request's with.
 name: betterleaks
 
 on:
+  push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
@@ -16,4 +21,4 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: spnngl/.github/.github/workflows/betterleaks.yml@main
+    uses: foulsystem/.github/.github/workflows/betterleaks.yml@main
