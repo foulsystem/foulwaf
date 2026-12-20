@@ -22,10 +22,10 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65, D87): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
-- D15 [integration](integration.md) (amended by D99): coraza-spoa's wire contract
+- D15 [integration](integration.md) (amended by D99, D100): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
 - D17 [integration](integration.md) (amended by D98): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
-- D18 [integration](integration.md): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
+- D18 [integration](integration.md) (amended by D100): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
 - D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
 - D21 [conformance](conformance.md) (amended by D52, D88): CRS regression suite at PL4 and the newest CRS v4 tag gates CI, in-process and over HTTP
@@ -42,7 +42,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D32 [operations](operations.md) (amended by D40, D41, D85): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md) (amended by D42, D49): performance targets relative to coraza-spoa, measured by `bench/`
 - D34 [conformance](conformance.md) (amended by D52, D67): compatible means the engine check, the HAProxy check and score parity with Coraza
-- D35 [engine](engine.md) (amended by D92): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
+- D35 [engine](engine.md) (amended by D92, D100): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
 - D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md): fail closed in deny mode (the `modsecurity-on-error` key through n42-gateway), open in detect mode
 - D38 [integration](integration.md) (amended by D92): 403 by default, 400 for rules 200002–200009, 413 for a body over the limit, one HAProxy rule per status
@@ -106,3 +106,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D97 [conformance](conformance.md) (amends D22): the Coraza oracle and its citations stay at `4e7f9751` until a milestone ports the next version; Renovate never automerges it; v3.8.2 (pull request #13) fails 27 parity tests and was closed
 - D98 [integration](integration.md) (amends D17): `spop` 0.14.0 fits with workarounds: typed frame-header pre-check, `error` for a STRING it made lossy, per-half frame limit, bounded `rule_ids`; two upstream changes pending; pinned `=0.14.0`
 - D99 [integration](integration.md) (amends D15): `req.hdrs_bin` and `req.hdrs` decoded byte for byte, a malformed, NULL or missing one an error, fuzzed (`spoa_headers`); the agent's frames come from a test encoder built from the spec and HAProxy's source, checked against `spop`
+- D100 [integration](integration.md) (amends D15, D18, D35): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
