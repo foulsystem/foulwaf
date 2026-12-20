@@ -4,6 +4,7 @@
 //! library so that `fuzz/` can reach them (D22).
 
 pub mod ack;
+pub mod codec;
 pub mod headers;
 pub mod notify;
 #[cfg(test)]

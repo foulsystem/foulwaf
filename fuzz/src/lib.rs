@@ -13,12 +13,13 @@
 #[cfg(test)]
 mod smoke;
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use bytes::BytesMut;
-use spop::{FramePayload, SpopCodec};
+use spop::{FramePayload, SpopFrame};
 use tokio_util::codec::{Decoder, Encoder};
 
 use foulwaf_engine::libinjection;
@@ -26,6 +27,7 @@ use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source};
 use foulwaf_runtime::{Denial, Failure, Summary};
 use foulwaf_spoa::ack::{Answer, FrameSize, Target};
+use foulwaf_spoa::codec::{Codec, Error as CodecError};
 
 /// A fuzz entry point.
 pub type Entry = fn(&[u8]);
@@ -64,7 +66,8 @@ targets!(
     cookies,
     runtime_config,
     spoa_headers,
-    spoa_notify
+    spoa_notify,
+    spoa_codec
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -108,11 +111,14 @@ pub fn spoa_headers(data: &[u8]) {
     drop(foulwaf_spoa::headers::decode_text(data));
 }
 
-/// Arbitrary bytes as a frame from HAProxy, through `spop`'s decoder and, when it is a NOTIFY, the agent's reading of
+/// Arbitrary bytes as a frame from HAProxy, through the agent's codec and, when it is a NOTIFY, the agent's reading of
 /// the `coraza-req` message into a request: a request or a `BadMessage`, and never a panic (D10, D15, D100). Then the
 /// ACKs the agent would send for it, with the id the frame gives and the frame's own stream and frame ids, and a
 /// verdict whose `rule_ids` are the input's bytes: each must encode within the negotiated `max-frame-size`, at its
 /// smallest, 256, and at 16380, the default (D98, D101).
+///
+/// The frame is read through the codec with a limit of 16380, HAProxy's default `max-frame-size`, where `spop`'s own
+/// default is 1 MiB (`spop 0.14.0:src/lib.rs:66`): a longer frame is refused, and no ACK follows.
 ///
 /// The seeds (`seeds/spoa_notify/`) are whole frames: the NOTIFYs of the `notify_*` tests of `apps/spoa/src/notify.rs`
 /// (every argument, each type a port comes as, NULL, a lossy STRING, the wrong types, several messages) and a
@@ -123,7 +129,10 @@ pub fn spoa_headers(data: &[u8]) {
 /// When an ACK does not encode within the frame size: that is the finding.
 pub fn spoa_notify(data: &[u8]) {
     let mut buf = BytesMut::from(data);
-    let Ok(Some(frame)) = SpopCodec::default().decode(&mut buf) else {
+    let Ok(default_size) = FrameSize::try_from(16380) else {
+        return;
+    };
+    let Ok(Some(frame)) = Codec::new(default_size).decode(&mut buf) else {
         return;
     };
     if let FramePayload::ListOfMessages(messages) = frame.payload() {
@@ -173,11 +182,102 @@ pub fn spoa_notify(data: &[u8]) {
             };
             for answer in &answers {
                 let ack = foulwaf_spoa::ack::ack(target, *answer);
-                let encoded = SpopCodec::new(size).encode(Box::new(ack), &mut BytesMut::new());
+                let encoded =
+                    Codec::new(max_frame_size).encode(Box::new(ack), &mut BytesMut::new());
                 assert!(encoded.is_ok(), "an ACK over {size} bytes: {encoded:?}");
             }
         }
     }
+}
+
+/// What a frame says, in a form that compares: its type, its metadata and its payload, a KV-LIST sorted.
+///
+/// Mirrors `summary` in the tests of `apps/spoa/src/codec.rs`; keep them in step.
+fn frame_summary(frame: &dyn SpopFrame) -> String {
+    let payload = match frame.payload() {
+        FramePayload::KVList(items) => {
+            format!("{:?}", items.into_iter().collect::<BTreeMap<_, _>>())
+        }
+        other => format!("{other:?}"),
+    };
+    format!("{:?} {:?} {payload}", frame.frame_type(), frame.metadata())
+}
+
+/// Feeds `chunks` to the codec, decoding after each until it wants more bytes, then signals the end of the stream, and
+/// says what came out: a line per frame, then the refusal if there was one.
+///
+/// # Panics
+///
+/// When a refusal has a status the codec does not give, when the codec reports an I/O error (it reads a buffer), when
+/// it asks for more bytes while a whole frame is in the buffer, or when the end of the stream leaves bytes with no
+/// refusal.
+fn codec_run<'a>(max_frame_size: FrameSize, chunks: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
+    let mut codec = Codec::new(max_frame_size);
+    let mut buf = BytesMut::new();
+    let mut seen = Vec::new();
+    for chunk in chunks.map(Some).chain(std::iter::once(None)) {
+        let at_end = chunk.is_none();
+        if let Some(chunk) = chunk {
+            buf.extend_from_slice(chunk);
+        }
+        loop {
+            let next = if at_end {
+                codec.decode_eof(&mut buf)
+            } else {
+                codec.decode(&mut buf)
+            };
+            match next {
+                Ok(Some(frame)) => seen.push(frame_summary(frame.as_ref())),
+                Ok(None) => {
+                    assert!(
+                        !at_end || buf.is_empty(),
+                        "bytes left at the end, not refused"
+                    );
+                    break;
+                }
+                Err(CodecError::Refused(refusal)) => {
+                    let status = refusal.status().to_u32();
+                    assert!(
+                        [4, 9, 10].contains(&status),
+                        "status {status} for {refusal}"
+                    );
+                    seen.push(format!("refused with {status}: {refusal}"));
+                    return seen;
+                }
+                Err(CodecError::Io(error)) => unreachable!("a buffer does no I/O: {error}"),
+            }
+        }
+        if !at_end && let Some((length, _)) = buf.split_first_chunk::<4>() {
+            let whole = u64::from(u32::from_be_bytes(*length)).saturating_add(4);
+            let held = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+            assert!(held < whole, "a whole frame is left undecoded");
+        }
+    }
+    seen
+}
+
+/// Arbitrary bytes as the stream HAProxy sends, through the agent's codec: frames, then at most one refusal, whose
+/// status is one the codec gives (D98). The stream decoded whole and cut into chunks gives the same frames and the same
+/// refusal.
+///
+/// The first byte picks the limit (bit 0 clear: 256, the smallest negotiable; set: 16380, HAProxy's default) and the
+/// chunk size (the other bits, plus one); the rest is the stream. The seeds (`seeds/spoa_codec/`) are the frames of
+/// the `codec_*` tests of `apps/spoa/src/codec.rs`, after a first byte, alone and in pairs.
+///
+/// # Panics
+///
+/// When the whole and the chunked decodings differ, or as [`codec_run`] does: that is the finding.
+pub fn spoa_codec(data: &[u8]) {
+    let Some((&pick, stream)) = data.split_first() else {
+        return;
+    };
+    let Ok(max_frame_size) = FrameSize::try_from(if pick & 1 == 0 { 256 } else { 16380 }) else {
+        return;
+    };
+    let chunk = usize::from(pick >> 1).saturating_add(1);
+    let whole = codec_run(max_frame_size, std::iter::once(stream));
+    let chunked = codec_run(max_frame_size, stream.chunks(chunk));
+    assert_eq!(whole, chunked, "chunks of {chunk} bytes");
 }
 
 /// The one rule of the `pmfile` target: the file it names is the fuzz input.

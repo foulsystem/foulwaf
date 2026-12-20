@@ -21,6 +21,10 @@ pub(crate) const HAPROXY_HELLO: u8 = 1;
 pub(crate) const HAPROXY_DISCONNECT: u8 = 2;
 /// NOTIFY (`SPOE.txt:766`).
 pub(crate) const NOTIFY: u8 = 3;
+/// AGENT-HELLO (`SPOE.txt:769`).
+pub(crate) const AGENT_HELLO: u8 = 101;
+/// AGENT-DISCONNECT (`SPOE.txt:772`).
+pub(crate) const AGENT_DISCONNECT: u8 = 102;
 /// ACK (`SPOE.txt:775`).
 pub(crate) const ACK: u8 = 103;
 

@@ -143,3 +143,10 @@ path = "fuzz_targets/spoa_notify.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "spoa_codec"
+path = "fuzz_targets/spoa_codec.rs"
+test = false
+doc = false
+bench = false
