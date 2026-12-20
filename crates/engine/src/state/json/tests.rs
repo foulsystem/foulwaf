@@ -115,6 +115,8 @@ fn a_root_that_is_no_container_is_one_element() {
         valid(&[("json.0", "a\n"), ("json", "1")])
     );
     assert_eq!(run("null"), valid(&[("json.0", ""), ("json", "1")]));
+    // `nan` is a number, whose text a rule sees; only `nu` makes a `null`.
+    assert_eq!(run("nan").0, pairs(&[("json.0", "nan"), ("json", "1")]));
 }
 
 #[test]

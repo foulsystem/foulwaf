@@ -47,89 +47,105 @@ fn is_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r')
 }
 
-fn skip_space(body: &[u8], mut i: usize) -> usize {
-    while body.get(i).copied().is_some_and(is_space) {
-        i = i.saturating_add(1);
+/// `rest` without its leading spaces.
+fn skip_space(mut rest: &[u8]) -> &[u8] {
+    while let [c, tail @ ..] = rest
+        && is_space(*c)
+    {
+        rest = tail;
     }
-    i
+    rest
 }
 
 /// `gjson.Valid` (`gjson.go:2434-2760`): RFC 8259, with any value at the top. The Go validator recurses; this one
 /// keeps its containers in a `Vec`, so a body nested a million deep costs memory and no stack (D10).
+///
+/// The position is the rest of the body, never an index: every step takes a suffix of it, so a step cannot stand
+/// still or go back, and a container is pushed only after the byte that opens it has been consumed.
 pub(super) fn is_valid(body: &[u8]) -> bool {
     let mut stack: Vec<Open> = Vec::new();
-    let mut i = skip_space(body, 0);
+    let mut rest = skip_space(body);
     loop {
-        // A value starts at `i`.
-        let Some(&c) = body.get(i) else {
+        // A value starts at `rest`.
+        let [c, tail @ ..] = rest else {
             return false;
         };
         match c {
             b'{' => {
-                i = skip_space(body, i.saturating_add(1));
-                if body.get(i) == Some(&b'}') {
-                    i = i.saturating_add(1);
+                rest = skip_space(tail);
+                if let [b'}', after @ ..] = rest {
+                    rest = after;
                 } else {
                     stack.push(Open::Object);
-                    match member_name(body, i) {
-                        Some(end) => i = end,
-                        None => return false,
-                    }
+                    let Some(after) = member_name(rest) else {
+                        return false;
+                    };
+                    rest = after;
                     continue;
                 }
             }
             b'[' => {
-                i = skip_space(body, i.saturating_add(1));
-                if body.get(i) == Some(&b']') {
-                    i = i.saturating_add(1);
+                rest = skip_space(tail);
+                if let [b']', after @ ..] = rest {
+                    rest = after;
                 } else {
                     stack.push(Open::Array);
                     continue;
                 }
             }
-            b'"' => match string_end(body, i.saturating_add(1)) {
-                Some(end) => i = end,
-                None => return false,
-            },
-            b'-' | b'0'..=b'9' => match number_end(body, i) {
-                Some(end) => i = end,
-                None => return false,
-            },
-            b't' => match literal_end(body, i, b"true") {
-                Some(end) => i = end,
-                None => return false,
-            },
-            b'f' => match literal_end(body, i, b"false") {
-                Some(end) => i = end,
-                None => return false,
-            },
-            b'n' => match literal_end(body, i, b"null") {
-                Some(end) => i = end,
-                None => return false,
-            },
+            b'"' => {
+                let Some(after) = string_end(tail) else {
+                    return false;
+                };
+                rest = after;
+            }
+            b'-' | b'0'..=b'9' => {
+                let Some(after) = number_end(rest) else {
+                    return false;
+                };
+                rest = after;
+            }
+            b't' => {
+                let Some(after) = rest.strip_prefix(b"true") else {
+                    return false;
+                };
+                rest = after;
+            }
+            b'f' => {
+                let Some(after) = rest.strip_prefix(b"false") else {
+                    return false;
+                };
+                rest = after;
+            }
+            b'n' => {
+                let Some(after) = rest.strip_prefix(b"null") else {
+                    return false;
+                };
+                rest = after;
+            }
             _ => return false,
         }
-        // The value ended at `i`; close the containers it ends.
+        // The value ended where `rest` starts; close the containers it ends.
         loop {
-            i = skip_space(body, i);
-            let (Some(open), Some(&c)) = (stack.last().copied(), body.get(i)) else {
-                return stack.is_empty() && i >= body.len();
+            rest = skip_space(rest);
+            let (Some(open), [c, tail @ ..]) = (stack.last().copied(), rest) else {
+                return stack.is_empty() && rest.is_empty();
             };
             match (open, c) {
                 (Open::Object, b',') => {
-                    match member_name(body, skip_space(body, i.saturating_add(1))) {
-                        Some(end) => i = end,
-                        None => return false,
-                    }
+                    let Some(after) = member_name(skip_space(tail)) else {
+                        return false;
+                    };
+                    rest = after;
                     break;
                 }
                 (Open::Array, b',') => {
-                    i = skip_space(body, i.saturating_add(1));
+                    rest = skip_space(tail);
                     break;
                 }
                 (Open::Object, b'}') | (Open::Array, b']') => {
                     stack.pop();
-                    i = i.saturating_add(1);
+                    rest = tail;
                 }
                 _ => return false,
             }
@@ -137,29 +153,35 @@ pub(super) fn is_valid(body: &[u8]) -> bool {
     }
 }
 
-/// An object member's name and its `:`, with the space around them; the index where the value starts.
-fn member_name(body: &[u8], i: usize) -> Option<usize> {
-    if body.get(i) != Some(&b'"') {
+/// An object member's name and its `:`, with the space around them; what follows, where the value starts.
+fn member_name(rest: &[u8]) -> Option<&[u8]> {
+    let [b'"', content @ ..] = rest else {
         return None;
-    }
-    let end = skip_space(body, string_end(body, i.saturating_add(1))?);
-    (body.get(end) == Some(&b':')).then(|| skip_space(body, end.saturating_add(1)))
+    };
+    let [b':', after @ ..] = skip_space(string_end(content)?) else {
+        return None;
+    };
+    Some(skip_space(after))
 }
 
-/// `validstring`: the index after the string whose content starts at `i`.
-fn string_end(body: &[u8], mut i: usize) -> Option<usize> {
+/// `validstring`: what follows the string whose content is at the head of `rest`.
+fn string_end(mut rest: &[u8]) -> Option<&[u8]> {
     loop {
-        match *body.get(i)? {
+        let (&c, tail) = rest.split_first()?;
+        rest = tail;
+        match c {
             c if c < b' ' => return None,
-            b'"' => return Some(i.saturating_add(1)),
+            b'"' => return Some(rest),
             b'\\' => {
-                i = i.saturating_add(1);
-                match *body.get(i)? {
+                let (&escape, tail) = rest.split_first()?;
+                rest = tail;
+                match escape {
                     b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
                     b'u' => {
                         for _ in 0..4 {
-                            i = i.saturating_add(1);
-                            if !body.get(i)?.is_ascii_hexdigit() {
+                            let (digit, tail) = rest.split_first()?;
+                            rest = tail;
+                            if !digit.is_ascii_hexdigit() {
                                 return None;
                             }
                         }
@@ -169,48 +191,41 @@ fn string_end(body: &[u8], mut i: usize) -> Option<usize> {
             }
             _ => {}
         }
-        i = i.saturating_add(1);
     }
 }
 
-fn skip_digits(body: &[u8], mut i: usize) -> usize {
-    while body.get(i).is_some_and(u8::is_ascii_digit) {
-        i = i.saturating_add(1);
+fn skip_digits(mut rest: &[u8]) -> &[u8] {
+    while let [c, tail @ ..] = rest
+        && c.is_ascii_digit()
+    {
+        rest = tail;
     }
-    i
+    rest
 }
 
-/// `validnumber`: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`, from the index where it starts.
-fn number_end(body: &[u8], mut i: usize) -> Option<usize> {
-    if body.get(i) == Some(&b'-') {
-        i = i.saturating_add(1);
-    }
-    match body.get(i)? {
-        b'0' => i = i.saturating_add(1),
-        b'1'..=b'9' => i = skip_digits(body, i),
+/// `validnumber`: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`, from where it starts; what follows it.
+fn number_end(rest: &[u8]) -> Option<&[u8]> {
+    let rest = rest.strip_prefix(b"-").unwrap_or(rest);
+    let mut rest = match rest {
+        [b'0', tail @ ..] => tail,
+        [b'1'..=b'9', ..] => skip_digits(rest),
         _ => return None,
-    }
-    if body.get(i) == Some(&b'.') {
-        i = i.saturating_add(1);
-        if !body.get(i)?.is_ascii_digit() {
+    };
+    if let [b'.', fraction @ ..] = rest {
+        if !fraction.first()?.is_ascii_digit() {
             return None;
         }
-        i = skip_digits(body, i);
+        rest = skip_digits(fraction);
     }
-    if matches!(body.get(i), Some(b'e' | b'E')) {
-        i = i.saturating_add(1);
-        if matches!(body.get(i), Some(b'+' | b'-')) {
-            i = i.saturating_add(1);
-        }
-        if !body.get(i)?.is_ascii_digit() {
+    if let [b'e' | b'E', exponent @ ..] = rest {
+        let exponent = match exponent {
+            [b'+' | b'-', tail @ ..] => tail,
+            _ => exponent,
+        };
+        if !exponent.first()?.is_ascii_digit() {
             return None;
         }
-        i = skip_digits(body, i);
+        rest = skip_digits(exponent);
     }
-    Some(i)
-}
-
-fn literal_end(body: &[u8], i: usize, literal: &[u8]) -> Option<usize> {
-    let end = i.saturating_add(literal.len());
-    (body.get(i..end) == Some(literal)).then_some(end)
+    Some(rest)
 }
