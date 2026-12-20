@@ -30,7 +30,7 @@ barbacane-libinjection = { version = "=0.1.4", default-features = false, feature
 regex = "1.13.2"
 # The SPOE agent's SPOP framing (D17). Pinned: 0.x, audited at this release (D98).
 spop = "=0.14.0"
-# The tests of `apps/spoa` drive `spop`'s `SpopCodec`, a `tokio_util` codec over `BytesMut` (D98, D28).
+# `apps/spoa` wraps `spop`'s `SpopCodec`, a `tokio_util` codec over `BytesMut` (D98).
 bytes = "1.12.2"
 tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
 # `t:sha1` (D12, D55).
