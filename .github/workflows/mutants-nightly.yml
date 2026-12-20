@@ -88,13 +88,14 @@ jobs:
           tool: cargo-mutants@${{ env.CARGO_MUTANTS_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       # No baseline for the first pass: `ci.yml` ran the unmutated tests of `main` before it merged. A mutant can
       # allocate without end (`Vec::leak` in a loop that no longer advances): the run is in a cgroup capped below the
-      # runner's 16 GB, so the kernel kills the test, which catches the mutant, and not the runner.
+      # runner's 16 GB, so the kernel kills the test, which catches the mutant, and not the runner. `OOMPolicy=continue`:
+      # systemd's default, `stop`, would end the whole scope (exit 143).
       - env:
           SHARD: ${{ matrix.shard }}
         run: |
           status=0
           sudo --preserve-env systemd-run --scope --quiet --uid="$(id -u)" --gid="$(id -g)" \
-            -p MemoryMax=12G -p MemorySwapMax=0 -- env "PATH=$PATH" "HOME=$HOME" \
+            -p MemoryMax=12G -p MemorySwapMax=0 -p OOMPolicy=continue -- env "PATH=$PATH" "HOME=$HOME" \
             just mutants-twice --shard "$SHARD/56" --baseline=skip || status=$?
           case $status in 0 | 2 | 3) ;; *) exit "$status" ;; esac
           cp target/mutants/mutants.out/missed.txt target/mutants/mutants.out/timeout.txt target/mutants/
