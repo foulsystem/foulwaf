@@ -6,9 +6,12 @@
 //! bytes between escapes are copied once, and not at all when no escape decodes. What decodes is the same as in Go,
 //! down to the `\` that stays when nothing follows it.
 
+use std::num::NonZeroUsize;
+
 use super::go::Rewriter;
 use super::octal::{is_octal, octal_low_byte};
 use super::{Transformed, hex_nibble};
+use crate::step::{FOUR, ONE, SIX, TWO};
 
 /// Coraza's `jsDecode` (`js_decode.go:13-21`): the flag is set when an escape decoded (`:46-150`). A backslash with
 /// nothing after it stays (`:152-158`) and leaves the flag unset.
@@ -19,11 +22,12 @@ pub(super) fn js_decode(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
     let mut i = pos;
     while let Some(&byte) = input.get(i) {
-        i = if byte == b'\\' {
+        let len = if byte == b'\\' {
             escape(input, i, &mut rewrite)
         } else {
-            i.saturating_add(1)
+            ONE
         };
+        i = i.saturating_add(len.get());
     }
     let changed = rewrite.edited();
     Transformed {
@@ -33,10 +37,11 @@ pub(super) fn js_decode(input: &[u8]) -> Transformed<'_> {
 }
 
 /// The backslash at `i` (`js_decode.go:33-159`): decodes the escape after it into `rewrite`, in the order of Go's
-/// `switch`. Returns where to go on.
-fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
+/// `switch`. Returns how many bytes it consumed.
+fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> NonZeroUsize {
     let at = |offset: usize| input.get(i.saturating_add(offset)).copied();
     let after = |len: usize| i.saturating_add(len);
+    let end = |len: NonZeroUsize| after(len.get());
 
     // `\u{H...H}` (:39-41, :45-69): `i+2 < inputLen` is "the byte at i+2 exists".
     if at(1) == Some(b'u') && at(2) == Some(b'{') {
@@ -47,7 +52,9 @@ fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|&digit| hex_nibble(digit))
-                .fold(0_u32, |code, nibble| code << 4 | u32::from(nibble));
+                .fold(0_u32, |code, nibble| {
+                    (code << 4).saturating_add(u32::from(nibble))
+                });
             // The lower byte only (:60), plus 0x20 for full width ASCII (U+FF01-U+FF5E, :64-66), checked on the
             // whole value so that `\u{0ff01}` folds like `\u{ff01}`.
             let low = u8::try_from(code & 0xff).unwrap_or_default();
@@ -57,9 +64,9 @@ fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
                 low
             };
             // '\', 'u', '{', the digits and '}' (:69).
-            let len = digits.saturating_add(4);
-            rewrite.replace(i, after(len), &[decoded]);
-            return after(len);
+            let len = FOUR.saturating_add(digits);
+            rewrite.replace(i, end(len), &[decoded]);
+            return len;
         }
     }
 
@@ -73,22 +80,22 @@ fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
         )
     {
         // The lower byte only (:75), plus 0x20 for full width ASCII (:79-82).
-        let low = h4 << 4 | h5;
+        let low = (h4 << 4).saturating_add(h5);
         let decoded = if low > 0x00 && low < 0x5f && h2 == 15 && h3 == 15 {
             low.saturating_add(0x20)
         } else {
             low
         };
-        rewrite.replace(i, after(6), &[decoded]);
-        return after(6);
+        rewrite.replace(i, end(SIX), &[decoded]);
+        return SIX;
     }
 
     // `\xHH` (:86-91): `i+3 < inputLen` is "the byte at i+3 exists".
     if at(1) == Some(b'x')
         && let (Some(h2), Some(h3)) = (at(2).and_then(hex_nibble), at(3).and_then(hex_nibble))
     {
-        rewrite.replace(i, after(4), &[h2 << 4 | h3]);
-        return after(4);
+        rewrite.replace(i, end(FOUR), &[(h2 << 4).saturating_add(h3)]);
+        return FOUR;
     }
 
     // `\OOO`, one byte, `\000` to `\377` (:92-124): up to three octal digits, two when a third would not fit.
@@ -109,8 +116,9 @@ fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
             count = 2;
         }
         let value = octal_low_byte(digits.get(..count).unwrap_or_default());
-        rewrite.replace(i, after(count.saturating_add(1)), &[value]);
-        return after(count.saturating_add(1));
+        let len = ONE.saturating_add(count);
+        rewrite.replace(i, end(len), &[value]);
+        return len;
     }
 
     // `\C` (:125-151): the seven named controls, and for the rest (`\?`, `\\`, `\'`, `\"`, ...) just the removal of
@@ -126,12 +134,12 @@ fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
             b'v' => 0x0b,
             other => other,
         };
-        rewrite.replace(i, after(2), &[decoded]);
-        return after(2);
+        rewrite.replace(i, end(TWO), &[decoded]);
+        return TWO;
     }
 
-    // Not enough bytes (:152-158): the backslash stays.
-    input.len()
+    // Not enough bytes (:152-158): the backslash stays, and the one byte is all there is.
+    ONE
 }
 
 /// `jsExtendedUnicodeEscapeLen` (`js_decode.go:175-188`): the number of hex digits (1 to 6) of the `\u{H...H}` whose

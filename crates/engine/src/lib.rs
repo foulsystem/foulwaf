@@ -31,6 +31,7 @@ mod program;
 )]
 mod seclang;
 mod state;
+mod step;
 mod transaction;
 // Public, and hidden, for the differential tests and the fuzz target; it is not the engine API.
 #[doc(hidden)]

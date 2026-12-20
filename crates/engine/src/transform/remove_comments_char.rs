@@ -18,16 +18,12 @@ pub(super) fn remove_comments_char(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
     let mut i = 0;
     while let Some(rest) = input.get(i..).filter(|rest| !rest.is_empty()) {
-        let len = REMOVED
-            .iter()
-            .find(|removed| rest.starts_with(removed))
-            .map_or(0, |removed| removed.len());
-        if len == 0 {
-            i = i.saturating_add(1);
-        } else {
-            let end = i.saturating_add(len);
+        if let Some(removed) = REMOVED.iter().find(|removed| rest.starts_with(removed)) {
+            let end = i.saturating_add(removed.len());
             rewrite.replace(i, end, b"");
             i = end;
+        } else {
+            i = i.saturating_add(1);
         }
     }
     let changed = rewrite.edited();
