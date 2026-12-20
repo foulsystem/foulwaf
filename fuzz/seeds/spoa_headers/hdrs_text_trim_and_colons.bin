@@ -1,0 +1,5 @@
+  Host :  example.com  
+X-Empty:
+:v
+Cookie: a=b: c
+last: no newline

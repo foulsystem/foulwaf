@@ -1,7 +1,6 @@
-//! The HAProxy SPOA integration: translates the coraza-spoa wire contract (D15) into runtime calls.
+//! The binary of the HAProxy SPOA integration; the contract's code is in the library (D29).
 //!
-//! It holds no runtime logic (D29); this stub prints its version and exits: 0 on success or a closed stdout, 2 on
-//! any other error.
+//! This stub prints its version and exits: 0 on success or a closed stdout, 2 on any other error.
 
 use std::io::{self, Write};
 use std::process::ExitCode;

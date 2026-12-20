@@ -66,6 +66,10 @@ criteria = "safe-to-run"
 version = "0.12.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.bytes]]
+version = "1.12.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.cc]]
 version = "1.14.0"
 criteria = "safe-to-deploy"
@@ -144,6 +148,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.mimalloc]]
 version = "0.1.52"
+criteria = "safe-to-deploy"
+
+[[exemptions.nom]]
+version = "8.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.oneshot]]
@@ -258,6 +266,10 @@ criteria = "safe-to-run"
 version = "1.16.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.spop]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.syn]]
 version = "2.0.119"
 criteria = "safe-to-run"
@@ -272,6 +284,14 @@ criteria = "safe-to-deploy"
 
 [[exemptions.thiserror-impl]]
 version = "2.0.21"
+criteria = "safe-to-deploy"
+
+[[exemptions.tokio]]
+version = "1.54.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.tokio-util]]
+version = "0.7.20"
 criteria = "safe-to-deploy"
 
 [[exemptions.tracing]]
