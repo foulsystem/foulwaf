@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+spop.workspace = true
+thiserror.workspace = true
+
 # D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc.workspace = true
@@ -15,6 +19,10 @@ mimalloc.workspace = true
 # D47: the prctl that turns transparent huge pages off.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+tokio-util.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,4 @@
+Host: example.com
+User-Agent: curl/8
+Accept: */*
+

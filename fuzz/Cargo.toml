@@ -41,6 +41,7 @@ undocumented_unsafe_blocks = "warn"
 libfuzzer-sys = "0.4.13"
 foulwaf-engine = { path = "../crates/engine" }
 foulwaf-runtime = { path = "../crates/runtime" }
+foulwaf-spoa = { path = "../apps/spoa" }
 
 [[bin]]
 name = "seclang"
@@ -122,6 +123,13 @@ bench = false
 [[bin]]
 name = "runtime_config"
 path = "fuzz_targets/runtime_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spoa_headers"
+path = "fuzz_targets/spoa_headers.rs"
 test = false
 doc = false
 bench = false

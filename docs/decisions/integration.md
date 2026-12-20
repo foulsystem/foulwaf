@@ -9,13 +9,13 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** the body is limited to what fits in one HAProxy buffer (D35); the status code of a deny cannot come from a variable, so there is one `deny` rule per status.
 - **Revisit when:** large bodies must be fully inspected: then the reverse-proxy hop is the only HAProxy option.
 
-## D15: The agent speaks coraza-spoa's wire contract
+## D15: The agent speaks coraza-spoa's wire contract (amended by D99)
 
 - **Decision:**
   - message `coraza-req`, variable prefix `coraza`;
   - the ACK sets `action` (`deny`; the contract's `redirect` and `drop` are never produced, since no rule in the CRS profile can ask for them, D2), `data`, `status`, `error`, `id`, `rule_ids` and `anomaly_score`, and always at least one `set-var`, even on pass;
   - arguments accepted under coraza-spoa's names (`app`, `id`, `src-ip`, `src-port`, `dst-ip`, `dst-port`, `method`, `path`, `query`, `version`, `headers`, `body`) plus our optional `url`, `body-len`, `body-size`;
-  - `headers` accepted as `req.hdrs` (string) or `req.hdrs_bin` (binary), told apart by the argument's type. Our own configs send `url` and `req.hdrs_bin`.
+  - `headers` accepted as `req.hdrs` (STRING) or `req.hdrs_bin` (BINARY), told apart by the argument's type; `url`, `method`, `path` and `query` as STRING or BINARY. Our own configs send `url=url,bytes(0)` (BINARY: `bytes` turns a STRING sample into a binary one, `v3.2.0:src/sample.c:1053`, `doc/configuration.txt:20051-20058`) and `headers=req.hdrs_bin`.
 - **Because:** n42-gateway (v0.16.4, v0.17.0) already generates a Coraza SPOE config (`modsecurity-*` keys, `waf`/`waf-mode` annotations). Speaking the same contract means production needs config only, and coraza-spoa and foulwaf swap behind the same config for A/B. An empty ACK stalled until the processing timeout on 3.1 (fixed in HAProxy `851e52b55`).
 - **Revisit when:** n42-gateway changes its template contract.
 
@@ -26,7 +26,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** production, n42-gateway v0.16.4 with HAProxy 2.8.32, cannot run foulwaf until it runs HAProxy 3.2 (D19).
 - **Revisit when:** a deployment must stay on an older HAProxy.
 
-## D17: The SPOE agent on tokio and `spop`
+## D17: The SPOE agent on tokio and `spop` (amended by D98)
 
 - **Decision:** the agent reads and writes frames on tokio with the `spop` crate (call `set_max_frame_size` after negotiation; the codec default is 1 MiB), decodes each NOTIFY into the engine's request type, submits it to `foulwaf-runtime`'s evaluation pool (D29) and ACKs through the connection's writer task.
 - **Because:** `spop` handles the handshake correctly by inspection; its CI tests HAProxy 3.2 and 3.4, and the newest release is tested only through our e2e (D23). Evaluation, about 0.1–1 ms of CPU *(inferred)*, stays off tokio's I/O workers.
@@ -137,3 +137,26 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Decision:** each integration serves `/healthz` and `/readyz` beside `/metrics` on `metrics.bind` (D32). `/healthz` answers 200 while the process serves. `/readyz` answers 200 once the runtime has started and the integration listens, and 503 from the start of a graceful shutdown. Neither waits for an `http` or `crowdsec` list (D81). The app serves the three paths itself, rendering `/metrics` through the exporter's handle; the HTTP server crate is picked at implementation, preferring one already in the lock through the exporter.
 - **Because:** the user wants the agent deployable on Kubernetes, which probes these. Readiness on the listener, not on the lists, keeps the agent's start independent of a third party, as D41 does.
 - **Revisit when:** readiness must account for queue saturation.
+
+## D98: `spop` 0.14.0 fits the agent, with workarounds (amends D17)
+
+- **Decision:** the agent uses `spop` 0.14.0, pinned `=0.14.0`, for frames and typed data, and works around four gaps:
+  - **decode errors are untyped:** missing FIN, reserved bits and an unknown type all read as one `io::Error` (`spop 0.14.0:src/parser.rs:80-93`, `src/codec.rs:105-110`). The agent reads each frame's header before `SpopCodec` and answers with its own status: a frame over the limit 9 (as HAProxy 3.2, `v3.2.0:src/mux_spop.c:2132-2133`; the spec table says 3), no FIN 10 (D16), other flags or type 4, any other decode error 4;
+  - **a STRING that is not UTF-8 is replaced with U+FFFD** (`src/frame/message.rs:226-232`), so a STRING `url`, `path`, `query`, `method` or `req.hdrs` loses its raw bytes. Until `spop` exposes them (nbari/spop#17), an argument that holds U+FFFD answers `error` (a client's own U+FFFD is refused too). A BINARY argument arrives intact: our configs send `url=url,bytes(0)` and `req.hdrs_bin` (D15), so only a config that sends STRING meets the loss (n42-gateway's template, coraza-spoa's);
+  - **one limit serves both directions, and no connection state is kept:** the agent sets the negotiated size on a copy of the codec for each half of the split connection, and keeps the handshake and stream state itself;
+  - **an ACK over the limit is dropped at encode,** which HAProxy sees as a timeout: the agent bounds `rule_ids` so an ACK fits.
+- **Because:** the audit found the wire format matching HAProxy 3.2: header, varints (10-byte cap), typed data, the `set-var` layout, HELLO negotiation, the frame-size check before buffering, and a prefix not counted in the size. Decoding cannot panic (`unwrap_used`, `indexing_slicing` and `panic` are denied in the crate), and the crate has one `unsafe` (`src/frame/message.rs:238`). It is BSD-3-Clause and brings `bytes`, `nom`, `semver`, `thiserror` and `tokio-util`, which brings `tokio`. INT32 and UINT32 truncation and a fatal ABORT flag are harmless: HAProxy 3.2 sends INT64 and never sets ABORT (`v3.2.0:include/haproxy/spoe-t.h:50` defines it and nothing uses it). `apps/spoa/src/spec.rs` pins each difference from the specification in a `spop_*` test, so a release that changes one shows.
+- **Cost:** two upstream changes to nbari/spop are pending, and the workarounds stay until a release has them: #17 (`Message::get_bytes`, the raw bytes of a STRING argument) and #18 (`DecodeError::status`, typed decode errors; an oversized frame reads as status 9, mirroring HAProxy 3.2). `bytes` and `tokio-util` are dev-dependencies for the tests; `spop`, `nom`, `tokio`, `tokio-util` and `bytes` are cargo-vet exemptions (D95).
+- **Revisit when:** a `spop` release contains #17 or #18 (drop that workaround), or a third gap appears (D17: a hand-written codec is about 1k lines).
+
+## D99: The `headers` argument and the agent's oracle (amends D15)
+
+- **Decision:** the `headers` argument (D15) is decoded to the runtime's `Request::headers` byte for byte and in order, with no UTF-8 requirement, case folding or deduplication (the engine lowercases names, D7). Input that is not a whole list is an error, never a partial list:
+  - **`req.hdrs_bin` (BINARY):** `*(<str:header-name><str:header-value>)<empty string><empty string>`, each `str` a varint length and that many bytes (HAProxy `v3.2.0:doc/configuration.txt:25629-25640`). A truncated list, a missing terminator, bytes after it and a length over 64 bits are errors. A header with an empty name and a value is a header; only two empty strings end the list;
+  - **`req.hdrs` (STRING):** as coraza-spoa's `readHeaders` (`381ab07:internal/application.go:252-275`): split at `\n`, trim each line as Go's `bytes.TrimSpace`, skip a blank line, split at the first `:`, trim name and value. A line that is not blank and has no `:` fails the request (`:260-263`). Differences: coraza-spoa's `bufio.Scanner` stops without an error at a line of 64 KiB or more, so the headers after it reach no rule, and the agent reads every line; the agent does not require HAProxy's final blank line, which `configuration.txt:25624-25626` offers to detect a truncated block, because 3.2 returns no sample rather than a truncated one (`src/http_fetch.c:522-527`).
+  - **A NULL or missing `headers` argument is an error,** not an empty list: HAProxy sends NULL when the fetch returns no sample (`v3.2.0:include/haproxy/spoe.h:103-105`), and `req.hdrs` and `req.hdrs_bin` both return none when the headers do not fit the trash buffer (`src/http_fetch.c:522-527`, `:575-588`). coraza-spoa then evaluates without headers: its decoder reads NULL as empty bytes (haproxy-go `v0.1.1:pkg/encoding/kvscanner.go:181`, `:213-214`) and `readHeaders` returns none (`381ab07:internal/application.go:133`, `:227`), which lets a request through that its headers would block. The agent'"'"'s NOTIFY decoding enforces it.
+- **The oracle (D28):** the agent's tests build HAProxy's frames and `req.hdrs_bin` with an encoder written from `SPOE.txt` and `configuration.txt`, with HAProxy v3.2.0's source where the text is silent (`apps/spoa/src/spec.rs`, `cfg(test)`), not from `spop`, which in the agent only decodes. `encoder_agrees_with_spop_*` check each frame kind it builds (HELLO, NOTIFY of one or several messages, DISCONNECT, every typed value, the varint boundaries) against `SpopCodec`, so the encoder is trusted before the agent's tests use it; a golden test pins the HELLO header to the literal of `v3.2.0:src/mux_spop.c:1390`. The go-ftw run through a real HAProxy 3.2 (D23) is the end-to-end check.
+- **Fuzzing (D22):** the `spoa_headers` target runs both decoders on arbitrary bytes, seeded from the `hdrs_bin_*` and `hdrs_text_*` cases (`fuzz/seeds/spoa_headers/`). `apps/spoa` is a library and a thin binary so that `fuzz/` can reach the decoders.
+- **Because:** the headers are most of what CRS reads. An evaluation on a list the agent half-read would pass what the whole list blocks, so a malformed argument is an error, answered like any other (D37). The specification is the oracle, not a differential against coraza-spoa (D28); coraza-spoa is the reference only for the string form, which HAProxy documents without a grammar. An encoder that `spop` also built would hide a defect they share.
+- **Cost:** `req.hdrs` reaches the agent as a STRING, so it carries D98's UTF-8 loss, which the BINARY form of D15's configs avoids.
+- **Revisit when:** a go-ftw or HAProxy run shows the encoder differs from what HAProxy sends.

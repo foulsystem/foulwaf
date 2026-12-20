@@ -22,9 +22,9 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65, D87): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
-- D15 [integration](integration.md): coraza-spoa's wire contract
+- D15 [integration](integration.md) (amended by D99): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
-- D17 [integration](integration.md): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
+- D17 [integration](integration.md) (amended by D98): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
 - D18 [integration](integration.md): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
 - D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
@@ -104,3 +104,5 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D95 [build](build.md) (amends D11): cargo-vet in `just check`: imported audits, exemptions for the rest (`just vet-exempt`), a publisher trusted only through a decision, for one year: sunfishcode for `rustix` and `linux-raw-sys`
 - D96 [build](build.md) (amends D72): `mutants-nightly.yml` tests a seventh of the tree's mutants each night in two passes (`just mutants-twice`), fails only on errors, and publishes a `mutants caught` score badge from the `badges` branch
 - D97 [conformance](conformance.md) (amends D22): the Coraza oracle and its citations stay at `4e7f9751` until a milestone ports the next version; Renovate never automerges it; v3.8.2 (pull request #13) fails 27 parity tests and was closed
+- D98 [integration](integration.md) (amends D17): `spop` 0.14.0 fits with workarounds: typed frame-header pre-check, `error` for a STRING it made lossy, per-half frame limit, bounded `rule_ids`; two upstream changes pending; pinned `=0.14.0`
+- D99 [integration](integration.md) (amends D15): `req.hdrs_bin` and `req.hdrs` decoded byte for byte, a malformed, NULL or missing one an error, fuzzed (`spoa_headers`); the agent's frames come from a test encoder built from the spec and HAProxy's source, checked against `spop`

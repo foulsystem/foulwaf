@@ -56,7 +56,8 @@ targets!(
     detect_xss,
     request_line,
     cookies,
-    runtime_config
+    runtime_config,
+    spoa_headers
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -88,6 +89,16 @@ pub fn runtime_config(data: &[u8]) {
         PathBuf::from("fuzz.yaml"),
         data.to_vec(),
     ));
+}
+
+/// Arbitrary bytes as the `headers` argument of `coraza-req`, through both decoders, `req.hdrs_bin` and `req.hdrs`: a
+/// whole list or an error, and never a panic (D10, D99).
+///
+/// The seeds (`seeds/spoa_headers/`) are the inputs of the `hdrs_bin_*` and `hdrs_text_*` tests of
+/// `apps/spoa/src/headers.rs`: whole lists, the varint boundaries, and the cut, overlong and trailing forms.
+pub fn spoa_headers(data: &[u8]) {
+    drop(foulwaf_spoa::headers::decode_binary(data));
+    drop(foulwaf_spoa::headers::decode_text(data));
 }
 
 /// The one rule of the `pmfile` target: the file it names is the fuzz input.
