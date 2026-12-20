@@ -21,5 +21,11 @@
             "groupName": null,
             "automerge": false,
         },
+        {
+            "description": "Coraza is the differential oracle (D22): a new version changes what the parity tests expect, so a person closes its pull request or turns it into the milestone that ports it, never automerged (D97).",
+            "matchManagers": ["gomod"],
+            "matchPackageNames": ["github.com/corazawaf/coraza/v3"],
+            "automerge": false,
+        },
     ],
 }

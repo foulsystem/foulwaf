@@ -29,7 +29,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
 - D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
 - D21 [conformance](conformance.md) (amended by D52, D88): CRS regression suite at PL4 and the newest CRS v4 tag gates CI, in-process and over HTTP
-- D22 [conformance](conformance.md) (amended by D42, D62, D87): Coraza and C libinjection differentials, and fuzzing, before the code
+- D22 [conformance](conformance.md) (amended by D42, D62, D87, D97): Coraza and C libinjection differentials, and fuzzing, before the code
 - D23 [conformance](conformance.md) (amended by D42, D49): e2e on HAProxy 3.2 and the newest release, including n42-gateway's rendered templates
 - D24 [build](build.md): Rust 2024, Apache-2.0, ported code credited in `NOTICE`
 - D25 [build](build.md) (amended by D80, D90): `crates/` and `apps/` workspace layout
@@ -103,3 +103,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D94 [build](build.md) (amends D27, D72, D74, D76): CI calls the reusable workflows of `foulsystem/.github` at `@main`: `rust-ci.yml` behind `ci.yml`'s `required` job, commit, workflow, secret and Renovate-config checks, and new Trivy, dependency-review, betterleaks-github and Security Insights scans; the shared Renovate preset and its automerge policy, foulwaf's broader automerge dropped; harden-runner on every job, auditing egress until it blocks
 - D95 [build](build.md) (amends D11): cargo-vet in `just check`: imported audits, exemptions for the rest (`just vet-exempt`), a publisher trusted only through a decision, for one year: sunfishcode for `rustix` and `linux-raw-sys`
 - D96 [build](build.md) (amends D72): `mutants-nightly.yml` tests a seventh of the tree's mutants each night in two passes (`just mutants-twice`), fails only on errors, and publishes a `mutants caught` score badge from the `badges` branch
+- D97 [conformance](conformance.md) (amends D22): the Coraza oracle and its citations stay at `4e7f9751` until a milestone ports the next version; Renovate never automerges it; v3.8.2 (pull request #13) fails 27 parity tests and was closed
