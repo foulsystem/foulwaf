@@ -2,6 +2,7 @@ bind: 127.0.0.1:9000
 default_application: main
 workers: 4
 queue_size: 256
+max_in_flight: 20
 queue_timeout: 200ms
 evaluation_timeout: 200ms
 on_timeout: error

@@ -245,11 +245,16 @@ fn a_reload_reports_the_settings_that_need_a_restart() {
     let (evaluator, _started, _release) = Fake::evaluator();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
 
-    std::fs::write(&path, format!("bind: 127.0.0.1:9001\nworkers: 3\n{MAIN}")).unwrap();
+    std::fs::write(
+        &path,
+        format!("bind: 127.0.0.1:9001\nworkers: 3\nmax_in_flight: 7\n{MAIN}"),
+    )
+    .unwrap();
     let outcome = runtime.reload().unwrap();
     assert!(outcome.changed);
     assert!(outcome.restart_required.contains(&"bind"));
     assert!(outcome.restart_required.contains(&"workers"));
+    assert!(outcome.restart_required.contains(&"max_in_flight"));
 }
 
 #[test]

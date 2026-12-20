@@ -15,7 +15,15 @@ foulwaf-engine = { path = "../../crates/engine" }
 foulwaf-runtime = { path = "../../crates/runtime" }
 spop.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# D28: the tests stand in for the runtime with replies they complete themselves.
+oneshot.workspace = true
+# The tests' channels (`sync`) and the guard that fails a connection that hangs (`time`).
+tokio = { workspace = true, features = ["sync", "time"] }
 
 # D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.
 [target.'cfg(target_env = "musl")'.dependencies]

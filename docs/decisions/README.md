@@ -24,7 +24,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
 - D15 [integration](integration.md) (amended by D99, D100, D101): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
-- D17 [integration](integration.md) (amended by D98): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
+- D17 [integration](integration.md) (amended by D98, D103): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
 - D18 [integration](integration.md) (amended by D100): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
 - D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
@@ -37,8 +37,8 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D27 [build](build.md) (amended by D49, D72, D74, D75, D94): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69, D102): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
-- D30 [operations](operations.md) (amended by D40, D41, D77, D85, D87): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
-- D31 [operations](operations.md) (amends D13; amended by D69): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
+- D30 [operations](operations.md) (amended by D40, D41, D77, D85, D87, D103): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
+- D31 [operations](operations.md) (amends D13; amended by D69, D103): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
 - D32 [operations](operations.md) (amended by D40, D41, D85): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md) (amended by D42, D49): performance targets relative to coraza-spoa, measured by `bench/`
 - D34 [conformance](conformance.md) (amended by D52, D67): compatible means the engine check, the HAProxy check and score parity with Coraza
@@ -109,5 +109,6 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D100 [integration](integration.md) (amends D15, D18, D35): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
 - D101 [integration](integration.md) (amends D15): the ACK's variables and types as coraza-spoa sets them, `error` codes 2001 to 2008, `rule_ids` always set and cut to fit `max-frame-size`
 - D102 [integration](integration.md) (amends D29): an integration may depend on the engine for types and helpers, never for evaluation; `apps/spoa` trims with `foulwaf_engine::trim_unicode`
+- D103 [integration](integration.md) (amends D17, D30, D31): the connection: handshake and id checks, a task per NOTIFY, in-flight bound `max_in_flight` (default 20)
 - D104 [build](build.md) (amends D39): a scanning loop advances by a `NonZeroUsize` step, a shrinking slice or an iterator, so that no mutant can stall it
 - D105 [build](build.md) (amends D72): Valgrind from `ghcr.io/spnngl/images/valgrind`, pinned by digest, extracted onto the runner with `libc6-dbg`; the benchmarks take it the same way

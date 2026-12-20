@@ -55,6 +55,7 @@ struct Startup {
     bind: Bind,
     workers: usize,
     queue_size: usize,
+    max_in_flight: usize,
     metrics_bind: Option<std::net::SocketAddr>,
     audit_log: Option<AuditTarget>,
     reload_check_interval: Option<Duration>,
@@ -66,6 +67,7 @@ impl Startup {
             bind: config.bind.clone(),
             workers: config.workers.get(),
             queue_size: config.queue_size.get(),
+            max_in_flight: config.max_in_flight.get(),
             metrics_bind: config.metrics_bind,
             audit_log: config.audit_log.clone(),
             reload_check_interval: config.reload_check_interval,
@@ -77,6 +79,7 @@ impl Startup {
             ("bind", self.bind != new.bind),
             ("workers", self.workers != new.workers),
             ("queue_size", self.queue_size != new.queue_size),
+            ("max_in_flight", self.max_in_flight != new.max_in_flight),
             ("metrics.bind", self.metrics_bind != new.metrics_bind),
             ("audit_log", self.audit_log != new.audit_log),
             (
