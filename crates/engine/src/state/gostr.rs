@@ -3,10 +3,7 @@
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
-/// The lengths of a space's encodings, never zero, so that a loop that trims one always moves forward.
-const ONE: NonZeroUsize = NonZeroUsize::MIN;
-const TWO: NonZeroUsize = ONE.saturating_add(1);
-const THREE: NonZeroUsize = ONE.saturating_add(2);
+use crate::step::{ONE, THREE, TWO};
 
 /// The length of the space `strings.TrimSpace` trims at the start of `bytes`, if there is one: Go's `unicode.IsSpace`
 /// as UTF-8, which is more than ASCII's: U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F

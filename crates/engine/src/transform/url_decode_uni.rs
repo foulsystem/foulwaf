@@ -7,9 +7,12 @@
 //! decoded bytes are the edits of a [`Rewriter`], so the bytes between escapes are copied once, and not at all when
 //! no escape decodes. What decodes is the same as in Go.
 
+use std::num::NonZeroUsize;
+
 use super::best_fit::BEST_FIT_ASCII;
 use super::go::Rewriter;
 use super::{Transformed, hex_nibble};
+use crate::step::{ONE, SIX, THREE, TWO};
 
 /// Coraza's `urlDecodeUni` (`url_decode_uni.go:10-21`): the flag is set when an escape decoded or a `+` became a
 /// space (`:48-51`). An invalid or truncated `%` sequence "decodes to itself" and leaves it unset.
@@ -20,14 +23,15 @@ pub(super) fn url_decode_uni(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
     let mut i = pos;
     while let Some(&ch) = input.get(i) {
-        match ch {
+        let len = match ch {
             b'+' => {
                 rewrite.replace(i, i.saturating_add(1), b" ");
-                i = i.saturating_add(1);
+                ONE
             }
-            b'%' => i = percent(input, i, &mut rewrite),
-            _ => i = i.saturating_add(1),
-        }
+            b'%' => percent(input, i, &mut rewrite),
+            _ => ONE,
+        };
+        i = i.saturating_add(len.get());
     }
     let changed = rewrite.edited();
     Transformed {
@@ -37,9 +41,10 @@ pub(super) fn url_decode_uni(input: &[u8]) -> Transformed<'_> {
 }
 
 /// The `%` at `i` (`url_decode_uni.go:92-143`): decodes it into `rewrite` when it starts a valid escape. Returns
-/// where to go on.
-fn percent(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
+/// how many bytes it consumed.
+fn percent(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> NonZeroUsize {
     let at = |offset: usize| input.get(i.saturating_add(offset)).copied();
+    let end = |len: NonZeroUsize| i.saturating_add(len.get());
     if matches!(at(1), Some(b'u' | b'U')) {
         // IIS-specific %u encoding (:94). `i+5 < inputLen` (:95) is "the byte at i+5 exists".
         if let (Some(h2), Some(h3), Some(h4), Some(h5)) = (
@@ -48,31 +53,36 @@ fn percent(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> usize {
             at(4).and_then(hex_nibble),
             at(5).and_then(hex_nibble),
         ) {
-            let code =
-                u16::from(h2) << 12 | u16::from(h3) << 8 | u16::from(h4) << 4 | u16::from(h5);
+            let code = [h2, h3, h4, h5].into_iter().fold(0_u16, |code, nibble| {
+                (code << 4).saturating_add(u16::from(nibble))
+            });
             let decoded = best_fit(code).unwrap_or_else(|| {
                 // The lower byte, ignoring the higher one (:105-107), plus 0x20 for full width ASCII
                 // (U+FF01-U+FF5E, :109-112).
-                let low = h4 << 4 | h5;
+                let low = (h4 << 4).saturating_add(h5);
                 if low > 0x00 && low < 0x5f && h2 == 15 && h3 == 15 {
                     low.saturating_add(0x20)
                 } else {
                     low
                 }
             });
-            rewrite.replace(i, i.saturating_add(6), &[decoded]);
-            return i.saturating_add(6);
+            rewrite.replace(i, end(SIX), &[decoded]);
+            return SIX;
         }
         // Invalid or truncated %u escape: "%u" stays as it is (:121-126).
-        return i.saturating_add(2);
+        return TWO;
     }
     // Standard URL encoding (:129-140): `i+2 < inputLen` is "the byte at i+2 exists".
     if let (Some(h1), Some(h2)) = (at(1).and_then(hex_nibble), at(2).and_then(hex_nibble)) {
-        rewrite.replace(i, i.saturating_add(3), &[h1 << 4 | h2]);
-        return i.saturating_add(3);
+        rewrite.replace(
+            i,
+            i.saturating_add(THREE.get()),
+            &[(h1 << 4).saturating_add(h2)],
+        );
+        return THREE;
     }
     // Not a valid (or truncated) encoding, skip this '%' (:141-144).
-    i.saturating_add(1)
+    ONE
 }
 
 /// `unicodeBestFitASCII[code]` (`url_decode_uni.go:102`).

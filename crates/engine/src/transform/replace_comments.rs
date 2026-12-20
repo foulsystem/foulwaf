@@ -13,15 +13,17 @@ use super::go::Rewriter;
 /// not; a stray `*/` outside a comment is text.
 pub(super) fn replace_comments(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
-    let mut i = 0;
+    // The positions of the pairs of bytes, which each search consumes up to its hit: a comment is never read twice.
+    let mut pairs = input.windows(2).enumerate();
     // Outside a comment `/*` opens one (:20-23), inside it `*/` closes it (:30-34); `*/` found from the first byte
     // after the opener, so `/*/` is not closed.
-    while let Some(open) = find(input, i, *b"/*") {
-        let body = open.saturating_add(2);
-        if let Some(close) = find(input, body, *b"*/") {
-            let end = close.saturating_add(2);
-            rewrite.replace(open, end, b" ");
-            i = end;
+    while let Some((open, _)) = pairs.find(|&(_, pair)| pair == b"/*") {
+        // Skip the `*` of the opener, which `*/` must not reuse.
+        pairs.next();
+        if let Some((close, _)) = pairs.find(|&(_, pair)| pair == b"*/") {
+            rewrite.replace(open, close.saturating_add(2), b" ");
+            // Skip the `/` of the closer, which the next `/*` must not reuse.
+            pairs.next();
         } else {
             rewrite.replace(open, input.len(), b" ");
             break;
@@ -32,15 +34,6 @@ pub(super) fn replace_comments(input: &[u8]) -> Transformed<'_> {
         value: rewrite.finish(),
         changed,
     }
-}
-
-/// The offset of the first `pair` that starts at or after `from`.
-fn find(input: &[u8], from: usize, pair: [u8; 2]) -> Option<usize> {
-    input
-        .get(from..)?
-        .windows(2)
-        .position(|window| window == pair.as_slice())
-        .map(|offset| offset.saturating_add(from))
 }
 
 #[cfg(test)]
