@@ -13,11 +13,6 @@
 
 use std::borrow::Cow;
 
-/// The byte at `i`, if there is one.
-fn byte(json: &[u8], i: usize) -> Option<u8> {
-    json.get(i).copied()
-}
-
 /// `json[from:to]`, clamped to the slice.
 fn part(json: &[u8], from: usize, to: usize) -> &[u8] {
     let to = to.min(json.len());
@@ -27,10 +22,6 @@ fn part(json: &[u8], from: usize, to: usize) -> &[u8] {
 /// `json[from:]`.
 fn rest(json: &[u8], from: usize) -> &[u8] {
     part(json, from, json.len())
-}
-
-const fn next(i: usize) -> usize {
-    i.saturating_add(1)
 }
 
 /// The key of an item, as `ForEach` hands it over (`gjson.go:227-302`).
@@ -118,14 +109,15 @@ impl<'a> Items<'a> {
                 .take()
                 .map(|text| (Key::Index(0), Value::Scalar(text)));
         };
-        while *pos < json.len() {
+        // The slice ends when there is no byte at `pos` (`for i < len`).
+        while let Some(byte) = json.get(*pos).copied() {
             let key = if *object {
                 // Anything between two members that is no `"` is stepped over.
-                if byte(json, *pos) != Some(b'"') {
-                    *pos = next(*pos);
+                if byte != b'"' {
+                    *pos = pos.saturating_add(1);
                     continue;
                 }
-                let (end, name, escaped) = parse_string(json, next(*pos))?;
+                let (end, name, escaped) = parse_string(json, pos.saturating_add(1))?;
                 *pos = end;
                 Key::Name(if escaped {
                     Cow::Owned(unescape(name))
@@ -133,15 +125,13 @@ impl<'a> Items<'a> {
                     Cow::Borrowed(name)
                 })
             } else {
-                *index = next(*index);
+                *index = index.saturating_add(1);
                 Key::Index(index.saturating_sub(1))
             };
-            while byte(json, *pos).is_some_and(|c| c <= b' ' || c == b',' || c == b':') {
-                *pos = next(*pos);
-            }
+            // Go skips the bytes `<= ' '`, `,` and `:` here; `parse_any` steps over them as well, being no value.
             let (end, value) = parse_any(json, *pos)?;
             // The `for` loop's own step: it skips the byte after the value, whatever it is.
-            *pos = next(end);
+            *pos = end.saturating_add(1);
             return Some((key, value));
         }
         None
@@ -163,7 +153,7 @@ fn scan_string(json: &[u8], from: usize) -> Str {
     let mut pending = false;
     let mut escaped = false;
     let mut i = from;
-    while let Some(c) = byte(json, i) {
+    while let Some(c) = json.get(i).copied() {
         if pending {
             pending = false;
         } else if c == b'\\' {
@@ -176,7 +166,7 @@ fn scan_string(json: &[u8], from: usize) -> Str {
                 closed: true,
             };
         }
-        i = next(i);
+        i = i.saturating_add(1);
     }
     Str {
         end: json.len(),
@@ -191,7 +181,7 @@ fn parse_string(json: &[u8], from: usize) -> Option<(usize, &[u8], bool)> {
     let string = scan_string(json, from);
     string.closed.then(|| {
         (
-            next(string.end),
+            string.end.saturating_add(1),
             part(json, from, string.end),
             string.escaped,
         )
@@ -238,7 +228,7 @@ fn parse_number(json: &[u8], start: usize) -> (usize, &[u8]) {
     let end = json
         .iter()
         .enumerate()
-        .skip(next(start))
+        .skip(start.saturating_add(1))
         .find(|&(_, &c)| c <= b' ' || c == b',' || c == b']' || c == b'}')
         .map_or(json.len(), |(i, _)| i);
     (end, part(json, start, end))
@@ -250,32 +240,32 @@ fn parse_literal(json: &[u8], start: usize) -> (usize, &[u8]) {
     (start.saturating_add(literal.len()), literal)
 }
 
-/// `parseSquash` (`gjson.go:1047-1182`): the container that starts at `start`, as a slice, and the index after it.
+/// `parseSquash` (`gjson.go:1047-1182`): the container that starts at `start`, as a slice. The index after it is
+/// `start` plus the slice's length, so that a caller moves on by what it was given.
 ///
 /// It counts `{`, `[` and `(` against `}`, `]` and `)` outside strings, with no regard for which is which, so
-/// `[1)` is a whole container. A container that never closes runs to the end of the slice, and the index it returns
-/// is then past the end.
-fn squash(json: &[u8], start: usize) -> (usize, &[u8]) {
+/// `[1)` is a whole container. A container that never closes runs to the end of the slice.
+fn squash(json: &[u8], start: usize) -> &[u8] {
     let mut depth: usize = 1;
-    let mut i = next(start);
-    while let Some(c) = byte(json, i) {
+    let mut i = start.saturating_add(1);
+    while let Some(c) = json.get(i).copied() {
         match c {
-            b'"' => i = next(scan_string(json, next(i)).end),
+            b'"' => i = scan_string(json, i.saturating_add(1)).end.saturating_add(1),
             b'{' | b'[' | b'(' => {
-                depth = next(depth);
-                i = next(i);
+                depth = depth.saturating_add(1);
+                i = i.saturating_add(1);
             }
             b'}' | b']' | b')' => {
                 depth = depth.saturating_sub(1);
-                i = next(i);
+                i = i.saturating_add(1);
                 if depth == 0 {
-                    return (i, part(json, start, i));
+                    return part(json, start, i);
                 }
             }
-            _ => i = next(i),
+            _ => i = i.saturating_add(1),
         }
     }
-    (i, rest(json, start))
+    rest(json, start)
 }
 
 /// `parseAny` (`gjson.go:2369-2431`) with `hit` set: the value that starts at or after `i`, and the index after it.
@@ -283,14 +273,17 @@ fn squash(json: &[u8], start: usize) -> (usize, &[u8]) {
 /// string that is not closed.
 fn parse_any(json: &[u8], start: usize) -> Option<(usize, Value<'_>)> {
     let mut i = start;
-    while let Some(c) = byte(json, i) {
+    while let Some(c) = json.get(i).copied() {
         match c {
             b'{' | b'[' => {
-                let (end, container) = squash(json, i);
-                return Some((end, Value::Container(container)));
+                let container = squash(json, i);
+                return Some((
+                    i.saturating_add(container.len()),
+                    Value::Container(container),
+                ));
             }
             b'"' => {
-                let (end, content, escaped) = parse_string(json, next(i))?;
+                let (end, content, escaped) = parse_string(json, i.saturating_add(1))?;
                 let text = if escaped {
                     Cow::Owned(unescape(content))
                 } else {
@@ -298,7 +291,11 @@ fn parse_any(json: &[u8], start: usize) -> Option<(usize, Value<'_>)> {
                 };
                 return Some((end, Value::Scalar(text)));
             }
-            b'n' if byte(json, next(i)).is_some_and(|c| c != b'u') => {
+            b'n' if json
+                .get(i.saturating_add(1))
+                .copied()
+                .is_some_and(|c| c != b'u') =>
+            {
                 let (end, number) = parse_number(json, i);
                 return Some((end, Value::Scalar(Cow::Borrowed(number))));
             }
@@ -314,7 +311,7 @@ fn parse_any(json: &[u8], start: usize) -> Option<(usize, Value<'_>)> {
                 let (end, number) = parse_number(json, i);
                 return Some((end, Value::Scalar(Cow::Borrowed(number))));
             }
-            _ => i = next(i),
+            _ => i = i.saturating_add(1),
         }
     }
     None
@@ -326,17 +323,17 @@ fn parse_any(json: &[u8], start: usize) -> Option<(usize, Value<'_>)> {
 fn unescape(json: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(json.len());
     let mut i = 0;
-    while let Some(c) = byte(json, i) {
+    while let Some(c) = json.get(i).copied() {
         if c < b' ' {
             return out;
         }
         if c != b'\\' {
             out.push(c);
-            i = next(i);
+            i = i.saturating_add(1);
             continue;
         }
-        i = next(i);
-        match byte(json, i) {
+        i = i.saturating_add(1);
+        match json.get(i).copied() {
             Some(b'\\') => out.push(b'\\'),
             Some(b'/') => out.push(b'/'),
             Some(b'b') => out.push(0x08),
@@ -347,15 +344,15 @@ fn unescape(json: &[u8]) -> Vec<u8> {
             Some(b'"') => out.push(b'"'),
             Some(b'u') => {
                 // `i + 5 > len`: the four digits are not all there.
-                if next(i).saturating_add(4) > json.len() {
+                if i.saturating_add(5) > json.len() {
                     return out;
                 }
-                let mut code = hex4(part(json, next(i), i.saturating_add(5)));
+                let mut code = hex4(part(json, i.saturating_add(1), i.saturating_add(5)));
                 i = i.saturating_add(5);
                 if (0xd800..0xe000).contains(&code)
                     && json.len().saturating_sub(i) >= 6
-                    && byte(json, i) == Some(b'\\')
-                    && byte(json, next(i)) == Some(b'u')
+                    && json.get(i).copied() == Some(b'\\')
+                    && json.get(i.saturating_add(1)).copied() == Some(b'u')
                 {
                     code = decode_surrogates(
                         code,
@@ -369,7 +366,7 @@ fn unescape(json: &[u8]) -> Vec<u8> {
             }
             _ => return out,
         }
-        i = next(i);
+        i = i.saturating_add(1);
     }
     out
 }
