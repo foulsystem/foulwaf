@@ -72,42 +72,38 @@ impl LazyBuf<'_> {
 
 /// `path.Clean` (`path.go:72-138`): the shortest equivalent path by lexical processing. Multiple slashes become
 /// one, `.` elements go, `..` elements go with the element before them, and a rooted path loses a leading `..`.
+///
+/// Go steps `r` over the path by hand, a slash or an element at a time (:93-129). Here `split` hands over the
+/// elements, so no loop can stand still: each one is consumed whatever the arm, and the backtrack for a `..` searches
+/// a bounded range.
 pub(super) fn clean(path: &[u8]) -> Cleaned {
-    if path.is_empty() {
-        return Cleaned::Dot;
-    }
     let rooted = path.first() == Some(&b'/');
-    let n = path.len();
 
-    // Invariants (:80-84): `r` is the next byte of `path` to read, `out.w` the next byte of the output to write,
-    // `dotdot` the index in the output where `..` must stop, the leading slash or a leading `../../..` prefix.
+    // Invariants (:80-84): `out.w` is the next byte of the output to write, `dotdot` the index in the output where
+    // `..` must stop, the leading slash or a leading `../../..` prefix.
     let mut out = LazyBuf {
         s: path,
         buf: None,
         w: 0,
     };
-    let (mut r, mut dotdot) = (0_usize, 0_usize);
+    let mut dotdot = 0_usize;
     if rooted {
         out.append(b'/');
-        (r, dotdot) = (1, 1);
+        dotdot = 1;
     }
 
-    while r < n {
-        let at = |offset: usize| path.get(r.saturating_add(offset)).copied();
-        match at(0) {
-            // Empty path element (:94-96).
-            Some(b'/') => r = r.saturating_add(1),
-            // `.` element (:97-99): the end of the path or a slash follows.
-            Some(b'.') if matches!(at(1), None | Some(b'/')) => r = r.saturating_add(1),
+    for element in path.split(|&byte| byte == b'/') {
+        match element {
+            // Empty path element (:94-96) and `.` element (:97-99).
+            b"" | b"." => {}
             // `..` element (:100-118).
-            Some(b'.') if at(1) == Some(b'.') && matches!(at(2), None | Some(b'/')) => {
-                r = r.saturating_add(2);
+            b".." => {
                 if out.w > dotdot {
-                    // Can backtrack.
-                    out.w = out.w.saturating_sub(1);
-                    while out.w > dotdot && out.index(out.w) != b'/' {
-                        out.w = out.w.saturating_sub(1);
-                    }
+                    // Can backtrack, to the last slash after `dotdot`, or to `dotdot` (:104-108).
+                    out.w = (dotdot.saturating_add(1)..out.w)
+                        .rev()
+                        .find(|&w| out.index(w) == b'/')
+                        .unwrap_or(dotdot);
                 } else if !rooted {
                     // Cannot backtrack, but not rooted, so append a `..` element.
                     if out.w > 0 {
@@ -123,15 +119,14 @@ pub(super) fn clean(path: &[u8]) -> Cleaned {
                 if (rooted && out.w != 1) || (!rooted && out.w != 0) {
                     out.append(b'/');
                 }
-                while let Some(byte) = path.get(r).copied().filter(|&byte| byte != b'/') {
+                for &byte in element {
                     out.append(byte);
-                    r = r.saturating_add(1);
                 }
             }
         }
     }
 
-    // Turn an empty string into "." (:132-135).
+    // Turn an empty string into "." (:132-135). An empty path comes here too, its one empty element writing nothing.
     if out.w == 0 {
         return Cleaned::Dot;
     }
