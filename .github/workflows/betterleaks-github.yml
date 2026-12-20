@@ -1,6 +1,6 @@
 # Secret scanning of the pull requests, issues and issue comments (D94), every day and by hand; findings in code
-# scanning (tool `betterleaks`, category `betterleaks-github`). The git history is betterleaks.yml's. A failed
-# scheduled run opens an issue (alert.yml).
+# scanning (tool and category `betterleaks-github`, outside the ruleset's `code_scanning` rule, D94). The git history
+# is betterleaks.yml's. A failed scheduled run opens an issue (alert.yml).
 name: betterleaks-github
 
 on:
