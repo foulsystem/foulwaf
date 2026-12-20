@@ -12,7 +12,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Because:** it is the one objective definition of "CRS-compatible", and the oracle that makes agent-written code converge (D28). zentinel runs the in-process mode in about 0.9 s.
 - **Revisit when:** CRS changes its test format, or CRSLang replaces SecLang upstream.
 
-## D22: Oracles exist before the code they check (amended by D42, D62, D87)
+## D22: Oracles exist before the code they check (amended by D42, D62, D87, D97)
 
 - **Decision:** before each component lands, its oracle does:
   - **Coraza differential** (`oracle/`, Go, test-only): transformations, body processors (urlencoded, multipart, JSON, XML) and the inbound anomaly score of every regression request, also under D42's encoding mutations and placement matrix; any difference is a bug until explained;
@@ -134,3 +134,11 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Because:** the user wants replay and tests to read JSON lines, to keep reading the go-ftw tests that exist and to write them, and to use audit logs as a source, each as a format apart from our own representation. The runtime's `Request` is already what every integration decodes into, so a case replays it without re-parsing HTTP, and a record from the audit log or a capture needs no conversion.
 - **Cost:** the go-ftw code changes crate, and the engine builds types it does not use (cases, records); their JSON lines stay behind the `serde` feature, which the engine leaves off. A case written to go-ftw loses exactness, the connection and the truncation flag, so a run under go-ftw can pass where the replay fails. Headers are what HAProxy sent the agent, not what the client sent.
 - **Revisit when:** go-ftw's schema changes (REFERENCES.md pins it), or a third format is asked for.
+
+## D97: The Coraza oracle stays pinned; moving it is a milestone (amends D22)
+
+- **Decision:** the Go oracle (`oracle/go.mod`) and every `coraza 4e7f9751` citation stay at `4e7f9751` (REFERENCES.md) until a milestone moves them together. That milestone ports each behaviour change of the new version, or records it as a deviation; turns every parity, transformation-parity and score test green against the new oracle; and updates the citations, which count 168 in `docs/`, `REFERENCES.md`, `crates/` and `oracle/`. Renovate still opens the Coraza pull request, but never automerges it (`renovate.json5`): a person closes it, or turns it into that milestone.
+- **Because:** the oracle defines what correct means for the transformations, the body processors and the scores (D22). Moving it changes the expected results, so it is the start of a port, not a dependency bump. The shared preset would have automerged v3.8.2 as a patch (D94) once it was green, and the only way to make it green is to port the changes.
+- **Measured:** Renovate's pull request #13 (`4e7f9751` to v3.8.2, 196 commits, 424 files, closed on 2026-12-20), run locally without fail-fast, fails 27 of 755 tests, all of them comparisons with Coraza. The changes behind them: `REQUEST_BODY_LENGTH` is set for every body processor (`coraza v3.8.2:internal/corazawaf/transaction.go:1364-1365`); `t:lowercase`, `t:uppercase` and `t:utf8toUnicode` keep invalid UTF-8 bytes instead of writing U+FFFD; `t:normalizePath`, `t:normalizePathWin` and `t:removeWhitespace` give different outputs; more XML bodies (an unclosed document, a DOCTYPE with an internal subset) and multipart bodies set `REQBODY_ERROR` or `MULTIPART_STRICT_ERROR`; 288 regression requests and 77 mutated payloads score differently. The in-process CRS run does not use the oracle and is unchanged.
+- **Cost:** the oracle misses v3.8.2's fixes, including its 99 security advisories. Where we ported a behaviour an advisory fixes, we keep it until the milestone. The advisories have not been checked against our ports.
+- **Revisit when:** the milestone is planned; or an advisory turns out to apply to a behaviour we ported (fix it first, and record it as a deviation).
