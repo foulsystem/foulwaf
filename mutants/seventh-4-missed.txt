@@ -1,0 +1,33 @@
+crates/engine/src/state/json/lexer.rs:121:20: replace < with <= in Items<'a>::next_item
+crates/engine/src/state/json/lexer.rs:139:62: replace || with && in Items<'a>::next_item
+crates/engine/src/state/json/lexer.rs:139:75: replace || with && in Items<'a>::next_item
+crates/engine/src/state/json/lexer.rs:83:25: replace match guard json.get(1).is_some_and(|&c| c != b'u') with false in Items<'a>::root
+crates/engine/src/transform/js_decode.rs:50:55: replace | with ^ in escape
+crates/engine/src/transform/js_decode.rs:76:27: replace | with ^ in escape
+crates/engine/src/transform/js_decode.rs:90:48: replace | with ^ in escape
+crates/engine/src/transform/lowercase.rs:53:58: replace | with ^ in simple_lowercase
+crates/engine/src/transform/normalise_path.rs:42:33: replace match guard data.get(len) == Some(&b'/') with true in with_slash
+crates/engine/src/transform/normalise_path_win.rs:106:5: replace has_trimmable_component -> bool with true
+crates/engine/src/transform/normalise_path_win.rs:107:46: replace && with || in has_trimmable_component
+crates/engine/src/transform/url_decode.rs:25:71: replace | with ^ in url_decode
+crates/engine/src/transform/url_decode.rs:54:9: replace proofs::bounded_and_flagged_as_coraza with ()
+crates/engine/src/transform/url_decode.rs:56:26: replace <= with > in proofs::bounded_and_flagged_as_coraza
+crates/engine/src/transform/url_decode.rs:69:9: replace proofs::hex_nibble_is_the_hex_digits with ()
+crates/engine/src/transform/url_decode.rs:71:13: delete match arm b'0'..= b'9' in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:71:38: replace - with + in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:71:38: replace - with / in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:72:13: delete match arm b'a'..= b'f' in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:72:38: replace - with + in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:72:38: replace - with / in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:72:45: replace + with * in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:72:45: replace + with - in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:73:13: delete match arm b'A'..= b'F' in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:73:38: replace - with + in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:73:38: replace - with / in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:73:45: replace + with * in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode.rs:73:45: replace + with - in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/transform/url_decode_uni.rs:52:37: replace | with ^ in percent
+crates/engine/src/transform/url_decode_uni.rs:52:58: replace | with ^ in percent
+crates/engine/src/transform/url_decode_uni.rs:52:79: replace | with ^ in percent
+crates/engine/src/transform/url_decode_uni.rs:56:35: replace | with ^ in percent
+crates/engine/src/transform/url_decode_uni.rs:71:59: replace | with ^ in percent

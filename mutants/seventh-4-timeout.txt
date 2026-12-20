@@ -1,0 +1,17 @@
+crates/engine/src/state/json/lexer.rs:259:5: replace squash -> (usize, &[u8]) with (0, Vec::leak(Vec::new()))
+crates/engine/src/state/json/lexer.rs:259:5: replace squash -> (usize, &[u8]) with (0, Vec::leak(vec![0]))
+crates/engine/src/state/json/lexer.rs:259:5: replace squash -> (usize, &[u8]) with (0, Vec::leak(vec![1]))
+crates/engine/src/state/json/lexer.rs:33:5: replace next -> usize with 0
+crates/engine/src/state/json/lexer.rs:33:5: replace next -> usize with 1
+crates/engine/src/state/json/valid.rs:51:5: replace skip_space -> usize with 1
+crates/engine/src/transform/go_path.rs:108:33: replace > with == in clean
+crates/engine/src/transform/go_path.rs:108:33: replace > with >= in clean
+crates/engine/src/transform/go_path.rs:108:42: replace && with || in clean
+crates/engine/src/transform/go_path.rs:126:81: replace != with == in clean
+crates/engine/src/transform/go_path.rs:95:13: replace < with <= in clean
+crates/engine/src/transform/go_path.rs:99:13: delete match arm Some(b'/') in clean
+crates/engine/src/transform/js_decode.rs:38:5: replace escape -> usize with 0
+crates/engine/src/transform/remove_comments_char.rs:25:16: replace == with != in remove_comments_char
+crates/engine/src/transform/replace_comments.rs:39:5: replace find -> Option<usize> with Some(0)
+crates/engine/src/transform/replace_comments.rs:39:5: replace find -> Option<usize> with Some(1)
+crates/engine/src/transform/url_decode_uni.rs:42:5: replace percent -> usize with 0
