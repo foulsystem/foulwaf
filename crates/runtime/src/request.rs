@@ -81,7 +81,6 @@ fn is_attack_rule(id: u32) -> bool {
 
 /// Why a request got no verdict. The integration answers with `error` set (D37, D40); the agent keeps running.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Failure {
     /// The evaluation queue was full: the request is rejected at once.
     #[error("the evaluation queue is full")]

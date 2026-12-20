@@ -9,11 +9,11 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** the body is limited to what fits in one HAProxy buffer (D35); the status code of a deny cannot come from a variable, so there is one `deny` rule per status.
 - **Revisit when:** large bodies must be fully inspected: then the reverse-proxy hop is the only HAProxy option.
 
-## D15: The agent speaks coraza-spoa's wire contract (amended by D99, D100)
+## D15: The agent speaks coraza-spoa's wire contract (amended by D99, D100, D101)
 
 - **Decision:**
   - message `coraza-req`, variable prefix `coraza`;
-  - the ACK sets `action` (`deny`; the contract's `redirect` and `drop` are never produced, since no rule in the CRS profile can ask for them, D2), `data`, `status`, `error`, `id`, `rule_ids` and `anomaly_score`, and always at least one `set-var`, even on pass, but for a NOTIFY with no `coraza-req` (D100);
+  - the ACK sets the variables of D101 (`action` is `deny` only; the contract's `redirect` and `drop` are never produced, since no rule in the CRS profile can ask for them, D2), and always at least one `set-var`, even on pass, but for a NOTIFY with no `coraza-req` (D100);
   - arguments accepted under coraza-spoa's names (`app`, `id`, `src-ip`, `src-port`, `dst-ip`, `dst-port`, `method`, `path`, `query`, `version`, `headers`, `body`) plus our optional `url`, `body-len`, `body-size`;
   - the type each argument takes is D100's, and `headers`'s, `req.hdrs` or `req.hdrs_bin`, is D99's. Our own configs send `url=url,bytes(0)` (BINARY: `bytes` turns a STRING sample into a binary one, `v3.2.0:src/sample.c:1053`, `doc/configuration.txt:20051-20058`) and `headers=req.hdrs_bin`.
 - **Because:** n42-gateway (v0.16.4, v0.17.0) already generates a Coraza SPOE config (`modsecurity-*` keys, `waf`/`waf-mode` annotations). Speaking the same contract means production needs config only, and coraza-spoa and foulwaf swap behind the same config for A/B. An empty ACK stalled until the processing timeout on 3.1 (fixed in HAProxy `851e52b55`).
@@ -180,3 +180,25 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Fuzzing (D22):** the `spoa_notify` target decodes arbitrary bytes as a frame with `spop`'s `SpopCodec`, then reads a NOTIFY as a request; its seeds (`fuzz/seeds/spoa_notify/`) are whole frames of the `notify_*` cases.
 - **Cost:** a chunked body that fills HAProxy's buffer, with the cap of D18 not reached, is inspected as whole. A client's own U+FFFD in a STRING is refused (D98). Two replicas can give the same id to different requests, since the default is `<connection>-<stream>-<frame>` with no prefix. A config that misspells `coraza-req` gets no evaluation and no error: every request passes, with no `txn.coraza.id` to show it.
 - **Revisit when:** `spop` exposes the raw bytes of a STRING (nbari/spop#17): the U+FFFD refusal goes. Or a config needs the chunked case: then HAProxy must tell the agent, in an argument of its own.
+
+## D101: The ACK's variables and error codes (amends D15)
+
+- **Decision:** the ACK is `set-var` actions of scope `txn`, named and typed as coraza-spoa sets them (`381ab07:internal/agent.go:132-135`, `internal/application.go:672-730`), so HAProxy reads `txn.coraza.<name>` (D15). `apps/spoa/src/ack.rs` builds it from the runtime's `Result<Summary, Failure>`, a `BadMessage`, or nothing for an ignored NOTIFY (D100):
+
+  | Answer | Variables |
+  | --- | --- |
+  | verdict | `id` (STRING), `rules_hit` (INT64: the number of ids in `Summary::rule_ids`, before any cut, so that HAProxy can tell a cut list), `anomaly_score` (INT64), `rule_ids` (STRING: decimal ids joined by `,`, empty for none) |
+  | verdict that denies | the above and `status` (INT64), `action` (STRING `deny`), `data` (STRING, empty), `ruleid` (INT64, 0 when no rule interrupted) |
+  | failure | `id`, `error` (INT64) |
+  | bad message | `id`, `error` |
+  | ignored NOTIFY | none |
+
+  - **`rule_ids` is always set,** where coraza-spoa sets it when `exportRuleIDs` is (D100). The ids are the runtime's `Summary::rule_ids`: rules with a message and an id in 910000..960000 or 190000..200000, in matching order, which is coraza-spoa's filter and count (`application.go:672-703`).
+  - **`data` is empty:** the interruption of a `deny` carries no data in the CRS profile, and `redirect` and `drop` are never produced (D15).
+  - **`error` codes:** 2001 queue full, 2002 expired in the queue, 2003 panic, 2004 unknown application, 2005 evaluation timeout, 2006 engine error, 2007 stopping, 2008 bad message. A new `Failure` fails the build of `ack.rs` until it has a code: `Failure` is not `non_exhaustive`, so that no failure answers with a code nobody chose. coraza-spoa sets `error` only for a response it cannot correlate, to 1000 plus a reason (`internal/agent.go:148`, `internal/application.go:620-625`), and panics on any other failure, which ends the stream; ours has a code per cause, from 2001 so as not to overlap those (D37, D40).
+  - **A bad message's `id`** is the one HAProxy sent in `coraza-req`, else the default (D100), so that `txn.coraza.id` is set for the requests worth tracing.
+  - **The ACK fits the negotiated `max-frame-size`** (at least 256, `spop`'s `MIN_FRAME_SIZE`; the `FrameSize` type refuses less and the handshake builds it), the size `spop` refuses to encode over, which HAProxy sees as a timeout (D98). `rules_hit`, `anomaly_score`, the denial's variables and `error` stay, at most about 110 bytes. The rest takes what is left, in this order: `id`, left out when it does not fit, because the config's `id` (`unique-id-format`) can be as long as the frame; then `rule_ids`, the longest prefix of whole ids, in the runtime's order, that fits, and left out only when not even the empty one does.
+- **Because:** an ACK with no variable stalled until the processing timeout on 3.1 (D15), so an answer to a request always sets one. The ignored NOTIFY's ACK is empty, as coraza-spoa's: 3.2.0 holds the fix, `851e52b55`, and D16 serves 3.2 and later. Always setting `rule_ids` and `rules_hit` gives the access log what A/B against coraza-spoa compares, whatever the config's `exportRuleIDs`. A cut list is better than an ACK that is dropped.
+- **Oracle (D28):** `apps/spoa/src/spec.rs` reads an ACK back from `SPOE.txt` § 3.2.7 and § 3.4 (`set-var`), checked against `spop`'s encoder by `encoder_agrees_with_spop_ack` and a hand-written example; the `ack_*` tests read what the agent's ACK encodes to, with the limit `spop` enforces. **Fuzzing (D22):** `spoa_notify` encodes the ACKs of what it reads, with the frame's ids and `rule_ids` from its bytes, at 256 and 16380 bytes.
+- **Cost:** a `rule_ids` cut at 256 bytes keeps about 15 ids of 6 digits.
+- **Revisit when:** a config needs the full list of a long one: then HAProxy's `tune.bufsize` raises the frame size.

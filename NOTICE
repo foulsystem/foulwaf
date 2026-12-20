@@ -31,9 +31,10 @@ processors of `internal/bodyprocessors/` (`urlencoded.go`, `json.go`, `xml.go`, 
 the Apache License, Version 2.0.
 
 This product includes software ported from coraza-spoa (https://github.com/corazawaf/coraza-spoa) v0.9.1+15 (381ab07):
-`readHeaders` of `internal/application.go`, in `apps/spoa/src/headers.rs`, and the reading of a NOTIFY's arguments of
-`internal/agent.go` and `internal/application.go`, in `apps/spoa/src/notify.rs`. coraza-spoa carries no copyright line;
-it is licensed under the Apache License, Version 2.0.
+`readHeaders` of `internal/application.go`, in `apps/spoa/src/headers.rs`, the reading of a NOTIFY's arguments of
+`internal/agent.go` and `internal/application.go`, in `apps/spoa/src/notify.rs`, and the variables of an ACK, those of
+an interruption in `internal/agent.go` and `exportWAFMetrics` of `internal/application.go`, in `apps/spoa/src/ack.rs`.
+coraza-spoa carries no copyright line; it is licensed under the Apache License, Version 2.0.
 
 This product includes software ported from gjson (https://github.com/tidwall/gjson) v1.18.0: the reading of `gjson.go`
 (`Parse`, `ForEach`, `parseSquash`, `unescape`, `validpayload` among others) in `crates/engine/src/state/json/lexer.rs`

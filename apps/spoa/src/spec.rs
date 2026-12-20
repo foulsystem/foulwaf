@@ -21,6 +21,8 @@ pub(crate) const HAPROXY_HELLO: u8 = 1;
 pub(crate) const HAPROXY_DISCONNECT: u8 = 2;
 /// NOTIFY (`SPOE.txt:766`).
 pub(crate) const NOTIFY: u8 = 3;
+/// ACK (`SPOE.txt:775`).
+pub(crate) const ACK: u8 = 103;
 
 /// FIN, bit 0 of FLAGS: "the FIN flag must be set on all frames" (`SPOE.txt:718-721`).
 pub(crate) const FIN: u32 = 1;
@@ -209,6 +211,105 @@ pub(crate) fn hdrs_bin(headers: &[(&[u8], &[u8])]) -> Vec<u8> {
     out
 }
 
+/// A value of a `set-var` the agent sets: HAProxy's types are richer, but the agent sets these two (D101).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Value {
+    Int(i64),
+    Text(String),
+}
+
+/// One `ACTION-SET-VAR` of an ACK.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SetVar {
+    /// `VAR-SCOPE` (`SPOE.txt:1070-1077`): 2 is the transaction's.
+    pub(crate) scope: u8,
+    pub(crate) name: String,
+    pub(crate) value: Value,
+}
+
+/// A whole ACK frame, read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ack {
+    pub(crate) stream_id: u64,
+    pub(crate) frame_id: u64,
+    pub(crate) vars: Vec<SetVar>,
+}
+
+/// A cursor over a frame. It panics on a short read, so a malformed ACK fails the test that built it.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> &'a [u8] {
+        let (head, rest) = self.0.split_at_checked(count).expect("a whole read");
+        self.0 = rest;
+        head
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.take(1)[0]
+    }
+
+    /// HAProxy's `decode_varint` (`include/haproxy/intops.h:583-612`): a first byte below 240 is the value; else
+    /// it is added whole, and each next byte shifted 4, 11, 18... bits, while its high bit is set.
+    fn varint(&mut self) -> u64 {
+        let first = self.byte();
+        let mut value = u64::from(first);
+        if first < 240 {
+            return value;
+        }
+        let mut shift = 4;
+        loop {
+            let next = self.byte();
+            value = value.wrapping_add(u64::from(next) << shift);
+            if next < 128 {
+                return value;
+            }
+            shift += 7;
+        }
+    }
+
+    fn string(&mut self) -> &'a [u8] {
+        let length = usize::try_from(self.varint()).expect("fits");
+        self.take(length)
+    }
+}
+
+/// Reads an ACK as `SPOE.txt` defines it: the frame (`:676-686`), type 103 with FIN (`:949-954`), and a
+/// `LIST-OF-ACTIONS` (`:697-698`) of `ACTION-SET-VAR`, `<SET-VAR:1><NB-ARGS:3><VAR-SCOPE:1 byte><VAR-NAME>
+/// <VAR-VALUE>` (`:1066-1080`). It reads an INT64 and a STRING value, and fails on any other action or type.
+pub(crate) fn ack(bytes: &[u8]) -> Ack {
+    let mut reader = Reader(bytes);
+    let length = u32::from_be_bytes(reader.take(4).try_into().expect("four bytes"));
+    assert_eq!(
+        usize::try_from(length).expect("fits"),
+        reader.0.len(),
+        "the length prefix counts the rest of the frame"
+    );
+    assert_eq!(reader.byte(), ACK);
+    let flags = u32::from_be_bytes(reader.take(4).try_into().expect("four bytes"));
+    assert_eq!(flags, FIN, "FIN and no other flag");
+    let stream_id = reader.varint();
+    let frame_id = reader.varint();
+    let mut vars = Vec::new();
+    while !reader.0.is_empty() {
+        assert_eq!(reader.byte(), 1, "the action is set-var");
+        assert_eq!(reader.byte(), 3, "set-var has three arguments");
+        let scope = reader.byte();
+        let name = String::from_utf8(reader.string().to_vec()).expect("a UTF-8 name");
+        let value = match reader.byte() {
+            4 => Value::Int(reader.varint().cast_signed()),
+            8 => Value::Text(String::from_utf8(reader.string().to_vec()).expect("UTF-8")),
+            other => panic!("typed data of type {other}: the agent sets INT64 and STRING"),
+        };
+        vars.push(SetVar { scope, name, value });
+    }
+    Ack {
+        stream_id,
+        frame_id,
+        vars,
+    }
+}
+
 /// Decodes one whole frame as the agent does, with `spop`, nothing left over (D17).
 pub(crate) fn decode(bytes: &[u8]) -> Box<dyn SpopFrame> {
     let mut buf = BytesMut::from(bytes);
@@ -360,6 +461,81 @@ mod tests {
             "length, type, flags, stream, frame"
         );
         assert_eq!(hdrs_bin(&[(b"a", b"b")]), [1, b'a', 1, b'b', 0, 0]);
+    }
+
+    /// What `SPOE.txt:1066-1080` fixes for one `set-var`, written by hand.
+    #[test]
+    fn spec_example_of_an_ack_reads_back() {
+        let bytes = [
+            0, 0, 0, 22, // the rest of the frame
+            103, 0, 0, 0, 1, 1, 2, // ACK, FIN, stream 1, frame 2
+            1, 3, 2, 1, b'a', 4, 5, // set-var, 3 arguments, transaction, "a", INT64 5
+            1, 3, 2, 1, b'b', 8, 1,
+            b'x', // set-var, 3 arguments, transaction, "b", STRING "x"
+        ];
+        let read = ack(&bytes);
+        assert_eq!((read.stream_id, read.frame_id), (1, 2));
+        assert_eq!(
+            read.vars,
+            [
+                SetVar {
+                    scope: 2,
+                    name: "a".into(),
+                    value: Value::Int(5)
+                },
+                SetVar {
+                    scope: 2,
+                    name: "b".into(),
+                    value: Value::Text("x".into())
+                },
+            ]
+        );
+    }
+
+    /// The reading of an ACK agrees with `spop`'s writing of one, over the varint boundaries and both value types.
+    #[test]
+    fn encoder_agrees_with_spop_ack() {
+        use spop::VarScope;
+        use spop::frames::Ack as SpopAck;
+        use tokio_util::codec::Encoder;
+
+        let ints = [0, 239, 240, 2287, 2288, -1, i64::MAX, i64::MIN];
+        let texts = [
+            "",
+            "deny",
+            &"x".repeat(239),
+            &"y".repeat(240),
+            &"z".repeat(3000),
+        ];
+        for (stream, frame) in [(0, 0), (239, 240), (u64::MAX, u64::MAX)] {
+            let mut sent = SpopAck::new(stream, frame);
+            let mut expected = Vec::new();
+            for (index, value) in ints.iter().enumerate() {
+                let name = format!("i{index}");
+                sent = sent.set_var(VarScope::Transaction, &name, *value);
+                expected.push(SetVar {
+                    scope: 2,
+                    name,
+                    value: Value::Int(*value),
+                });
+            }
+            for (index, value) in texts.iter().enumerate() {
+                let name = "t".repeat(index * 100 + 1);
+                sent = sent.set_var(VarScope::Transaction, &name, *value);
+                expected.push(SetVar {
+                    scope: 2,
+                    name,
+                    value: Value::Text((*value).to_owned()),
+                });
+            }
+            let mut buf = BytesMut::new();
+            SpopCodec::default()
+                .encode(Box::new(sent), &mut buf)
+                .expect("encodes");
+            let read = ack(&buf);
+            assert_eq!((read.stream_id, read.frame_id), (stream, frame));
+            assert_eq!(read.vars, expected);
+        }
     }
 
     #[test]

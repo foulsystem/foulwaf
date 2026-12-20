@@ -23,6 +23,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+foulwaf-engine = { path = "../../crates/engine" }
 tokio-util.workspace = true
 
 [lints]

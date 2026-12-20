@@ -19,11 +19,13 @@ use std::sync::OnceLock;
 
 use bytes::BytesMut;
 use spop::{FramePayload, SpopCodec};
-use tokio_util::codec::Decoder;
+use tokio_util::codec::{Decoder, Encoder};
 
 use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source};
+use foulwaf_runtime::{Denial, Failure, Summary};
+use foulwaf_spoa::ack::{Answer, FrameSize, Target};
 
 /// A fuzz entry point.
 pub type Entry = fn(&[u8]);
@@ -107,11 +109,18 @@ pub fn spoa_headers(data: &[u8]) {
 }
 
 /// Arbitrary bytes as a frame from HAProxy, through `spop`'s decoder and, when it is a NOTIFY, the agent's reading of
-/// the `coraza-req` message into a request: a request or a `BadMessage`, and never a panic (D10, D15, D100).
+/// the `coraza-req` message into a request: a request or a `BadMessage`, and never a panic (D10, D15, D100). Then the
+/// ACKs the agent would send for it, with the id the frame gives and the frame's own stream and frame ids, and a
+/// verdict whose `rule_ids` are the input's bytes: each must encode within the negotiated `max-frame-size`, at its
+/// smallest, 256, and at 16380, the default (D98, D101).
 ///
 /// The seeds (`seeds/spoa_notify/`) are whole frames: the NOTIFYs of the `notify_*` tests of `apps/spoa/src/notify.rs`
 /// (every argument, each type a port comes as, NULL, a lossy STRING, the wrong types, several messages) and a
 /// HAPROXY-HELLO, which is not one.
+///
+/// # Panics
+///
+/// When an ACK does not encode within the frame size: that is the finding.
 pub fn spoa_notify(data: &[u8]) {
     let mut buf = BytesMut::from(data);
     let Ok(Some(frame)) = SpopCodec::default().decode(&mut buf) else {
@@ -124,7 +133,50 @@ pub fn spoa_notify(data: &[u8]) {
             stream: metadata.stream_id,
             frame: metadata.frame_id,
         };
-        drop(foulwaf_spoa::notify::request(messages, ids));
+        let id = foulwaf_spoa::notify::id(messages, ids);
+        let answered = foulwaf_spoa::notify::request(messages, ids);
+        let failure = Failure::Timeout;
+        let summary = Summary {
+            denial: Some(Denial {
+                status: u16::MAX,
+                rule_id: u32::MAX,
+            }),
+            rule_ids: data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
+                .collect(),
+            anomaly_score: u32::MAX,
+        };
+        let mut answers = vec![Answer::Verdict {
+            id: &id,
+            summary: &summary,
+        }];
+        answers.push(match &answered {
+            Ok(Some(request)) => Answer::Failed {
+                id: &request.id,
+                failure: &failure,
+            },
+            Ok(None) => Answer::Ignored,
+            Err(bad) => Answer::Bad { id: &id, bad },
+        });
+        for size in [256, 16380] {
+            let Ok(max_frame_size) = FrameSize::try_from(size) else {
+                continue;
+            };
+            let target = Target {
+                stream: metadata.stream_id,
+                frame: metadata.frame_id,
+                max_frame_size,
+            };
+            for answer in &answers {
+                let ack = foulwaf_spoa::ack::ack(target, *answer);
+                let encoded = SpopCodec::new(size).encode(Box::new(ack), &mut BytesMut::new());
+                assert!(encoded.is_ok(), "an ACK over {size} bytes: {encoded:?}");
+            }
+        }
     }
 }
 
