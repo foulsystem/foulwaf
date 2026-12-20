@@ -3,6 +3,7 @@
 //! It holds no runtime logic (D29). The binary (`main.rs`) is thin; the decoders of what a client sends live in this
 //! library so that `fuzz/` can reach them (D22).
 
+pub mod ack;
 pub mod headers;
 pub mod notify;
 #[cfg(test)]

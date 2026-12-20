@@ -22,7 +22,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65, D87): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md): HAProxy SPOE agent, the first integration
-- D15 [integration](integration.md) (amended by D99, D100): coraza-spoa's wire contract
+- D15 [integration](integration.md) (amended by D99, D100, D101): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
 - D17 [integration](integration.md) (amended by D98): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
 - D18 [integration](integration.md) (amended by D100): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
@@ -107,3 +107,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D98 [integration](integration.md) (amends D17): `spop` 0.14.0 fits with workarounds: typed frame-header pre-check, `error` for a STRING it made lossy, per-half frame limit, bounded `rule_ids`; two upstream changes pending; pinned `=0.14.0`
 - D99 [integration](integration.md) (amends D15): `req.hdrs_bin` and `req.hdrs` decoded byte for byte, a malformed, NULL or missing one an error, fuzzed (`spoa_headers`); the agent's frames come from a test encoder built from the spec and HAProxy's source, checked against `spop`
 - D100 [integration](integration.md) (amends D15, D18, D35): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
+- D101 [integration](integration.md) (amends D15): the ACK's variables and types as coraza-spoa sets them, `error` codes 2001 to 2008, `rule_ids` always set and cut to fit `max-frame-size`

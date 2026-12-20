@@ -299,6 +299,7 @@ name = "foulwaf-spoa"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "foulwaf-engine",
  "foulwaf-runtime",
  "mimalloc",
  "rustix",
