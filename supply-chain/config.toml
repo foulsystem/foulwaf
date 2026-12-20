@@ -290,6 +290,10 @@ criteria = "safe-to-deploy"
 version = "1.54.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.tokio-macros]]
+version = "2.7.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.tokio-util]]
 version = "0.7.20"
 criteria = "safe-to-deploy"

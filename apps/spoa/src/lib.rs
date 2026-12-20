@@ -5,6 +5,7 @@
 
 pub mod ack;
 pub mod codec;
+pub mod connection;
 pub mod headers;
 pub mod notify;
 #[cfg(test)]

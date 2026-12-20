@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use foulwaf_runtime::{Failure, Summary};
 use spop::frames::Ack;
-use spop::{MIN_FRAME_SIZE, TypedDataRef, VarScope, varint_len};
+use spop::{MAX_FRAME_SIZE_LIMIT, MIN_FRAME_SIZE, TypedDataRef, VarScope, varint_len};
 
 use crate::notify::BadMessage;
 
@@ -76,7 +76,7 @@ impl From<&Failure> for ErrorCode {
 /// The negotiated `max-frame-size`, at least [`MIN_FRAME_SIZE`], the smallest the protocol permits a peer to announce
 /// (`spop 0.14.0:src/lib.rs:75-79`, `SPOE.txt`'s 256 bytes). A smaller one cannot hold the variables an ACK always
 /// carries, and `spop` refuses to encode a frame over it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FrameSize(u32);
 
 /// A `max-frame-size` under [`MIN_FRAME_SIZE`].
@@ -87,6 +87,9 @@ pub struct FrameSizeTooSmall(pub u32);
 impl FrameSize {
     /// [`MIN_FRAME_SIZE`] itself, the worst case the ACK is bounded for.
     pub const MIN: Self = Self(MIN_FRAME_SIZE);
+
+    /// [`MAX_FRAME_SIZE_LIMIT`], 1 MiB: the largest the agent offers in its AGENT-HELLO.
+    pub const MAX: Self = Self(MAX_FRAME_SIZE_LIMIT);
 
     /// The size in bytes.
     #[must_use]

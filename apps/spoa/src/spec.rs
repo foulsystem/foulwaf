@@ -278,10 +278,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Reads an ACK as `SPOE.txt` defines it: the frame (`:676-686`), type 103 with FIN (`:949-954`), and a
-/// `LIST-OF-ACTIONS` (`:697-698`) of `ACTION-SET-VAR`, `<SET-VAR:1><NB-ARGS:3><VAR-SCOPE:1 byte><VAR-NAME>
-/// <VAR-VALUE>` (`:1066-1080`). It reads an INT64 and a STRING value, and fails on any other action or type.
-pub(crate) fn ack(bytes: &[u8]) -> Ack {
+/// The header of a frame the agent sent, as `SPOE.txt` defines it (`:676-686`): the length prefix counts the rest, the
+/// type is `kind`, FIN is the only flag. Returns the two ids and a reader on the payload.
+fn open(bytes: &[u8], kind: u8) -> (u64, u64, Reader<'_>) {
     let mut reader = Reader(bytes);
     let length = u32::from_be_bytes(reader.take(4).try_into().expect("four bytes"));
     assert_eq!(
@@ -289,11 +288,19 @@ pub(crate) fn ack(bytes: &[u8]) -> Ack {
         reader.0.len(),
         "the length prefix counts the rest of the frame"
     );
-    assert_eq!(reader.byte(), ACK);
+    assert_eq!(reader.byte(), kind);
     let flags = u32::from_be_bytes(reader.take(4).try_into().expect("four bytes"));
     assert_eq!(flags, FIN, "FIN and no other flag");
     let stream_id = reader.varint();
     let frame_id = reader.varint();
+    (stream_id, frame_id, reader)
+}
+
+/// Reads an ACK as `SPOE.txt` defines it: the frame (`:676-686`), type 103 with FIN (`:949-954`), and a
+/// `LIST-OF-ACTIONS` (`:697-698`) of `ACTION-SET-VAR`, `<SET-VAR:1><NB-ARGS:3><VAR-SCOPE:1 byte><VAR-NAME>
+/// <VAR-VALUE>` (`:1066-1080`). It reads an INT64 and a STRING value, and fails on any other action or type.
+pub(crate) fn ack(bytes: &[u8]) -> Ack {
+    let (stream_id, frame_id, mut reader) = open(bytes, ACK);
     let mut vars = Vec::new();
     while !reader.0.is_empty() {
         assert_eq!(reader.byte(), 1, "the action is set-var");
@@ -311,6 +318,80 @@ pub(crate) fn ack(bytes: &[u8]) -> Ack {
         stream_id,
         frame_id,
         vars,
+    }
+}
+
+/// An AGENT-HELLO, read back (`SPOE.txt:905-937`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AgentHello {
+    /// `version`, a STRING: "Major.Minor".
+    pub(crate) version: String,
+    /// `max-frame-size`, a UINT32.
+    pub(crate) max_frame_size: u32,
+    /// `capabilities`, a STRING: a comma-separated list.
+    pub(crate) capabilities: String,
+}
+
+/// An AGENT-DISCONNECT, read back (`SPOE.txt:979-1000`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AgentDisconnect {
+    /// `status-code`, a UINT32.
+    pub(crate) status_code: u32,
+    /// `message`, a STRING.
+    pub(crate) message: String,
+}
+
+type Numbers = Vec<(String, u32)>;
+type Texts = Vec<(String, String)>;
+
+/// The items of a KV-LIST frame the agent sent, with STREAM-ID and FRAME-ID 0 (`SPOE.txt:909`, `:987-988`): a UINT32
+/// (type 3, a varint) or a STRING (type 8), each named once.
+fn agent_items(bytes: &[u8], kind: u8) -> (Numbers, Texts) {
+    let (stream_id, frame_id, mut reader) = open(bytes, kind);
+    assert_eq!((stream_id, frame_id), (0, 0), "the connection's frame");
+    let (mut numbers, mut texts) = (Vec::new(), Vec::new());
+    while !reader.0.is_empty() {
+        let name = String::from_utf8(reader.string().to_vec()).expect("a UTF-8 name");
+        match reader.byte() {
+            3 => numbers.push((name, u32::try_from(reader.varint()).expect("a UINT32"))),
+            8 => texts.push((
+                name,
+                String::from_utf8(reader.string().to_vec()).expect("UTF-8"),
+            )),
+            other => panic!("typed data of type {other}: the agent sends UINT32 and STRING"),
+        }
+    }
+    (numbers, texts)
+}
+
+/// Reads one item by name, and fails if it is missing or repeated.
+fn item<T: Clone>(items: &[(String, T)], name: &str) -> T {
+    let mut found = items.iter().filter(|(key, _)| key == name);
+    let value = found
+        .next()
+        .unwrap_or_else(|| panic!("`{name}` is mandatory"));
+    assert!(found.next().is_none(), "`{name}` once");
+    value.1.clone()
+}
+
+/// Reads an AGENT-HELLO: type 101, three mandatory items and no other (`SPOE.txt:912-929`).
+pub(crate) fn agent_hello(bytes: &[u8]) -> AgentHello {
+    let (numbers, texts) = agent_items(bytes, AGENT_HELLO);
+    assert_eq!(numbers.len() + texts.len(), 3, "three items and no other");
+    AgentHello {
+        version: item(&texts, "version"),
+        max_frame_size: item(&numbers, "max-frame-size"),
+        capabilities: item(&texts, "capabilities"),
+    }
+}
+
+/// Reads an AGENT-DISCONNECT: type 102, two mandatory items and no other (`SPOE.txt:990-998`).
+pub(crate) fn agent_disconnect(bytes: &[u8]) -> AgentDisconnect {
+    let (numbers, texts) = agent_items(bytes, AGENT_DISCONNECT);
+    assert_eq!(numbers.len() + texts.len(), 2, "two items and no other");
+    AgentDisconnect {
+        status_code: item(&numbers, "status-code"),
+        message: item(&texts, "message"),
     }
 }
 
@@ -779,6 +860,58 @@ mod tests {
                 ),
             ])
         );
+    }
+
+    /// The reading of an AGENT-HELLO agrees with `spop`'s writing of one, over the varint boundaries of the size.
+    #[test]
+    fn reader_agrees_with_spop_agent_hello() {
+        use spop::frames::AgentHello as SpopHello;
+        use tokio_util::codec::Encoder;
+
+        for size in [256, 16380, 239, 240, 2288, 1 << 20, u32::MAX] {
+            let sent = SpopHello {
+                version: Version::new(2, 0, 0),
+                max_frame_size: size,
+                capabilities: vec![FrameCapabilities::Pipelining],
+            };
+            let mut buf = BytesMut::new();
+            SpopCodec::default()
+                .encode(Box::new(sent), &mut buf)
+                .expect("encodes");
+            assert_eq!(
+                agent_hello(&buf),
+                AgentHello {
+                    version: "2.0".to_owned(),
+                    max_frame_size: size,
+                    capabilities: "pipelining".to_owned(),
+                }
+            );
+        }
+    }
+
+    /// The reading of an AGENT-DISCONNECT agrees with `spop`'s writing of one.
+    #[test]
+    fn reader_agrees_with_spop_agent_disconnect() {
+        use spop::frames::AgentDisconnect as SpopDisconnect;
+        use tokio_util::codec::Encoder;
+
+        for (status_code, message) in [(0, "normal"), (10, ""), (u32::MAX, "é")] {
+            let sent = SpopDisconnect {
+                status_code,
+                message: message.to_owned(),
+            };
+            let mut buf = BytesMut::new();
+            SpopCodec::default()
+                .encode(Box::new(sent), &mut buf)
+                .expect("encodes");
+            assert_eq!(
+                agent_disconnect(&buf),
+                AgentDisconnect {
+                    status_code,
+                    message: message.to_owned(),
+                }
+            );
+        }
     }
 
     #[test]

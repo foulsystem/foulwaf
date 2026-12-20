@@ -1,0 +1,543 @@
+//! One HAProxy connection: the handshake, then the NOTIFYs, pipelined, each answered by its ACK (D17, D103).
+//!
+//! [`serve`] is the whole life of a connection, over any byte stream. Accepting sockets, `TCP_NODELAY` included, and
+//! shutting down are the app's (D103).
+//!
+//! One task serves the connection, and a task per NOTIFY in flight, in a `JoinSet` the connection owns, awaits the
+//! runtime's reply and builds the ACK:
+//!
+//! ```text
+//!  serve (one task)                                       one task per NOTIFY
+//!  select! ┬─ read a frame (while in flight < max_in_flight) ─ NOTIFY ─ submit ─►  await the reply ─► ACK
+//!          └─ the first task to finish ◄──────────────────────────────────────────────────────────────┘
+//!             write its ACK, flush
+//! ```
+//!
+//! ACKs leave in the order evaluations finish, not the order they came in. The bound is the set's length: past
+//! `max_in_flight` the connection stops reading, and a write that waits for HAProxy to read pauses reading too
+//! (D103). A task is aborted with the connection, whichever way it ends.
+//!
+//! A failure of one request answers that request and nothing more (D37, D40): the connection ends only for a frame
+//! that breaks the protocol, which is answered with AGENT-DISCONNECT, or for a transport that fails.
+
+// Frames come from the peer: nothing indexes, and nothing overflows (D10, D39).
+#![cfg_attr(
+    not(test),
+    deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
+)]
+
+use std::io;
+use std::num::NonZeroUsize;
+
+use bytes::BytesMut;
+use foulwaf_runtime::{Failure, Reply, Request, Runtime};
+use spop::frame::Message;
+use spop::frames::{Ack, AgentDisconnect, AgentHello, FrameCapabilities};
+use spop::{FramePayload, FrameType, SpopFrame, StatusCode, TypedData};
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::select;
+use tokio::task::{JoinError, JoinSet};
+use tokio_util::codec::{Decoder, Encoder};
+
+use crate::ack::{self, Answer, FrameSize, FrameSizeTooSmall, Target};
+use crate::codec::{self, Codec, Refusal};
+use crate::notify::{self, Ids};
+
+/// What one read from the stream asks for.
+const READ_CHUNK: usize = 4096;
+
+/// What the connection hands the runtime: a request, and a reply to await.
+///
+/// [`Runtime`] is the one implementation; the tests stand in for it with replies they complete themselves (D28).
+pub trait Submit: Sync {
+    /// Queues `request`, as [`Runtime::submit`] does: without blocking, and with the failure in the reply.
+    fn submit(&self, request: Request) -> Reply;
+}
+
+impl Submit for Runtime {
+    fn submit(&self, request: Request) -> Reply {
+        Self::submit(self, request)
+    }
+}
+
+/// Why the agent ends the connection with AGENT-DISCONNECT. [`Violation::status`] is its status; D103 gives the
+/// reasons.
+#[derive(Debug, Error)]
+enum Violation {
+    /// The first frame is not HAPROXY-HELLO: status 4.
+    #[error("the first frame is not HAPROXY-HELLO")]
+    NotHello,
+    /// A HAPROXY-HELLO after the handshake: status 4.
+    #[error("a second HAPROXY-HELLO")]
+    SecondHello,
+    /// STREAM-ID or FRAME-ID the frame type does not allow: status 4.
+    #[error("{kind:?} with stream-id {stream} and frame-id {frame}")]
+    Ids {
+        kind: FrameType,
+        stream: u64,
+        frame: u64,
+    },
+    /// HAProxy announces no version of the major the agent speaks: status 8.
+    #[error("HAPROXY-HELLO announces no version the agent speaks")]
+    NoVersion,
+    /// HAProxy announces a `max-frame-size` under the smallest the protocol permits: status 9.
+    #[error(transparent)]
+    FrameSize(#[from] FrameSizeTooSmall),
+    /// The codec refused a frame, or the frame is of a type HAProxy never sends: the refusal's status.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+}
+
+impl Violation {
+    const fn status(&self) -> StatusCode {
+        match self {
+            Self::NotHello | Self::SecondHello | Self::Ids { .. } => StatusCode::Invalid,
+            Self::NoVersion => StatusCode::BadVersion,
+            Self::FrameSize(_) => StatusCode::BadFrameSize,
+            Self::Refused(refusal) => refusal.status(),
+        }
+    }
+}
+
+/// The AGENT-DISCONNECT that ends the connection for `violation`, which it logs.
+fn disconnect(connection: u64, violation: &Violation) -> AgentDisconnect {
+    let status = violation.status();
+    tracing::warn!(connection, %violation, status = status.to_u32(), "refusing the connection");
+    farewell(status)
+}
+
+fn farewell(status: StatusCode) -> AgentDisconnect {
+    AgentDisconnect {
+        status_code: status.to_u32(),
+        message: status.message().to_owned(),
+    }
+}
+
+/// The frames HAProxy sends, read off the stream.
+struct FrameReader<R> {
+    io: R,
+    buf: BytesMut,
+    codec: Codec,
+}
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    /// The next frame; `None` when the stream ends between two frames.
+    async fn next(&mut self) -> Result<Option<Box<dyn SpopFrame>>, codec::Error> {
+        loop {
+            if let Some(frame) = self.codec.decode(&mut self.buf)? {
+                return Ok(Some(frame));
+            }
+            self.buf.reserve(READ_CHUNK);
+            if self.io.read_buf(&mut self.buf).await? == 0 {
+                return self.codec.decode_eof(&mut self.buf);
+            }
+        }
+    }
+}
+
+/// The agent's frames, written to the stream and flushed.
+struct FrameWriter<W> {
+    io: W,
+    buf: BytesMut,
+    codec: Codec,
+}
+
+impl<W: AsyncWrite + Unpin> FrameWriter<W> {
+    async fn send(&mut self, frame: Box<dyn SpopFrame>) -> io::Result<()> {
+        self.codec.encode(frame, &mut self.buf)?;
+        let written = self.io.write_all(&self.buf).await;
+        self.buf.clear();
+        written?;
+        self.io.flush().await
+    }
+}
+
+/// What a frame after the handshake asks of the agent.
+enum Event<'a> {
+    Notify {
+        messages: &'a [Message],
+        stream: u64,
+        frame: u64,
+    },
+    Disconnect,
+}
+
+/// STREAM-ID and FRAME-ID, by type: 0 and 0 on HAPROXY-HELLO and HAPROXY-DISCONNECT (`SPOE.txt:863-865`, `:964-965`),
+/// both set on a NOTIFY (`:942-943`). HAProxy holds the agent's frames to the same rules (`v3.2.0:src/mux_spop.c:2090`,
+/// `:2154`, `:2160`) and sends NOTIFYs from stream 1 and frame 1 (`:784`, `:3227`).
+fn check_ids(frame: &dyn SpopFrame) -> Result<(), Violation> {
+    let kind = *frame.frame_type();
+    let metadata = *frame.metadata();
+    let (stream, frame) = (metadata.stream_id, metadata.frame_id);
+    let allowed = match kind {
+        FrameType::Notify => stream != 0 && frame != 0,
+        _ => stream == 0 && frame == 0,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(Violation::Ids {
+            kind,
+            stream,
+            frame,
+        })
+    }
+}
+
+fn event(frame: &dyn SpopFrame) -> Result<Event<'_>, Violation> {
+    check_ids(frame)?;
+    match *frame.frame_type() {
+        FrameType::HaproxyHello => Err(Violation::SecondHello),
+        FrameType::HaproxyDisconnect => Ok(Event::Disconnect),
+        FrameType::Notify => {
+            let metadata = *frame.metadata();
+            // `spop` decodes a NOTIFY to a list of messages, so the other payloads never come: they read as no message.
+            let messages = match frame.payload() {
+                FramePayload::ListOfMessages(messages) => messages,
+                _ => &[],
+            };
+            Ok(Event::Notify {
+                messages,
+                stream: metadata.stream_id,
+                frame: metadata.frame_id,
+            })
+        }
+        // The codec refuses these at their header (`codec::Refusal::FromAgent`): the arm keeps the match whole.
+        kind @ (FrameType::AgentHello | FrameType::AgentDisconnect | FrameType::Ack) => {
+            Err(Refusal::FromAgent(kind).into())
+        }
+    }
+}
+
+/// The agent's side of the handshake: its AGENT-HELLO, the size both sides hold to, and whether to stop there.
+struct Greeting {
+    reply: AgentHello,
+    size: FrameSize,
+    healthcheck: bool,
+}
+
+/// Answers HAPROXY-HELLO (`SPOE.txt:860-937`): version `2.0`, `pipelining` whatever HAProxy announced (without it
+/// HAProxy keeps one stream at a time, `v3.2.0:src/mux_spop.c:679`, `:715-717`, `:1422-1425`), and the smaller `max-frame-size`.
+fn greet(frame: &dyn SpopFrame) -> Result<Greeting, Violation> {
+    let hello = frame.as_haproxy_hello().ok_or(Violation::NotHello)?;
+    check_ids(frame)?;
+    let version = hello.negotiate_version().ok_or(Violation::NoVersion)?;
+    let size = FrameSize::MAX.min(FrameSize::try_from(hello.max_frame_size)?);
+    Ok(Greeting {
+        reply: AgentHello {
+            version,
+            max_frame_size: size.get(),
+            capabilities: vec![FrameCapabilities::Pipelining],
+        },
+        size,
+        healthcheck: hello.healthcheck == Some(true),
+    })
+}
+
+/// Reads HAPROXY-HELLO and answers it. `Some(size)` when the connection goes on, `None` when it is over: a
+/// health check, a violation (answered with AGENT-DISCONNECT) or a stream that ended.
+async fn handshake<R, W>(
+    connection: u64,
+    reader: &mut FrameReader<R>,
+    writer: &mut FrameWriter<W>,
+) -> io::Result<Option<FrameSize>>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let greeting = match reader.next().await {
+        Ok(Some(frame)) => greet(&*frame),
+        Ok(None) => return Ok(None),
+        Err(error) => Err(violation(error)?),
+    };
+    match greeting {
+        Ok(greeting) => {
+            writer.send(Box::new(greeting.reply)).await?;
+            Ok((!greeting.healthcheck).then_some(greeting.size))
+        }
+        Err(violation) => {
+            writer
+                .send(Box::new(disconnect(connection, &violation)))
+                .await?;
+            Ok(None)
+        }
+    }
+}
+
+/// What to answer a failed read with: a refusal is answered, a transport error ends the connection.
+fn violation(error: codec::Error) -> io::Result<Violation> {
+    match error {
+        codec::Error::Io(error) => Err(error),
+        codec::Error::Refused(refusal) => Ok(refusal.into()),
+    }
+}
+
+/// A NOTIFY, read and submitted: its ACK is ready, or the runtime holds the request.
+enum Handled {
+    Done(Ack),
+    Waiting { id: String, reply: Reply },
+}
+
+fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target) -> Handled {
+    match notify::request(messages, ids) {
+        Ok(Some(request)) => Handled::Waiting {
+            id: request.id.clone(),
+            reply: runtime.submit(request),
+        },
+        Ok(None) => Handled::Done(ack::ack(target, Answer::Ignored)),
+        Err(bad) => Handled::Done(ack::ack(
+            target,
+            Answer::Bad {
+                id: &notify::id(messages, ids),
+                bad: &bad,
+            },
+        )),
+    }
+}
+
+/// Awaits the runtime's reply to one request and builds its ACK.
+///
+/// A reply that never comes, because the runtime dropped the job, is [`Failure::Stopped`].
+async fn finish(id: String, reply: Reply, target: Target) -> Ack {
+    match reply.await.unwrap_or(Err(Failure::Stopped)) {
+        Ok(summary) => ack::ack(
+            target,
+            Answer::Verdict {
+                id: &id,
+                summary: &summary,
+            },
+        ),
+        Err(failure) => ack::ack(
+            target,
+            Answer::Failed {
+                id: &id,
+                failure: &failure,
+            },
+        ),
+    }
+}
+
+/// The connection after the handshake: what it reads, what it writes, and the requests the runtime holds.
+struct Session<'a, S, R, W> {
+    connection: u64,
+    runtime: &'a S,
+    size: FrameSize,
+    max_in_flight: usize,
+    reader: FrameReader<R>,
+    writer: FrameWriter<W>,
+    /// One task per request in flight, each ending with its ACK. Dropping the set aborts them.
+    tasks: JoinSet<Ack>,
+}
+
+/// Whether the connection goes on after a frame.
+enum Flow {
+    Go,
+    Over,
+}
+
+impl<S, R, W> Session<'_, S, R, W>
+where
+    S: Submit,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    /// Serves the connection until it ends. The one task reads a frame, when fewer than `max_in_flight` requests are
+    /// in flight, or writes the ACK of the first request to finish: a write that waits for HAProxy to read pauses
+    /// reading too (D103).
+    async fn serve(&mut self) -> io::Result<()> {
+        loop {
+            // `FrameReader::next` is cancel-safe: `read_buf` appends to `buf`, which outlives the future, and decoding
+            // is synchronous, so a read dropped for a finished request loses no byte.
+            let frame = select! {
+                read = self.reader.next(), if self.tasks.len() < self.max_in_flight => read,
+                Some(done) = self.tasks.join_next() => {
+                    self.write(done).await?;
+                    continue;
+                }
+                else => return Ok(()),
+            };
+            let flow = match frame {
+                Ok(Some(frame)) => self.frame(frame).await?,
+                Ok(None) => return self.drain().await,
+                Err(error) => self.refuse(&violation(error)?).await?,
+            };
+            if matches!(flow, Flow::Over) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The peer stopped sending: answers what is in flight, while the stream takes it.
+    async fn drain(&mut self) -> io::Result<()> {
+        while let Some(done) = self.tasks.join_next().await {
+            self.write(done).await?;
+        }
+        Ok(())
+    }
+
+    async fn write(&mut self, done: Result<Ack, JoinError>) -> io::Result<()> {
+        match done {
+            Ok(ack) => self.writer.send(Box::new(ack)).await,
+            // Only a panic of `finish` ends a task without an ACK, and HAProxy then times that request out.
+            Err(error) => {
+                tracing::error!(connection = self.connection, %error, "a request's task failed");
+                Ok(())
+            }
+        }
+    }
+
+    async fn frame(&mut self, frame: Box<dyn SpopFrame>) -> io::Result<Flow> {
+        match event(&*frame) {
+            Ok(Event::Notify {
+                messages,
+                stream,
+                frame,
+            }) => self.notify(messages, stream, frame).await,
+            Ok(Event::Disconnect) => {
+                if let Some((status, message)) = haproxy_reason(&*frame) {
+                    tracing::warn!(
+                        connection = self.connection,
+                        status,
+                        message,
+                        "HAProxy ends the connection"
+                    );
+                }
+                self.end(farewell(StatusCode::None)).await
+            }
+            Err(violation) => self.refuse(&violation).await,
+        }
+    }
+
+    /// Submits one NOTIFY: its ACK is written now, or by the task that awaits the runtime's reply.
+    async fn notify(&mut self, messages: &[Message], stream: u64, frame: u64) -> io::Result<Flow> {
+        let target = Target {
+            stream,
+            frame,
+            max_frame_size: self.size,
+        };
+        let ids = Ids {
+            connection: self.connection,
+            stream,
+            frame,
+        };
+        match handle(self.runtime, messages, ids, target) {
+            Handled::Done(ack) => self.writer.send(Box::new(ack)).await?,
+            Handled::Waiting { id, reply } => {
+                self.tasks.spawn(finish(id, reply, target));
+            }
+        }
+        Ok(Flow::Go)
+    }
+
+    async fn refuse(&mut self, violation: &Violation) -> io::Result<Flow> {
+        self.end(disconnect(self.connection, violation)).await
+    }
+
+    /// Sends the connection's last frame (`SPOE.txt:982-985`), whatever is in flight: the tasks are aborted when the
+    /// session is dropped.
+    async fn end(&mut self, last: AgentDisconnect) -> io::Result<Flow> {
+        self.writer.send(Box::new(last)).await?;
+        Ok(Flow::Over)
+    }
+}
+
+/// HAProxy's reason for ending the connection, when it is not a normal end: its status and message
+/// (`SPOE.txt:964-975`).
+fn haproxy_reason(frame: &dyn SpopFrame) -> Option<(u32, String)> {
+    let FramePayload::KVList(items) = frame.payload() else {
+        return None;
+    };
+    let Some(TypedData::UInt32(status)) = items.get("status-code") else {
+        return None;
+    };
+    let message = match items.get("message") {
+        Some(TypedData::String(message)) => message.clone(),
+        _ => String::new(),
+    };
+    (*status != 0).then_some((*status, message))
+}
+
+async fn run<IO, S>(
+    io: IO,
+    connection: u64,
+    runtime: &S,
+    max_in_flight: NonZeroUsize,
+) -> io::Result<()>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    S: Submit,
+{
+    let (read, write_half) = tokio::io::split(io);
+    let before = Codec::new(FrameSize::MAX);
+    let mut reader = FrameReader {
+        io: read,
+        buf: BytesMut::new(),
+        codec: before,
+    };
+    let mut writer = FrameWriter {
+        io: write_half,
+        buf: BytesMut::new(),
+        codec: before,
+    };
+    let Some(size) = handshake(connection, &mut reader, &mut writer).await? else {
+        return Ok(());
+    };
+    // `spop` keeps no connection state: each half holds the negotiated size itself (D98).
+    reader.codec = Codec::new(size);
+    writer.codec = Codec::new(size);
+    Session {
+        connection,
+        runtime,
+        size,
+        max_in_flight: max_in_flight.get(),
+        reader,
+        writer,
+        tasks: JoinSet::new(),
+    }
+    .serve()
+    .await
+}
+
+/// A peer that went away is not an error to report.
+fn quiet(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// Serves one HAProxy connection on `io` until it ends: `connection` is the agent's number for it (D100), and at
+/// most `max_in_flight` NOTIFYs are in flight at once.
+///
+/// It returns `Ok` when the connection ended as the protocol says, including AGENT-DISCONNECT for a violation, and
+/// when the peer closed or reset it; the NOTIFYs still in flight when the peer closes are answered while the stream
+/// takes them.
+///
+/// # Errors
+///
+/// An I/O error of the transport that is not the peer going away.
+pub async fn serve<IO, S>(
+    io: IO,
+    connection: u64,
+    runtime: &S,
+    max_in_flight: NonZeroUsize,
+) -> io::Result<()>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    S: Submit,
+{
+    quiet(run(io, connection, runtime, max_in_flight).await)
+}
+
+#[cfg(test)]
+mod tests;

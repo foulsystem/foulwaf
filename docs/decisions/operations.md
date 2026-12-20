@@ -8,13 +8,13 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103)
 
 - **Decision:** the agent reads one YAML file, given by `--config`. It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
   - `default_application`, and `applications[]` with `name` and `directives` (inline SecLang).
 
-  The integration supplies the application name with each request (over SPOE, the `app` argument, D15). A request naming an unknown application uses `default_application`; without one, the request fails with `error` set. coraza-spoa keys that mean nothing here (`response_check`, `transaction_ttl_ms`, `log_file`, per-application `log_*`) are accepted with a warning. foulwaf's own keys sit at the top level: `workers`, `queue_size`, `queue_timeout` (D40), `evaluation_timeout` and `on_timeout` (D85, also per application), `audit_log`, `metrics.bind`, `reload.check_interval` (D31), `crowdsec` (D41, only with the `crowdsec` feature). Any other key is an error, and so is a value of the wrong type.
+  The integration supplies the application name with each request (over SPOE, the `app` argument, D15). A request naming an unknown application uses `default_application`; without one, the request fails with `error` set. coraza-spoa keys that mean nothing here (`response_check`, `transaction_ttl_ms`, `log_file`, per-application `log_*`) are accepted with a warning. foulwaf's own keys sit at the top level: `workers`, `queue_size`, `max_in_flight` (D103), `queue_timeout` (D40), `evaluation_timeout` and `on_timeout` (D85, also per application), `audit_log`, `metrics.bind`, `reload.check_interval` (D31), `crowdsec` (D41, only with the `crowdsec` feature). Any other key is an error, and so is a value of the wrong type.
 
   The file is parsed into typed values at the boundary: `Config` deserialises through `#[serde(try_from = "RawConfig")]`, and `RawConfig` is `#[serde(deny_unknown_fields)]`, with each ignored coraza-spoa key declared as `Option<serde::de::IgnoredAny>` (present means warn). Fields are typed: `bind` as `Bind::{Unix(PathBuf), Tcp(SocketAddr)}`, `workers` and `queue_size` as `NonZeroUsize`, durations as `Duration`.
 
@@ -23,13 +23,13 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
 
-## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69)
+## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103)
 
 - **Decision:** the runtime reloads when it receives SIGHUP. It can also poll: with `reload.check_interval` set (off by default), it recomputes the hash on that schedule and reloads when the hash changed.
   - **Hash:** SHA-256 (`sha2`, D39) over the config file and every input of the load, in load order, each as its length-prefixed name and length-prefixed contents. An embedded file enters as its path and the SHA-256 of its bytes, computed once at load (D70), so a poll never re-hashes it. A glob the load expanded enters as `glob:<dir>/<pattern>` and the SHA-256 of the names it matched, so a file appearing under an `Include *` moves the poll hash too; without it, only a SIGHUP reload would see the new file.
   - **Unchanged hash:** the reload is a no-op, logged.
   - **Changed hash:** a dedicated thread builds every application's program off the request path. If anything fails, the old programs stay and the error is logged and counted. On success they replace the old ones in one atomic swap, an `arc_swap::ArcSwap` (crate `arc-swap` 1.9.5). Transactions already running finish on the program they started with: each holds its own `Arc<Program>`.
-  - **Settings that cannot change live** (`bind`, `workers`, `queue_size`, `metrics.bind`): a change is logged as needing a restart and ignored.
+  - **Settings that cannot change live** (`bind`, `workers`, `queue_size`, `max_in_flight`, `metrics.bind`): a change is logged as needing a restart and ignored.
   - **Where the hash shows up:** startup and reload logs, the `foulwaf_ruleset_info` metric (D32) and every audit line (D13), so a verdict can be traced to the exact rules that produced it.
 - **Because:** the user asked for a signal and a config SHA-256. SIGHUP rather than SIGUSR1, the user's suggestion:
   - coraza-spoa reloads on SIGHUP, so the operations tooling carries over (D15);
