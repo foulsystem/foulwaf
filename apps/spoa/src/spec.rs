@@ -11,6 +11,10 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use bytes::BytesMut;
+use spop::{SpopCodec, SpopFrame};
+use tokio_util::codec::Decoder;
+
 /// HAPROXY-HELLO (`SPOE.txt:759`).
 pub(crate) const HAPROXY_HELLO: u8 = 1;
 /// HAPROXY-DISCONNECT (`SPOE.txt:762`).
@@ -205,31 +209,29 @@ pub(crate) fn hdrs_bin(headers: &[(&[u8], &[u8])]) -> Vec<u8> {
     out
 }
 
+/// Decodes one whole frame as the agent does, with `spop`, nothing left over (D17).
+pub(crate) fn decode(bytes: &[u8]) -> Box<dyn SpopFrame> {
+    let mut buf = BytesMut::from(bytes);
+    let frame = SpopCodec::default()
+        .decode(&mut buf)
+        .expect("decodes")
+        .expect("a whole frame");
+    assert!(buf.is_empty(), "bytes left over");
+    frame
+}
+
 /// The oracle check (D28): what the encoders build, `spop` 0.14.0 decodes to the same values. Only the decoding
 /// side of `spop` is used, as the agent does for frames from HAProxy (D17).
 mod tests {
     use std::collections::HashMap;
 
-    use bytes::BytesMut;
     use spop::frames::FrameCapabilities;
     use spop::{
-        FramePayload, FrameType, SpopCodec, SpopFrame, TypedData, TypedDataRef, Version,
-        decode_varint, encode_varint_into,
+        FramePayload, FrameType, TypedData, TypedDataRef, Version, decode_varint,
+        encode_varint_into,
     };
-    use tokio_util::codec::Decoder;
 
     use super::*;
-
-    /// Decodes one whole frame, nothing left over.
-    fn decode(bytes: &[u8]) -> Box<dyn SpopFrame> {
-        let mut buf = BytesMut::from(bytes);
-        let frame = SpopCodec::default()
-            .decode(&mut buf)
-            .expect("decodes")
-            .expect("a whole frame");
-        assert!(buf.is_empty(), "bytes left over");
-        frame
-    }
 
     fn decode_error(bytes: &[u8]) -> std::io::Error {
         SpopCodec::default()

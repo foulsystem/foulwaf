@@ -110,9 +110,9 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** the user asked for small, simple and fast, and "easiest, simplest, most efficient" over WASM.
 - **Revisit when:** a dependency would replace more of our code than it adds review burden, or a proxy-wasm integration is requested.
 
-## D35: A truncated body is inspected as far as it goes (amended by D92)
+## D35: A truncated body is inspected as far as it goes (amended by D92, D100)
 
-- **Decision:** the engine's request carries a truncation flag (D29), with the size the client sent (D92), set when the integration knows the body was cut; over SPOE, when `body-len` is less than `body-size`, or when a chunked body fills the buffer (D18). With the flag set:
+- **Decision:** the engine's request carries a truncation flag (D29), with the size the client sent (D92), set when the integration knows the body was cut; over SPOE, by the rule of D100 (D18). With the flag set:
   - the engine sets `INBOUND_DATA_ERROR=1`, as Coraza does when the body reaches `SecRequestBodyLimit` with `ProcessPartial` (`internal/corazawaf/transaction.go:992-1012`);
   - every body processor parses what it received and accepts a cut tail without setting `REQBODY_ERROR` or `MULTIPART_STRICT_ERROR`, so rules 200002/200003 do not deny the request. JSON is included, unlike Coraza. For JSON (D63) and XML (D65) that means the failures a cut causes, not every failure: a wrong end tag in the prefix still sets `REQBODY_ERROR`.
 

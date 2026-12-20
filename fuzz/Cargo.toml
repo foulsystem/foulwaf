@@ -42,6 +42,9 @@ libfuzzer-sys = "0.4.13"
 foulwaf-engine = { path = "../crates/engine" }
 foulwaf-runtime = { path = "../crates/runtime" }
 foulwaf-spoa = { path = "../apps/spoa" }
+spop = "=0.14.0"
+bytes = "1.12.2"
+tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
 
 [[bin]]
 name = "seclang"
@@ -130,6 +133,13 @@ bench = false
 [[bin]]
 name = "spoa_headers"
 path = "fuzz_targets/spoa_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spoa_notify"
+path = "fuzz_targets/spoa_notify.rs"
 test = false
 doc = false
 bench = false

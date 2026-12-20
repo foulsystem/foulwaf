@@ -17,6 +17,10 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use bytes::BytesMut;
+use spop::{FramePayload, SpopCodec};
+use tokio_util::codec::Decoder;
+
 use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source};
@@ -57,7 +61,8 @@ targets!(
     request_line,
     cookies,
     runtime_config,
-    spoa_headers
+    spoa_headers,
+    spoa_notify
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -99,6 +104,28 @@ pub fn runtime_config(data: &[u8]) {
 pub fn spoa_headers(data: &[u8]) {
     drop(foulwaf_spoa::headers::decode_binary(data));
     drop(foulwaf_spoa::headers::decode_text(data));
+}
+
+/// Arbitrary bytes as a frame from HAProxy, through `spop`'s decoder and, when it is a NOTIFY, the agent's reading of
+/// the `coraza-req` message into a request: a request or a `BadMessage`, and never a panic (D10, D15, D100).
+///
+/// The seeds (`seeds/spoa_notify/`) are whole frames: the NOTIFYs of the `notify_*` tests of `apps/spoa/src/notify.rs`
+/// (every argument, each type a port comes as, NULL, a lossy STRING, the wrong types, several messages) and a
+/// HAPROXY-HELLO, which is not one.
+pub fn spoa_notify(data: &[u8]) {
+    let mut buf = BytesMut::from(data);
+    let Ok(Some(frame)) = SpopCodec::default().decode(&mut buf) else {
+        return;
+    };
+    if let FramePayload::ListOfMessages(messages) = frame.payload() {
+        let metadata = frame.metadata();
+        let ids = foulwaf_spoa::notify::Ids {
+            connection: 0,
+            stream: metadata.stream_id,
+            frame: metadata.frame_id,
+        };
+        drop(foulwaf_spoa::notify::request(messages, ids));
+    }
 }
 
 /// The one rule of the `pmfile` target: the file it names is the fuzz input.
