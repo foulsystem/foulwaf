@@ -45,8 +45,10 @@ pub(super) fn trim_unicode_start(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-/// `strings.TrimSpace`.
-pub(super) fn trim_unicode(bytes: &[u8]) -> &[u8] {
+/// Go's `strings.TrimSpace` and `bytes.TrimSpace` (`go1.26.1 src/bytes/bytes.go:1104-1133`): Unicode white space
+/// trimmed at both ends. An invalid byte is not space, and neither is a cut multi-byte space.
+#[must_use]
+pub fn trim_unicode(bytes: &[u8]) -> &[u8] {
     let mut bytes = trim_unicode_start(bytes);
     while let Some(rest) = space_len_end(bytes)
         .and_then(|len| bytes.len().checked_sub(len.get()))
@@ -114,5 +116,34 @@ fn escape(out: &mut String, character: char) {
             };
         }
         other => out.push(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `space_len` and `space_len_end` match `char::is_whitespace`, whose set is Go's `unicode.IsSpace` (the Unicode
+    /// `White_Space` property): every code point, alone and between two letters.
+    #[test]
+    fn trim_unicode_agrees_with_unicode_white_space_for_every_char() {
+        for c in char::MIN..=char::MAX {
+            let alone = c.to_string();
+            assert_eq!(
+                trim_unicode(alone.as_bytes()).is_empty(),
+                c.is_whitespace(),
+                "U+{:04X}",
+                u32::from(c)
+            );
+            let between = format!("a{c}b");
+            assert_eq!(trim_unicode(between.as_bytes()), between.as_bytes());
+        }
+    }
+
+    /// An invalid byte is not space, and a cut multi-byte space is not either.
+    #[test]
+    fn trim_unicode_leaves_invalid_utf8_alone() {
+        assert_eq!(trim_unicode(b"\xc2 a \xc2"), b"\xc2 a \xc2");
+        assert_eq!(trim_unicode(b"\xe2\x80"), b"\xe2\x80");
     }
 }

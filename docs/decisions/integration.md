@@ -72,7 +72,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - external mode cannot run HAProxy 3.5.
 - **Revisit when:** merged and released.
 
-## D29: Integration-neutral engine, shared runtime, thin integrations (amended by D40, D41, D69)
+## D29: Integration-neutral engine, shared runtime, thin integrations (amended by D40, D41, D69, D102)
 
 - **Decision:** three layers, each depending only on the one below, plus optional runtime subsystems in their own crates (D41):
   - **`foulwaf-engine`** knows no proxy. A normalised request goes in (connection, request line, headers, body with a truncation flag) and a verdict comes out (interruption, matched rules, anomaly scores). Response phases can be added later without breaking callers (D4).
@@ -202,3 +202,10 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Oracle (D28):** `apps/spoa/src/spec.rs` reads an ACK back from `SPOE.txt` § 3.2.7 and § 3.4 (`set-var`), checked against `spop`'s encoder by `encoder_agrees_with_spop_ack` and a hand-written example; the `ack_*` tests read what the agent's ACK encodes to, with the limit `spop` enforces. **Fuzzing (D22):** `spoa_notify` encodes the ACKs of what it reads, with the frame's ids and `rule_ids` from its bytes, at 256 and 16380 bytes.
 - **Cost:** a `rule_ids` cut at 256 bytes keeps about 15 ids of 6 digits.
 - **Revisit when:** a config needs the full list of a long one: then HAProxy's `tune.bufsize` raises the frame size.
+
+## D102: An integration may depend on the engine (amends D29)
+
+- **Decision:** an `apps/<integration>` may depend on `foulwaf-engine` for its types and helpers, as `apps/spoa` trims `req.hdrs` with the engine's port of Go's `bytes.TrimSpace` (`foulwaf_engine::trim_unicode`). It still evaluates only through `foulwaf-runtime`: loading, the pool and the verdict summary stay there (D29, D69).
+- **Because:** the alternatives cost more than the rule they keep. A copy in the app drifts from the engine's; a re-export through the runtime adds to the runtime's API what it does not use; a shared crate for one function adds a crate.
+- **Cost:** what an integration uses joins the engine's public API, and an engine change can break an integration without passing through the runtime.
+- **Revisit when:** an integration calls the engine's evaluation directly, or the engine's public items for integrations outgrow helpers.

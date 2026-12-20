@@ -36,7 +36,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D26 [build](build.md) (amended by D76): where each kind of document lives
 - D27 [build](build.md) (amended by D49, D72, D74, D75, D94): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
-- D29 [integration](integration.md) (amended by D40, D41, D69): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
+- D29 [integration](integration.md) (amended by D40, D41, D69, D102): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
 - D30 [operations](operations.md) (amended by D40, D41, D77, D85, D87): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
 - D31 [operations](operations.md) (amends D13; amended by D69): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
 - D32 [operations](operations.md) (amended by D40, D41, D85): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
@@ -108,3 +108,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D99 [integration](integration.md) (amends D15): `req.hdrs_bin` and `req.hdrs` decoded byte for byte, a malformed, NULL or missing one an error, fuzzed (`spoa_headers`); the agent's frames come from a test encoder built from the spec and HAProxy's source, checked against `spop`
 - D100 [integration](integration.md) (amends D15, D18, D35): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
 - D101 [integration](integration.md) (amends D15): the ACK's variables and types as coraza-spoa sets them, `error` codes 2001 to 2008, `rule_ids` always set and cut to fit `max-frame-size`
+- D102 [integration](integration.md) (amends D29): an integration may depend on the engine for types and helpers, never for evaluation; `apps/spoa` trims with `foulwaf_engine::trim_unicode`

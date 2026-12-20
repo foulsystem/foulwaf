@@ -40,6 +40,8 @@ pub mod transform;
 pub use operator::libinjection;
 
 pub use program::{CompileError, Program, Resolver, Source, Warning};
+// Public for the integrations that decode what Go code trims, as the agent's text headers (D102).
+pub use state::gostr::trim_unicode;
 pub use transaction::{
     BodyError, Connection, DEFAULT_DENY_STATUS, Error, Interruption, MatchedRule, Outcome, Phase,
     RuleEngine, Severity, Transaction, Verdict,
