@@ -32,7 +32,7 @@
 
 mod body;
 pub(crate) mod entries;
-mod gostr;
+pub(crate) mod gostr;
 mod json;
 mod multipart;
 mod request;

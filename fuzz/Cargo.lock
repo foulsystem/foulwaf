@@ -221,6 +221,7 @@ dependencies = [
 name = "foulwaf-spoa"
 version = "0.0.0"
 dependencies = [
+ "foulwaf-engine",
  "foulwaf-runtime",
  "mimalloc",
  "rustix",

@@ -2,9 +2,8 @@
 //! `Request::headers`.
 //!
 //! `decode_text` is ported from coraza-spoa v0.9.1+15, `381ab07:internal/application.go`: `readHeaders` `:252-275`.
-//! coraza-spoa carries no copyright line; it is licensed under the Apache License, Version 2.0 (D24). Its trim helper is
-//! copied from `crates/engine/src/state/gostr.rs`, itself a port of Go's `strings.TrimSpace`: Copyright 2009 The Go
-//! Authors, BSD-3-Clause (D24).
+//! coraza-spoa carries no copyright line; it is licensed under the Apache License, Version 2.0 (D24). It trims with the
+//! engine's port of Go's `bytes.TrimSpace` (D102).
 //!
 //! Both forms keep the bytes as sent: a header name or value need not be UTF-8, and nothing is lowercased,
 //! deduplicated or reordered. A malformed argument is an error, never a partial list: a request whose headers the
@@ -16,8 +15,7 @@
     deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
 )]
 
-use std::num::NonZeroUsize;
-
+use foulwaf_engine::trim_unicode;
 use thiserror::Error;
 
 /// The headers, in the order received, as the runtime's `Request::headers` holds them. The runtime owns its request,
@@ -145,7 +143,7 @@ fn read_varint(input: &mut &[u8]) -> Result<u64, BinaryError> {
 pub fn decode_text(input: &[u8]) -> Result<Headers, TextError> {
     let mut headers = Headers::new();
     for (index, line) in input.split(|&byte| byte == b'\n').enumerate() {
-        let line = trim_space(line);
+        let line = trim_unicode(line);
         if line.is_empty() {
             continue;
         }
@@ -158,60 +156,9 @@ pub fn decode_text(input: &[u8]) -> Result<Headers, TextError> {
         let (name, value) = line.split_at(colon);
         // `value` starts at the colon.
         let value = value.get(1..).unwrap_or_default();
-        headers.push((trim_space(name).to_vec(), trim_space(value).to_vec()));
+        headers.push((trim_unicode(name).to_vec(), trim_unicode(value).to_vec()));
     }
     Ok(headers)
-}
-
-/// The lengths of a space's encodings, never zero, so that a loop that trims one always moves forward.
-const ONE: NonZeroUsize = NonZeroUsize::MIN;
-const TWO: NonZeroUsize = ONE.saturating_add(1);
-const THREE: NonZeroUsize = ONE.saturating_add(2);
-
-/// The length of the space at the start of `bytes`, if there is one: the white space `bytes.TrimSpace` trims
-/// (`go1.26.1 src/bytes/bytes.go:1104-1133`, which calls `TrimFunc`, `:870-872`, with `unicode.IsSpace` for a non-ASCII
-/// byte), Go's `unicode.IsSpace` read as UTF-8. That is ASCII's plus U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028,
-/// U+2029, U+202F, U+205F and U+3000.
-///
-/// Copied from `crates/engine/src/state/gostr.rs`, which holds the same pair for the engine, a crate this one does not
-/// depend on (D29). An invalid byte is not space.
-const fn space_len(bytes: &[u8]) -> Option<NonZeroUsize> {
-    match bytes {
-        [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', ..] => Some(ONE),
-        [0xc2, 0x85 | 0xa0, ..] => Some(TWO),
-        [0xe1, 0x9a, 0x80, ..]
-        | [0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf, ..]
-        | [0xe2, 0x81, 0x9f, ..]
-        | [0xe3, 0x80, 0x80, ..] => Some(THREE),
-        _ => None,
-    }
-}
-
-/// The length of the space at the end of `bytes`: the encodings of [`space_len`] read from the end.
-const fn space_len_end(bytes: &[u8]) -> Option<NonZeroUsize> {
-    match bytes {
-        [.., b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'] => Some(ONE),
-        [.., 0xc2, 0x85 | 0xa0] => Some(TWO),
-        [.., 0xe1, 0x9a, 0x80]
-        | [.., 0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf]
-        | [.., 0xe2, 0x81, 0x9f]
-        | [.., 0xe3, 0x80, 0x80] => Some(THREE),
-        _ => None,
-    }
-}
-
-/// `bytes.TrimSpace`.
-fn trim_space(mut bytes: &[u8]) -> &[u8] {
-    while let Some(rest) = space_len(bytes).and_then(|len| bytes.get(len.get()..)) {
-        bytes = rest;
-    }
-    while let Some(rest) = space_len_end(bytes)
-        .and_then(|len| bytes.len().checked_sub(len.get()))
-        .and_then(|end| bytes.get(..end))
-    {
-        bytes = rest;
-    }
-    bytes
 }
 
 #[cfg(test)]
@@ -466,30 +413,6 @@ mod tests {
             decode_text("a:\u{a0}\u{3000}v\u{2028}\n".as_bytes()),
             Ok(vec![pair(b"a", b"v")])
         );
-    }
-
-    /// `space_len` and `space_len_end` match `char::is_whitespace`, whose set is Go's `unicode.IsSpace` (the Unicode
-    /// `White_Space` property): every code point, alone and between two letters.
-    #[test]
-    fn hdrs_text_trim_space_agrees_with_unicode_white_space_for_every_char() {
-        for c in char::MIN..=char::MAX {
-            let alone = c.to_string();
-            assert_eq!(
-                trim_space(alone.as_bytes()).is_empty(),
-                c.is_whitespace(),
-                "U+{:04X}",
-                u32::from(c)
-            );
-            let between = format!("a{c}b");
-            assert_eq!(trim_space(between.as_bytes()), between.as_bytes());
-        }
-    }
-
-    /// An invalid byte is not space, and a cut multi-byte space is not either.
-    #[test]
-    fn hdrs_text_trim_space_leaves_invalid_utf8_alone() {
-        assert_eq!(trim_space(b"\xc2 a \xc2"), b"\xc2 a \xc2");
-        assert_eq!(trim_space(b"\xe2\x80"), b"\xe2\x80");
     }
 
     /// Lines of 64 KiB and more are read, where coraza-spoa's `bufio.Scanner` stops at them without an error and the
