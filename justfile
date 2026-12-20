@@ -304,8 +304,9 @@ mutants-twice *args:
     *) exit "$status" ;;
     esac
     # `--iterate` drops the previously caught mutants before `--shard` splits the rest, so the second pass marks every
-    # mutant of the tree but the first pass's missed and timed-out ones as caught, and is given no filter.
-    {{ just_executable() }} mutants --list | { grep -vxF -f <(cat "$first/missed.txt" "$first/timeout.txt") || [ $? -eq 1 ]; } \
+    # mutant of the tree but the first pass's missed and timed-out ones as caught, and is given no filter. Names compare
+    # without colours, which `CARGO_TERM_COLOR` would otherwise add.
+    {{ just_executable() }} mutants --list --colors=never | { grep -vxF -f <(cat "$first/missed.txt" "$first/timeout.txt") || [ $? -eq 1 ]; } \
         > "$first/previously_caught.txt"
     status=0
     {{ just_executable() }} mutants --iterate || status=$?
