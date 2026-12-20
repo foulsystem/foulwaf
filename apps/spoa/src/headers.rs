@@ -16,6 +16,8 @@
     deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)
 )]
 
+use std::num::NonZeroUsize;
+
 use thiserror::Error;
 
 /// The headers, in the order received, as the runtime's `Request::headers` holds them. The runtime owns its request,
@@ -161,6 +163,11 @@ pub fn decode_text(input: &[u8]) -> Result<Headers, TextError> {
     Ok(headers)
 }
 
+/// The lengths of a space's encodings, never zero, so that a loop that trims one always moves forward.
+const ONE: NonZeroUsize = NonZeroUsize::MIN;
+const TWO: NonZeroUsize = ONE.saturating_add(1);
+const THREE: NonZeroUsize = ONE.saturating_add(2);
+
 /// The length of the space at the start of `bytes`, if there is one: the white space `bytes.TrimSpace` trims
 /// (`go1.26.1 src/bytes/bytes.go:1104-1133`, which calls `TrimFunc`, `:870-872`, with `unicode.IsSpace` for a non-ASCII
 /// byte), Go's `unicode.IsSpace` read as UTF-8. That is ASCII's plus U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028,
@@ -168,38 +175,38 @@ pub fn decode_text(input: &[u8]) -> Result<Headers, TextError> {
 ///
 /// Copied from `crates/engine/src/state/gostr.rs`, which holds the same pair for the engine, a crate this one does not
 /// depend on (D29). An invalid byte is not space.
-const fn space_len(bytes: &[u8]) -> Option<usize> {
+const fn space_len(bytes: &[u8]) -> Option<NonZeroUsize> {
     match bytes {
-        [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', ..] => Some(1),
-        [0xc2, 0x85 | 0xa0, ..] => Some(2),
+        [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', ..] => Some(ONE),
+        [0xc2, 0x85 | 0xa0, ..] => Some(TWO),
         [0xe1, 0x9a, 0x80, ..]
         | [0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf, ..]
         | [0xe2, 0x81, 0x9f, ..]
-        | [0xe3, 0x80, 0x80, ..] => Some(3),
+        | [0xe3, 0x80, 0x80, ..] => Some(THREE),
         _ => None,
     }
 }
 
 /// The length of the space at the end of `bytes`: the encodings of [`space_len`] read from the end.
-const fn space_len_end(bytes: &[u8]) -> Option<usize> {
+const fn space_len_end(bytes: &[u8]) -> Option<NonZeroUsize> {
     match bytes {
-        [.., b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'] => Some(1),
-        [.., 0xc2, 0x85 | 0xa0] => Some(2),
+        [.., b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'] => Some(ONE),
+        [.., 0xc2, 0x85 | 0xa0] => Some(TWO),
         [.., 0xe1, 0x9a, 0x80]
         | [.., 0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf]
         | [.., 0xe2, 0x81, 0x9f]
-        | [.., 0xe3, 0x80, 0x80] => Some(3),
+        | [.., 0xe3, 0x80, 0x80] => Some(THREE),
         _ => None,
     }
 }
 
 /// `bytes.TrimSpace`.
 fn trim_space(mut bytes: &[u8]) -> &[u8] {
-    while let Some(rest) = space_len(bytes).and_then(|len| bytes.get(len..)) {
+    while let Some(rest) = space_len(bytes).and_then(|len| bytes.get(len.get()..)) {
         bytes = rest;
     }
     while let Some(rest) = space_len_end(bytes)
-        .and_then(|len| bytes.len().checked_sub(len))
+        .and_then(|len| bytes.len().checked_sub(len.get()))
         .and_then(|end| bytes.get(..end))
     {
         bytes = rest;

@@ -1,39 +1,45 @@
 //! Go's string functions that more than one body processor needs: `strings.TrimSpace` and `strconv.Quote` (`%q`).
 
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
+
+/// The lengths of a space's encodings, never zero, so that a loop that trims one always moves forward.
+const ONE: NonZeroUsize = NonZeroUsize::MIN;
+const TWO: NonZeroUsize = ONE.saturating_add(1);
+const THREE: NonZeroUsize = ONE.saturating_add(2);
 
 /// The length of the space `strings.TrimSpace` trims at the start of `bytes`, if there is one: Go's `unicode.IsSpace`
 /// as UTF-8, which is more than ASCII's: U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F
 /// and U+3000 too.
-const fn space_len(bytes: &[u8]) -> Option<usize> {
+const fn space_len(bytes: &[u8]) -> Option<NonZeroUsize> {
     match bytes {
-        [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', ..] => Some(1),
-        [0xc2, 0x85 | 0xa0, ..] => Some(2),
+        [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', ..] => Some(ONE),
+        [0xc2, 0x85 | 0xa0, ..] => Some(TWO),
         [0xe1, 0x9a, 0x80, ..]
         | [0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf, ..]
         | [0xe2, 0x81, 0x9f, ..]
-        | [0xe3, 0x80, 0x80, ..] => Some(3),
+        | [0xe3, 0x80, 0x80, ..] => Some(THREE),
         _ => None,
     }
 }
 
 /// The length of the space `strings.TrimSpace` trims at the end of `bytes`, if there is one: the encodings of
 /// [`space_len`] read from the end.
-const fn space_len_end(bytes: &[u8]) -> Option<usize> {
+const fn space_len_end(bytes: &[u8]) -> Option<NonZeroUsize> {
     match bytes {
-        [.., b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'] => Some(1),
-        [.., 0xc2, 0x85 | 0xa0] => Some(2),
+        [.., b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'] => Some(ONE),
+        [.., 0xc2, 0x85 | 0xa0] => Some(TWO),
         [.., 0xe1, 0x9a, 0x80]
         | [.., 0xe2, 0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf]
         | [.., 0xe2, 0x81, 0x9f]
-        | [.., 0xe3, 0x80, 0x80] => Some(3),
+        | [.., 0xe3, 0x80, 0x80] => Some(THREE),
         _ => None,
     }
 }
 
 /// `strings.TrimLeftFunc(bytes, unicode.IsSpace)`.
 pub(super) fn trim_unicode_start(mut bytes: &[u8]) -> &[u8] {
-    while let Some(rest) = space_len(bytes).and_then(|len| bytes.get(len..)) {
+    while let Some(rest) = space_len(bytes).and_then(|len| bytes.get(len.get()..)) {
         bytes = rest;
     }
     bytes
@@ -43,7 +49,7 @@ pub(super) fn trim_unicode_start(mut bytes: &[u8]) -> &[u8] {
 pub(super) fn trim_unicode(bytes: &[u8]) -> &[u8] {
     let mut bytes = trim_unicode_start(bytes);
     while let Some(rest) = space_len_end(bytes)
-        .and_then(|len| bytes.len().checked_sub(len))
+        .and_then(|len| bytes.len().checked_sub(len.get()))
         .and_then(|end| bytes.get(..end))
     {
         bytes = rest;
