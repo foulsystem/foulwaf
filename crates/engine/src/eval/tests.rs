@@ -1473,3 +1473,21 @@ SecRule REQUEST_FILENAME "@streq /a%zz/bA.php" "id:7132,phase:1,log,pass,t:none"
     assert_eq!(first, [7101, 7102, 7103, 7104, 7105, 7106]);
     assert_eq!(ids(&run(rules, "/a%zz/b%41.php?q=%41")), [7131, 7132]);
 }
+
+/// `coraza v3.9.0:testing/engine/headers_padding.go`, the request side: edge spaces and tabs are not part of a
+/// header value. The response rules (9167013, 9167014) need phase 3, which the engine does not run.
+#[test]
+fn header_values_follow_the_headers_padding_profile() {
+    let rules = r#"
+SecRule REQUEST_HEADERS:User-Agent "@rx ^\(\s*\)\s+\{" "id:9167010,phase:1,t:none,log"
+SecRule REQUEST_HEADERS:X-Role "@streq admin" "id:9167011,phase:1,t:none,log"
+SecRule REQUEST_HEADERS:X-Original-URL "@beginsWith /admin" "id:9167012,phase:1,t:none,log"
+"#;
+    let headers = [
+        ("User-Agent", " () { :; }; echo"),
+        ("X-Role", "admin\t"),
+        ("X-Original-URL", "\t/admin/users"),
+    ];
+    let verdict = run_request(rules, "GET", "/", &headers);
+    assert_eq!(ids(&verdict), [9_167_010, 9_167_011, 9_167_012]);
+}
