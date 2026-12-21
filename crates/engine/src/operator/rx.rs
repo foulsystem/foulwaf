@@ -16,8 +16,8 @@ use super::captures::{Captures, MAX_GROUPS};
 
 /// Whether `regex` matches `value`. With `captures`, a match also fills them; no match clears them.
 ///
-/// Capturing allocates the regex's slot table once per call, so a link that captures pays for it and the others do
-/// not.
+/// Capturing allocates the regex's slot table, so a capturing link searches without it first, and only a value it
+/// matches pays for the table and a second search (D119).
 pub(crate) fn matches<'v>(
     regex: &Regex,
     value: &'v [u8],
@@ -26,11 +26,19 @@ pub(crate) fn matches<'v>(
     let Some(captures) = captures else {
         return regex.is_match(value);
     };
-    let mut locations = regex.capture_locations();
-    if regex.captures_read(&mut locations, value).is_none() {
+    let found = regex
+        .is_match(value)
+        .then(|| {
+            let mut locations = regex.capture_locations();
+            regex
+                .captures_read(&mut locations, value)
+                .map(|_| locations)
+        })
+        .flatten();
+    let Some(locations) = found else {
         captures.clear();
         return false;
-    }
+    };
     captures.fill(value, locations.len().min(MAX_GROUPS), |index| {
         locations.get(index)
     });
