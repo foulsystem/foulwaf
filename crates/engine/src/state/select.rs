@@ -276,11 +276,11 @@ impl<'a> Collections<'a> {
                 Some(Selector::Key(key)) => key.as_bytes(),
                 Some(Selector::Regex(_)) | None => b"",
             };
-            let count = out.len().to_string().into_bytes();
+            let count = super::tx::decimal(out.len());
             out.clear();
             out.push(Selected {
                 key,
-                value: Cow::Owned(count),
+                value: count,
                 id: None,
             });
         }
