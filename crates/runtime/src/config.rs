@@ -1,8 +1,9 @@
 //! The YAML config (D30): a typed superset of coraza-spoa's, parsed at the boundary.
 //!
 //! The keys and their meaning follow `coraza-spoa v0.9.1+15:config.go:54-65`. `RawConfig` is the serde shape, with
-//! `deny_unknown_fields`; [`Config`] is the checked value built from it. The runtime reads no environment variable and
-//! no command-line flag: an app builds the path and the process around it (D29).
+//! `deny_unknown_fields`; [`Config`] is the checked value built from it. An entry of `applications` may name a file
+//! of its own instead of holding the application (D107). The runtime reads no environment variable and no
+//! command-line flag: an app builds the path and the process around it (D29).
 
 use std::fmt;
 use std::io;
@@ -34,15 +35,24 @@ const MAX_IN_FLIGHT_LIMIT: usize = 65_535;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
-    /// The file could not be read.
-    #[error("cannot read config {}", path.display())]
+    /// The config file could not be read.
+    #[error("cannot read config file {}: {source}", path.display())]
     Read {
         /// The file.
         path: PathBuf,
         /// The I/O error.
         source: io::Error,
     },
-    /// The file is not valid YAML, holds an unknown key or a value of the wrong type, or breaks a rule between keys.
+    /// An application file (D107) could not be read.
+    #[error("cannot read application file {}: {source}", path.display())]
+    ReadApplication {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
+    /// The config file, or an application file it names (D107), is not valid YAML, holds an unknown key or a value of
+    /// the wrong type, or breaks a rule between keys.
     #[error("invalid config {}: {source}", path.display())]
     Parse {
         /// The file.
@@ -118,27 +128,36 @@ pub enum OnTimeout {
     Deny,
 }
 
+/// An application file, as read: its path, which is the entry's `file` joined to the config file's directory, and
+/// the bytes the hash covers (D31, D107).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ApplicationFile {
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
+}
+
 /// One application: a name the integration selects, its SecLang, and its evaluation budget.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Application {
     /// `name`: unique and not empty.
     pub name: String,
     /// `directives`: inline SecLang, which may `Include` embedded files (D30) or files on disk, relative to the
-    /// config file.
+    /// directory of the file that holds the application: the config file, or the application file (D107).
     pub directives: String,
     /// `evaluation_timeout`, the application's or else the top-level one: how long an evaluation may run once a
     /// worker took it; default `DEFAULT_EVALUATION_TIMEOUT` (D85).
     pub evaluation_timeout: Duration,
     /// `on_timeout`, the application's or else the top-level one; default `error`.
     pub on_timeout: OnTimeout,
+    /// The application file it was read from, or none for an application written in the config file (D107).
+    pub(crate) file: Option<ApplicationFile>,
 }
 
 /// The checked config.
 ///
 /// A key that is absent takes the default its field documents. Every field is public, so an app reads what it
 /// needs; `#[non_exhaustive]` means a `Config` is only ever built by parsing (no struct literal outside the crate).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawConfig")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
     /// `bind`. Required. The runtime does not listen: the app does.
@@ -149,7 +168,7 @@ pub struct Config {
     pub log_format: LogFormat,
     /// `default_application`: the application a request that names no known one uses. It exists in `applications`.
     pub default_application: Option<String>,
-    /// `applications`, in file order.
+    /// `applications`, in file order: those written in the config file and those read from application files.
     pub applications: Vec<Application>,
     /// `workers`: the evaluation threads; default the available parallelism.
     pub workers: NonZeroUsize,
@@ -170,21 +189,54 @@ pub struct Config {
 }
 
 impl Config {
-    /// Parses `text`, the content of the file `path` (which the errors name).
+    /// Parses `text`, the content of the file `path` (which the errors name), and reads from disk the application
+    /// files it names (D107).
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::Parse`] for invalid YAML, an unknown key, a value of the wrong type or kind, a
-    /// missing `bind`, a duplicate or empty application name, or a `default_application` that is not defined.
+    /// Returns [`ConfigError::ReadApplication`] if an application file cannot be read, and
+    /// [`ConfigError::Parse`], naming the file at fault (the config or an application file), for invalid YAML, an
+    /// unknown key, a value of the wrong type or kind, a missing `bind`, a missing, duplicate or empty application
+    /// name, an entry that holds `file` and another key, or a `default_application` that is not defined.
     pub fn from_yaml(text: &str, path: &Path) -> Result<Self, ConfigError> {
-        serde_saphyr::from_str(text).map_err(|source| ConfigError::Parse {
-            path: path.to_owned(),
-            source: Box::new(source),
-        })
+        Self::from_yaml_with(text, path, &read_regular)
+    }
+
+    /// Like [`from_yaml`](Self::from_yaml), but `read` supplies the application files. A relative `file` is joined to
+    /// the directory of `path` (D107).
+    pub(crate) fn from_yaml_with(
+        text: &str,
+        path: &Path,
+        read: &Reader<'_>,
+    ) -> Result<Self, ConfigError> {
+        let mut raw: RawConfig =
+            serde_saphyr::from_str(text).map_err(|source| parse_error(path, source))?;
+        let dir = dir_of(path);
+        let entries = std::mem::take(&mut raw.applications);
+        let mut applications: Vec<Resolved> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let resolved = match entry {
+                Entry::Inline(fields) => Resolved { fields, file: None },
+                Entry::File(file) => read_application(dir.join(file), read)?,
+            };
+            if let Some(first) = applications
+                .iter()
+                .find(|known| known.fields.name == resolved.fields.name)
+            {
+                let error = Invalid::DuplicateApplication {
+                    name: resolved.fields.name.clone(),
+                    first: first.origin(path).display().to_string(),
+                };
+                return Err(rejected(resolved.origin(path), error));
+            }
+            applications.push(resolved);
+        }
+        Self::assemble(raw, applications).map_err(|error| rejected(path, error))
     }
 
     /// The coraza-spoa keys the file sets that mean nothing here (D30), as `log_file` or
-    /// `applications.<name>.response_check`. The runtime warns of each at load.
+    /// `applications.<name>.response_check`, followed by ` in <path>` for an application file (D107). The runtime
+    /// warns of each at load.
     #[must_use]
     pub fn ignored_keys(&self) -> &[String] {
         &self.ignored
@@ -208,13 +260,12 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
-    /// Reads and parses the file at `path`. The path is made absolute, so that a relative `Include` keeps its
-    /// meaning if the process changes directory.
+    /// Reads and parses the file at `path`, and the application files it names. The path is made absolute, so that
+    /// a relative `Include` keeps its meaning if the process changes directory.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::Read`] if the file cannot be read, [`ConfigError::Parse`] if it is not a valid
-    /// config.
+    /// Returns [`ConfigError::Read`] if the file cannot be read; otherwise as [`from_bytes`](Self::from_bytes).
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         let read_error = |source| ConfigError::Read {
             path: path.to_owned(),
@@ -228,19 +279,30 @@ impl ConfigFile {
         Self::from_bytes(path, bytes)
     }
 
-    /// Parses `bytes` as the content of the file at the absolute `path`.
+    /// Parses `bytes` as the content of the file at the absolute `path`, and reads from disk the application files
+    /// it names.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::Parse`] if the content is not a valid config.
+    /// Returns [`ConfigError::ReadApplication`] if an application file cannot be read, [`ConfigError::Parse`] if
+    /// the content or an application file is not valid.
     pub fn from_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<Self, ConfigError> {
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|error| ConfigError::Parse {
-                path: path.clone(),
-                source: Box::new(<serde_saphyr::Error as de::Error>::custom(error)),
-            })?
-            .to_owned();
-        let config = Config::from_yaml(&text, &path)?;
+        Self::from_bytes_with(path, bytes, &read_regular)
+    }
+
+    /// Like [`from_bytes`](Self::from_bytes), but `read` supplies the application files, so that a fuzz target reads
+    /// no disk.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_bytes`](Self::from_bytes).
+    pub fn from_bytes_with(
+        path: PathBuf,
+        bytes: Vec<u8>,
+        read: &Reader<'_>,
+    ) -> Result<Self, ConfigError> {
+        let text = std::str::from_utf8(&bytes).map_err(|error| rejected(&path, error))?;
+        let config = Config::from_yaml_with(text, &path, read)?;
         Ok(Self {
             path,
             bytes,
@@ -268,8 +330,14 @@ impl ConfigFile {
 
     /// The directory a relative `Include` is read from.
     pub(crate) fn dir(&self) -> &Path {
-        self.path.parent().unwrap_or_else(|| Path::new("/"))
+        dir_of(&self.path)
     }
+}
+
+/// The directory of the config file: what a relative `file` and a relative `Include` of an inline application are
+/// joined to.
+fn dir_of(path: &Path) -> &Path {
+    path.parent().unwrap_or_else(|| Path::new("/"))
 }
 
 /// The serde shape of the file. Every coraza-spoa key that means nothing here is an `Option<IgnoredAny>`: present
@@ -285,7 +353,7 @@ struct RawConfig {
     log_file: Option<IgnoredAny>,
     default_application: Option<String>,
     #[serde(default)]
-    applications: Vec<RawApplication>,
+    applications: Vec<Entry>,
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
     max_in_flight: Option<NonZeroUsize>,
@@ -297,12 +365,16 @@ struct RawConfig {
     reload: Option<RawReload>,
 }
 
+/// An entry of `applications`. Every key is optional here, so that one shape serves an inline application and a
+/// `file`; [`Entry`] is what its keys allow, and the errors of its `TryFrom` carry the line of the entry.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawApplication {
-    name: String,
-    #[serde(default)]
-    directives: String,
+    /// Present when the key is, even with no value: that is an error, and not an inline application.
+    #[serde(default, deserialize_with = "present")]
+    file: Option<FilePath>,
+    name: Option<Name>,
+    directives: Option<String>,
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
     response_check: Option<IgnoredAny>,
@@ -311,6 +383,28 @@ struct RawApplication {
     log_file: Option<IgnoredAny>,
     log_format: Option<IgnoredAny>,
 }
+
+/// The whole of an application file (D107): the keys of an inline application, and no `file`, which `deny_unknown_fields`
+/// refuses. serde-saphyr gives no line to an error of a `TryFrom` on the document, so what the file may hold is
+/// said by its fields, whose errors carry their line.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawApplicationFile {
+    name: Name,
+    directives: Option<String>,
+    evaluation_timeout: Option<Interval>,
+    on_timeout: Option<OnTimeout>,
+    response_check: Option<IgnoredAny>,
+    transaction_ttl_ms: Option<IgnoredAny>,
+    log_level: Option<IgnoredAny>,
+    log_file: Option<IgnoredAny>,
+    log_format: Option<IgnoredAny>,
+}
+
+/// The name of an application: not empty.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Name(String);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -329,10 +423,16 @@ struct RawReload {
 enum Invalid {
     #[error("`bind` {value:?}: {reason}")]
     Bind { value: String, reason: String },
+    #[error("an application has no `name`")]
+    MissingApplicationName,
     #[error("an application has an empty `name`")]
     EmptyApplicationName,
-    #[error("application {0:?} is defined twice")]
-    DuplicateApplication(String),
+    #[error("application {name:?} is defined twice, first in {first}")]
+    DuplicateApplication { name: String, first: String },
+    #[error("`file` is an empty path")]
+    EmptyFile,
+    #[error("an entry with `file` sets `{0}` too: it belongs in the file")]
+    FileAlone(String),
     #[error("`default_application` {0:?} is not among `applications`")]
     UnknownDefault(String),
     #[error("`audit_log` is an empty path")]
@@ -341,42 +441,233 @@ enum Invalid {
     MaxInFlight(usize),
 }
 
-impl TryFrom<RawConfig> for Config {
+/// The value of a `file` key: a path, or nothing if the key has no value or an empty one.
+#[derive(Deserialize)]
+#[serde(from = "Option<PathBuf>")]
+struct FilePath(Option<PathBuf>);
+
+impl From<Option<PathBuf>> for FilePath {
+    fn from(path: Option<PathBuf>) -> Self {
+        Self(path.filter(|path| !path.as_os_str().is_empty()))
+    }
+}
+
+/// Reads a key that is present, null or not, as `Some`: only an absent key is `None`.
+fn present<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+/// What an entry of `applications` is (D107).
+#[derive(Deserialize)]
+#[serde(try_from = "RawApplication")]
+enum Entry {
+    Inline(Fields),
+    File(PathBuf),
+}
+
+/// An application as written, inline or in a file, checked on its own. It deserializes from an application file.
+#[derive(Deserialize)]
+#[serde(from = "RawApplicationFile")]
+struct Fields {
+    name: String,
+    directives: String,
+    evaluation_timeout: Option<Interval>,
+    on_timeout: Option<OnTimeout>,
+    /// The coraza-spoa keys it sets that mean nothing here (D30).
+    ignored: Vec<&'static str>,
+}
+
+impl RawApplication {
+    /// The keys that give the application its meaning.
+    fn own_keys(&self) -> [(&'static str, bool); 4] {
+        [
+            ("name", self.name.is_some()),
+            ("directives", self.directives.is_some()),
+            ("evaluation_timeout", self.evaluation_timeout.is_some()),
+            ("on_timeout", self.on_timeout.is_some()),
+        ]
+    }
+
+    /// The coraza-spoa keys that mean nothing here (D30).
+    fn ignored_keys(&self) -> [(&'static str, bool); 5] {
+        [
+            ("response_check", self.response_check.is_some()),
+            ("transaction_ttl_ms", self.transaction_ttl_ms.is_some()),
+            ("log_level", self.log_level.is_some()),
+            ("log_file", self.log_file.is_some()),
+            ("log_format", self.log_format.is_some()),
+        ]
+    }
+}
+
+impl TryFrom<RawApplication> for Entry {
     type Error = Invalid;
 
-    fn try_from(raw: RawConfig) -> Result<Self, Invalid> {
+    /// A `file` that stands alone, or an application.
+    fn try_from(mut raw: RawApplication) -> Result<Self, Invalid> {
+        let Some(file) = raw.file.take() else {
+            return Fields::inline(raw).map(Entry::Inline);
+        };
+        let file = file.0.ok_or(Invalid::EmptyFile)?;
+        let others: Vec<&str> = raw
+            .own_keys()
+            .into_iter()
+            .chain(raw.ignored_keys())
+            .filter(|(_, set)| *set)
+            .map(|(key, _)| key)
+            .collect();
+        if others.is_empty() {
+            Ok(Entry::File(file))
+        } else {
+            Err(Invalid::FileAlone(others.join("`, `")))
+        }
+    }
+}
+
+impl Fields {
+    /// The application that an inline entry holds.
+    fn inline(raw: RawApplication) -> Result<Self, Invalid> {
+        let ignored = raw
+            .ignored_keys()
+            .into_iter()
+            .filter(|(_, set)| *set)
+            .map(|(key, _)| key)
+            .collect();
+        Ok(Self {
+            name: raw.name.ok_or(Invalid::MissingApplicationName)?.0,
+            directives: raw.directives.unwrap_or_default(),
+            evaluation_timeout: raw.evaluation_timeout,
+            on_timeout: raw.on_timeout,
+            ignored,
+        })
+    }
+}
+
+impl From<RawApplicationFile> for Fields {
+    fn from(raw: RawApplicationFile) -> Self {
+        let ignored = raw
+            .ignored_keys()
+            .into_iter()
+            .filter(|(_, set)| *set)
+            .map(|(key, _)| key)
+            .collect();
+        Self {
+            name: raw.name.0,
+            directives: raw.directives.unwrap_or_default(),
+            evaluation_timeout: raw.evaluation_timeout,
+            on_timeout: raw.on_timeout,
+            ignored,
+        }
+    }
+}
+
+impl RawApplicationFile {
+    /// The coraza-spoa keys that mean nothing here (D30).
+    fn ignored_keys(&self) -> [(&'static str, bool); 5] {
+        [
+            ("response_check", self.response_check.is_some()),
+            ("transaction_ttl_ms", self.transaction_ttl_ms.is_some()),
+            ("log_level", self.log_level.is_some()),
+            ("log_file", self.log_file.is_some()),
+            ("log_format", self.log_format.is_some()),
+        ]
+    }
+}
+
+impl TryFrom<String> for Name {
+    type Error = Invalid;
+
+    fn try_from(name: String) -> Result<Self, Invalid> {
+        if name.is_empty() {
+            Err(Invalid::EmptyApplicationName)
+        } else {
+            Ok(Self(name))
+        }
+    }
+}
+
+/// An application with the file it came from, if any.
+struct Resolved {
+    fields: Fields,
+    file: Option<ApplicationFile>,
+}
+
+impl Resolved {
+    /// The file that holds the application: its own, or else the config file `config`.
+    fn origin<'a>(&'a self, config: &'a Path) -> &'a Path {
+        self.file.as_ref().map_or(config, |file| &file.path)
+    }
+}
+
+/// How a file is read from disk: the application files (D107).
+type Reader<'a> = dyn Fn(&Path) -> io::Result<Vec<u8>> + 'a;
+
+/// Reads the regular file `path`: a FIFO or a device would block the load, or never end.
+fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    std::fs::read(path)
+}
+
+/// Reads and parses the application file `path` (D107).
+fn read_application(path: PathBuf, read: &Reader<'_>) -> Result<Resolved, ConfigError> {
+    let bytes = read(&path).map_err(|source| ConfigError::ReadApplication {
+        path: path.clone(),
+        source,
+    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| rejected(&path, error))?;
+    let fields: Fields =
+        serde_saphyr::from_str(text).map_err(|source| parse_error(&path, source))?;
+    Ok(Resolved {
+        fields,
+        file: Some(ApplicationFile { path, bytes }),
+    })
+}
+
+fn parse_error(path: &Path, source: serde_saphyr::Error) -> ConfigError {
+    ConfigError::Parse {
+        path: path.to_owned(),
+        source: Box::new(source),
+    }
+}
+
+/// A [`ConfigError::Parse`] for `reason`, which has no position in the file.
+fn rejected(path: &Path, reason: impl fmt::Display) -> ConfigError {
+    parse_error(path, <serde_saphyr::Error as de::Error>::custom(reason))
+}
+
+impl Config {
+    /// Checks the rules between keys, and builds the config from `raw` and its applications, which are read and
+    /// checked on their own.
+    fn assemble(raw: RawConfig, resolved: Vec<Resolved>) -> Result<Self, Invalid> {
         let mut ignored = Vec::new();
         if raw.log_file.is_some() {
             ignored.push("log_file".to_owned());
         }
-        let mut applications: Vec<Application> = Vec::with_capacity(raw.applications.len());
-        for app in raw.applications {
-            if app.name.is_empty() {
-                return Err(Invalid::EmptyApplicationName);
-            }
-            if applications.iter().any(|known| known.name == app.name) {
-                return Err(Invalid::DuplicateApplication(app.name));
-            }
-            let keys = [
-                ("response_check", app.response_check.is_some()),
-                ("transaction_ttl_ms", app.transaction_ttl_ms.is_some()),
-                ("log_level", app.log_level.is_some()),
-                ("log_file", app.log_file.is_some()),
-                ("log_format", app.log_format.is_some()),
-            ];
-            ignored.extend(
-                keys.into_iter()
-                    .filter(|(_, set)| *set)
-                    .map(|(key, _)| format!("applications.{}.{key}", app.name)),
-            );
+        let mut applications = Vec::with_capacity(resolved.len());
+        for Resolved { fields, file } in resolved {
+            ignored.extend(fields.ignored.iter().map(|key| {
+                let name = &fields.name;
+                match &file {
+                    Some(file) => format!("applications.{name}.{key} in {}", file.path.display()),
+                    None => format!("applications.{name}.{key}"),
+                }
+            }));
             applications.push(Application {
-                name: app.name,
-                directives: app.directives,
-                evaluation_timeout: app
+                name: fields.name,
+                directives: fields.directives,
+                evaluation_timeout: fields
                     .evaluation_timeout
                     .or(raw.evaluation_timeout)
                     .map_or(DEFAULT_EVALUATION_TIMEOUT, |interval| interval.0),
-                on_timeout: app.on_timeout.or(raw.on_timeout).unwrap_or_default(),
+                on_timeout: fields.on_timeout.or(raw.on_timeout).unwrap_or_default(),
+                file,
             });
         }
         if let Some(default) = &raw.default_application
@@ -680,6 +971,260 @@ mod tests {
         );
     }
 
+    /// Parses `text` as `/etc/foulwaf/foulwaf.yaml`, with `files` (full path, content) as the disk.
+    fn parse_with(text: &str, files: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        Config::from_yaml_with(text, Path::new("/etc/foulwaf/foulwaf.yaml"), &|path| {
+            files
+                .iter()
+                .find(|(known, _)| Path::new(known) == path)
+                .map(|(_, content)| content.as_bytes().to_vec())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
+        })
+    }
+
+    fn message_with(text: &str, files: &[(&str, &str)]) -> String {
+        parse_with(text, files).unwrap_err().to_string()
+    }
+
+    const APPLICATION_FILE: &str = "name: api\ndirectives: SecRuleEngine On\n";
+
+    #[test]
+    fn inline_and_file_applications_mix_in_list_order() {
+        let config = parse_with(
+            "bind: 127.0.0.1:1\napplications:\n  - name: web\n  - file: api.yaml\n  - name: admin\n",
+            &[("/etc/foulwaf/api.yaml", APPLICATION_FILE)],
+        )
+        .unwrap();
+        let names: Vec<_> = config
+            .applications
+            .iter()
+            .map(|app| app.name.as_str())
+            .collect();
+        assert_eq!(names, ["web", "api", "admin"]);
+        assert_eq!(config.applications[0].file, None);
+        assert_eq!(config.applications[1].directives, "SecRuleEngine On");
+        assert_eq!(config.applications[2].file, None);
+        let file = config.applications[1].file.as_ref().unwrap();
+        assert_eq!(file.bytes, APPLICATION_FILE.as_bytes());
+    }
+
+    #[test]
+    fn a_relative_file_is_relative_to_the_config_directory_and_an_absolute_one_is_kept() {
+        let config = parse_with(
+            "bind: 127.0.0.1:1\napplications:\n  - file: apps/a.yaml\n  - file: /srv/b.yaml\n  - file: ../c.yaml\n",
+            &[
+                ("/etc/foulwaf/apps/a.yaml", "name: a\n"),
+                ("/srv/b.yaml", "name: b\n"),
+                ("/etc/foulwaf/../c.yaml", "name: c\n"),
+            ],
+        )
+        .unwrap();
+        let paths: Vec<_> = config
+            .applications
+            .iter()
+            .map(|app| app.file.as_ref().unwrap().path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                Path::new("/etc/foulwaf/apps/a.yaml"),
+                Path::new("/srv/b.yaml"),
+                Path::new("/etc/foulwaf/../c.yaml"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_application_file_takes_the_top_level_budget_and_reports_what_it_ignores() {
+        let config = parse_with(
+            "bind: 127.0.0.1:1\nevaluation_timeout: 7ms\non_timeout: pass\napplications:\n  - file: a.yaml\n  - file: b.yaml\n",
+            &[
+                ("/etc/foulwaf/a.yaml", "name: a\nlog_level: debug\n"),
+                (
+                    "/etc/foulwaf/b.yaml",
+                    "name: b\nevaluation_timeout: 9ms\non_timeout: error\n",
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            config.applications[0].evaluation_timeout,
+            Duration::from_millis(7)
+        );
+        assert_eq!(config.applications[0].on_timeout, OnTimeout::Pass);
+        assert_eq!(
+            config.applications[1].evaluation_timeout,
+            Duration::from_millis(9)
+        );
+        assert_eq!(config.applications[1].on_timeout, OnTimeout::Error);
+        assert_eq!(
+            config.ignored_keys(),
+            ["applications.a.log_level in /etc/foulwaf/a.yaml"]
+        );
+    }
+
+    #[test]
+    fn a_missing_application_file_is_named() {
+        let error = parse_with(
+            "bind: 127.0.0.1:1\napplications:\n  - file: gone.yaml\n",
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(error, ConfigError::ReadApplication { .. }));
+        assert_eq!(
+            error.to_string(),
+            "cannot read application file /etc/foulwaf/gone.yaml: no such file"
+        );
+    }
+
+    #[test]
+    fn an_application_file_that_is_not_a_regular_file_is_refused() {
+        let text = "bind: 127.0.0.1:1\napplications:\n  - file: /dev/null\n";
+        let error = Config::from_yaml(text, Path::new("/etc/foulwaf/foulwaf.yaml")).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::ReadApplication { .. }),
+            "{error}"
+        );
+        assert!(error.to_string().contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn a_bad_application_file_is_named_with_its_line() {
+        let text = "bind: 127.0.0.1:1\napplications:\n  - file: bad.yaml\n";
+        let broken = message_with(
+            text,
+            &[("/etc/foulwaf/bad.yaml", "name: a\ndirectives: [\n")],
+        );
+        assert!(broken.contains("/etc/foulwaf/bad.yaml"), "{broken}");
+        assert!(!broken.contains("foulwaf.yaml"), "{broken}");
+        assert!(broken.contains("line 2 column 13"), "{broken}");
+        let unknown = message_with(text, &[("/etc/foulwaf/bad.yaml", "name: a\nbogus: 1\n")]);
+        assert!(unknown.contains("/etc/foulwaf/bad.yaml"), "{unknown}");
+        assert!(unknown.contains("bogus"), "{unknown}");
+        assert!(unknown.contains("line 2"), "{unknown}");
+        let wrong_type = message_with(text, &[("/etc/foulwaf/bad.yaml", "- name: a\n")]);
+        assert!(wrong_type.contains("/etc/foulwaf/bad.yaml"), "{wrong_type}");
+    }
+
+    #[test]
+    fn an_application_file_holds_one_named_application() {
+        let text = "bind: 127.0.0.1:1\napplications:\n  - file: a.yaml\n";
+        let at = |content| message_with(text, &[("/etc/foulwaf/a.yaml", content)]);
+        let missing = at("directives: x\n");
+        assert!(missing.contains("missing field `name`"), "{missing}");
+        assert!(missing.contains("line 1"), "{missing}");
+        let empty = at("directives: x\nname: ''\n");
+        assert!(empty.contains("empty `name`"), "{empty}");
+        assert!(empty.contains("line 2"), "{empty}");
+        let nested = at("name: a\nfile: b.yaml\n");
+        assert!(nested.contains("unknown field `file`"), "{nested}");
+        assert!(nested.contains("line 2"), "{nested}");
+        assert!(at("name: a\n---\nname: b\n").contains("a.yaml"));
+    }
+
+    #[test]
+    fn an_application_entry_without_a_name_is_reported_at_its_line() {
+        let error = message("bind: 127.0.0.1:1\napplications:\n  - name: a\n  - directives: x\n");
+        assert!(error.contains("no `name`"), "{error}");
+        assert!(error.contains("line 4"), "{error}");
+    }
+
+    #[test]
+    fn a_file_with_no_path_is_refused() {
+        for value in ["~", "''", "null", "\"\""] {
+            let text = format!("bind: 127.0.0.1:1\napplications:\n  - file: {value}\n");
+            let error = message_with(&text, &[]);
+            assert!(
+                error.contains("`file` is an empty path"),
+                "{value}: {error}"
+            );
+            assert!(error.contains("line 3"), "{value}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_entry_with_a_file_holds_nothing_else() {
+        for (key, value) in [
+            ("name", "a"),
+            ("directives", "x"),
+            ("evaluation_timeout", "1s"),
+            ("on_timeout", "pass"),
+            ("response_check", "true"),
+            ("transaction_ttl_ms", "1"),
+            ("log_level", "info"),
+            ("log_file", "/dev/null"),
+            ("log_format", "json"),
+        ] {
+            let text =
+                format!("bind: 127.0.0.1:1\napplications:\n  - file: a.yaml\n    {key}: {value}\n");
+            let error = message_with(&text, &[("/etc/foulwaf/a.yaml", "name: a\n")]);
+            assert!(
+                error.contains(&format!("sets `{key}` too")),
+                "{key}: {error}"
+            );
+            assert!(error.contains("foulwaf.yaml"), "{key}: {error}");
+            assert!(error.contains("line 3"), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_same_name_twice_is_refused_across_files_and_names_both() {
+        let files = [
+            ("/etc/foulwaf/a.yaml", "name: x\n"),
+            ("/etc/foulwaf/b.yaml", "name: x\n"),
+        ];
+        let two_files = message_with(
+            "bind: 127.0.0.1:1\napplications:\n  - file: a.yaml\n  - file: b.yaml\n",
+            &files,
+        );
+        assert!(
+            two_files.contains("invalid config /etc/foulwaf/b.yaml"),
+            "{two_files}"
+        );
+        assert!(two_files.contains("\"x\" is defined twice"), "{two_files}");
+        assert!(
+            two_files.contains("first in /etc/foulwaf/a.yaml"),
+            "{two_files}"
+        );
+        let inline_first = message_with(
+            "bind: 127.0.0.1:1\napplications:\n  - name: x\n  - file: a.yaml\n",
+            &files,
+        );
+        assert!(
+            inline_first.contains("invalid config /etc/foulwaf/a.yaml"),
+            "{inline_first}"
+        );
+        assert!(
+            inline_first.contains("first in /etc/foulwaf/foulwaf.yaml"),
+            "{inline_first}"
+        );
+        let file_first = message_with(
+            "bind: 127.0.0.1:1\napplications:\n  - file: a.yaml\n  - name: x\n",
+            &files,
+        );
+        assert!(
+            file_first.contains("invalid config /etc/foulwaf/foulwaf.yaml"),
+            "{file_first}"
+        );
+        assert!(
+            file_first.contains("first in /etc/foulwaf/a.yaml"),
+            "{file_first}"
+        );
+    }
+
+    #[test]
+    fn the_default_application_may_be_in_a_file() {
+        let config = parse_with(
+            "bind: 127.0.0.1:1\ndefault_application: api\napplications:\n  - file: api.yaml\n",
+            &[("/etc/foulwaf/api.yaml", APPLICATION_FILE)],
+        )
+        .unwrap();
+        assert_eq!(
+            config.select(None).map(|app| app.name.as_str()),
+            Some("api")
+        );
+    }
+
     #[test]
     fn select_falls_back_to_the_default() {
         let config = parse(
@@ -794,6 +1339,26 @@ mod properties {
         ignored: Vec<&'static str>,
         evaluation_timeout: Option<(String, Duration)>,
         on_timeout: Option<(&'static str, OnTimeout)>,
+        /// Written in a file of its own, and not inline.
+        in_file: bool,
+    }
+
+    impl Written {
+        /// The keys of the application, one per line.
+        fn keys(&self) -> Vec<String> {
+            let mut keys = vec![
+                format!("name: {}", quoted(&self.name)),
+                format!("directives: {}", quoted(&self.directives)),
+            ];
+            keys.extend(self.ignored.iter().map(|key| format!("{key}: 1")));
+            if let Some((interval, _)) = &self.evaluation_timeout {
+                keys.push(format!("evaluation_timeout: {interval}"));
+            }
+            if let Some((answer, _)) = self.on_timeout {
+                keys.push(format!("on_timeout: {answer}"));
+            }
+            keys
+        }
     }
 
     fn applications() -> impl Strategy<Value = Vec<Written>> {
@@ -804,6 +1369,7 @@ mod properties {
                 prop::sample::subsequence(&IGNORED[..], 0..=IGNORED.len()),
                 prop::option::of(interval()),
                 on_timeout(),
+                any::<bool>(),
             ),
             0..4,
         )
@@ -811,12 +1377,15 @@ mod properties {
             applications
                 .into_iter()
                 .map(
-                    |(name, (directives, ignored, evaluation_timeout, on_timeout))| Written {
-                        name,
-                        directives,
-                        ignored,
-                        evaluation_timeout,
-                        on_timeout,
+                    |(name, (directives, ignored, evaluation_timeout, on_timeout, in_file))| {
+                        Written {
+                            name,
+                            directives,
+                            ignored,
+                            evaluation_timeout,
+                            on_timeout,
+                            in_file,
+                        }
                     },
                 )
                 .collect()
@@ -845,8 +1414,9 @@ mod properties {
             ]),
             metrics_bind in prop::option::of(address()),
             reload in prop::option::of(interval()),
-        ) -> (String, Config) {
+        ) -> (String, Vec<(PathBuf, Vec<u8>)>, Config) {
             let mut text = String::new();
+            let mut files = Vec::new();
             let mut line = |line: String| {
                 text.push_str(&line);
                 text.push('\n');
@@ -865,18 +1435,25 @@ mod properties {
                 line(format!("default_application: {}", quoted(default)));
             }
             line(if applications.is_empty() { "applications: []" } else { "applications:" }.to_owned());
-            for application in &applications {
-                line(format!("  - name: {}", quoted(&application.name)));
-                line(format!("    directives: {}", quoted(&application.directives)));
-                for key in &application.ignored {
-                    line(format!("    {key}: 1"));
-                    ignored.push(format!("applications.{}.{key}", application.name));
-                }
-                if let Some((interval, _)) = &application.evaluation_timeout {
-                    line(format!("    evaluation_timeout: {interval}"));
-                }
-                if let Some((answer, _)) = application.on_timeout {
-                    line(format!("    on_timeout: {answer}"));
+            let mut application_files = Vec::new();
+            for (index, application) in applications.iter().enumerate() {
+                if application.in_file {
+                    let path = PathBuf::from(format!("/etc/foulwaf/application-{index}.yaml"));
+                    let bytes = application.keys().join("\n").into_bytes();
+                    files.push((path.clone(), bytes.clone()));
+                    line(format!("  - file: application-{index}.yaml"));
+                    for key in &application.ignored {
+                        ignored.push(format!("applications.{}.{key} in {}", application.name, path.display()));
+                    }
+                    application_files.push(Some(ApplicationFile { path, bytes }));
+                } else {
+                    for (at, key) in application.keys().into_iter().enumerate() {
+                        line(format!("{}{key}", if at == 0 { "  - " } else { "    " }));
+                    }
+                    for key in &application.ignored {
+                        ignored.push(format!("applications.{}.{key}", application.name));
+                    }
+                    application_files.push(None);
                 }
             }
             line(format!("workers: {workers}"));
@@ -905,7 +1482,8 @@ mod properties {
                 default_application,
                 applications: applications
                     .into_iter()
-                    .map(|written| Application {
+                    .zip(application_files)
+                    .map(|(written, file)| Application {
                         name: written.name,
                         directives: written.directives,
                         evaluation_timeout: written
@@ -913,6 +1491,7 @@ mod properties {
                             .or_else(|| evaluation_timeout.clone())
                             .map_or(DEFAULT_EVALUATION_TIMEOUT, |(_, duration)| duration),
                         on_timeout: written.on_timeout.or(on_timeout).map_or(OnTimeout::Error, |(_, answer)| answer),
+                        file,
                     })
                     .collect(),
                 workers: NonZeroUsize::new(workers).expect("one or more"),
@@ -928,7 +1507,7 @@ mod properties {
                 reload_check_interval: reload.map(|(_, duration)| duration),
                 ignored,
             };
-            (text, config)
+            (text, files, config)
         }
     }
 
@@ -936,8 +1515,14 @@ mod properties {
         /// Any config written as YAML parses back to itself, and warns of exactly the keys it ignores.
         #[test]
         fn a_written_config_parses_back(config in config()) {
-            let (text, config) = config;
-            let parsed = Config::from_yaml(&text, Path::new("test.yaml"));
+            let (text, files, config) = config;
+            let parsed = Config::from_yaml_with(&text, Path::new("/etc/foulwaf/test.yaml"), &|path| {
+                files
+                    .iter()
+                    .find(|(known, _)| known == path)
+                    .map(|(_, bytes)| bytes.clone())
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
+            });
             prop_assert_eq!(parsed.map_err(|error| error.to_string()), Ok(config), "{}", text);
         }
 

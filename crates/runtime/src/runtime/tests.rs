@@ -403,3 +403,261 @@ fn check_fails_where_a_start_fails_and_touches_nothing() {
     assert!(Runtime::check(&config_file(&extra, "")).is_ok());
     assert!(!audit.exists(), "a check opens no audit log");
 }
+
+/// A second rule, so that a program with it counts one more request operation than one without.
+const SECOND_RULE: &str = r#"SecRule ARGS "@rx y" "id:2,phase:2,pass""#;
+
+/// Whether a reload error is the one a test expects.
+type Expected = fn(&LoadError) -> bool;
+
+/// A config in `dir` whose only application is the file `apps/main.yaml`, holding `directives`.
+fn write_application_file(dir: &std::path::Path, directives: &str) -> PathBuf {
+    let path = dir.join("foulwaf.yaml");
+    std::fs::create_dir_all(dir.join("apps")).unwrap();
+    std::fs::write(
+        &path,
+        "bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\ndefault_application: main\napplications:\n  - file: apps/main.yaml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("apps/main.yaml"),
+        format!("name: main\ndirectives: {directives:?}\n"),
+    )
+    .unwrap();
+    path
+}
+
+/// An evaluator that sends the request operations of the program that runs each request.
+fn counting() -> (Arc<Evaluator>, Receiver<usize>) {
+    let (sender, receiver) = mpsc::channel();
+    let evaluator: Arc<Evaluator> =
+        Arc::new(move |program: &Program, _: &Request, _: Option<Instant>| {
+            sender
+                .send(program.request_ops())
+                .expect("the test listens");
+            Ok(Evaluation::default())
+        });
+    (evaluator, receiver)
+}
+
+/// The request operations of the program that serves a request now.
+fn rules_served(runtime: &Runtime, seen: &Receiver<usize>) -> usize {
+    runtime
+        .submit(request("probe"))
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap();
+    seen.recv_timeout(WAIT).unwrap()
+}
+
+#[test]
+fn a_relative_include_in_an_application_file_is_relative_to_that_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("apps")).unwrap();
+    // The same name in two directories: one rule beside the config, two beside the application file.
+    std::fs::write(dir.path().join("shared.conf"), format!("{RULE}\n")).unwrap();
+    std::fs::write(
+        dir.path().join("apps/shared.conf"),
+        format!("{RULE}\n{SECOND_RULE}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("apps/api.yaml"),
+        "name: api\ndirectives: Include shared.conf\n",
+    )
+    .unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    std::fs::write(
+        &path,
+        "bind: 127.0.0.1:9000\napplications:\n  - name: web\n    directives: Include shared.conf\n  - file: apps/api.yaml\n",
+    )
+    .unwrap();
+
+    let loaded = crate::loader::load(&ConfigFile::read(&path).unwrap()).unwrap();
+    let rules: Vec<_> = loaded
+        .applications
+        .iter()
+        .map(|app| (&*app.name, app.program.request_ops()))
+        .collect();
+    assert_eq!(rules, [("web", 1), ("api", 2)]);
+}
+
+#[test]
+fn an_include_in_an_application_file_that_matches_nothing_fails_to_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), &format!("Include rules/*.cof\n{RULE}"));
+    let error = crate::loader::load(&ConfigFile::read(&path).unwrap()).unwrap_err();
+    assert!(
+        matches!(&error, LoadError::IncludeMatchesNothing { application, pattern }
+            if application == "main" && pattern == "rules/*.cof"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_reload_re_reads_a_changed_application_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), RULE);
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let first = runtime.sha256();
+    assert_eq!(rules_served(&runtime, &seen), 1);
+
+    // Only the application file changes: the config file is the same bytes.
+    write_application_file(dir.path(), &format!("{RULE}\n{SECOND_RULE}"));
+    let outcome = runtime.reload().unwrap();
+    assert!(outcome.changed);
+    assert_ne!(outcome.sha256, first);
+    assert_eq!(rules_served(&runtime, &seen), 2);
+
+    assert!(!runtime.reload().unwrap().changed);
+}
+
+#[test]
+fn the_poller_reloads_when_only_an_application_file_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), RULE);
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let first = runtime.sha256();
+
+    std::fs::write(
+        dir.path().join("apps/main.yaml"),
+        format!(
+            "name: main\ndirectives: {:?}\n",
+            format!("{RULE}\n{SECOND_RULE}")
+        ),
+    )
+    .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while runtime.sha256() == first && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_ne!(runtime.sha256(), first);
+    assert_eq!(rules_served(&runtime, &seen), 2);
+}
+
+#[test]
+fn a_reload_with_a_broken_application_file_keeps_the_old_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), RULE);
+    let application = dir.path().join("apps/main.yaml");
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let before = runtime.sha256();
+
+    // Each way a file breaks, and the error it gives.
+    let cases: [(&str, Expected); 3] = [
+        (
+            "name: [\n",
+            |error| matches!(error, LoadError::Config(ConfigError::Parse { path, .. }) if path.ends_with("apps/main.yaml")),
+        ),
+        ("name: main\nbogus: 1\n", |error| {
+            matches!(error, LoadError::Config(ConfigError::Parse { path, .. }) if path.ends_with("apps/main.yaml"))
+                && error.to_string().contains("bogus")
+        }),
+        // The engine's `{file}:{line}` names the directives, and not a line of the YAML file (D107).
+        ("name: main\ndirectives: SecNoSuchDirective\n", |error| {
+            matches!(error, LoadError::Compile { .. })
+                && error.to_string().contains("apps/main.yaml#directives:1")
+        }),
+    ];
+    for (broken, expected) in cases {
+        std::fs::write(&application, broken).unwrap();
+        let error = runtime.reload().unwrap_err();
+        assert!(expected(&error), "{broken:?}: {error}");
+        assert_eq!(runtime.sha256(), before);
+        assert_eq!(rules_served(&runtime, &seen), 1);
+    }
+    std::fs::remove_file(&application).unwrap();
+    let error = runtime.reload().unwrap_err();
+    assert!(
+        matches!(&error, LoadError::Config(ConfigError::ReadApplication { path, .. }) if path.ends_with("apps/main.yaml")),
+        "{error}"
+    );
+    assert_eq!(runtime.sha256(), before);
+    assert_eq!(rules_served(&runtime, &seen), 1);
+    assert_eq!(runtime.stats().reload_failed, 4);
+}
+
+#[test]
+fn the_poller_keeps_the_old_rules_while_an_application_file_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), RULE);
+    let application = dir.path().join("apps/main.yaml");
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let before = runtime.sha256();
+
+    std::fs::remove_file(&application).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while runtime.stats().reload_failed == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(runtime.stats().reload_failed >= 1);
+    assert_eq!(runtime.sha256(), before);
+    assert_eq!(rules_served(&runtime, &seen), 1);
+
+    // The file comes back, changed: the poller loads it.
+    write_application_file(dir.path(), &format!("{RULE}\n{SECOND_RULE}"));
+    let deadline = Instant::now() + WAIT;
+    while runtime.sha256() == before && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_ne!(runtime.sha256(), before);
+    assert_eq!(rules_served(&runtime, &seen), 2);
+}
+
+#[test]
+fn an_application_file_may_be_absolute_or_outside_the_config_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    for (sub, rules) in [
+        ("one", RULE.to_owned()),
+        ("two", format!("{RULE}\n{SECOND_RULE}")),
+    ] {
+        std::fs::create_dir(dir.path().join(sub)).unwrap();
+        std::fs::write(
+            dir.path().join(sub).join("shared.conf"),
+            format!("{rules}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(sub).join("app.yaml"),
+            format!("name: {sub}\ndirectives: Include shared.conf\n"),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir(dir.path().join("conf")).unwrap();
+    let path = dir.path().join("conf/foulwaf.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            "bind: 127.0.0.1:9000\napplications:\n  - file: {}\n  - file: ../two/app.yaml\n",
+            dir.path().join("one/app.yaml").display()
+        ),
+    )
+    .unwrap();
+
+    let loaded = crate::loader::load(&ConfigFile::read(&path).unwrap()).unwrap();
+    let rules: Vec<_> = loaded
+        .applications
+        .iter()
+        .map(|app| (&*app.name, app.program.request_ops()))
+        .collect();
+    assert_eq!(rules, [("one", 1), ("two", 2)]);
+}
+
+#[test]
+fn check_compiles_the_application_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), RULE);
+    assert!(Runtime::check(&ConfigFile::read(&path).unwrap()).is_ok());
+
+    write_application_file(dir.path(), "SecNoSuchDirective");
+    let error = Runtime::check(&ConfigFile::read(&path).unwrap()).unwrap_err();
+    assert!(
+        matches!(&error, LoadError::Compile { .. })
+            && error.to_string().contains("apps/main.yaml#directives:1"),
+        "{error}"
+    );
+}
