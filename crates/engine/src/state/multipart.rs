@@ -1,34 +1,39 @@
-//! The `multipart` body processor: a `multipart/form-data` body read as Coraza reads it.
+//! The `multipart` body processor: a `multipart/*` body read as Coraza reads it.
 //!
-//! This is `ProcessRequest` of `coraza 4e7f9751:internal/bodyprocessors/multipart.go:22-203`, over a port of the
-//! reader it calls, Go's `mime/multipart` (D68). Coraza keeps no parser of its own: what a part is, where it ends,
-//! what its header says and which errors a body raises are the standard library's, so the port is of the library,
-//! quirks included.
+//! This is `ProcessRequest` of `coraza v3.9.0:internal/bodyprocessors/multipart.go:27-351`, over a port of the
+//! reader it calls, Go's `mime/multipart` (D68). What a part is, where it ends and what its header says are the
+//! standard library's, so the port is of the library, quirks included; around it, Coraza flags every shape of the
+//! body that other parsers read differently (D128).
 //!
 //! # Layout
 //!
 //! - `window`: `bufio.Reader`, because the reader's answers depend on its 4096-byte window.
 //! - `header`: `net/textproto`'s `readMIMEHeader`.
 //! - `media`: `mime.ParseMediaType`.
+//! - `params`: Coraza's own readings of a parameter list.
 //! - `disposition`: `FormName` and Coraza's `originFileName`.
-//! - `reader`: `multipart.Reader`.
-//! - `qp`: `quotedprintable.Reader`, for a part marked `Content-Transfer-Encoding: quoted-printable`.
+//! - `reader`: `multipart.Reader`, read with `NextRawPart`: the bytes as sent.
+//! - `lines`: the scanners Coraza puts between the body and the reader.
+//! - `qp`: `quotedprintable.Reader`, for a field marked `Content-Transfer-Encoding: quoted-printable`.
 //!
 //! # What it fills
 //!
-//! `ARGS_POST` (a part with no file name: its form name and its content), `FILES` (each file name, with the
-//! plain one too when `filename*` chose another), `FILES_NAMES` (the form name of each file part),
-//! `FILES_COMBINED_SIZE`, `MULTIPART_PART_HEADERS` (`Key: value` of every header of every part, under the part's
-//! form name), `MULTIPART_DUPLICATE_PART_HEADER`, `MULTIPART_INVALID_QUOTING` and `MULTIPART_STRICT_ERROR`. Coraza
-//! fills more (`MULTIPART_NAME`, `MULTIPART_FILENAME`, `FILES_SIZES`, ...); no rule of the profile reads them (D2).
-//! **`REQUEST_BODY` stays unset**, as in Coraza.
+//! `ARGS_POST` (the form name and the content of each field, up to `SecArgumentsLimit`, and its decoding too when
+//! it is quoted-printable), `FILES` (each file name, under the form name), `FILES_NAMES` (the form name of each file
+//! part, under itself), `FILES_COMBINED_SIZE`, `MULTIPART_PART_HEADERS` (`Key: value` of every header of every
+//! part, under the part's form name), `ARGUMENTS_LIMIT_REACHED`, `MULTIPART_DUPLICATE_PART_HEADER`,
+//! `MULTIPART_INVALID_QUOTING` and `MULTIPART_STRICT_ERROR`. Coraza fills more (`MULTIPART_NAME`,
+//! `MULTIPART_FILENAME`, `FILES_SIZES`, ...); no rule of the profile reads them (D2). **`REQUEST_BODY` stays
+//! unset**, as in Coraza.
 //!
 //! File content is never kept: Coraza copies it to a temporary file, and only its size counts here (D10). A field's
 //! content is copied, because the values of `ARGS_POST` are owned (D57).
 
 mod disposition;
 mod header;
+mod lines;
 mod media;
+mod params;
 mod qp;
 mod reader;
 mod window;
@@ -36,17 +41,26 @@ mod window;
 #[cfg(test)]
 mod tests;
 
-use std::borrow::Cow;
+use std::num::NonZeroUsize;
 
-use self::reader::{Ending, NextError, Reader};
+use self::header::Header;
+use self::reader::{Ending, NextError, Part, Reader};
+
+/// `SecUploadFileLimit` when no directive says (`coraza v3.9.0:internal/corazawaf/waf.go:387`): the file parts
+/// past it are still read, and are a strict error.
+const UPLOAD_FILE_LIMIT: usize = 100;
 
 /// What the processor found, whole or up to the point it failed.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a variable of its own, set apart from the others"
+)]
 pub(super) struct Parsed {
     /// `ARGS_POST`: the form name and the content of each field.
     pub(super) fields: Vec<(Vec<u8>, Vec<u8>)>,
-    /// `FILES`: each file name.
-    pub(super) files: Vec<Vec<u8>>,
+    /// `FILES`: the form name and a file name of each file part.
+    pub(super) files: Vec<(Vec<u8>, Vec<u8>)>,
     /// `FILES_NAMES`: the form name of each file part.
     pub(super) files_names: Vec<Vec<u8>>,
     /// `MULTIPART_PART_HEADERS`: the form name of the part and `Key: value`. Go's map gives a part's headers in a
@@ -54,6 +68,8 @@ pub(super) struct Parsed {
     pub(super) part_headers: Vec<(Vec<u8>, Vec<u8>)>,
     /// `FILES_COMBINED_SIZE`, once a part was read.
     pub(super) combined_size: Option<u64>,
+    /// `ARGUMENTS_LIMIT_REACHED` is `1`: a field past `SecArgumentsLimit` was dropped.
+    pub(super) arguments_limit_reached: bool,
     /// `MULTIPART_STRICT_ERROR` is `1`.
     pub(super) strict_error: bool,
     /// `MULTIPART_DUPLICATE_PART_HEADER` is `1`.
@@ -84,8 +100,53 @@ fn is_cut_header(error: &NextError, cut: Cut) -> bool {
         )
 }
 
+/// `isNestedMultipart`: a part header says the part is a multipart body with a boundary.
+fn is_nested_multipart(key: &[u8], value: &[u8]) -> bool {
+    use crate::state::gostr::trim_unicode;
+    use crate::transform::Transformation;
+
+    if !trim_unicode(key).eq_ignore_ascii_case(b"Content-Type") {
+        return false;
+    }
+    let lowered = Transformation::Lowercase.apply(value).value;
+    reader::find(&lowered, b"multipart/").is_some() && reader::find(&lowered, b"boundary").is_some()
+}
+
+/// The fields of the body, counted against `SecArgumentsLimit` (`addCountedField`, `multipart.go:87-97`).
+struct Fields {
+    limit: NonZeroUsize,
+    stored: usize,
+}
+
+impl Fields {
+    /// `addCountedField` and `addField` (`multipart.go:373-385`): a quoted-printable value is added decoded too, when
+    /// that differs; the decoding keeps what it read up to an error.
+    fn add(&mut self, parsed: &mut Parsed, name: Vec<u8>, value: &[u8], quoted_printable: bool) {
+        if self.stored >= self.limit.get() {
+            parsed.arguments_limit_reached = true;
+            return;
+        }
+        if quoted_printable {
+            let decoded = qp::decode(value);
+            if decoded != value {
+                parsed.fields.push((name.clone(), value.to_vec()));
+                parsed.fields.push((name, decoded));
+                self.stored = self.stored.saturating_add(1);
+                return;
+            }
+        }
+        parsed.fields.push((name, value.to_vec()));
+        self.stored = self.stored.saturating_add(1);
+    }
+}
+
 /// `ProcessRequest`.
-pub(super) fn read(body: &[u8], content_type: &[u8], cut: Cut) -> Parsed {
+pub(super) fn read(
+    body: &[u8],
+    content_type: &[u8],
+    cut: Cut,
+    argument_limit: NonZeroUsize,
+) -> Parsed {
     let mut parsed = Parsed::default();
     let media = match media::parse(content_type) {
         Ok(media) => media,
@@ -99,100 +160,207 @@ pub(super) fn read(body: &[u8], content_type: &[u8], cut: Cut) -> Parsed {
         parsed.error = Some(b"not a multipart body".to_vec());
         return parsed;
     }
-    let mut reader = Reader::new(body, media.param(b"boundary"));
-    let mut total = 0_u64;
-    loop {
-        let mut part = match reader.next_part() {
-            Ok(part) => part,
-            Err(NextError::Eof) => break,
-            // A body cut inside a boundary line is the end of what was buffered, not a malformed one.
-            Err(NextError::WrappedEof) if cut.flagged => break,
-            Err(NextError::WrappedEof) => {
-                return fail(parsed, b"multipart: NextPart: EOF".to_vec());
-            }
-            Err(ref error) if is_cut_header(error, cut) => break,
-            Err(NextError::Malformed { message, .. } | NextError::Failed(message)) => {
-                return fail(parsed, message);
-            }
-        };
-        let quoted_printable = part
-            .header
-            .get(b"Content-Transfer-Encoding")
-            .is_some_and(|value| value.eq_ignore_ascii_case(b"quoted-printable"));
-        if quoted_printable {
-            part.header.delete(b"Content-Transfer-Encoding");
-        }
-        let disposition = part.header.get(b"Content-Disposition").unwrap_or_default();
-        let name = disposition::form_name(disposition);
-
-        let mut duplicate_header = false;
-        for (key, values) in part.header.iter() {
-            duplicate_header |= values.len() > 1;
-            for value in values {
-                let mut line = key.to_vec();
-                line.extend_from_slice(b": ");
-                line.extend_from_slice(value);
-                parsed.part_headers.push((name.clone(), line));
+    if params::has_backslash_before_closing_quote(content_type)
+        || params::unquoted_boundary_needs_quoting(content_type)
+    {
+        parsed.invalid_quoting = true;
+        parsed.strict_error = true;
+    }
+    let boundary = media.param(b"boundary");
+    // A parser that finds the boundary by searching the text frames the body otherwise.
+    if params::substring_boundary(content_type) != boundary {
+        parsed.strict_error = true;
+    }
+    let mut delimiter = b"--".to_vec();
+    delimiter.extend_from_slice(boundary);
+    // The scanners whose answer Coraza reads once the body went through them whole, however the read ends
+    // (`multipart.go:57-71`).
+    if lines::folded_header(body, &delimiter) || lines::stray_delimiter(body, &delimiter) {
+        parsed.strict_error = true;
+    }
+    let mut fields = Fields {
+        limit: argument_limit,
+        stored: 0,
+    };
+    match read_parts(&mut parsed, &mut fields, body, boundary, &delimiter, cut) {
+        // A framing line ends in `\n` alone next to `\r\n` lines (`multipart.go:338-349`), read once the parts are.
+        Ok(()) => {
+            if lines::mixed_line_ends(body, &delimiter) {
+                parsed.strict_error = true;
             }
         }
-        let origin = disposition::origin(disposition);
-        if duplicate_header || origin.duplicate_param {
-            parsed.duplicate_part_header = true;
-        }
-        if origin.invalid_quoting {
-            parsed.invalid_quoting = true;
-        }
-        if duplicate_header || origin.duplicate_param || origin.malformed || origin.invalid_quoting
-        {
+        // Every error the processor returns sets `MULTIPART_STRICT_ERROR`.
+        Err(message) => {
             parsed.strict_error = true;
-        }
-
-        let (content, ending): (Cow<'_, [u8]>, Ending) = if quoted_printable {
-            let decoded = qp::decode(part.body.bytes, part.body.end, part.body.last_read_had_data);
-            (Cow::Owned(decoded.bytes), decoded.ending)
-        } else {
-            (Cow::Borrowed(part.body.bytes), part.body.end.into())
-        };
-        let filename = if origin.filename.is_empty() {
-            &origin.alt_filename
-        } else {
-            &origin.filename
-        };
-        let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
-        let mut last = false;
-        match ending {
-            Ending::Done => {}
-            Ending::UnexpectedEof => {
-                last = true;
-                if !cut.flagged {
-                    parsed.strict_error = true;
-                }
-            }
-            Ending::Failed(message) => return fail(parsed, message),
-        }
-        total = total.saturating_add(size);
-        if filename.is_empty() {
-            // A field.
-            parsed.fields.push((name, content.into_owned()));
-        } else {
-            // A file: its size counts, its content is not kept.
-            parsed.files.push(filename.clone());
-            if !origin.alt_filename.is_empty() && origin.alt_filename != *filename {
-                parsed.files.push(origin.alt_filename.clone());
-            }
-            parsed.files_names.push(name);
-        }
-        parsed.combined_size = Some(total);
-        if last {
-            break;
+            parsed.error = Some(message);
         }
     }
     parsed
 }
 
-/// The processor returned `message`: `MULTIPART_STRICT_ERROR` is set, as every error of the reader sets it.
-fn fail(mut parsed: Parsed, message: Vec<u8>) -> Parsed {
-    parsed.strict_error = true;
-    parsed.error = Some(message);
-    parsed
+/// `flagUnexpectedEOF` (`multipart.go:562-567`): a body that ends inside a part, unless it was cut.
+const fn flag_unexpected_eof(parsed: &mut Parsed, cut: Cut) {
+    parsed.strict_error |= !cut.flagged;
+}
+
+/// The loop of `ProcessRequest` (`multipart.go:99-337`): `Err` is the error it returns.
+fn read_parts(
+    parsed: &mut Parsed,
+    fields: &mut Fields,
+    body: &[u8],
+    boundary: &[u8],
+    delimiter: &[u8],
+    cut: Cut,
+) -> Result<(), Vec<u8>> {
+    let too_long = lines::header_line_too_long(body, delimiter);
+    let mut reader = Reader::new(body, boundary);
+    let mut tally = Tally::default();
+    loop {
+        let next = reader.next_part();
+        // The line check has seen what the reader took in, every header line of the part included.
+        if too_long.is_some_and(|at| at < reader.pulled()) {
+            parsed.strict_error = true;
+        }
+        let part = match next {
+            Ok(part) => part,
+            Err(NextError::Eof) => {
+                // One `--boundary` per part and the closing one: more is text a parser may read as a delimiter.
+                if !boundary.is_empty()
+                    && lines::count(body, delimiter) > tally.parts.saturating_add(1)
+                {
+                    parsed.strict_error = true;
+                }
+                // The end of the body inside a header block is an `io.EOF` too, and no closing delimiter.
+                let mut closing = delimiter.to_vec();
+                closing.extend_from_slice(b"--");
+                if !lines::closing_seen(body, &closing) {
+                    flag_unexpected_eof(parsed, cut);
+                }
+                return Ok(());
+            }
+            // A body cut inside a boundary line is the end of what was buffered, not a malformed one.
+            Err(NextError::WrappedEof) if cut.flagged => return Ok(()),
+            Err(ref error) if is_cut_header(error, cut) => return Ok(()),
+            Err(NextError::WrappedEof) => return Err(b"multipart: NextPart: EOF".to_vec()),
+            Err(NextError::Malformed { message, .. } | NextError::Failed(message)) => {
+                return Err(message);
+            }
+        };
+        tally.parts = tally.parts.saturating_add(1);
+        if read_part(parsed, fields, &part, &mut tally, cut)? {
+            return Ok(());
+        }
+    }
+}
+
+/// What the loop counts across parts.
+#[derive(Default)]
+struct Tally {
+    parts: usize,
+    /// The file parts within `SecUploadFileLimit`.
+    files: usize,
+    /// `FILES_COMBINED_SIZE`.
+    size: u64,
+}
+
+/// Records the headers of a part under its form name (`multipart.go:136-160`), and tells whether one makes the body
+/// a strict error. `Err` is the error the loop returns.
+fn read_headers(parsed: &mut Parsed, name: &[u8], header: &Header) -> Result<bool, Vec<u8>> {
+    let mut duplicate_header = false;
+    let mut invalid_header_name = false;
+    let mut nested_multipart = false;
+    for (key, values) in header.iter() {
+        duplicate_header |= values.len() > 1;
+        // `net/textproto` takes a space in a header name; other parsers read the line as part of a value.
+        invalid_header_name |= key.contains(&b' ');
+        for value in values {
+            nested_multipart |= is_nested_multipart(key, value);
+            let mut line = key.to_vec();
+            line.extend_from_slice(b": ");
+            line.extend_from_slice(value);
+            parsed.part_headers.push((name.to_vec(), line));
+        }
+    }
+    if invalid_header_name {
+        return Err(b"multipart: invalid part header name (contains a space)".to_vec());
+    }
+    parsed.duplicate_part_header |= duplicate_header;
+    Ok(duplicate_header || nested_multipart)
+}
+
+/// One part, after its header (`multipart.go:136-336`): `Ok(true)` ends the loop, `Err` is the error it returns.
+fn read_part(
+    parsed: &mut Parsed,
+    fields: &mut Fields,
+    part: &Part<'_>,
+    tally: &mut Tally,
+    cut: Cut,
+) -> Result<bool, Vec<u8>> {
+    let disposition = part.header.get(b"Content-Disposition").unwrap_or_default();
+    let name = disposition::form_name(disposition);
+    let header_strict = read_headers(parsed, &name, &part.header)?;
+    let origin = disposition::origin(disposition);
+    parsed.duplicate_part_header |= origin.duplicate_param;
+    parsed.invalid_quoting |= origin.invalid_quoting;
+    // Go decodes a quoted-printable part, and other readers may decode any transfer encoding.
+    let transfer_encoding = part.header.get(b"Content-Transfer-Encoding");
+    let quoted_printable =
+        transfer_encoding.is_some_and(|value| value.eq_ignore_ascii_case(b"quoted-printable"));
+    if header_strict
+        || origin.duplicate_param
+        || origin.malformed
+        || origin.invalid_quoting
+        || transfer_encoding.is_some()
+    {
+        parsed.strict_error = true;
+    }
+
+    let filename = if origin.filename.is_empty() {
+        &origin.alt_filename
+    } else {
+        &origin.filename
+    };
+    let is_file = !filename.is_empty() && !origin.not_file;
+    if is_file {
+        // Past `SecUploadFileLimit` a file is still read, and is a strict error.
+        if tally.files >= UPLOAD_FILE_LIMIT {
+            parsed.strict_error = true;
+        } else {
+            tally.files = tally.files.saturating_add(1);
+        }
+    }
+    let last = match Ending::from(part.body.end) {
+        Ending::Done => false,
+        Ending::UnexpectedEof => {
+            flag_unexpected_eof(parsed, cut);
+            true
+        }
+        Ending::Failed(message) => return Err(message),
+    };
+    let content = part.body.bytes;
+    tally.size = tally
+        .size
+        .saturating_add(u64::try_from(content.len()).unwrap_or(u64::MAX));
+    parsed.combined_size = Some(tally.size);
+    if !is_file {
+        fields.add(parsed, name, content, quoted_printable);
+        return Ok(last);
+    }
+    // Go reads the part as a field too: its content is one.
+    if origin.also_field {
+        fields.add(parsed, name.clone(), content, quoted_printable);
+    }
+    // The content of a file is not kept, its size counts; each reading of its name is filed under the form name.
+    parsed.files.push((name.clone(), filename.clone()));
+    if !origin.alt_filename.is_empty() && origin.alt_filename != *filename {
+        parsed
+            .files
+            .push((name.clone(), origin.alt_filename.clone()));
+    }
+    let unescaped = &origin.unescaped_filename;
+    if !unescaped.is_empty() && *unescaped != origin.filename && *unescaped != origin.alt_filename {
+        parsed.files.push((name.clone(), unescaped.clone()));
+    }
+    parsed.files_names.push(name);
+    Ok(last)
 }
