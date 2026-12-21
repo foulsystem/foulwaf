@@ -456,6 +456,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 
 - **Decision:** each transformation D55 ports follows Coraza v3.9.0 (`c2d25b48`), the oracle's version since D118, byte for byte and flag for flag; a port cites `coraza v3.9.0:internal/transformations/<file>:<lines>`. What changes from `4e7f9751`:
   - **`lowercase`** lowers the ASCII letters `A` to `Z` only and keeps every other byte, invalid UTF-8 included; the flag is set when one was found (`lowercase.go:8-22`, GHSA-cg23). Go's case ranges (`go_case.rs`) stay for `@pm` alone, which lowers its phrases with Go's `strings.ToLower` (`transform::to_lower`), in v3.9.0 too (`internal/operators/pm.go:74-86`).
+  - **`utf8toUnicode`** keeps an invalid byte as it is, where it wrote `%ufffd` (GHSA-hc79), and escapes an overlong two-, three- or four-byte form as the value it encodes, an ASCII one included (`C0 AF` is `%u002f`, GHSA-f4rm); the flag is set when a character was escaped (`utf8_to_unicode.go:24-101`).
 - **Because:** the oracle (D22) and the score parity (D67) compare against v3.9.0, and its changes close bypasses (GHSA advisories) the CRS relies on being closed; a port that kept `4e7f9751` would be a difference from Coraza, which D55 calls a bug.
 - **Measured:** the parity tests of `crates/engine/tests/transform_parity.rs` that D118 parked for these transformations pass again.
 - **Revisit when:** Coraza changes a transformation again (the oracle's next bump), or a change conflicts with CRS's own tests.
