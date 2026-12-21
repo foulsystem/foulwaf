@@ -373,6 +373,12 @@ fn js_decode_pathologies() -> Vec<Vec<u8>> {
         out.push(vec![b'\\', byte, b'0']);
         out.push(format!("\\{byte:o}").into_bytes());
     }
+    // The extended form's leading zeros, which do not count towards its six digits (v3.9.0).
+    for zeros in 0..=8 {
+        for digits in 0..=8 {
+            out.push(format!("\\u{{{}{}}}", "0".repeat(zeros), "f".repeat(digits)).into_bytes());
+        }
+    }
     out.push(b"\\ud83d\\ude00".to_vec());
     out.push(b"\\u{1234567}".to_vec());
     out.push(b"\\u\\u0\\u01\\u012\0".to_vec());
@@ -646,7 +652,6 @@ fn html_entity_decode_matches_coraza() {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:jsDecode decodes \\a to the letter a (bcb55924)"]
 fn js_decode_matches_coraza() {
     parity(Transformation::JsDecode, true);
 }
