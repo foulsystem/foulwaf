@@ -6,6 +6,7 @@
 
 mod audit;
 mod config;
+mod disk;
 mod embedded;
 mod loader;
 mod pool;
