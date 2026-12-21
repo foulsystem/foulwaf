@@ -1,28 +1,40 @@
-//! `utf8toUnicode`: every non-ASCII character as `%uHHHH`.
+//! `utf8toUnicode`: every non-ASCII character, and every overlong form, as `%uHHHH`.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/utf8_to_unicode.go:24-66`; see `NOTICE` (D24).
+//! Ported from Coraza v3.9.0 `internal/transformations/utf8_to_unicode.go:24-113`; see `NOTICE` (D24).
 //!
-//! Go reads the input with `range`, which yields `U+FFFD` for each invalid byte; [`Runes`] does the same, so an
-//! invalid byte comes out as `%ufffd`.
+//! An invalid byte is kept as it is (GHSA-hc79), except where an overlong two-, three- or four-byte form starts: that
+//! form is escaped as the value it encodes, even an ASCII one (GHSA-f4rm), so `C0 AF` gives `%u002f`.
 
 use super::Transformed;
 use super::go::{Rewriter, Runes};
 
-/// Lowercase hex digits, as `strconv.AppendUint(res, c, 16)` writes them (`utf8_to_unicode.go:50`).
+/// Lowercase hex digits, as `strconv.AppendUint(res, c, 16)` writes them (`utf8_to_unicode.go:69`).
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// Coraza's `utf8ToUnicode` (`utf8_to_unicode.go:24-31`): the flag is set when a rune at or above `0x80` is found,
-/// which includes an invalid byte.
+/// Coraza's `utf8ToUnicode` (`utf8_to_unicode.go:24-75`): the flag is set when a character was escaped.
 pub(super) fn utf8_to_unicode(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
     let mut escape = Vec::new();
+    // The end of the last overlong form: the continuation bytes before it are part of it (:71).
+    let mut resume = 0;
     for rune in Runes::new(input) {
-        let code = u32::from(rune.ch);
-        if code < 0x80 {
+        if rune.at < resume {
             continue;
         }
-        // `%u`, zero padded to four digits (:45-49), then the digits; `numHexDigits` (:56-66) caps the padding at 4,
-        // so a value above `0xffff` has five or six digits.
+        let (code, end) = if rune.valid {
+            (u32::from(rune.ch), rune.end())
+        } else if let Some((code, width)) = input.get(rune.at..).and_then(decode_overlong) {
+            (code, rune.at.saturating_add(width))
+        } else {
+            // Not valid UTF-8: the byte stays (:58-60).
+            continue;
+        };
+        resume = end;
+        if rune.valid && code < 0x80 {
+            continue;
+        }
+        // `%u`, zero padded to four digits (:64-68), then the digits; `numHexDigits` (:103-113) caps the padding at
+        // 4, so a value above `0xffff` has five or six digits.
         escape.clear();
         escape.extend_from_slice(b"%u");
         let digits = match code {
@@ -34,12 +46,40 @@ pub(super) fn utf8_to_unicode(input: &[u8]) -> Transformed<'_> {
             let nibble = usize::try_from(code >> place.saturating_mul(4) & 0xf).unwrap_or_default();
             escape.push(HEX.get(nibble).copied().unwrap_or(b'0'));
         }
-        rewrite.replace(rune.at, rune.end(), &escape);
+        rewrite.replace(rune.at, end, &escape);
     }
     let changed = rewrite.edited();
     Transformed {
         value: rewrite.finish(),
         changed,
+    }
+}
+
+/// `decodeOverlong` (`utf8_to_unicode.go:80-101`): the value and the width of an overlong form at the start of
+/// `bytes`, one that encodes a value a shorter form could hold. Go's bounds on the second byte of a three- or four-byte
+/// form (`:95`, `:97`) always hold here: past them, with its continuation bytes, the form is valid, and only an invalid
+/// one gets here (`:47`).
+fn decode_overlong(bytes: &[u8]) -> Option<(u32, usize)> {
+    let continued = |width: usize| {
+        bytes
+            .get(1..width)
+            .is_some_and(|rest| rest.iter().all(|&byte| byte & 0xc0 == 0x80))
+    };
+    let low = |at: usize| bytes.get(at).map_or(0, |&byte| u32::from(byte & 0x3f));
+    // The bit fields never overlap, so adding joins them as `|` would, and leaves mutation testing no `^` twin to miss
+    // (D72).
+    match *bytes {
+        [lead @ (0xc0 | 0xc1), ..] if continued(2) => {
+            Some(((u32::from(lead & 0x1f) << 6).saturating_add(low(1)), 2))
+        }
+        [0xe0, ..] if continued(3) => Some(((low(1) << 6).saturating_add(low(2)), 3)),
+        [0xf0, ..] if continued(4) => Some((
+            (low(1) << 12)
+                .saturating_add(low(2) << 6)
+                .saturating_add(low(3)),
+            4,
+        )),
+        _ => None,
     }
 }
 
@@ -92,13 +132,36 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_byte_is_the_replacement_character() {
-        // Overlong NUL, a surrogate, above U+10FFFF, a truncated sequence, a stray continuation byte: one `%ufffd`
-        // per byte.
-        assert_eq!(run(b"\xc0\x80"), (b"%ufffd%ufffd".to_vec(), true));
-        assert_eq!(run(b"\xed\xa0\x80"), (b"%ufffd%ufffd%ufffd".to_vec(), true));
-        assert_eq!(run(b"a\xe2\x82"), (b"a%ufffd%ufffd".to_vec(), true));
-        assert_eq!(run(b"\x80"), (b"%ufffd".to_vec(), true));
+    fn an_invalid_byte_stays_and_leaves_the_flag_unset() {
+        // A surrogate, above U+10FFFF, a truncated sequence, a stray continuation byte.
+        for input in [
+            &b"\xed\xa0\x80"[..],
+            b"\xf4\x90\x80\x80",
+            b"a\xe2\x82",
+            b"\x80",
+            b"\xc0",
+        ] {
+            assert_eq!(run(input), (input.to_vec(), false), "{input:?}");
+        }
+        assert_eq!(run(b"\xff\xc3\xa9"), (b"\xff%u00e9".to_vec(), true));
+        assert_eq!(run("\u{fffd}".as_bytes()), (b"%ufffd".to_vec(), true));
+    }
+
+    #[test]
+    fn an_overlong_form_is_escaped_as_the_value_it_encodes() {
+        assert_eq!(run(b"\xc0\x80"), (b"%u0000".to_vec(), true));
+        assert_eq!(run(b"..\xc0\xaf"), (b"..%u002f".to_vec(), true));
+        assert_eq!(run(b"\xc1\xbf"), (b"%u007f".to_vec(), true));
+        assert_eq!(run(b"\xe0\x80\xaf"), (b"%u002f".to_vec(), true));
+        assert_eq!(run(b"\xe0\x9f\xbf"), (b"%u07ff".to_vec(), true));
+        assert_eq!(run(b"\xf0\x80\x80\xaf"), (b"%u002f".to_vec(), true));
+        assert_eq!(run(b"\xf0\x8f\xbf\xbd"), (b"%ufffd".to_vec(), true));
+        // The continuation bytes are part of the form; one too few, or a shortest form, is no overlong.
+        assert_eq!(run(b"\xc0\xaf\xaf"), (b"%u002f\xaf".to_vec(), true));
+        assert_eq!(run(b"\xe0\x80"), (b"\xe0\x80".to_vec(), false));
+        assert_eq!(run(b"\xe0\xa0"), (b"\xe0\xa0".to_vec(), false));
+        assert_eq!(run(b"\xf0\x90\x80"), (b"\xf0\x90\x80".to_vec(), false));
+        assert_eq!(run(b"\xc0a"), (b"\xc0a".to_vec(), false));
     }
 
     #[test]
