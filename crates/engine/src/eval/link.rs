@@ -8,10 +8,10 @@ use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
 use crate::seclang::{Ctl, Variable};
-use crate::state::State;
 use crate::state::select::Selected;
+use crate::state::{Collections, State};
 use crate::transaction::Error;
-use crate::transform::{apply_chain, changed_steps};
+use crate::transform::{TransformCache, Transformation, apply_chain, changed_steps};
 
 /// A value the operator matched, copied out of the selection so that the writes it calls for can borrow the
 /// collections mutably (D57).
@@ -102,12 +102,10 @@ fn collect(
             "a link names a transformation chain the program lacks",
         ))?;
 
-    // The one buffer that is not kept in the flow: the selection borrows the collections for as long as it lives, and
-    // a `Vec<Selected<'_>>` cannot outlive that borrow to be reused by the next link without `unsafe` or a panicking
-    // re-collect. It allocates once per target that selects a value.
-    let mut selected = Vec::new();
     // What `ctl:ruleRemoveTarget*` left of the target: `rule.go:237-248`, applied at each link as it is evaluated.
     let narrowed;
+    // The selection borrows the collections, so the flow keeps its allocation, empty, between links (D51).
+    let mut selected = recycle(std::mem::take(&mut flow.buffers.selected));
     match flow.overlay.view(op, target) {
         View::Unchanged(read) => collections.select(read, &tables.regexes, &mut selected),
         View::Narrowed(read) => {
@@ -116,9 +114,51 @@ fn collect(
         }
         View::Removed => select_nothing(target, &mut selected),
     }
+    let inspected = inspect(
+        compiled,
+        link,
+        target,
+        chain,
+        &selected,
+        cache,
+        collections,
+        flow,
+        hits,
+    );
+    flow.buffers.selected = recycle(selected);
+    inspected
+}
+
+/// Hands back `buffer`'s allocation, emptied, as a buffer of another lifetime: a `Selected` is the same size whatever
+/// it borrows, so the standard library collects in place, and the next link selects without allocating.
+#[expect(
+    clippy::unnecessary_filter_map,
+    reason = "the `filter` clippy offers keeps the lifetime; this changes it"
+)]
+fn recycle<'b>(buffer: Vec<Selected<'_>>) -> Vec<Selected<'b>> {
+    buffer.into_iter().filter_map(|_| None).collect()
+}
+
+/// Runs the link's operator on each `selected` value, transformed, and pushes those it matches to `hits`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pieces `collect` split out of the state and the flow around the borrowed selection"
+)]
+fn inspect(
+    compiled: &Compiled,
+    link: &Link,
+    target: &Target,
+    chain: &[Transformation],
+    selected: &[Selected<'_>],
+    cache: &mut TransformCache,
+    collections: &Collections<'_>,
+    flow: &mut Flow,
+    hits: &mut Vec<Hit>,
+) -> Result<(), Stop> {
     if selected.is_empty() {
         return Ok(());
     }
+    let tables = &compiled.tables;
 
     // The cache needs `&mut`, so every value goes through it before any is read (D55). A value with no identity (a
     // count, a size) has nothing to key on and is transformed where it stands.
@@ -126,7 +166,7 @@ fn collect(
         operand, cached, ..
     } = &mut flow.buffers;
     cached.clear();
-    for value in &selected {
+    for value in selected {
         if flow.deadline.step(1) {
             return Err(Stop::DeadlineExceeded);
         }
@@ -144,7 +184,7 @@ fn collect(
 
     let env = Env {
         tables,
-        macros: &*collections,
+        macros: collections,
     };
     let bound = link.bind(&env, operand);
     for (value, idx) in selected.iter().zip(cached.iter().copied()) {
@@ -287,4 +327,23 @@ fn run_effects(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recycle_empties_the_buffer_and_keeps_its_allocation() {
+        let owned = vec![1_u8, 2];
+        let mut buffer = Vec::with_capacity(8);
+        buffer.push(Selected {
+            key: &owned,
+            value: Cow::Borrowed(&owned),
+            id: None,
+        });
+        let recycled: Vec<Selected<'static>> = recycle(buffer);
+        assert_eq!(recycled, []);
+        assert!(recycled.capacity() >= 8);
+    }
 }
