@@ -331,7 +331,7 @@ fn over_alphabet(alphabet: &[u8], count: usize, max: usize) -> Vec<Vec<u8>> {
 }
 
 /// The shapes the Go function of `transformation` has a branch for. The M0.10 ports kept to the three corpora; each
-/// decoder added since has its pathologies here.
+/// decoder added since, and the paths since Coraza v3.9.0 (D121), have their pathologies here.
 fn pathologies(transformation: Transformation) -> Vec<Vec<u8>> {
     match transformation {
         Transformation::JsDecode => js_decode_pathologies(),
@@ -342,6 +342,7 @@ fn pathologies(transformation: Transformation) -> Vec<Vec<u8>> {
             comments_pathologies()
         }
         Transformation::HexEncode | Transformation::Length => sizes_pathologies(),
+        Transformation::NormalizePath | Transformation::NormalizePathWin => path_pathologies(),
         _ => Vec::new(),
     }
 }
@@ -516,6 +517,39 @@ fn comments_pathologies() -> Vec<Vec<u8>> {
     out
 }
 
+/// The pathologies of `normalizePath` and `normalizePathWin`: three segments of every shape their Go has a branch for
+/// (dot segments, blank ones, a drive, a stream suffix); see `pathologies`.
+fn path_pathologies() -> Vec<Vec<u8>> {
+    let segments: [&[u8]; 16] = [
+        b"",
+        b".",
+        b"..",
+        b" ",
+        b". ",
+        b"a",
+        b"a.",
+        b"a ",
+        b"C:",
+        b"C:..",
+        b"c:a",
+        b"a:s",
+        b"a::$DATA",
+        b"d::$INDEX_ALLOCATION",
+        b"d:$i30:$index_allocation",
+        b"d::$INDEX_ALLOCATION.",
+    ];
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for first in segments {
+        for second in segments {
+            for third in segments {
+                out.push([first, second, third].join(&b'/'));
+            }
+        }
+    }
+    out.extend(over_alphabet(b"/\\.: C:a$", 4_000, 12));
+    out
+}
+
 /// The pathologies of `sizes`; see `pathologies`.
 fn sizes_pathologies() -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = Vec::new();
@@ -602,7 +636,6 @@ fn normalize_path_matches_coraza() {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:normalizePathWin, leading blank and slash, drive-relative .. (GHSA-r8gj, GHSA-6vgf)"]
 fn normalize_path_win_matches_coraza() {
     parity(Transformation::NormalizePathWin, false);
 }

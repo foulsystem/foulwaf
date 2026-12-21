@@ -1,16 +1,17 @@
 //! `normalizePathWin`: `normalizePath` after backslashes become slashes, then the Windows reading of the path.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/normalise_path_win.go:10-137`; see `NOTICE`
-//! (D24). Windows drops an NTFS Alternate Data Stream suffix and the trailing dots and spaces of each component, so
-//! both go here too. Coraza registers it as `normalisePathWin` and `normalizePathWin`.
+//! Ported from Coraza v3.9.0 `internal/transformations/normalise_path_win.go:10-198`; see `NOTICE` (D24). Windows
+//! drops an NTFS Alternate Data Stream suffix, a directory index stream suffix, and the trailing dots and spaces of
+//! each component, so these go here too. A drive-relative path (`C:..\x`) keeps its drive out of `normalizePath`.
+//! Coraza registers it as `normalisePathWin` and `normalizePathWin`.
 
 use std::borrow::Cow;
 
 use super::Transformed;
 use super::normalise_path::normalise_path;
 
-/// Coraza's `normalisePathWin` (`:10-35`): the flag is set when the output differs from the original input (`:30-34`), not from
-/// the one with slashes.
+/// Coraza's `normalisePathWin` (`:10-44`): the flag is set when the output differs from the original input
+/// (`:39-43`), not from the one with slashes.
 pub(super) fn normalise_path_win(data: &[u8]) -> Transformed<'_> {
     if data.is_empty() {
         return Transformed::unchanged(data);
@@ -24,90 +25,144 @@ pub(super) fn normalise_path_win(data: &[u8]) -> Transformed<'_> {
     } else {
         Cow::Borrowed(data)
     };
-    let normalised = normalise_path(&slashed).value;
-    let without_stream = strip_ads(&normalised);
-    let stripped = without_stream.as_deref().unwrap_or(&normalised);
-    let value = strip_trailing_dots_and_spaces(stripped);
-    let result = value.as_deref().unwrap_or(stripped);
+    // The drive of a drive-relative path is no part of a component name (`:16-24`, GHSA-6vgf).
+    let clean = after_drive(&slashed, |rest| normalise_path(rest).value);
+    // Trailing dots and spaces go before and after the stream suffix: either may expose what the other removes
+    // (`:33-37`).
+    let trimmed = after_drive(&clean, strip_trailing_dots_and_spaces);
+    let without_stream = strip_ads(&trimmed);
+    let result = after_drive(&without_stream, strip_trailing_dots_and_spaces);
     // What Go's `string` holds is the bytes, so a result equal to a prefix of `data` can borrow from it.
-    let output = if data.starts_with(result) {
+    let output = if data.starts_with(&result) {
         Cow::Borrowed(data.get(..result.len()).unwrap_or_default())
     } else {
-        Cow::Owned(result.to_vec())
+        Cow::Owned(result.into_owned())
     };
     Transformed::compared(data, output)
 }
 
-/// `stripWindowsADS` (`:41-64`): the final path segment ends at its first `:`; a leading drive letter and its colon
-/// are left. `None` when nothing is cut.
-fn strip_ads(data: &[u8]) -> Option<Vec<u8>> {
-    let drive_len =
-        if data.get(1) == Some(&b':') && data.first().is_some_and(u8::is_ascii_alphabetic) {
-            2
-        } else {
-            0
-        };
-    let (prefix, rest) = data.split_at_checked(drive_len)?;
-    // The trailing slash would push the component out of the last position (`:47-53`).
+/// `step` applied to `data` after its drive, when `splitRelativeDrive` (`:46-53`) splits one off: a letter and a
+/// colon followed by something other than a slash. `step` borrows only a prefix of what it is given, and keeps a bare
+/// drive and an empty value as they are, so splitting a bare drive too, which Go's `len(data) > 2` does not, changes
+/// nothing.
+fn after_drive<'a>(data: &'a [u8], step: impl FnOnce(&'a [u8]) -> Cow<'a, [u8]>) -> Cow<'a, [u8]> {
+    let drive_len = if has_drive(data) && data.get(2) != Some(&b'/') {
+        2
+    } else {
+        0
+    };
+    let Some((drive, rest)) = data.split_at_checked(drive_len) else {
+        return Cow::Borrowed(data);
+    };
+    match step(rest) {
+        Cow::Borrowed(kept) => Cow::Borrowed(
+            data.get(..drive_len.saturating_add(kept.len()))
+                .unwrap_or_default(),
+        ),
+        Cow::Owned(stepped) => Cow::Owned([drive, &stepped].concat()),
+    }
+}
+
+/// Whether `data` starts with an ASCII letter and a colon (`:49`, `:64`).
+fn has_drive(data: &[u8]) -> bool {
+    data.get(1) == Some(&b':') && data.first().is_some_and(u8::is_ascii_alphabetic)
+}
+
+/// `stripWindowsADS` (`:62-103`): the final path segment ends at its first `:`, and the other segments lose a
+/// directory index stream suffix; a leading drive letter and its colon are left.
+fn strip_ads(data: &[u8]) -> Cow<'_, [u8]> {
+    let prefix_len = if has_drive(data) { 2 } else { 0 };
+    let Some((prefix, rest)) = data.split_at_checked(prefix_len) else {
+        return Cow::Borrowed(data);
+    };
+    // The trailing slash would push the component out of the last position (`:68-74`).
     let (rest, trailing_slash) = match rest.strip_suffix(b"/") {
         Some(without) => (without, &b"/"[..]),
         None => (rest, &b""[..]),
     };
-    let cut = match rest.iter().rposition(|&byte| byte == b'/') {
-        Some(slash) => {
-            let segment_start = slash.saturating_add(1);
-            let segment = rest.get(segment_start..)?;
-            segment
-                .iter()
-                .position(|&byte| byte == b':')
-                .map(|colon| segment_start.saturating_add(colon))
-        }
-        None => rest.iter().position(|&byte| byte == b':'),
-    }?;
+    if !rest.contains(&b':') {
+        return Cow::Borrowed(data);
+    }
     let mut out = Vec::with_capacity(data.len());
     out.extend_from_slice(prefix);
-    out.extend_from_slice(rest.get(..cut)?);
+    let last = match rest.iter().rposition(|&byte| byte == b'/') {
+        Some(slash) => {
+            for segment in rest
+                .get(..slash)
+                .unwrap_or_default()
+                .split(|&byte| byte == b'/')
+            {
+                out.extend_from_slice(trim_directory_stream(segment));
+                out.push(b'/');
+            }
+            rest.get(slash.saturating_add(1)..).unwrap_or_default()
+        }
+        None => rest,
+    };
+    let stream = last.iter().position(|&byte| byte == b':');
+    out.extend_from_slice(stream.and_then(|colon| last.get(..colon)).unwrap_or(last));
     out.extend_from_slice(trailing_slash);
-    Some(out)
+    Cow::Owned(out)
 }
 
-/// `stripWindowsTrailingDotsAndSpaces` (`:74-109`): every component that is not all dots loses its trailing dots
-/// and spaces, and goes when nothing is left. `None` when no component ends in a dot or a space.
-fn strip_trailing_dots_and_spaces(data: &[u8]) -> Option<Vec<u8>> {
+/// `trimDirectoryStream` (`:107-114`): a directory index stream suffix goes, its case ignored.
+fn trim_directory_stream(segment: &[u8]) -> &[u8] {
+    for suffix in [&b"::$INDEX_ALLOCATION"[..], b":$I30:$INDEX_ALLOCATION"] {
+        if let Some(split) = segment.len().checked_sub(suffix.len())
+            && let Some((kept, tail)) = segment.split_at_checked(split)
+            && tail.eq_ignore_ascii_case(suffix)
+        {
+            return kept;
+        }
+    }
+    segment
+}
+
+/// `stripWindowsTrailingDotsAndSpaces` (`:124-166`): every component that is not all dots loses its trailing dots
+/// and spaces, and goes when nothing is left; a blank first or last component leaves its slash.
+fn strip_trailing_dots_and_spaces(data: &[u8]) -> Cow<'_, [u8]> {
     if !has_trimmable_component(data) {
-        return None;
+        return Cow::Borrowed(data);
     }
     let mut out = Vec::with_capacity(data.len());
     let mut wrote_any = false;
-    for segment in data.split(|&byte| byte == b'/') {
+    let mut lead = false;
+    let mut segments = data.split(|&byte| byte == b'/').peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
         let segment = if is_all_dots(segment) {
             segment
         } else {
             let end = segment
                 .iter()
                 .rposition(|&byte| byte != b'.' && byte != b' ')
-                .map_or(0, |last| last.saturating_add(1));
+                .map_or(0, |kept| kept.saturating_add(1));
             if end == 0 {
+                if !last && !wrote_any {
+                    lead = true;
+                } else if last && (wrote_any || lead) {
+                    out.push(b'/');
+                }
                 continue;
             }
             segment.get(..end).unwrap_or_default()
         };
-        if wrote_any {
+        if wrote_any || lead {
             out.push(b'/');
         }
         out.extend_from_slice(segment);
         wrote_any = true;
     }
-    Some(out)
+    Cow::Owned(out)
 }
 
-/// `hasTrimmableComponent` (`:113-128`).
+/// `hasTrimmableComponent` (`:170-185`).
 fn has_trimmable_component(data: &[u8]) -> bool {
     data.split(|&byte| byte == b'/')
         .any(|segment| !is_all_dots(segment) && matches!(segment.last(), Some(b'.' | b' ')))
 }
 
-/// `isAllDots` (`:130-137`): true for the empty segment.
+/// `isAllDots` (`:187-194`): true for the empty segment.
 fn is_all_dots(segment: &[u8]) -> bool {
     segment.iter().all(|&byte| byte == b'.')
 }
@@ -161,6 +216,37 @@ mod tests {
         assert_eq!(run("../a"), (b"../a".to_vec(), false));
         // A component of spaces goes.
         assert_eq!(run("a/ /b"), (b"a/b".to_vec(), true));
+    }
+
+    #[test]
+    fn a_blank_first_or_last_component_leaves_its_slash() {
+        assert_eq!(run(" /x"), (b"/x".to_vec(), true));
+        assert_eq!(run(" / /x"), (b"/x".to_vec(), true));
+        assert_eq!(run("x/ "), (b"x/".to_vec(), true));
+        assert_eq!(run(" / "), (b"/".to_vec(), true));
+        assert_eq!(run(" "), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_drive_relative_path_keeps_its_drive_out_of_the_cleaning() {
+        assert_eq!(run(r"C:..\x"), (b"C:../x".to_vec(), true));
+        assert_eq!(run("C:a/../b"), (b"C:b".to_vec(), true));
+        assert_eq!(run("C:x. "), (b"C:x".to_vec(), true));
+        assert_eq!(run("C:x:s"), (b"C:x".to_vec(), true));
+        // A drive followed by a slash is an absolute path, cleaned whole.
+        assert_eq!(run("C:/../x"), (b"x".to_vec(), true));
+    }
+
+    #[test]
+    fn a_directory_index_stream_goes_from_the_other_segments() {
+        assert_eq!(run("dir::$INDEX_ALLOCATION/x"), (b"dir/x".to_vec(), true));
+        assert_eq!(
+            run("/a/dir:$i30:$index_allocation/x:s"),
+            (b"/a/dir/x".to_vec(), true)
+        );
+        // Another colon in a middle segment stays.
+        assert_eq!(run("a:b/c:d"), (b"a:b/c".to_vec(), true));
+        assert_eq!(run("dir::$INDEX_ALLOCATION./x"), (b"dir/x".to_vec(), true));
     }
 
     #[test]
