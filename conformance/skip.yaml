@@ -1,5 +1,6 @@
-# Tests the in-process runner cannot express (D34, check 1; D52). Every entry has a reason; an entry that names no
-# selected test fails the run.
+# Tests the in-process runner cannot express (D34, check 1; D52), and those it judges on CRS's expectation instead of
+# Coraza's override (D116). Every entry has a reason; an entry that names no selected test fails the run, and a test is
+# listed once.
 #
 # Skip and override differ in what the expectation needs. An override (`third_party/coreruleset/tests/regression/
 # coraza-overrides.yaml`, applied by the runner) replaces an expectation with the one CRS records for Coraza, and the
@@ -9,13 +10,16 @@
 # absence (`no_expect_ids`) which only the dropped header or the rewritten request produces, and each fails with
 # `rule <id> matched` when it is not skipped (checked on the M0.8 run).
 #
-# `expect_error` asserts that the transport fails, and there is no transport in process.
+# `expect_error` asserts that the transport fails, and there is no transport in process: a stage that expects it fails
+# with `expects a transport error`, unless its test is under `crs_expectations:`.
+#
+# `crs_expectations:` lists the tests judged on their own output as CRS wrote it, where Coraza's override records only
+# what the rig's transport did. The runner ignores the override and the stage's `expect_error`, and judges the stage on
+# its log expectations. An entry that no override names fails the run.
 #
 # The tests with `log.match_regex` or `log.no_match_regex` are not skipped: the runner compares their rule ids and
 # ignores the regex, which searches the text of Coraza's audit log, a text the engine does not write (D52).
 skip:
-  - test: "920430-5"
-    reason: "expect_error: go-ftw sees a premature EOF on the HTTP/0.9 response HAProxy never produces; asserts a transport failure"
   - test: "920640-5"
     reason: "transport: the stage sends a body with no Content-Length and no Content-Type, and its own description says the rule should trigger but the rig's HTTP/1.1 server drops a body without a length (go-ftw has no HTTP/2); the request the runner builds reaches the body processor with the body, and rule 920640 matches"
   - test: "933110-3"
@@ -56,3 +60,7 @@ skip:
     reason: "transport: Go's server reads the chunked body and deletes the Transfer-Encoding header before the handler runs (go1.26.1 src/net/http/transfer.go:636); the Go version of the rig's Caddy image is not pinned in the checkout, so that is the behaviour of the local Go, observed not cited for the rig"
   - test: "921140-1"
     reason: "transport: Go's server answers 400 to a control character other than SP or HTAB in a header value (go1.26.1 src/net/http/server.go:1033-1035, httpguts.ValidHeaderFieldValue); the request never reaches Coraza. Same caveat on the Go version of the rig's Caddy image"
+
+crs_expectations:
+  - test: "920430-5"
+    reason: "a request line without a version: the override (coraza-overrides.yaml, rule 920430) holds only status 400, Go rejecting the line before Coraza runs, and the test's expect_error is go-ftw's premature EOF on Apache's HTTP/0.9 answer; both are the rig's transport, and the test expects rule 920430 (D116)"

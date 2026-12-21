@@ -1,4 +1,5 @@
-//! The skip list: tests the in-process runner cannot express, each with its reason (D34).
+//! The skip list: tests the in-process runner cannot express, each with its reason (D34), and the tests it judges on
+//! CRS's expectation instead of Coraza's override (D116).
 //!
 //! The list is `conformance/skip.yaml`, checked in. A skipped test is neither a pass nor a failure.
 
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::check::Expectation;
 use crate::corpus::TestId;
 
 /// Why the skip list is unusable.
@@ -33,7 +35,7 @@ pub enum SkipError {
     /// An entry without a reason: D34 asks for one on every entry.
     #[error("skip list: {0} has no reason")]
     NoReason(TestId),
-    /// The same test twice.
+    /// The same test twice, in one list or in both.
     #[error("skip list: {0} is listed twice")]
     Duplicate(TestId),
 }
@@ -42,6 +44,8 @@ pub enum SkipError {
 #[serde(deny_unknown_fields)]
 struct File {
     skip: Vec<Entry>,
+    #[serde(default)]
+    crs_expectations: Vec<Entry>,
 }
 
 #[derive(Deserialize)]
@@ -51,9 +55,12 @@ struct Entry {
     reason: String,
 }
 
-/// The tests to skip, with their reasons.
+/// The tests to skip and the tests judged on CRS's expectation, with their reasons; no test is in both.
 #[derive(Debug, Default)]
-pub struct SkipList(BTreeMap<TestId, String>);
+pub struct SkipList {
+    skip: BTreeMap<TestId, String>,
+    crs_expectations: BTreeMap<TestId, String>,
+}
 
 impl SkipList {
     /// Reads the skip list at `path`.
@@ -79,39 +86,67 @@ impl SkipList {
             path: origin.to_owned(),
             source: Box::new(source),
         })?;
-        let mut entries = BTreeMap::new();
+        let mut list = Self::default();
         for entry in file.skip {
-            let id = entry.test;
-            if entry.reason.trim().is_empty() {
-                return Err(SkipError::NoReason(id));
-            }
-            if entries.insert(id, entry.reason).is_some() {
-                return Err(SkipError::Duplicate(id));
-            }
+            list.admit(&entry)?;
+            list.skip.insert(entry.test, entry.reason);
         }
-        Ok(Self(entries))
+        for entry in file.crs_expectations {
+            list.admit(&entry)?;
+            list.crs_expectations.insert(entry.test, entry.reason);
+        }
+        Ok(list)
+    }
+
+    /// Refuses an entry without a reason, or whose test is already listed.
+    fn admit(&self, entry: &Entry) -> Result<(), SkipError> {
+        let id = entry.test;
+        if entry.reason.trim().is_empty() {
+            return Err(SkipError::NoReason(id));
+        }
+        if self.skip.contains_key(&id) || self.crs_expectations.contains_key(&id) {
+            return Err(SkipError::Duplicate(id));
+        }
+        Ok(())
     }
 
     /// The reason a test is skipped, if it is.
     #[must_use]
     pub fn reason(&self, id: TestId) -> Option<&str> {
-        self.0.get(&id).map(String::as_str)
+        self.skip.get(&id).map(String::as_str)
     }
 
-    /// The entries in test order.
+    /// The skipped tests in test order.
     pub fn iter(&self) -> impl Iterator<Item = (TestId, &str)> {
-        self.0.iter().map(|(id, reason)| (*id, reason.as_str()))
+        self.skip.iter().map(|(id, reason)| (*id, reason.as_str()))
     }
 
-    /// The number of entries.
+    /// The number of skipped tests.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.skip.len()
     }
 
-    /// Whether the list is empty.
+    /// Whether no test is skipped.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.skip.is_empty()
+    }
+
+    /// The tests judged on CRS's expectation (`crs_expectations:`), in test order (D116).
+    pub fn crs_expectations(&self) -> impl Iterator<Item = (TestId, &str)> {
+        self.crs_expectations
+            .iter()
+            .map(|(id, reason)| (*id, reason.as_str()))
+    }
+
+    /// Whose expectations a test is judged on: CRS's if `crs_expectations:` lists it, else Coraza's (D52, D116).
+    #[must_use]
+    pub fn expectation(&self, id: TestId) -> Expectation {
+        if self.crs_expectations.contains_key(&id) {
+            Expectation::Crs
+        } else {
+            Expectation::Coraza
+        }
     }
 }

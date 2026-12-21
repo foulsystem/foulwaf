@@ -45,7 +45,7 @@ pub enum Failure {
     #[error("rule {0} matched where none should")]
     UnexpectedMatch(u32),
     /// `expect_error`: the request must fail at the transport, which there is no transport to do. The skip list
-    /// covers the tests that expect it.
+    /// covers the tests that expect it, or judges them on CRS's expectation without it ([`Expectation::Crs`]).
     #[error("expects a transport error, which the runner cannot produce")]
     ExpectError,
 }
@@ -63,6 +63,16 @@ pub enum Outcome {
     /// Nothing the runner can compare was expected: the stages hold only a `status` (D52 leaves its comparison to
     /// M0.8) or a regex over the log text.
     Pending,
+}
+
+/// Whose expectations a test is judged on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expectation {
+    /// Coraza's: the output of the override that names the stage, if one does, else the stage's own (D52).
+    Coraza,
+    /// CRS's: the stage's own output, every override ignored, and its `expect_error` too, a transport assertion with
+    /// no transport in process; the stage is judged on its log expectations (D116).
+    Crs,
 }
 
 /// The result of a test.
@@ -117,10 +127,15 @@ struct Observed {
     matched: Vec<u32>,
 }
 
-/// Runs one test: each stage is a request through a fresh transaction, judged by the stage's own output or the
-/// one `overrides` replaces it with.
+/// Runs one test: each stage is a request through a fresh transaction, judged on `expectation`: the stage's own
+/// output, or under [`Expectation::Coraza`] the one `overrides` replaces it with.
 #[must_use]
-pub fn run_test(program: &Program, test: TestRef<'_>, overrides: &Overrides) -> TestResult {
+pub fn run_test(
+    program: &Program,
+    test: TestRef<'_>,
+    overrides: &Overrides,
+    expectation: Expectation,
+) -> TestResult {
     let id = test.id();
     let mut result = TestResult {
         outcome: Outcome::Pending,
@@ -130,9 +145,15 @@ pub fn run_test(program: &Program, test: TestRef<'_>, overrides: &Overrides) -> 
     let mut checked = false;
     let mut confirmed = false;
     for (index, stage) in test.test.stages.iter().enumerate() {
-        let replacement = overrides.output(id, index);
+        let replacement = match expectation {
+            Expectation::Coraza => overrides.output(id, index),
+            Expectation::Crs => None,
+        };
         result.overridden |= replacement.is_some();
-        let expectations = Expectations::of(replacement.unwrap_or(&stage.output));
+        let mut expectations = Expectations::of(replacement.unwrap_or(&stage.output));
+        if expectation == Expectation::Crs {
+            expectations.expect_error = false;
+        }
         result.status_unchecked |= expectations.status.is_some();
         if let Some(failure) = judge(program, stage, &expectations) {
             result.outcome = Outcome::Fail(failure);

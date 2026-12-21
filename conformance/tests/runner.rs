@@ -4,7 +4,7 @@ mod common;
 
 use foulwaf_conformance::baseline::Baseline;
 use foulwaf_conformance::baseline::Regression;
-use foulwaf_conformance::check::{Failure, Outcome, TestResult, run_test};
+use foulwaf_conformance::check::{Expectation, Failure, Outcome, TestResult, run_test};
 use foulwaf_conformance::corpus::{CorpusFile, TestId, TestRef};
 use foulwaf_conformance::overrides::Overrides;
 use foulwaf_conformance::profile::{Paranoia, Profile, RulesDir};
@@ -58,10 +58,15 @@ fn outcome_of(output: &str) -> Outcome {
 }
 
 fn result_of(output: &str, overrides: &Overrides) -> TestResult {
-    result_with(&empty_program(), output, overrides)
+    result_with(&empty_program(), output, overrides, Expectation::Coraza)
 }
 
-fn result_with(program: &Program, output: &str, overrides: &Overrides) -> TestResult {
+fn result_with(
+    program: &Program,
+    output: &str,
+    overrides: &Overrides,
+    expectation: Expectation,
+) -> TestResult {
     let mut yaml = String::from(
         "meta: {}\nrule_id: 1\ntests:\n  - test_id: 1\n    stages:\n      - input:\n          uri: /\n        output:\n",
     );
@@ -78,7 +83,20 @@ fn result_with(program: &Program, output: &str, overrides: &Overrides) -> TestRe
         file: &file,
         test: &file.content.tests[0],
     };
-    run_test(program, test, overrides)
+    run_test(program, test, overrides, expectation)
+}
+
+/// A program that logs rule 942100 on the URI the tests send, `/`.
+fn program_942100() -> Program {
+    Program::compile(
+        &[Source {
+            name: "one.conf",
+            text:
+                b"SecRuleEngine On\nSecRule REQUEST_URI \"@streq /\" \"id:942100,phase:1,pass,log\"\n",
+        }],
+        &NoFiles,
+    )
+    .expect("compiles")
 }
 
 #[test]
@@ -123,16 +141,9 @@ fn a_program_with_no_rule_matches_nothing_so_only_negative_expectations_pass() {
 /// A pass is confirmed only by an expected id the engine matched; an absence alone is vacuous (D52).
 #[test]
 fn a_pass_is_confirmed_by_an_expected_id_and_vacuous_by_an_absence_alone() {
-    let program = Program::compile(
-        &[Source {
-            name: "one.conf",
-            text:
-                b"SecRuleEngine On\nSecRule REQUEST_URI \"@streq /\" \"id:942100,phase:1,pass,log\"\n",
-        }],
-        &NoFiles,
-    )
-    .expect("compiles");
-    let outcome = |output| result_with(&program, output, &Overrides::default()).outcome;
+    let program = program_942100();
+    let outcome =
+        |output| result_with(&program, output, &Overrides::default(), Expectation::Coraza).outcome;
     assert!(matches!(
         outcome("log:\n  expect_ids: [942100]"),
         Outcome::Confirmed
@@ -179,6 +190,48 @@ fn what_the_runner_cannot_express_fails_loudly() {
     assert!(matches!(
         outcome_of("expect_error: true"),
         Outcome::Fail(Failure::ExpectError)
+    ));
+}
+
+/// A test judged on CRS's expectation is judged on its own log expectations: its override and its `expect_error` are
+/// ignored (D116).
+#[test]
+fn a_test_judged_on_crs_expectation_drops_its_override_and_expect_error() {
+    let overrides = Overrides::parse(
+        "version: v1.0.0\nmeta: {engine: coraza, platform: caddy}\ntest_overrides:\n  \
+         - {rule_id: 1, test_ids: [1], reason: r, output: {status: 400}}\n",
+        Path::new("o.yaml"),
+    )
+    .expect("parses");
+    let program = program_942100();
+    let result = |output: &str, overrides: &Overrides, expectation: Expectation| {
+        result_with(&program, output, overrides, expectation)
+    };
+    let own = "expect_error: true\nlog:\n  expect_ids: [942100]";
+    // Coraza's: the override's status alone, pending; without the override, the transport assertion fails.
+    let coraza = result(own, &overrides, Expectation::Coraza);
+    assert!(matches!(coraza.outcome, Outcome::Pending));
+    assert!(coraza.overridden && coraza.status_unchecked);
+    assert!(matches!(
+        result(own, &Overrides::default(), Expectation::Coraza).outcome,
+        Outcome::Fail(Failure::ExpectError)
+    ));
+    // CRS's: the stage's own ids decide.
+    let crs = result(own, &overrides, Expectation::Crs);
+    assert!(matches!(crs.outcome, Outcome::Confirmed));
+    assert!(!crs.overridden && !crs.status_unchecked);
+    assert!(matches!(
+        result(
+            "expect_error: true\nlog:\n  expect_ids: [1]",
+            &overrides,
+            Expectation::Crs
+        )
+        .outcome,
+        Outcome::Fail(Failure::Missing(1))
+    ));
+    assert!(matches!(
+        result("expect_error: true", &overrides, Expectation::Crs).outcome,
+        Outcome::Pending
     ));
 }
 
@@ -247,10 +300,69 @@ fn the_shipped_overrides_name_selected_tests() {
 fn the_shipped_skip_list_is_valid_and_every_entry_is_selected() {
     let skip = shipped_skip();
     assert!(!skip.is_empty());
-    // `Report::run` refuses an entry that names no selected test.
-    let report = Report::run(common::corpus(), &program(), &skip, &Overrides::default())
+    // `Report::run` refuses an entry that names no selected test, or a CRS expectation no override names.
+    let report = Report::run(common::corpus(), &program(), &skip, &shipped_overrides())
         .expect("every entry is selected");
     assert_eq!(report.total.skipped as usize, skip.len());
+    // D116: the one test judged on CRS's expectation passes.
+    assert_eq!(report.crs_expectations.len(), 1);
+    assert_eq!(report.crs_expectations[0].test, "920430-5");
+    assert!(report.baseline().passing.contains(&id(920_430, 5)));
+    assert!(
+        report
+            .summary()
+            .contains("judged on CRS's expectation 920430-5: ")
+    );
+}
+
+#[test]
+fn a_crs_expectation_needs_a_reason_one_listing_and_an_override() {
+    let parse = |text: &str| SkipList::parse(text, Path::new("skip.yaml"));
+    let program = program();
+    let run = |skip: &SkipList, overrides: &Overrides| {
+        Report::run(common::corpus(), &program, skip, overrides)
+    };
+    assert!(matches!(
+        parse("skip: []\ncrs_expectations:\n  - {test: '1-1', reason: ' '}\n"),
+        Err(SkipError::NoReason(_))
+    ));
+    assert!(matches!(
+        parse(
+            "skip: []\ncrs_expectations:\n  - {test: '1-1', reason: a}\n  - {test: '1-1', reason: b}\n"
+        ),
+        Err(SkipError::Duplicate(_))
+    ));
+    // Skipped and judged at once is a contradiction.
+    assert!(matches!(
+        parse(
+            "skip:\n  - {test: '1-1', reason: a}\ncrs_expectations:\n  - {test: '1-1', reason: b}\n"
+        ),
+        Err(SkipError::Duplicate(_))
+    ));
+    let listed =
+        parse("skip: []\ncrs_expectations:\n  - {test: '920430-5', reason: a}\n").expect("parses");
+    assert_eq!(listed.expectation(id(920_430, 5)), Expectation::Crs);
+    assert_eq!(listed.expectation(id(920_430, 6)), Expectation::Coraza);
+    assert!(listed.is_empty() && listed.reason(id(920_430, 5)).is_none());
+    // The entry sets an override aside: with none, or for a test none names, the run refuses it.
+    assert!(matches!(
+        run(&listed, &Overrides::default()),
+        Err(RunError::NotOverridden(test)) if test == id(920_430, 5)
+    ));
+    assert!(run(&listed, &shipped_overrides()).is_ok());
+    for test in ["920430-6", "1-1"] {
+        let other = parse(&format!(
+            "skip: []\ncrs_expectations:\n  - {{test: '{test}', reason: a}}\n"
+        ))
+        .expect("parses");
+        assert!(
+            matches!(
+                run(&other, &shipped_overrides()),
+                Err(RunError::NotOverridden(_))
+            ),
+            "{test}"
+        );
+    }
 }
 
 #[test]
