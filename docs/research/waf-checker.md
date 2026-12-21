@@ -86,7 +86,7 @@ and the body:
   block pages served with 200 or 400 (`check.ts:908-930`).
 - **Everything else is "passed"** (or "exposed" when a 2xx body looks like
   the probed file). So a **400 is not a block**: foulwaf answers 400 for
-  rules 200002–200009 (D38), and a D37 fail-closed reject may be a 5xx.
+  rules 200002–200005 and 200009 (D38), and a D37 fail-closed reject may be a 5xx.
   Both count as bypasses, so a report has to filter them out.
 - **Score:** `blocked / total` (`packages/cli/src/index.ts:1033-1053`).
 
@@ -257,7 +257,7 @@ This assumes the D23 `e2e/` compose file exists, with an albedo backend,
 HAProxy plus foulwaf on port 8080, and the same HAProxy config plus
 coraza-spoa on port 8081 (the D33 bench needs that pair too). waf-checker
 has no option for the block status, and our HAProxy denies rules
-200002–200009 with 400 (D38): filter those results out of the report. Pin every SHA and
+200002–200005 and 200009 with 400 (D38): filter those results out of the report. Pin every SHA and
 the image digest; Renovate bumps them.
 
 ```yaml

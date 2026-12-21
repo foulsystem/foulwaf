@@ -410,6 +410,65 @@ mod tests {
         assert_eq!(request.body_truncated, None);
     }
 
+    /// `haproxy -c` checks the fetches of `haproxy/spoe.cfg`, not the names an agent reads them under: a misspelt
+    /// message, variable prefix or argument is accepted by HAProxy, and every request then passes unanswered or the
+    /// agent ignores the argument (D100, D108). So the config must name the agent's message and `txn.coraza` prefix,
+    /// and its `args` must be, name by name and in order, the fetches below, each of the type the agent decodes
+    /// (`v3.2.0:doc/configuration.txt`), which the agent must read into the request.
+    #[test]
+    fn notify_reads_what_the_haproxy_config_sends() {
+        let config = include_str!("../haproxy/spoe.cfg");
+        let setting = |keyword: &str| {
+            config
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(keyword))
+                .unwrap_or_else(|| panic!("`{keyword}` in spoe.cfg"))
+        };
+        assert_eq!(setting("spoe-message "), MESSAGE);
+        assert_eq!(setting("messages "), MESSAGE);
+        assert_eq!(setting("option var-prefix "), "coraza");
+
+        let headers = spec::hdrs_bin(&[(b"Host", b"example.com")]);
+        let sent = [
+            ("app", "var(txn.coraza.app)", Data::String(b"blog")),
+            ("id", "unique-id", Data::String(b"unique-1")),
+            ("src-ip", "src", Data::Ipv4(Ipv4Addr::new(192, 0, 2, 1))),
+            ("src-port", "src_port", Data::Int64(51234)),
+            ("dst-ip", "dst", Data::Ipv4(Ipv4Addr::new(192, 0, 2, 2))),
+            ("dst-port", "dst_port", Data::Int64(443)),
+            ("method", "method", Data::String(b"POST")),
+            ("url", "pathq,bytes(0)", Data::Binary(b"/a?b=c")),
+            ("version", "req.ver", Data::String(b"1.1")),
+            ("headers", "req.hdrs_bin", Data::Binary(&headers)),
+            ("body", "req.body", Data::Binary(b"hello")),
+            ("body-len", "req.body_len", Data::Int64(5)),
+            ("body-size", "req.body_size", Data::Int64(9)),
+        ];
+        let expected = sent
+            .iter()
+            .map(|(name, fetch, _)| format!("{name}={fetch}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(setting("args "), expected);
+
+        let arguments: Vec<(&str, Data<'_>)> = sent
+            .into_iter()
+            .map(|(name, _, data)| (name, data))
+            .collect();
+
+        let request = ok(&arguments);
+        assert_eq!(request.application.as_deref(), Some("blog"));
+        assert_eq!(request.id, "unique-1");
+        assert_eq!(request.connection.client_port, 51234);
+        assert_eq!(request.connection.server_port, 443);
+        assert_eq!(request.method, b"POST");
+        assert_eq!(request.uri, b"/a?b=c");
+        assert_eq!(request.proto, b"HTTP/1.1");
+        assert_eq!(request.headers.len(), 1);
+        assert_eq!(request.body, b"hello");
+        assert_eq!(request.body_truncated, Some(9));
+    }
+
     #[test]
     fn notify_evaluates_the_first_coraza_req_among_several_messages() {
         let headers = spec::hdrs_bin(&[]);

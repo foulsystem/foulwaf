@@ -1,0 +1,43 @@
+name: haproxy
+
+# `haproxy -c` on the reference config of `apps/spoa/haproxy/` (D108), in the pinned `haproxy:3.2` image, through
+# `just haproxy-check`: on a pull request that touches the config, the recipe or this file. The config is the HAProxy
+# side of the agent's wire contract (D15), so a syntax error in it is a broken deployment that no Rust test sees.
+# The version below is the one source of the pin: the recipe reads it from here.
+on:
+  pull_request:
+    paths:
+      - "apps/spoa/haproxy/**"
+      - justfile
+      - .github/workflows/haproxy.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  check:
+    name: haproxy -c
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Egress audited for now; blocked, with this job's endpoints listed, once they are known (D94).
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: just haproxy-check
+        env:
+          # renovate: datasource=docker depName=haproxy
+          HAPROXY_VERSION: "3.2.29@sha256:7ca1206ab426e3da79398784ed520cf498da336778f7e35d29ec9cc706ee36af"

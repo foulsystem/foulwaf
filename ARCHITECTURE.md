@@ -45,10 +45,10 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
 | *request* | The engine's normalised input: connection, request line, headers, body and, for a truncated body, the size the client sent. Every integration decodes into it. |
 | *verdict* | The engine's output (interruption, matched rules, anomaly scores), summarised by the runtime as action (`deny` or none; the wire contract's `redirect` and `drop` are never produced), status, rule ids, score and error, which each integration encodes; over SPOE as `txn.coraza.*` variables (D15, D29). |
-| *detect mode* | HAProxy logs the verdict but never enforces it (`waf-mode: detect` in n42-gateway, D19). |
-| *deny mode* | HAProxy enforces the verdict with its own `deny` rules (D18, D37, D38). |
-| *fail open / fail closed* | What HAProxy does when the agent errors or times out: pass the request, or reject it. Open in detect mode, closed in deny mode (D37). |
-| *truncated body* | A body HAProxy did not fully send, because it exceeds the buffer or the message cap (D18). |
+| *detect mode* | An application whose `SecRuleEngine` is `DetectionOnly`: the agent logs the verdict and never answers `deny` (D30, D77); behind n42-gateway, `waf-mode: detect` makes HAProxy ignore it (D19). |
+| *deny mode* | An application whose `SecRuleEngine` is `On`: the agent answers `deny`, and HAProxy always enforces it with its own `deny` rules (D18, D38, D108). |
+| *fail open / fail closed* | What HAProxy does when the agent errors or times out: pass the request, or reject it. Our config fails closed for every application (D37, D108); n42-gateway's detect mode fails open (D19). |
+| *truncated body* | A body HAProxy did not fully send, because it exceeds HAProxy's buffer (D18, D108). |
 | *oracle* | An existing implementation the code is compared against: Coraza, C libinjection, the CRS regression suite (D21, D22). |
 
 ## Components
@@ -84,11 +84,11 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 
 ### Request through the SPOE agent
 
-1. HAProxy buffers the body (`option http-buffer-request`) and sends one `coraza-req` NOTIFY with the client address, method, `url`, version, headers (`req.hdrs_bin`, D15), the body capped to fit the frame, and its lengths (D18).
-2. The agent decodes the arguments into a request and submits it to the runtime, which picks the application: the first matching route, else the `app` argument, else `default_application` (D77). A matching route with an action answers `allow` or `deny` at once, for example a client in a block list (D81). A full queue, or a job older than `queue_timeout`, is answered with `error` set (D29, D40); in deny mode HAProxy's rule on `txn.coraza.error` rejects it (D37).
+1. HAProxy buffers the body (`option http-buffer-request`) and sends one `coraza-req` NOTIFY with the client address, method, `url` (from `pathq`: the path and query, D108), version, headers (`req.hdrs_bin`, D15), the body as buffered, and its lengths (D18).
+2. The agent decodes the arguments into a request and submits it to the runtime, which picks the application: the first matching route, else the `app` argument, else `default_application` (D77). A matching route with an action answers `allow` or `deny` at once, for example a client in a block list (D81). A full queue, or a job older than `queue_timeout`, is answered with `error` set (D29, D40); HAProxy's rule on `txn.coraza.error` rejects it (D37).
 3. A runtime thread creates a transaction on the shared program and runs phase 1, then phase 2 if there is no interruption, and stops at its application's `evaluation_timeout`, answered by `on_timeout` (D85). A truncated body is inspected as far as it goes and sets `INBOUND_DATA_ERROR` (D35).
 4. The agent ACKs with at least one `set-var`, even on pass (D15). The runtime thread sends the audit line to the writer thread at the application's audit level (D79); shadow evaluations (D78) run on their own threads and never delay the ACK.
-5. HAProxy logs `txn.coraza.anomaly_score` and `txn.coraza.rule_ids`. In deny mode, one rule per status denies on `txn.coraza.action` (403 by default, 400 for 200002–200009, D38), and a rule on `txn.coraza.error` rejects when the agent errors, times out or is unreachable (`option set-on-error error`, `timeout processing 200ms`, D37).
+5. HAProxy logs `txn.coraza.anomaly_score` and `txn.coraza.rule_ids`. One rule per status denies on `txn.coraza.action`, which only an enforcing application sets (403 by default, 400 for 200002–200005 and 200009, 413, 500, D38, D108), and a rule denies with 504 when `txn.coraza.rules_hit` is unset, which is when the agent errors, times out, is unreachable or ignores the message (`option set-on-error error`, `timeout processing 200ms`, D37).
 
 ### Engine API
 

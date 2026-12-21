@@ -23,7 +23,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 
 ## D23: HAProxy integration tests on 3.2 and the newest release (amended by D42, D49)
 
-- **Decision:** `e2e/` runs go-ftw through the agent and HAProxy 3.2 (D16's floor) and the newest HAProxy release, in containers, on both architectures of D49. It also sends a payload past the body cap (D42). At least one configuration is n42-gateway v0.17's *rendered* SPOE and backend templates with our D19 settings, on HAProxy 3.2, not only our hand-written config; `docs/research/experiments/n42-haproxy32/run.sh` already renders them. HAProxy-side rejections (HTTP/0.9, invalid request lines, duplicate `Content-Length`) go in the HAProxy check's skip list (D34).
+- **Decision:** `e2e/` runs go-ftw through the agent and HAProxy 3.2 (D16's floor) and the newest HAProxy release, in containers, on both architectures of D49. It also sends a payload past HAProxy's buffer (D42). At least one configuration is n42-gateway v0.17's *rendered* SPOE and backend templates with our D19 settings, on HAProxy 3.2, not only our hand-written config; `docs/research/experiments/n42-haproxy32/run.sh` already renders them. HAProxy-side rejections (HTTP/0.9, invalid request lines, duplicate `Content-Length`) go in the HAProxy check's skip list (D34).
 - **Because:** the template is what production runs. The full config has passed `haproxy -c` and a smoke test on 3.2, but no real SPOP exchange has been tested yet (D19). The floor and the newest release bound the versions in between. A request HAProxy rejects is not a security gap; it only fails the test because the WAF never logs the rule id.
 - **Revisit when:** D16's floor moves, or a second integration lands: it gets its own e2e target.
 
@@ -54,13 +54,13 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Revisit when:** a CRS release adds tests the runner cannot express, or the skip lists grow past a few dozen entries.
 
 
-## D42: waf-checker's ideas, not waf-checker (amends D22, D23, D33; amended by D67)
+## D42: waf-checker's ideas, not waf-checker (amends D22, D23, D33; amended by D67, D108)
 
 - **Decision:** waf-checker (SecH0us3/waf-checker) runs in no CI job and its payloads are not copied. Four of its ideas are built into checks we already plan, with our own data under Apache-2.0:
   1. **Benign near-miss corpus,** part of D33's benign corpus: inputs that look like attacks but are not (`John O'Connor`, prose with `SELECT * FROM products`, `${user.name}`). At PL1, no rule fires, or each rule that fires is listed with a reason, and the score matches Coraza's.
   2. **Encoding mutations** in the Coraza differential (D22): fixed, seeded transforms of every CRS regression payload (double URL encoding, overlong UTF-8, full-width, HTML entities, `\u` escapes, keyword case, SQL comments and whitespace), compared on the inbound anomaly score.
   3. **Placement matrix** in the same differential: each payload as query arg, urlencoded body, JSON, multipart field, cookie, header and path.
-  4. **Payload past the body cap** in `e2e/` (D23): a payload after more than 8 KB of padding sets `INBOUND_DATA_ERROR=1` in detect mode, and a deny-mode config that denies on it blocks the request (D35).
+  4. **Payload past the buffer** in `e2e/` (D23): a payload after more than 16 KB of padding sets `INBOUND_DATA_ERROR=1` in detect mode, and a deny-mode config that denies on it blocks the request (D35).
 
   An outside corpus is borrowed only after its licence is checked: GoTestWAF is MIT (checked at v0.5.11), waf-checker is BSL 1.1.
 - **Because:** waf-checker judges only by status code and body phrases, so it cannot tell under-scoring from a match, counts D38's 400 and D37's 504 as bypasses, and changes its corpus every release. The same ideas against Coraza's score are a stronger oracle, inside checks we already run. Its GitHub Action cannot reach a local target and builds from `main` (`docs/research/waf-checker.md`).
@@ -115,7 +115,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Because:** the engine check (D34 check 1) judges rule ids on the suite's own requests; it cannot see a transformation, a decoder or a regex that reads another encoding or another place of the same attack differently from Coraza. Coraza's score is the oracle (D22). The first full run found a real difference in the unmutated suite (`\s`) and the two deferred operators.
 - **Cost:** a skip entry covers every request that holds one of its rules at its condition, so a second cause behind the same rule is hidden; the entries name few rules for that reason, and `Always` is on the two deferred operators only, which no engine request can match. Two causes fall in one request now and then (14 requests of the matrix, shown as `a + b`). `just score-full` is a 10 minute run, not part of `just check`.
 - **Measured:** the counts above, on the test profile. `@pm` (D61) shows no difference in 213,698 requests (D68's 280,200 add none); the test compares `matched_rules` as a sequence.
-- **Out of scope:** a mutator or a placement is test code, not a parser of outside data, so no fuzz target (D22). The benign near-miss corpus (D42 item 1) and the payload past the body cap (item 4) are D33's and D23's.
+- **Out of scope:** a mutator or a placement is test code, not a parser of outside data, so no fuzz target (D22). The benign near-miss corpus (D42 item 1) and the payload past the buffer (item 4) are D33's and D23's.
 - **Revisit when:** `@validateUrlEncoding` and `@validateUtf8Encoding` land (delete their two entries), an entry's count grows after a CRS bump.
 
 
