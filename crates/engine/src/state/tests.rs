@@ -65,7 +65,7 @@ fn select(c: &Collections<'_>, target: &Target, regexes: &[Regex]) -> Vec<(Strin
     let mut out = Vec::new();
     c.select(target, regexes, &mut out);
     out.iter()
-        .map(|s| (text(s.key), text(s.value.bytes())))
+        .map(|s| (text(s.key.bytes()), text(s.value.bytes())))
         .collect()
 }
 
@@ -644,10 +644,7 @@ fn first_value_follows_the_macro_expansion() {
     c.add_header(b"Host", b"example.com");
     c.add_post_argument(Cow::Borrowed(b""), Cow::Borrowed(b"nameless"));
     c.add_post_argument(Cow::Borrowed(b"Body"), Cow::Borrowed(b"3"));
-    c.record_match(
-        Collections::matched_name(Variable::Args, b"Foo"),
-        Cow::Borrowed(b"1"),
-    );
+    c.record_match(Variable::Args, Cow::Borrowed(b"Foo"), Cow::Borrowed(b"1"));
     let read =
         |variable, key: Option<&[u8]>| c.first_value(variable, key).map(|value| text(&value));
     // Keyed: the first value under the key, whatever the case of the key.
@@ -696,7 +693,8 @@ fn a_match_sets_matched_var_and_its_name() {
     let mut c = Collections::new(&snap, &connection(), limit(1000));
     assert_eq!(one(&c, Variable::MatchedVar), "");
     c.record_match(
-        Collections::matched_name(Variable::Args, b"Foo"),
+        Variable::Args,
+        Cow::Borrowed(b"Foo"),
         Cow::Borrowed(b"attack"),
     );
     assert_eq!(one(&c, Variable::MatchedVar), "attack");
@@ -709,7 +707,8 @@ fn a_match_sets_matched_var_and_its_name() {
     };
     let before = identity(&c);
     c.record_match(
-        Collections::matched_name(Variable::RequestMethod, b""),
+        Variable::RequestMethod,
+        Cow::Borrowed(b""),
         Cow::Owned(b"GET".to_vec()),
     );
     // The last match, under its own identity for the transform cache.

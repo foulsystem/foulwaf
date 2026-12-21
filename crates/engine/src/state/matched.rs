@@ -2,22 +2,28 @@
 //! (`coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`, `matchVariable`), D57 as D120 amends it.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
 use super::entries::Ids;
+use crate::seclang::Variable;
 use crate::transform::{Transformation, ValueId};
 
-/// One match: the name of what matched (`ARGS:Foo`) and the value the operator saw, with their identities.
+/// One match: what matched (`ARGS` at `Foo`) and the value the operator saw, with their identities.
 ///
-/// The value borrows what the request or the program holds when no transformation changed it, and is the
-/// evaluator's copy otherwise (D120).
+/// The key and the value borrow what the request or the program holds when the evaluator did not have to copy
+/// them: a key the collections own, a value a transformation changed (D120). The name `MATCHED_VAR_NAME` and
+/// `MATCHED_VARS` show, `ARGS:Foo`, is built when a rule first reads it, which a rule that only matches never does.
 ///
 /// Unlike an [`Entry`](super::entries::Entry), a match does not keep its lowercased name: a match is recorded at
 /// every rule that matches, and a rule looks `MATCHED_VARS` up by key or by regex almost never (CRS reads every
 /// match, or `MATCHED_VAR`), so [`Match::folded`] lowercases the name when a lookup asks for it (D120).
 #[derive(Debug)]
 pub(crate) struct Match<'a> {
-    /// `NAME` or `NAME:key`, with the key as the request spelled it.
-    pub(crate) name: Vec<u8>,
+    variable: Variable,
+    /// As the request spelled it; empty for a variable with one value.
+    key: Cow<'a, [u8]>,
+    /// `NAME` or `NAME:key`, once read.
+    name: OnceCell<Vec<u8>>,
     pub(crate) value: Cow<'a, [u8]>,
     pub(crate) value_id: ValueId,
     /// The identity of the name as a value, for `MATCHED_VAR_NAME`.
@@ -25,9 +31,20 @@ pub(crate) struct Match<'a> {
 }
 
 impl Match<'_> {
+    /// `NAME`, or `NAME:key` for a variable with a key (`transaction.go:553-572`).
+    pub(crate) fn name(&self) -> &[u8] {
+        self.name.get_or_init(|| {
+            let prefix = self.variable.name().as_bytes();
+            if self.key.is_empty() {
+                return prefix.to_vec();
+            }
+            [prefix, b":", &self.key].concat()
+        })
+    }
+
     /// The name as lookups compare it: lowercase, a copy only when lowercasing changes it.
     pub(crate) fn folded(&self) -> Cow<'_, [u8]> {
-        Transformation::Lowercase.apply(&self.name).value
+        Transformation::Lowercase.apply(self.name()).value
     }
 }
 
@@ -40,9 +57,17 @@ pub(crate) struct MatchedVars<'a> {
 }
 
 impl<'a> MatchedVars<'a> {
-    pub(super) fn push(&mut self, ids: &mut Ids, name: Vec<u8>, value: Cow<'a, [u8]>) {
+    pub(super) fn push(
+        &mut self,
+        ids: &mut Ids,
+        variable: Variable,
+        key: Cow<'a, [u8]>,
+        value: Cow<'a, [u8]>,
+    ) {
         self.matches.push(Match {
-            name,
+            variable,
+            key,
+            name: OnceCell::new(),
             value,
             value_id: ids.next(),
             name_id: ids.next(),
@@ -77,13 +102,36 @@ mod tests {
         let mut matched = MatchedVars::default();
         matched.push(
             &mut Ids::default(),
-            b"ARGS:Foo".to_vec(),
+            Variable::Args,
+            Cow::Borrowed(b"Foo"),
             Cow::Borrowed(b"1"),
         );
         let all: Vec<_> = matched
             .iter()
-            .map(|m| (&*m.name, m.folded().into_owned()))
+            .map(|m| (m.name(), m.folded().into_owned()))
             .collect();
         assert_eq!(all, [(&b"ARGS:Foo"[..], b"args:foo".to_vec())]);
+    }
+
+    /// `transaction.go:553-572`: `NAME:key`, or `NAME` without a key; built on the first read, not at the match.
+    #[test]
+    fn a_name_is_built_when_first_read() {
+        let mut matched = MatchedVars::default();
+        let mut ids = Ids::default();
+        matched.push(
+            &mut ids,
+            Variable::Args,
+            Cow::Borrowed(b"Foo"),
+            Cow::Borrowed(b"1"),
+        );
+        matched.push(
+            &mut ids,
+            Variable::RequestMethod,
+            Cow::Borrowed(b""),
+            Cow::Borrowed(b"GET"),
+        );
+        assert!(matched.iter().all(|m| m.name.get().is_none()));
+        let names: Vec<_> = matched.iter().map(Match::name).collect();
+        assert_eq!(names, [&b"ARGS:Foo"[..], b"REQUEST_METHOD"]);
     }
 }
