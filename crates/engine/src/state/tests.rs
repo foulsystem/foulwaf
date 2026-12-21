@@ -7,6 +7,7 @@ use regex::bytes::Regex;
 
 use super::*;
 use crate::compile::ir::{RegexId, Selector, Target};
+use select::Text;
 
 fn limit(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).expect("a non-zero limit")
@@ -63,7 +64,9 @@ fn text(bytes: &[u8]) -> String {
 fn select(c: &Collections<'_>, target: &Target, regexes: &[Regex]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     c.select(target, regexes, &mut out);
-    out.iter().map(|s| (text(s.key), text(&s.value))).collect()
+    out.iter()
+        .map(|s| (text(s.key), text(s.value.bytes())))
+        .collect()
 }
 
 fn values(c: &Collections<'_>, target: &Target) -> Vec<String> {
@@ -173,7 +176,7 @@ fn a_clean_target_is_not_copied() {
         let t = target(variable);
         c.select(&t, &[], &mut out);
         assert!(
-            matches!(out.first().map(|s| &s.value), Some(Cow::Borrowed(_))),
+            matches!(out.first().map(|s| &s.value), Some(Text::Lasting(_))),
             "{variable:?}"
         );
     }
@@ -182,7 +185,7 @@ fn a_clean_target_is_not_copied() {
     c.select(&t, &[], &mut out);
     assert!(matches!(
         out.first().map(|s| &s.value),
-        Some(Cow::Borrowed(_))
+        Some(Text::Lasting(_))
     ));
 }
 
@@ -643,7 +646,7 @@ fn first_value_follows_the_macro_expansion() {
     c.add_post_argument(Cow::Borrowed(b"Body"), Cow::Borrowed(b"3"));
     c.record_match(
         Collections::matched_name(Variable::Args, b"Foo"),
-        b"1".to_vec(),
+        Cow::Borrowed(b"1"),
     );
     let read =
         |variable, key: Option<&[u8]>| c.first_value(variable, key).map(|value| text(&value));
@@ -694,7 +697,7 @@ fn a_match_sets_matched_var_and_its_name() {
     assert_eq!(one(&c, Variable::MatchedVar), "");
     c.record_match(
         Collections::matched_name(Variable::Args, b"Foo"),
-        b"attack".to_vec(),
+        Cow::Borrowed(b"attack"),
     );
     assert_eq!(one(&c, Variable::MatchedVar), "attack");
     assert_eq!(one(&c, Variable::MatchedVarName), "ARGS:Foo");
@@ -707,9 +710,9 @@ fn a_match_sets_matched_var_and_its_name() {
     let before = identity(&c);
     c.record_match(
         Collections::matched_name(Variable::RequestMethod, b""),
-        b"GET".to_vec(),
+        Cow::Owned(b"GET".to_vec()),
     );
-    // Written over the previous match, in its buffers, under a new identity for the transform cache.
+    // The last match, under its own identity for the transform cache.
     assert_ne!(before, identity(&c));
     assert_eq!(one(&c, Variable::MatchedVar), "GET");
     assert_eq!(one(&c, Variable::MatchedVarName), "REQUEST_METHOD");

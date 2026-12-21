@@ -1102,6 +1102,80 @@ fn a_removed_rule_leaves_matched_vars_untouched() {
     assert_eq!(after_phase_1(""), None);
 }
 
+/// The bytes of a match, and whether `MATCHED_VARS` borrows them from the request (D120).
+#[derive(Debug, PartialEq, Eq)]
+enum Kept<'a> {
+    Borrowed(&'a [u8]),
+    Copied(&'a [u8]),
+}
+
+/// `MATCHED_VARS` after phase 1 of a GET of `/?a=%41` with `Host: example.test` and `X: ABC`. Its values borrow the
+/// request when no transformation changed them and the collections did not decode them; the rest are copies
+/// (D120). Coraza copies every one (`coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`): the bytes are
+/// the same.
+fn matched_after_phase_1(rules: &str, check: impl FnOnce(&[Kept<'_>], &[u8])) {
+    let program = program(&format!("{DEFAULTS}SecRuleEngine On\n{rules}"));
+    let host: &[u8] = b"example.test";
+    let mut transaction = transaction(&program);
+    transaction.request_line(b"GET", b"/?a=%41", b"HTTP/1.1");
+    transaction.request_header(b"Host", host);
+    transaction.request_header(b"X", b"ABC");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    let target = crate::compile::ir::Target {
+        variable: Variable::MatchedVars,
+        count: false,
+        selector: None,
+        exceptions: Box::new([]),
+    };
+    let mut selected = Vec::new();
+    transaction
+        .collections()
+        .select(&target, &[], &mut selected);
+    let kept: Vec<_> = selected
+        .iter()
+        .map(|s| match &s.value {
+            crate::state::select::Text::Lasting(bytes) => Kept::Borrowed(bytes),
+            crate::state::select::Text::Transient(bytes) => Kept::Copied(bytes),
+        })
+        .collect();
+    check(&kept, host);
+}
+
+#[test]
+fn a_match_borrows_a_value_no_transformation_changed() {
+    matched_after_phase_1(
+        r#"
+SecRule REQUEST_HEADERS:Host "@contains example" "id:1,phase:1,pass,nolog,t:lowercase,chain"
+    SecRule REQUEST_HEADERS:X "@contains abc" "t:lowercase,chain"
+    SecRule REQUEST_METHOD "@streq GET" "chain"
+    SecRule ARGS:a "@streq A" ""
+"#,
+        |kept, host| {
+            assert_eq!(
+                kept,
+                [
+                    Kept::Borrowed(b"example.test"),
+                    Kept::Copied(b"abc"),
+                    Kept::Borrowed(b"GET"),
+                    Kept::Copied(b"A"),
+                ]
+            );
+            assert!(
+                matches!(kept.first(), Some(Kept::Borrowed(bytes)) if std::ptr::eq(*bytes, host))
+            );
+        },
+    );
+}
+
+/// `multiMatch` tries the value as it is, then each value a step changed (`rule.go:748-765`).
+#[test]
+fn multi_match_borrows_the_value_as_it_is_and_copies_the_steps() {
+    matched_after_phase_1(
+        r#"SecRule REQUEST_HEADERS:X "@rx (?i)abc" "id:1,phase:1,pass,nolog,t:lowercase,multiMatch""#,
+        |kept, _| assert_eq!(kept, [Kept::Borrowed(b"ABC"), Kept::Copied(b"abc")]),
+    );
+}
+
 /// `ctl:ruleRemoveByTag` reaches a chain through the tags of its starter, the only link that has any
 /// (`ctl.go:310-316`): the chain is not run, however its links would match.
 #[test]
