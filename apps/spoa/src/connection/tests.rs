@@ -3,7 +3,6 @@
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use foulwaf_runtime::Summary;
 use tokio::io::{DuplexStream, ReadBuf};
@@ -97,18 +96,31 @@ async fn with_agent<T>(
     max_in_flight: usize,
     script: impl AsyncFnOnce(Peer, UnboundedReceiver<Sent>) -> T,
 ) -> (io::Result<()>, T) {
-    let (agent, io) = tokio::io::duplex(1 << 20);
+    with_agent_until(max_in_flight, &CancellationToken::new(), BUDGET, script).await
+}
+
+/// Like [`with_agent`], with the `shutdown` signal the script may cancel, and the drain's `budget`.
+async fn with_agent_until<T>(
+    max_in_flight: usize,
+    shutdown: &CancellationToken,
+    budget: Duration,
+    script: impl AsyncFnOnce(Peer, UnboundedReceiver<Sent>) -> T,
+) -> (io::Result<()>, T) {
+    let (agent, io) = duplex();
     let (sent, requests) = unbounded_channel();
     let runtime = Fake(sent);
     let limit = NonZeroUsize::new(max_in_flight).expect("one or more");
     within(async {
         tokio::join!(
-            serve(agent, 7, &runtime, limit),
+            serve(agent, 7, &runtime, limit, shutdown, budget),
             script(Peer { io }, requests)
         )
     })
     .await
 }
+
+/// The drain's budget where a test does not care, long enough never to be reached by a test that works.
+const BUDGET: Duration = Duration::from_secs(3600);
 
 /// Fails the test that hangs, instead of hanging it: no test waits this long unless a connection is stuck.
 async fn within<T>(work: impl Future<Output = T>) -> T {
@@ -453,6 +465,59 @@ fn connection_refuses_a_frame_of_a_type_only_an_agent_sends() {
     assert_eq!(violation.status(), StatusCode::Invalid);
 }
 
+/// A stream that panics when it is read again after it has said end of stream: a loop that does so spins, as a socket
+/// at its end answers at once, for ever.
+struct OnceAtEnd {
+    inner: DuplexStream,
+    ended: bool,
+}
+
+impl AsyncRead for OnceAtEnd {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        assert!(!self.ended, "a read after the end of the stream");
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if matches!(polled, Poll::Ready(Ok(()))) && buf.filled().len() == before {
+            self.ended = true;
+        }
+        polled
+    }
+}
+
+impl AsyncWrite for OnceAtEnd {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// The agent's end, which must not be read again at its end, and HAProxy's.
+fn duplex() -> (OnceAtEnd, DuplexStream) {
+    let (agent, io) = tokio::io::duplex(1 << 20);
+    (
+        OnceAtEnd {
+            inner: agent,
+            ended: false,
+        },
+        io,
+    )
+}
+
 /// A stream that gives `input`, then fails or waits, and whose writes fail: the transport errors the in-memory stream
 /// cannot make.
 struct Broken {
@@ -504,7 +569,15 @@ impl AsyncWrite for Broken {
 
 async fn serve_broken(stream: Broken) -> io::Result<()> {
     let (sent, _requests) = unbounded_channel();
-    within(serve(stream, 7, &Fake(sent), NonZeroUsize::MIN)).await
+    within(serve(
+        stream,
+        7,
+        &Fake(sent),
+        NonZeroUsize::MIN,
+        &CancellationToken::new(),
+        BUDGET,
+    ))
+    .await
 }
 
 /// What a transport error does to a connection: the peer going away is a quiet close, anything else is reported.
@@ -696,7 +769,14 @@ fn connection_serve_is_send() {
     let (agent, _) = tokio::io::duplex(1);
     let (sent, _) = unbounded_channel();
     let runtime = Fake(sent);
-    spawnable(&serve(agent, 0, &runtime, NonZeroUsize::MIN));
+    spawnable(&serve(
+        agent,
+        0,
+        &runtime,
+        NonZeroUsize::MIN,
+        &CancellationToken::new(),
+        BUDGET,
+    ));
 }
 
 impl Peer {
@@ -859,7 +939,8 @@ async fn connection_dropped_aborts_the_requests_in_flight() {
     let (sent, mut requests) = unbounded_channel();
     let runtime = Fake(sent);
     let mut peer = Peer { io };
-    let serving = serve(agent, 7, &runtime, NonZeroUsize::MIN);
+    let shutdown = CancellationToken::new();
+    let serving = serve(agent, 7, &runtime, NonZeroUsize::MIN, &shutdown, BUDGET);
     let script = async {
         peer.handshake().await;
         peer.send(&coraza_req(1, 1, "")).await;
@@ -887,4 +968,297 @@ fn connection_reports_haproxys_reason_when_it_is_not_a_normal_end() {
     );
     assert_eq!(reason(&spec::haproxy_disconnect(0, "normal")), None);
     assert_eq!(reason(&coraza_req(1, 1, "")), None);
+}
+
+/// The goodbye of the drain: AGENT-DISCONNECT 0, then the close.
+async fn assert_goodbye(peer: &mut Peer) {
+    let goodbye = peer.disconnect().await;
+    assert_eq!(goodbye.status_code, 0);
+    assert_eq!(goodbye.message, StatusCode::None.message());
+    peer.closed().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn drain_answers_what_is_in_flight_then_says_goodbye() {
+    let shutdown = CancellationToken::new();
+    let (result, ()) = with_agent_until(20, &shutdown, BUDGET, async |mut peer, mut requests| {
+        peer.handshake().await;
+        peer.send(&coraza_req(1, 1, "")).await;
+        peer.send(&coraza_req(2, 1, "")).await;
+        let (_, first) = requests.recv().await.expect("submitted");
+        let (_, second) = requests.recv().await.expect("submitted");
+
+        shutdown.cancel();
+        settle().await;
+        assert!(
+            peer.nothing_to_read(),
+            "nothing is said while a request is in flight"
+        );
+
+        second.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 2);
+        assert!(
+            peer.nothing_to_read(),
+            "nothing is said while a request is in flight"
+        );
+        first.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+        assert_goodbye(&mut peer).await;
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn drain_answers_a_notify_that_arrives_after_the_signal() {
+    let shutdown = CancellationToken::new();
+    let (result, ()) = with_agent_until(20, &shutdown, BUDGET, async |mut peer, mut requests| {
+        peer.handshake().await;
+        peer.send(&coraza_req(1, 1, "")).await;
+        let (_, first) = requests.recv().await.expect("submitted");
+
+        shutdown.cancel();
+        settle().await;
+        peer.send(&coraza_req(2, 1, "")).await;
+        let (_, second) = requests.recv().await.expect("submitted after the signal");
+
+        first.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+        assert!(
+            peer.nothing_to_read(),
+            "nothing is said while a request is in flight"
+        );
+        second.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 2);
+        assert_goodbye(&mut peer).await;
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn drain_answers_an_ignored_notify_after_the_signal_and_goes_on_with_what_is_in_flight() {
+    let shutdown = CancellationToken::new();
+    let (result, ()) = with_agent_until(20, &shutdown, BUDGET, async |mut peer, mut requests| {
+        peer.handshake().await;
+        peer.send(&coraza_req(1, 1, "")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        shutdown.cancel();
+        settle().await;
+        peer.send(&ignored(2)).await;
+        assert_eq!(peer.ack().await.stream_id, 2);
+        assert!(peer.nothing_to_read(), "a request is still in flight");
+        reply.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+        assert_goodbye(&mut peer).await;
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn drain_waits_for_a_frame_half_read_before_it_says_goodbye() {
+    let shutdown = CancellationToken::new();
+    let (result, ()) = with_agent_until(20, &shutdown, BUDGET, async |mut peer, mut requests| {
+        peer.handshake().await;
+        let frame = coraza_req(1, 1, "");
+        let (head, tail) = frame.split_at(frame.len() / 2);
+        peer.send(head).await;
+        settle().await;
+
+        shutdown.cancel();
+        settle().await;
+        assert!(peer.nothing_to_read(), "a frame is half read: no goodbye");
+
+        peer.send(tail).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        reply.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+        assert_goodbye(&mut peer).await;
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_ends_when_the_budget_less_the_margin_is_spent_whatever_is_in_flight() {
+    let shutdown = CancellationToken::new();
+    let budget = Duration::from_secs(10);
+    let (result, ()) = with_agent_until(20, &shutdown, budget, async |mut peer, mut requests| {
+        peer.handshake().await;
+        peer.send(&coraza_req(1, 1, "")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+
+        shutdown.cancel();
+        settle().await;
+        tokio::time::advance(
+            budget
+                .saturating_sub(DRAIN_MARGIN)
+                .saturating_sub(Duration::from_millis(1)),
+        )
+        .await;
+        settle().await;
+        assert!(peer.nothing_to_read(), "the budget is not spent yet");
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_goodbye(&mut peer).await;
+        assert!(reply.is_closed(), "the request in flight is not answered");
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_counts_the_budget_from_the_moment_the_connection_sees_the_signal() {
+    let shutdown = CancellationToken::new();
+    let budget = Duration::from_secs(10);
+    let (result, ()) = with_agent_until(20, &shutdown, budget, async |mut peer, mut requests| {
+        peer.handshake().await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        peer.send(&coraza_req(1, 1, "")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+
+        shutdown.cancel();
+        settle().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        settle().await;
+        assert!(peer.nothing_to_read(), "5 s of 10 s are spent");
+        reply.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+        assert_goodbye(&mut peer).await;
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+/// A connection served on a stream whose other end the test holds: `serving` is the whole life of the connection,
+/// which the test polls as far as it wants.
+type Serving = Pin<Box<dyn Future<Output = io::Result<()>>>>;
+
+fn serving(
+    shutdown: &CancellationToken,
+    budget: Duration,
+) -> (Serving, Peer, UnboundedReceiver<Sent>) {
+    let (agent, io) = duplex();
+    let (sent, requests) = unbounded_channel();
+    let shutdown = shutdown.clone();
+    let serving = Box::pin(async move {
+        serve(agent, 7, &Fake(sent), NonZeroUsize::MIN, &shutdown, budget).await
+    });
+    (serving, Peer { io }, requests)
+}
+
+/// Whether `serving` is still going after it has run as far as it can.
+async fn lingers(serving: &mut Serving) -> bool {
+    tokio::time::timeout(Duration::ZERO, serving).await.is_err()
+}
+
+/// Runs the handshake and the shutdown of an idle connection, up to the goodbye: HAProxy's end comes back, open.
+async fn idle_until_goodbye(
+    serving: &mut Serving,
+    mut peer: Peer,
+    shutdown: &CancellationToken,
+) -> Peer {
+    let script = async {
+        peer.handshake().await;
+        shutdown.cancel();
+        assert_goodbye(&mut peer).await;
+        peer
+    };
+    within(async {
+        select! {
+            result = &mut *serving => panic!("the connection ended before HAProxy closed: {result:?}"),
+            peer = script => peer,
+        }
+    })
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_lingers_after_the_goodbye_and_discards_what_haproxy_sends_until_it_closes() {
+    let shutdown = CancellationToken::new();
+    let (mut serving, peer, mut requests) = serving(&shutdown, BUDGET);
+    let mut peer = idle_until_goodbye(&mut serving, peer, &shutdown).await;
+    assert!(lingers(&mut serving).await, "HAProxy has not closed");
+
+    peer.send(&coraza_req(2, 1, "")).await;
+    peer.send(&disconnect_with_ids(0, 0)).await;
+    assert!(
+        lingers(&mut serving).await,
+        "what HAProxy sends is not an end"
+    );
+    assert!(
+        matches!(requests.try_recv(), Err(TryRecvError::Empty)),
+        "what HAProxy sends after the goodbye is discarded"
+    );
+
+    drop(peer);
+    within(serving).await.expect("the close ends it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_stops_lingering_when_the_budget_is_spent_though_haproxy_never_closes() {
+    let budget = Duration::from_secs(10);
+    let shutdown = CancellationToken::new();
+    let (mut serving, peer, _requests) = serving(&shutdown, budget);
+    let peer = idle_until_goodbye(&mut serving, peer, &shutdown).await;
+    assert!(lingers(&mut serving).await, "HAProxy has not closed");
+
+    tokio::time::advance(budget).await;
+    within(serving).await.expect("the budget ends it");
+    // HAProxy's end is alive until here.
+    drop(peer);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn drain_of_an_idle_connection_says_goodbye_at_once() {
+    let shutdown = CancellationToken::new();
+    let (result, ()) = with_agent_until(20, &shutdown, BUDGET, async |mut peer, _requests| {
+        peer.handshake().await;
+        shutdown.cancel();
+        assert_goodbye(&mut peer).await;
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn drain_of_a_connection_still_in_its_handshake_says_goodbye_after_it() {
+    let shutdown = CancellationToken::new();
+    shutdown.cancel();
+    let (result, ()) = with_agent_until(20, &shutdown, BUDGET, async |mut peer, _requests| {
+        peer.handshake().await;
+        assert_goodbye(&mut peer).await;
+    })
+    .await;
+    result.expect("the drain is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn drain_is_cut_short_by_the_caller_dropping_the_connection() {
+    let (agent, io) = tokio::io::duplex(1 << 20);
+    let (sent, mut requests) = unbounded_channel();
+    let runtime = Fake(sent);
+    let mut peer = Peer { io };
+    let shutdown = CancellationToken::new();
+    let serving = serve(agent, 7, &runtime, NonZeroUsize::MIN, &shutdown, BUDGET);
+    let script = async {
+        peer.handshake().await;
+        peer.send(&coraza_req(1, 1, "")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        shutdown.cancel();
+        settle().await;
+        reply
+    };
+    // The reply never comes: the caller bounds the drain with a timeout, as the app does, and drops the future.
+    let reply = within(async {
+        select! {
+            _ = serving => panic!("the drain waits for the reply"),
+            reply = script => reply,
+        }
+    })
+    .await;
+    settle().await;
+    assert!(reply.is_closed(), "the task that awaited the reply is gone");
+    peer.closed().await;
 }

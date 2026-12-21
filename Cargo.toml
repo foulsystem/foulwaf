@@ -34,7 +34,7 @@ spop = "=0.14.0"
 bytes = "1.12.2"
 tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
 # The SPOE agent's async executor (D17); D103 gives the features.
-tokio = { version = "1.54.2", default-features = false, features = ["io-util", "macros", "rt"] }
+tokio = { version = "1.54.2", default-features = false, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 # `t:sha1` (D12, D55).
 sha1 = { version = "0.11.0", default-features = false }
 thiserror = "2.0.21"
@@ -46,6 +46,13 @@ oneshot = { version = "0.2.1", default-features = false, features = ["std", "asy
 sha2 = { version = "0.11", default-features = false }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
+# The apps' own dependencies (D106): the log subscriber and the Prometheus recorder (D32), and the HTTP server of
+# `/healthz`, `/readyz` and `/metrics` (D84): hyper on tokio, HTTP/1.1 and HTTP/2 in cleartext.
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json"] }
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["server-auto", "tokio"] }
+http-body-util = "0.1.5"
 # D72: the pool's and the audit writer's threads and queues under Shuttle's randomised schedules, in the tests of
 # `--cfg shuttle` only (`just shuttle`). Not an engine dependency (D12): no build ships it.
 shuttle = "0.9.12"

@@ -19,7 +19,7 @@ pub use config::{
 };
 /// The type of `Request::connection`, so that an integration builds a request without depending on the engine (D29).
 pub use foulwaf_engine::Connection;
-pub use loader::{ContentHash, LoadError};
+pub use loader::{ContentHash, LoadError, Warning};
 pub use pool::Reply;
 pub use request::{Denial, Failure, Request, Summary};
 pub use runtime::{ReloadOutcome, Runtime, StartError};

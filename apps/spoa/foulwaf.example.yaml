@@ -1,0 +1,24 @@
+# An example config for foulwaf-spoa, with the subset the agent implements (D30).
+#   foulwaf-spoa --check --config apps/spoa/foulwaf.example.yaml
+#   foulwaf-spoa --config apps/spoa/foulwaf.example.yaml
+
+# Where HAProxy connects: TCP, `host:port` (a Unix socket is refused at start, D14).
+bind: 127.0.0.1:9000
+
+log_level: info
+log_format: console
+
+# `/metrics`, `/healthz` and `/readyz` (D84). Leave it out to serve none of them.
+metrics:
+  bind: 127.0.0.1:9100
+
+# What `SIGTERM` waits for: the drain takes at most `queue_timeout` plus the longest `evaluation_timeout` (D106).
+queue_timeout: 1s
+
+default_application: main
+applications:
+  - name: main
+    evaluation_timeout: 2s
+    directives: |
+      SecRuleEngine On
+      SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403"

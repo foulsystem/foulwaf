@@ -12,7 +12,7 @@ use arc_swap::ArcSwap;
 
 use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Bind, Config, ConfigError, ConfigFile};
-use crate::loader::{self, ContentHash, LoadError, Loaded};
+use crate::loader::{self, ContentHash, LoadError, Loaded, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::request::{self, Failure, Request};
 use crate::telemetry::{self, Counters, ReloadResult, Stats};
@@ -143,9 +143,7 @@ impl State {
         for application in &loaded.applications {
             telemetry::ruleset_info(&application.name, &loaded.hex, true);
         }
-        for key in file.config().ignored_keys() {
-            tracing::warn!(key, "ignored coraza-spoa key");
-        }
+        loaded.warnings.iter().for_each(Warning::log);
         if !restart_required.is_empty() {
             tracing::warn!(keys = ?restart_required, "these settings changed and need a restart; the old values stay");
         }
@@ -226,12 +224,7 @@ impl Runtime {
         telemetry::describe();
         let loaded = loader::load(&file)?;
         let config = file.config();
-        for key in config.ignored_keys() {
-            tracing::warn!(key, "ignored coraza-spoa key");
-        }
-        if config.applications.is_empty() {
-            tracing::warn!("the config defines no application: every request fails");
-        }
+        loaded.warnings.iter().for_each(Warning::log);
         let counters = Arc::new(Counters::default());
         for application in &loaded.applications {
             telemetry::ruleset_info(&application.name, &loaded.hex, true);
@@ -277,6 +270,16 @@ impl Runtime {
             pool,
             _audit: writer,
         })
+    }
+
+    /// Loads `file` as [`start`](Self::start) would, without opening the audit log or starting a thread, and
+    /// returns what the operator should read (D83). The checks of `--check`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`LoadError`] a start would fail with.
+    pub fn check(file: &ConfigFile) -> Result<Vec<Warning>, LoadError> {
+        loader::load(file).map(|loaded| loaded.warnings)
     }
 
     /// Queues `request` for evaluation. The reply is a one-shot channel: block on it with `recv`, or `.await` it.

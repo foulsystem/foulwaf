@@ -55,7 +55,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 ```
       HAProxy 3.2+                                       foulwaf-spoa (same host)
   ┌──────────────────────────────┐   SPOP 2.0     ┌─────────────────────────────────────┐
-  │ frontend / backend           │   unix socket  │ apps/spoa: tokio, spop (D17)        │
+  │ frontend / backend           │   TCP (D106)   │ apps/spoa: tokio, spop (D17)        │
   │  http-buffer-request         │ ─ NOTIFY ────► │  decode → request                   │
   │  filter spoe (coraza-req)    │                │  encode ← verdict summary           │
   │  deny if txn.coraza.action…  │ ◄─── ACK ───── │─────────────────────────────────────│

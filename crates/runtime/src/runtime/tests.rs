@@ -353,3 +353,53 @@ fn a_reload_to_an_application_without_request_rules_keeps_the_old_state() {
     ));
     assert_eq!(runtime.sha256(), before);
 }
+
+#[test]
+fn check_returns_the_warnings_of_a_config_that_loads() {
+    let file = config_file(
+        "log_file: /dev/null\n",
+        "SecRule ARGS \"@rx y\" \"id:2,phase:3,pass\"",
+    );
+    let warnings = Runtime::check(&file).unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0], Warning::IgnoredKey("log_file".to_owned()));
+    assert!(
+        matches!(&warnings[1], Warning::PhasesNotEvaluated { application, rules }
+            if application == "main" && rules.len() == 1),
+        "{warnings:?}"
+    );
+    assert!(warnings[1].to_string().contains("1 rules of phase 3 or 4"));
+}
+
+#[test]
+fn check_warns_of_a_config_without_application() {
+    let file = ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        b"bind: 127.0.0.1:9000\n".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(Runtime::check(&file).unwrap(), [Warning::NoApplication]);
+}
+
+#[test]
+fn check_fails_where_a_start_fails_and_touches_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = dir.path().join("audit.jsonl");
+    let extra = format!("audit_log: {}\n", audit.display());
+    let broken = config_file(&extra, "SecRule ARGS \"@rx\" \"nonsense\"");
+    assert!(matches!(
+        Runtime::check(&broken),
+        Err(LoadError::Compile { .. })
+    ));
+    let no_rules = ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        bare_config("SecRuleEngine On").into_bytes(),
+    )
+    .unwrap();
+    assert!(matches!(
+        Runtime::check(&no_rules),
+        Err(LoadError::NoRequestRules { .. })
+    ));
+    assert!(Runtime::check(&config_file(&extra, "")).is_ok());
+    assert!(!audit.exists(), "a check opens no audit log");
+}

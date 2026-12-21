@@ -9,21 +9,29 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 bytes.workspace = true
 # D102: the engine's types and helpers, never its evaluation.
 foulwaf-engine = { path = "../../crates/engine" }
 foulwaf-runtime = { path = "../../crates/runtime" }
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+metrics-exporter-prometheus.workspace = true
 spop.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 # D28: the tests stand in for the runtime with replies they complete themselves.
 oneshot.workspace = true
-# The tests' channels (`sync`) and the guard that fails a connection that hangs (`time`).
-tokio = { workspace = true, features = ["sync", "time"] }
+# The tests of the endpoints are HTTP clients; the drain tests run on a paused clock.
+hyper = { workspace = true, features = ["client"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
 
 # D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.
 [target.'cfg(target_env = "musl")'.dependencies]

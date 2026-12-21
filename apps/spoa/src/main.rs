@@ -1,9 +1,15 @@
 //! The binary of the HAProxy SPOA integration; the contract's code is in the library (D29).
 //!
-//! This stub prints its version and exits: 0 on success or a closed stdout, 2 on any other error.
+//! Exit status: 0 on success or a closed stdout, 1 when a check or a run fails, 2 on a usage error (D83, D106).
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+
+use crate::cli::Command;
+
+mod app;
+mod cli;
+mod logging;
 
 /// The allocator of the musl release build (D47); other targets keep the system one.
 #[cfg(target_env = "musl")]
@@ -25,25 +31,49 @@ fn huge_pages_off(mut vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     huge_pages_off(std::env::vars_os());
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        // Rust ignores SIGPIPE, so `foulwaf-spoa | head` surfaces as an error: exit quietly, as C tools do.
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("error: {err}");
+    match cli::parse(std::env::args_os().skip(1)) {
+        Ok(command) => finish(execute(command)),
+        Err(error) => {
+            eprintln!("error: {error}\n\n{}", cli::USAGE);
             ExitCode::from(2)
         }
     }
 }
 
-/// Prints the version. `writeln!` returns a broken pipe where `println!` would panic.
-fn run() -> io::Result<()> {
-    writeln!(
-        io::stdout().lock(),
-        "{} {}",
-        env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION")
-    )
+/// Runs what the command line asked for. `writeln!` returns a broken pipe where `println!` would panic.
+fn execute(command: Command) -> anyhow::Result<()> {
+    match command {
+        Command::Help => Ok(io::stdout().lock().write_all(cli::USAGE.as_bytes())?),
+        Command::Version => Ok(writeln!(
+            io::stdout().lock(),
+            "{} {}",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        )?),
+        Command::Check { config } => {
+            app::check(&config, &mut io::stdout().lock(), &mut io::stderr().lock())
+        }
+        Command::Run { config } => app::run(&config),
+    }
+}
+
+/// The exit status of `result`: 0, or 1 with the error and its causes on stderr.
+fn finish(result: anyhow::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        // Rust ignores SIGPIPE, so `foulwaf-spoa --help | head` surfaces as an error: exit quietly, as C tools do.
+        Err(error) if is_broken_pipe(&error) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -65,5 +95,42 @@ mod tests {
         let allowed = (OsString::from("mimalloc_allow_thp"), OsString::new());
         huge_pages_off(std::iter::once(allowed));
         assert!(!transparent_huge_pages_are_disabled().expect("read the flag"));
+    }
+}
+
+#[cfg(test)]
+mod finish_tests {
+    use std::io;
+    use std::process::ExitCode;
+
+    use super::{finish, is_broken_pipe};
+
+    fn failure() -> anyhow::Error {
+        anyhow::anyhow!("a failure")
+    }
+
+    #[test]
+    fn a_broken_pipe_is_found_through_the_context_around_it() {
+        let broken = anyhow::Error::from(io::Error::from(io::ErrorKind::BrokenPipe));
+        assert!(is_broken_pipe(&broken));
+        assert!(is_broken_pipe(&broken.context("writing the usage")));
+    }
+
+    #[test]
+    fn any_other_error_is_not_a_broken_pipe() {
+        assert!(!is_broken_pipe(
+            &io::Error::from(io::ErrorKind::NotFound).into()
+        ));
+        assert!(!is_broken_pipe(&failure()));
+    }
+
+    #[test]
+    fn finish_exits_0_on_success_and_on_a_broken_pipe_and_1_otherwise() {
+        // `ExitCode` has no `PartialEq`: its `Debug` carries the status.
+        let status = |result| format!("{:?}", finish(result));
+        let broken = io::Error::from(io::ErrorKind::BrokenPipe).into();
+        assert_eq!(status(Ok(())), format!("{:?}", ExitCode::SUCCESS));
+        assert_eq!(status(Err(broken)), format!("{:?}", ExitCode::SUCCESS));
+        assert_eq!(status(Err(failure())), format!("{:?}", ExitCode::FAILURE));
     }
 }

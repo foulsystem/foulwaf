@@ -1,7 +1,8 @@
 //! One HAProxy connection: the handshake, then the NOTIFYs, pipelined, each answered by its ACK (D17, D103).
 //!
 //! [`serve`] is the whole life of a connection, over any byte stream. Accepting sockets, `TCP_NODELAY` included, and
-//! shutting down are the app's (D103).
+//! the drain's overall bound are the app's (D103, D106); the shutdown signal it passes, and the budget, make the
+//! connection drain as D106 says.
 //!
 //! One task serves the connection, and a task per NOTIFY in flight, in a `JoinSet` the connection owns, awaits the
 //! runtime's reply and builds the ACK:
@@ -17,6 +18,11 @@
 //! `max_in_flight` the connection stops reading, and a write that waits for HAProxy to read pauses reading too
 //! (D103). A task is aborted with the connection, whichever way it ends.
 //!
+//! On the shutdown signal the connection goes on reading and answering, and ends with AGENT-DISCONNECT 0 at the first
+//! moment it has nothing in flight and no frame half read, or at the end of the budget, whatever is in flight (the
+//! drain, D106). It then closes its write side and reads what HAProxy still sends until HAProxy closes, so that the
+//! close is not a reset that destroys the goodbye (a lingering close).
+//!
 //! A failure of one request answers that request and nothing more (D37, D40): the connection ends only for a frame
 //! that breaks the protocol, which is answered with AGENT-DISCONNECT, or for a transport that fails.
 
@@ -28,6 +34,7 @@
 
 use std::io;
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use bytes::BytesMut;
 use foulwaf_runtime::{Failure, Reply, Request, Runtime};
@@ -38,7 +45,9 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::select;
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_util::codec::{Decoder, Encoder};
+use tokio_util::sync::CancellationToken;
 
 use crate::ack::{self, Answer, FrameSize, FrameSizeTooSmall, Target};
 use crate::codec::{self, Codec, Refusal};
@@ -46,6 +55,10 @@ use crate::notify::{self, Ids};
 
 /// What one read from the stream asks for.
 const READ_CHUNK: usize = 4096;
+
+/// How long before the end of the drain's budget a connection stops answering: the time left to say goodbye and to
+/// close in, a request that takes the whole of `queue_timeout` and `evaluation_timeout` being answered before it.
+pub const DRAIN_MARGIN: Duration = Duration::from_millis(250);
 
 /// What the connection hands the runtime: a request, and a reply to await.
 ///
@@ -324,6 +337,11 @@ struct Session<'a, S, R, W> {
     runtime: &'a S,
     size: FrameSize,
     max_in_flight: usize,
+    shutdown: &'a CancellationToken,
+    /// The budget of the drain, from the moment this connection sees the shutdown signal.
+    budget: Duration,
+    /// When this connection saw the shutdown signal, if it has.
+    draining: Option<Instant>,
     reader: FrameReader<R>,
     writer: FrameWriter<W>,
     /// One task per request in flight, each ending with its ACK. Dropping the set aborts them.
@@ -345,8 +363,15 @@ where
     /// Serves the connection until it ends. The one task reads a frame, when fewer than `max_in_flight` requests are
     /// in flight, or writes the ACK of the first request to finish: a write that waits for HAProxy to read pauses
     /// reading too (D103).
+    ///
+    /// After the shutdown signal it does the same, and says goodbye when nothing is in flight and no frame is half
+    /// read, or when the budget is spent.
     async fn serve(&mut self) -> io::Result<()> {
         loop {
+            if self.draining.is_some() && self.tasks.is_empty() && self.reader.buf.is_empty() {
+                return self.stop().await;
+            }
+            let cut = self.cut_in();
             // `FrameReader::next` is cancel-safe: `read_buf` appends to `buf`, which outlives the future, and decoding
             // is synchronous, so a read dropped for a finished request loses no byte.
             let frame = select! {
@@ -355,11 +380,15 @@ where
                     self.write(done).await?;
                     continue;
                 }
-                else => return Ok(()),
+                () = self.shutdown.cancelled(), if self.draining.is_none() => {
+                    self.draining = Some(Instant::now());
+                    continue;
+                }
+                () = elapsed(cut) => return self.stop().await,
             };
             let flow = match frame {
                 Ok(Some(frame)) => self.frame(frame).await?,
-                Ok(None) => return self.drain().await,
+                Ok(None) => return self.answer_rest().await,
                 Err(error) => self.refuse(&violation(error)?).await?,
             };
             if matches!(flow, Flow::Over) {
@@ -368,8 +397,57 @@ where
         }
     }
 
+    /// How long until the drain's budget leaves only the margin; `None` while there is no drain.
+    fn cut_in(&self) -> Option<Duration> {
+        let began = self.draining?;
+        Some(
+            self.budget
+                .saturating_sub(DRAIN_MARGIN)
+                .saturating_sub(began.elapsed()),
+        )
+    }
+
+    /// The drain ends the connection: whatever is in flight is dropped, AGENT-DISCONNECT 0 says goodbye
+    /// (`SPOE.txt:982-985`), and the close lingers.
+    async fn stop(&mut self) -> io::Result<()> {
+        self.tasks.shutdown().await;
+        self.end(farewell(StatusCode::None)).await?;
+        self.linger().await;
+        Ok(())
+    }
+
+    /// A lingering close: closes the write side, so that HAProxy reads the goodbye and the close, and discards what it
+    /// sends meanwhile until it closes too, or until the budget is spent. Closing a socket with unread bytes resets
+    /// it, and the reset can destroy the goodbye before HAProxy reads it.
+    async fn linger(&mut self) {
+        let left = self.draining.map_or(Duration::ZERO, |began| {
+            self.budget.saturating_sub(began.elapsed())
+        });
+        let (reader, writer) = (&mut self.reader, &mut self.writer);
+        let closing = async {
+            writer.io.shutdown().await?;
+            loop {
+                reader.buf.clear();
+                reader.buf.reserve(READ_CHUNK);
+                if reader.io.read_buf(&mut reader.buf).await? == 0 {
+                    return io::Result::Ok(());
+                }
+            }
+        };
+        match timeout(left, closing).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::debug!(connection = self.connection, %error, "the lingering close failed");
+            }
+            Err(_) => tracing::debug!(
+                connection = self.connection,
+                "HAProxy did not close within the budget"
+            ),
+        }
+    }
+
     /// The peer stopped sending: answers what is in flight, while the stream takes it.
-    async fn drain(&mut self) -> io::Result<()> {
+    async fn answer_rest(&mut self) -> io::Result<()> {
         while let Some(done) = self.tasks.join_next().await {
             self.write(done).await?;
         }
@@ -442,6 +520,14 @@ where
     }
 }
 
+/// Waits `after`, or for ever when there is none.
+async fn elapsed(after: Option<Duration>) {
+    match after {
+        Some(after) => sleep(after).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// HAProxy's reason for ending the connection, when it is not a normal end: its status and message
 /// (`SPOE.txt:964-975`).
 fn haproxy_reason(frame: &dyn SpopFrame) -> Option<(u32, String)> {
@@ -463,6 +549,8 @@ async fn run<IO, S>(
     connection: u64,
     runtime: &S,
     max_in_flight: NonZeroUsize,
+    shutdown: &CancellationToken,
+    budget: Duration,
 ) -> io::Result<()>
 where
     IO: AsyncRead + AsyncWrite + Unpin,
@@ -491,6 +579,9 @@ where
         runtime,
         size,
         max_in_flight: max_in_flight.get(),
+        shutdown,
+        budget,
+        draining: None,
         reader,
         writer,
         tasks: JoinSet::new(),
@@ -517,7 +608,11 @@ fn quiet(result: io::Result<()>) -> io::Result<()> {
 }
 
 /// Serves one HAProxy connection on `io` until it ends: `connection` is the agent's number for it (D100), and at
-/// most `max_in_flight` NOTIFYs are in flight at once.
+/// most `max_in_flight` NOTIFYs are in flight at once. When `shutdown` is cancelled, a connection past its handshake
+/// goes on answering NOTIFYs, and sends AGENT-DISCONNECT 0 as soon as nothing is in flight and no frame is half read,
+/// or [`DRAIN_MARGIN`] before `budget` has passed since it saw the signal, answering nothing more; it then closes its
+/// write side and reads until HAProxy closes, for the rest of the budget at most. The caller bounds the whole by
+/// dropping the future.
 ///
 /// It returns `Ok` when the connection ended as the protocol says, including AGENT-DISCONNECT for a violation, and
 /// when the peer closed or reset it; the NOTIFYs still in flight when the peer closes are answered while the stream
@@ -531,12 +626,14 @@ pub async fn serve<IO, S>(
     connection: u64,
     runtime: &S,
     max_in_flight: NonZeroUsize,
+    shutdown: &CancellationToken,
+    budget: Duration,
 ) -> io::Result<()>
 where
     IO: AsyncRead + AsyncWrite + Unpin,
     S: Submit,
 {
-    quiet(run(io, connection, runtime, max_in_flight).await)
+    quiet(run(io, connection, runtime, max_in_flight, shutdown, budget).await)
 }
 
 #[cfg(test)]
