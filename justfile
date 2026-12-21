@@ -120,26 +120,31 @@ haproxy-check:
 # `.cargo/mold-cc` (D48). The workspace is mounted read-only at `/src`, which `.cargo/config.toml` remaps. The volumes
 # foulwaf-registry and foulwaf-musl-<arch> keep the registry and the build. The recipe fails unless the binary is
 # static-pie, has no INTERP and no NEEDED entry, uses mimalloc (D47), carries no path of the build machine, and runs.
-# cargo-auditable joins the build with release.yml (D27 stage 5).
+# cargo-auditable joins the build with release.yml (D27 stage 5). `mode` `build` skips the tests, for `just e2e`.
 # Build the binary into target/musl/<target>/foulwaf-spoa: just musl aarch64-unknown-linux-musl
-musl target:
+musl target mode="test":
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ "{{ target }}" != "{{ arch() }}-unknown-linux-musl" ]]; then
         echo "musl: a container runs the host architecture: use {{ arch() }}-unknown-linux-musl" >&2
         exit 1
     fi
+    if [[ "{{ mode }}" != test && "{{ mode }}" != build ]]; then
+        echo "musl: mode is test or build, not {{ mode }}" >&2
+        exit 1
+    fi
     mkdir -p "target/musl/{{ target }}"
     docker run --rm -v "$(pwd):/src:ro" -w /src -v "$(pwd)/target/musl/{{ target }}:/out" \
         -v foulwaf-registry:/usr/local/cargo/registry -v "foulwaf-musl-{{ arch() }}:/target" \
         -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_TARGET="{{ target }}" -e RUSTUP_TOOLCHAIN="{{ channel }}" \
-        -e SOURCE_DATE_EPOCH=0 "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
+        -e SOURCE_DATE_EPOCH=0 -e MODE="{{ mode }}" "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
         sh -euc '
             apk add --quiet --no-cache mold file binutils git
             # The runner uid owns the workspace and git runs as root here: without this, every
-            # `git` call in the container (the CRS pin test) fails with "detected dubious ownership".
-            git config --global --add safe.directory "*"
-            cargo test --workspace --locked
+            # `git` call in the container (the CRS pin test) fails with "detected dubious ownership". From `/`: in a
+            # worktree, whose `.git` points outside the mount, git run in `/src` fails before it reads the option.
+            git -C / config --global --add safe.directory "*"
+            if [ "$MODE" = test ]; then cargo test --workspace --locked; fi
             cargo build --release --locked -p foulwaf-spoa
             bin=/out/foulwaf-spoa
             cp "/target/$CARGO_BUILD_TARGET/release/foulwaf-spoa" "$bin"
