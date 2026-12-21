@@ -2,7 +2,7 @@ module github.com/foulsystem/foulwaf/oracle
 
 go 1.26.0
 
-require github.com/corazawaf/coraza/v3 v3.8.2-0.20261211050148-4e7f975169d3
+require github.com/corazawaf/coraza/v3 v3.9.0
 
 require (
 	github.com/corazawaf/libinjection-go v0.3.7 // indirect
