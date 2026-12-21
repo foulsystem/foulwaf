@@ -13,6 +13,7 @@
 //!
 //! - [`entries`]: [`Entries`], the ordered keyed list behind `ARGS_GET`, `REQUEST_HEADERS`, ..., and the value
 //!   identities the transform cache keys on.
+//! - [`matched`]: the matches behind `MATCHED_VARS`.
 //! - [`target`]: the request target and the query string, as Go and Coraza parse them.
 //! - [`tx`]: the `TX` collection.
 //! - `request`: the fill methods.
@@ -34,6 +35,7 @@ mod body;
 pub(crate) mod entries;
 pub(crate) mod gostr;
 mod json;
+pub(crate) mod matched;
 mod multipart;
 mod request;
 pub(crate) mod select;
@@ -46,6 +48,7 @@ use std::num::NonZeroUsize;
 
 use self::body::Body;
 use self::entries::{Entries, Ids, Stored};
+use self::matched::MatchedVars;
 use self::tx::{NotANumber, Tx};
 use crate::compile::{BodyConfig, Snapshot};
 use crate::operator::MacroSource;
@@ -114,7 +117,7 @@ pub(crate) struct Collections<'a> {
     headers: Entries<'a>,
     cookies: Entries<'a>,
     /// `MATCHED_VARS`: the entries are copies, because a matched value may be a transformed one.
-    matched_vars: Entries<'a>,
+    matched_vars: MatchedVars,
     tx: Tx<'a>,
     argument_limit: NonZeroUsize,
     /// Set by the first `Content-Type` header: a later one does not choose the body processor.
@@ -142,7 +145,7 @@ impl<'a> Collections<'a> {
             body: Body::new(BodyConfig::default()),
             headers: Entries::default(),
             cookies: Entries::default(),
-            matched_vars: Entries::default(),
+            matched_vars: MatchedVars::default(),
             tx,
             argument_limit,
             content_type_seen: false,
@@ -259,8 +262,7 @@ impl<'a> Collections<'a> {
     pub(crate) fn record_match(&mut self, name: Vec<u8>, value: Vec<u8>) {
         self.copy_to_scalar(Variable::MatchedVar, &value);
         self.copy_to_scalar(Variable::MatchedVarName, &name);
-        self.matched_vars
-            .push(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
+        self.matched_vars.push(&mut self.ids, name, value);
     }
 
     /// Sets `variable` to a copy of `value`, made in the buffer of its current value when that one is owned.

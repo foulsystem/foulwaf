@@ -8,15 +8,18 @@
 //! 2. every value whose key an exception matches goes;
 //! 3. `&`: what is left is replaced by its number, as one value.
 //!
-//! Keys are compared lowercased (D7: the compiler lowercased the selectors, [`Entry::folded`] is the key). A regex
+//! Keys are compared lowercased (D7: the compiler lowercased the selectors, [`Entry::folded`] is the key, D120:
+//! [`Match::folded`] is made when a filter asks for it). A regex
 //! runs on the lowercased key too, and the compiler made it case-insensitive. A variable with one value ignores the
 //! selector and the exceptions, and `&` of it is 1.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 
 use regex::bytes::Regex;
 
 use super::entries::{Entries, Entry};
+use super::matched::Match;
 use super::{Collections, Variable};
 use crate::compile::ir::{Selector, Target};
 use crate::transform::{Transformation, ValueId};
@@ -61,16 +64,19 @@ impl Filter<'_> {
         }
     }
 
-    fn keeps(&self, folded: &[u8]) -> bool {
+    /// Whether the selector takes the key `folded` gives and no exception drops it. `folded` runs only when a
+    /// selector or an exception compares it, at most once.
+    fn keeps<K: AsRef<[u8]>>(&self, folded: impl FnOnce() -> K) -> bool {
+        let folded = LazyCell::new(folded);
         self.target
             .selector
             .as_ref()
-            .is_none_or(|selector| self.matches(selector, folded))
+            .is_none_or(|selector| self.matches(selector, (*folded).as_ref()))
             && !self
                 .target
                 .exceptions
                 .iter()
-                .any(|exception| self.matches(exception, folded))
+                .any(|exception| self.matches(exception, (*folded).as_ref()))
     }
 }
 
@@ -82,7 +88,6 @@ enum Source {
     ArgsGet,
     Headers,
     Cookies,
-    MatchedVars,
     /// `XML:/*` and `XML://@*`.
     Xml,
     Files,
@@ -98,6 +103,7 @@ enum Home {
         source: Source,
         names: bool,
     },
+    MatchedVars,
     Tx,
     ArgsCombinedSize,
     /// Nothing fills it yet: no value (D4, D53; M2). A test per variable in `tests.rs` pins it.
@@ -120,7 +126,7 @@ const fn home(variable: Variable) -> Home {
         V::RequestHeadersNames => entries(Source::Headers, true),
         V::RequestCookies => entries(Source::Cookies, false),
         V::RequestCookiesNames => entries(Source::Cookies, true),
-        V::MatchedVars => entries(Source::MatchedVars, false),
+        V::MatchedVars => Home::MatchedVars,
         V::Xml => entries(Source::Xml, false),
         V::Files => entries(Source::Files, false),
         V::FilesNames => entries(Source::FilesNames, false),
@@ -168,7 +174,6 @@ impl<'a> Collections<'a> {
             Source::ArgsGet => (self.args_get.iter(), [].iter()),
             Source::Headers => (self.headers.iter(), [].iter()),
             Source::Cookies => (self.cookies.iter(), [].iter()),
-            Source::MatchedVars => (self.matched_vars.iter(), [].iter()),
             Source::Xml => (self.xml.iter(), [].iter()),
             Source::Files => (self.files.iter(), [].iter()),
             Source::FilesNames => (self.files_names.iter(), [].iter()),
@@ -215,6 +220,13 @@ impl<'a> Collections<'a> {
                     .find(|entry| entry.folded() == &*key)
                     .map(|entry| Cow::Borrowed(&*entry.value))
             }
+            Home::MatchedVars => {
+                let key = Transformation::Lowercase.apply(key).value;
+                self.matched_vars
+                    .iter()
+                    .find(|matched| matched.folded() == key)
+                    .map(|matched| Cow::Borrowed(&*matched.value))
+            }
             Home::Tx => self.tx.get(key).map(Cow::Borrowed),
             Home::ArgsCombinedSize => Some(Cow::Owned(
                 self.args_combined_size().to_string().into_bytes(),
@@ -243,9 +255,10 @@ impl<'a> Collections<'a> {
             Home::Entries { source, names } => {
                 push_entries(self.entries(source), names, &filter, out);
             }
+            Home::MatchedVars => push_matched(self.matched_vars.iter(), &filter, out),
             Home::Tx => {
                 let push = |(key, value, id)| {
-                    if filter.keeps(key) {
+                    if filter.keeps(|| key) {
                         out.push(Selected {
                             key,
                             value: Cow::Borrowed(value),
@@ -304,7 +317,7 @@ fn push_entries<'s, 'a: 's>(
     filter: &Filter<'_>,
     out: &mut Vec<Selected<'s>>,
 ) {
-    for entry in entries.filter(|entry| filter.keeps(entry.folded())) {
+    for entry in entries.filter(|entry| filter.keeps(|| entry.folded())) {
         let (value, id) = if names {
             (&*entry.name, entry.name_id)
         } else {
@@ -314,6 +327,21 @@ fn push_entries<'s, 'a: 's>(
             key: &entry.name,
             value: Cow::Borrowed(value),
             id: Some(id),
+        });
+    }
+}
+
+/// The matches `filter` keeps, their names folded only if it compares them (D120).
+fn push_matched<'s>(
+    matched: impl Iterator<Item = &'s Match>,
+    filter: &Filter<'_>,
+    out: &mut Vec<Selected<'s>>,
+) {
+    for matched in matched.filter(|matched| filter.keeps(|| matched.folded())) {
+        out.push(Selected {
+            key: &matched.name,
+            value: Cow::Borrowed(&matched.value),
+            id: Some(matched.value_id),
         });
     }
 }
