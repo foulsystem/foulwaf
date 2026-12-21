@@ -63,7 +63,7 @@ impl<'a> Tx<'a> {
     pub(super) fn new(snapshot: &'a Snapshot, ids: &mut Ids) -> Self {
         let mut tx = Self::default();
         for key in INDEX_KEYS {
-            tx.set(ids, key, Cow::Borrowed(b""));
+            tx.set_lasting(ids, key, Cow::Borrowed(b""));
         }
         for (key, value) in snapshot {
             tx.0.insert(
@@ -90,6 +90,23 @@ impl<'a> Tx<'a> {
     }
 
     pub(super) fn set(&mut self, ids: &mut Ids, key: &[u8], value: Cow<'a, [u8]>) {
+        self.write(ids, key, value, |key| Cow::Owned(key.into_owned()));
+    }
+
+    /// [`Tx::set`] with a key that outlives the transaction, the program's: a new key that is lowercase already is
+    /// borrowed, not copied.
+    pub(super) fn set_lasting(&mut self, ids: &mut Ids, key: &'a [u8], value: Cow<'a, [u8]>) {
+        self.write(ids, key, value, std::convert::identity);
+    }
+
+    /// Writes `value` under `key`; a new key goes into the map as `keep` makes it of the lowercase key.
+    fn write<'k>(
+        &mut self,
+        ids: &mut Ids,
+        key: &'k [u8],
+        value: Cow<'a, [u8]>,
+        keep: impl FnOnce(Cow<'k, [u8]>) -> Cow<'a, [u8]>,
+    ) {
         let slot = Slot {
             value,
             id: ids.next(),
@@ -98,7 +115,7 @@ impl<'a> Tx<'a> {
         if let Some(old) = self.0.get_mut(&*key) {
             *old = slot;
         } else {
-            self.0.insert(Cow::Owned(key.into_owned()), slot);
+            self.0.insert(keep(key), slot);
         }
     }
 

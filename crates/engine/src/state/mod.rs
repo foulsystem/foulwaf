@@ -191,6 +191,11 @@ impl<'a> Collections<'a> {
         self.tx.set(&mut self.ids, key, value);
     }
 
+    /// [`Collections::tx_set`] with a key of the program, which outlives the transaction: `TX` borrows it.
+    pub(crate) fn tx_set_lasting(&mut self, key: &'a [u8], value: Cow<'a, [u8]>) {
+        self.tx.set_lasting(&mut self.ids, key, value);
+    }
+
     /// `setvar:tx.key=+operand`.
     pub(crate) fn tx_add(&mut self, key: &[u8], operand: i64) -> Result<(), NotANumber> {
         self.tx.add(&mut self.ids, key, operand)

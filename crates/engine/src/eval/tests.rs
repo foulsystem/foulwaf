@@ -763,6 +763,23 @@ SecRule TX:b "@streq abc" "id:3,phase:1,pass,msg:'b kept'"
     assert_eq!(ids(&verdict), [2, 3]);
 }
 
+/// A sign before text that is not a number stores the text as written, unless the text names a `tx.` variable
+/// (`setvar.go:164-181`): then nothing changes.
+#[test]
+fn setvar_sign_before_text_stores_it_unless_it_names_tx() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecAction "id:1,phase:1,pass,nolog,setvar:tx.a=5,setvar:tx.a=+tx.other,setvar:tx.b=+abc,setvar:tx.c=-abc"
+SecRule TX:a "@streq 5" "id:2,phase:1,pass,msg:'a kept'"
+SecRule TX:b "@streq +abc" "id:3,phase:1,pass,msg:'b stored as written'"
+SecRule TX:c "@streq -abc" "id:4,phase:1,pass,msg:'c stored as written'"
+"#,
+        "/",
+    );
+    assert_eq!(ids(&verdict), [2, 3, 4]);
+}
+
 /// A key that expands to nothing sets nothing (`:115-120`: logged and skipped); no entry with an empty key appears.
 #[test]
 fn setvar_with_a_key_that_expands_to_nothing_does_nothing() {
