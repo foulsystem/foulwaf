@@ -1,6 +1,6 @@
 //! `cssDecode`: CSS escapes.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/css_decode.go:13-132`; see `NOTICE` (D24).
+//! Ported from Coraza v3.9.0 `internal/transformations/css_decode.go:13-145`; see `NOTICE` (D24).
 //!
 //! Go writes the output into a new buffer; here the decoded bytes are the edits of a [`Rewriter`], so the bytes
 //! between escapes are copied once, and not at all when the input holds no backslash.
@@ -17,10 +17,12 @@ pub(super) fn css_decode(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
     let mut i = pos;
     while let Some(&byte) = input.get(i) {
+        let next = i.saturating_add(1);
+        // `escape` always moves past the backslash; the `max` keeps the loop finite when it is mutated (D72).
         i = if byte == b'\\' {
-            escape(input, i, &mut rewrite)
+            escape(input, i, &mut rewrite).max(next)
         } else {
-            i.saturating_add(1)
+            next
         };
     }
     Transformed {
@@ -29,13 +31,13 @@ pub(super) fn css_decode(input: &[u8]) -> Transformed<'_> {
     }
 }
 
-/// The backslash at `backslash` (`css_decode.go:35-104`): decodes what follows it into `rewrite`. Returns where to
+/// The backslash at `backslash` (`css_decode.go:35-117`): decodes what follows it into `rewrite`. Returns where to
 /// go on.
 fn escape(input: &[u8], backslash: usize, rewrite: &mut Rewriter<'_>) -> usize {
     // The backslash is not needed (:38).
     let first = backslash.saturating_add(1);
     let Some(&next) = input.get(first) else {
-        // No characters after the backslash: it is dropped, "continuation to nothing" (:99-104).
+        // No characters after the backslash: it is dropped, "continuation to nothing" (:112-117).
         rewrite.replace(backslash, first, b"");
         return first;
     };
@@ -66,26 +68,38 @@ fn escape(input: &[u8], backslash: usize, rewrite: &mut Rewriter<'_>) -> usize {
         };
         let decoded = char::from_u32(code).unwrap_or('\u{FFFD}');
         let mut end = first.saturating_add(digits);
-        // A single whitespace after a hex escape is ignored (:81-84).
+        // A single whitespace after a hex escape is ignored, a CRLF counting as one (:81-87).
         if input.get(end).copied().is_some_and(is_space) {
-            end = end.saturating_add(1);
+            end = after_newline(input, end);
         }
         rewrite.replace(backslash, end, decoded.encode_utf8(&mut [0; 4]).as_bytes());
         return end;
     }
 
-    let end = first.saturating_add(1);
-    if next == b'\n' {
-        // A newline after the backslash is ignored (:88-91).
+    if matches!(next, b'\n' | b'\x0c' | b'\r') {
+        // A CSS newline after the backslash, LF, FF, CR or CRLF, is a line continuation and is ignored (:91-104).
+        let end = after_newline(input, first);
         rewrite.replace(backslash, end, b"");
-    } else {
-        // Neither a hex digit nor a newline: the character stands without the backslash (:92-97).
-        rewrite.replace(backslash, end, &[next]);
+        return end;
     }
+    // Neither a hex digit nor a newline: the character stands without the backslash (:105-110).
+    let end = first.saturating_add(1);
+    rewrite.replace(backslash, end, &[next]);
     end
 }
 
-/// Coraza's `isspace` (`css_decode.go:129-132`): the six of C's `isspace`.
+/// Past the byte at `at`, and past a LF after it when it is a CR: CRLF is one CSS newline (`css_decode.go:83-85`,
+/// `:101-103`).
+fn after_newline(input: &[u8], at: usize) -> usize {
+    let end = at.saturating_add(1);
+    if input.get(at) == Some(&b'\r') && input.get(end) == Some(&b'\n') {
+        end.saturating_add(1)
+    } else {
+        end
+    }
+}
+
+/// Coraza's `isspace` (`css_decode.go:142-145`): the six of C's `isspace`.
 const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\x0c' | b'\n' | b'\t' | b'\r' | b'\x0b')
 }
@@ -101,7 +115,7 @@ mod tests {
         (out.value.into_owned(), out.changed)
     }
 
-    /// `css_decode_test.go:12-60` (`TestCSSDecode`) and `testdata/cssDecode.json`.
+    /// `css_decode_test.go:12-107` (`TestCSSDecode`) and `testdata/cssDecode.json`.
     #[test]
     fn coraza_cases() {
         for (input, want) in [
@@ -122,6 +136,14 @@ mod tests {
                 b"\\1A\\1 A\\1234567\\123456 7\\1x\\1 x",
                 "\u{1a}\u{1}A\u{FFFD}7\u{FFFD}7\u{1}x\u{1}x".to_owned(),
             ),
+            (b"aler\\\r\nt(1)", "alert(1)".to_owned()),
+            (b"aler\\\rt(1)", "alert(1)".to_owned()),
+            (b"aler\\\x0ct(1)", "alert(1)".to_owned()),
+            (b"aler\\\nt(1)", "alert(1)".to_owned()),
+            (b"a\rb\x0cc\\x", "a\rb\u{c}cx".to_owned()),
+            (b"a\\\x19b", "a\u{19}b".to_owned()),
+            (b"\\41\x19b", "A\u{19}b".to_owned()),
+            (b"aler\\74\r\n(1)", "alert(1)".to_owned()),
         ] {
             assert_eq!(
                 run(input),
@@ -165,7 +187,8 @@ mod tests {
     fn one_whitespace_after_a_hex_escape_is_swallowed() {
         assert_eq!(run(b"\\41 B"), (b"AB".to_vec(), true));
         assert_eq!(run(b"\\41  B"), (b"A B".to_vec(), true));
-        assert_eq!(run(b"\\41\r\nB"), (b"A\nB".to_vec(), true));
+        assert_eq!(run(b"\\41\r\nB"), (b"AB".to_vec(), true));
+        assert_eq!(run(b"\\41\r\rB"), (b"A\rB".to_vec(), true));
         assert_eq!(run(b"\\41\x0bB"), (b"AB".to_vec(), true));
         // A non-hex character is not swallowed, and a seventh hex digit is text.
         assert_eq!(run(b"\\41zB"), (b"AzB".to_vec(), true));
