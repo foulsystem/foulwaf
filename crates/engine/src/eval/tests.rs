@@ -50,10 +50,18 @@ SecDefaultAction "phase:5,log,auditlog,pass"
 
 /// A GET of `uri` with a `Host` header, through every phase.
 fn run(rules: &str, uri: &str) -> Verdict {
+    run_request(rules, "GET", uri, &[])
+}
+
+/// A request with a `Host` header and `headers`, through every phase.
+fn run_request(rules: &str, method: &str, uri: &str, headers: &[(&str, &str)]) -> Verdict {
     let program = program(&format!("{DEFAULTS}{rules}"));
     let mut transaction = transaction(&program);
-    transaction.request_line(b"GET", uri.as_bytes(), b"HTTP/1.1");
+    transaction.request_line(method.as_bytes(), uri.as_bytes(), b"HTTP/1.1");
     transaction.request_header(b"Host", b"example.test");
+    for (name, value) in headers {
+        transaction.request_header(name.as_bytes(), value.as_bytes());
+    }
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
     let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
     transaction.process_logging().expect("phase 5")
@@ -1310,4 +1318,67 @@ mod cache {
         let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:lowercase,multiMatch""#;
         assert_eq!(cached(rule), 0);
     }
+}
+
+// --- `coraza v3.9.0:testing/engine` profiles of the request target and headers ---
+
+/// `coraza v3.9.0:testing/engine/uri_fragment.go`: a raw `#` is flagged; in the query it stays there, before the
+/// query it leaves the path.
+#[test]
+fn a_raw_fragment_follows_the_uri_fragment_profile() {
+    let rules = r#"
+SecRule ARGS_GET:q "@streq ATTACK" "id:9301, phase:1, log, t:none"
+SecRule URI_PARSE_ERROR "@eq 1" "id:9302, phase:1, log, t:none"
+SecRule QUERY_STRING "@streq lang=en#&q=ATTACK" "id:9303, phase:1, log, t:none"
+SecRule REQUEST_FILENAME "@streq /search" "id:9304, phase:1, log, t:none"
+"#;
+    // The profile leaves 9304 out of the first and third stages without listing it as not triggered.
+    assert_eq!(
+        ids(&run(rules, "/search?lang=en#&q=ATTACK")),
+        [9301, 9302, 9303, 9304]
+    );
+    assert_eq!(ids(&run(rules, "/search#x?q=ATTACK")), [9301, 9302, 9304]);
+    assert_eq!(ids(&run(rules, "/search?lang=en&q=ATTACK")), [9301, 9304]);
+}
+
+/// `coraza v3.9.0:testing/engine/uri_opaque.go`: an opaque target is flagged and its decoded rest is the filename; a
+/// `CONNECT` authority is neither.
+#[test]
+fn an_opaque_target_follows_the_uri_opaque_profile() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_FILENAME "@endsWith .git/config" "id:200102,phase:1,pass"
+SecRule URI_PARSE_ERROR "@eq 1" "id:200101,phase:1,deny,status:400"
+"#;
+    let verdict = run_request(rules, "GET", "x:http://shop.example/.git/c%6fnfig?a=b", &[]);
+    assert_eq!(ids(&verdict), [200_102, 200_101]);
+    assert_eq!(
+        verdict
+            .interruption
+            .map(|interruption| (interruption.rule_id, interruption.status)),
+        Some((200_101, 400))
+    );
+    let verdict = run_request(rules, "CONNECT", "shop.example:443", &[]);
+    assert_eq!(ids(&verdict), [0_u32; 0]);
+    assert_eq!(verdict.interruption, None);
+}
+
+/// `coraza v3.9.0:testing/engine/request_uri.go`: `REQUEST_URI` and `REQUEST_FILENAME` are percent-decoded once,
+/// `+` kept; `REQUEST_URI_RAW` and `QUERY_STRING` stay as sent.
+#[test]
+fn request_uri_follows_the_request_uri_profile() {
+    let rules = r#"
+SecRule REQUEST_URI "@streq /d x/fA+b.php?q=A+b&r=%26&s=%zz" "id:7101,phase:1,log,pass,t:none"
+SecRule REQUEST_URI "@streq /d x/fA+b.php?q=A+b&r=%26&s=%zz" "id:7102,phase:2,log,pass,t:none"
+SecRule REQUEST_FILENAME "@streq /d x/fA+b.php" "id:7103,phase:1,log,pass,t:none"
+SecRule REQUEST_BASENAME "@streq fA+b.php" "id:7104,phase:1,log,pass,t:none"
+SecRule REQUEST_URI_RAW "@streq /d%20x/f%41+b.php?q=%41+b&r=%2526&s=%zz" "id:7105,phase:1,log,pass,t:none"
+SecRule QUERY_STRING "@streq q=%41+b&r=%2526&s=%zz" "id:7106,phase:1,log,pass,t:none"
+SecRule REQUEST_URI "@streq /a%zz/bA.php?q=A" "id:7131,phase:1,log,pass,t:none"
+SecRule REQUEST_FILENAME "@streq /a%zz/bA.php" "id:7132,phase:1,log,pass,t:none"
+"#;
+    let mut first = ids(&run(rules, "/d%20x/f%41+b.php?q=%41+b&r=%2526&s=%zz"));
+    first.sort_unstable();
+    assert_eq!(first, [7101, 7102, 7103, 7104, 7105, 7106]);
+    assert_eq!(ids(&run(rules, "/a%zz/b%41.php?q=%41")), [7131, 7132]);
 }
