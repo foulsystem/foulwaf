@@ -178,16 +178,22 @@ func TestBodyJSON(t *testing.T) {
 		t.Errorf("depth limit: %+v", resp)
 	}
 
+	// A dropped body argument is a request body error too, so rule 200002
+	// denies before 200005 (Coraza v3.9.0,
+	// `internal/corazawaf/transaction.go:1448-1450`).
 	resp = request("application/json", `{"a":1,"b":2,"c":3}`, 0, 2)
-	if !resp.ArgumentsLimit || resp.Interruption == nil || resp.Interruption.RuleID != 200005 {
+	if !resp.ArgumentsLimit || !resp.ReqbodyError ||
+		string(resp.ReqbodyErrorMsg) != "JSON: SecArgumentsLimit exceeded" ||
+		resp.Interruption == nil || resp.Interruption.RuleID != 200002 {
 		t.Errorf("argument limit: %+v", resp)
 	}
 }
 
 // An XML body is chosen by rule 200000 and read into XML://@* and XML:/*
 // (`internal/bodyprocessors/xml.go`), nothing into ARGS_POST; a malformed one
-// fails with Go's message, keeps nothing and is denied by rule 200002, while a
-// document that ends too soon is tolerated (`xml.go:62-65`).
+// fails with Go's message, keeps nothing and is denied by rule 200002, and so
+// does a document that ends too soon, unless SecRequestBodyLimit cut it
+// (Coraza v3.9.0, `internal/bodyprocessors/xml.go:56-58`, `:377-379`).
 func TestBodyXML(t *testing.T) {
 	h := New("")
 	request := func(body string) protocol.BodyResponse {
@@ -231,7 +237,8 @@ func TestBodyXML(t *testing.T) {
 	}
 
 	resp = request(`<a>x<b>y`)
-	if resp.ReqbodyError || !slices.Equal(strs(resp.XMLContent), []string{"x", "y"}) {
+	if !resp.ReqbodyError || len(resp.XMLContent) != 0 ||
+		string(resp.ReqbodyProcessorErrorMsg) != "XML syntax error on line 1: unexpected EOF" {
 		t.Errorf("unexpected EOF: %+v", resp)
 	}
 }

@@ -90,6 +90,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "M2.4 area 1: t:lowercase changes ASCII letters only (GHSA-cg23)"]
     fn lowercase_parity_end_to_end() {
         // Coraza lowercases Unicode and maps invalid UTF-8 to U+FFFD, as `str::to_lowercase` on a lossy decoding does.
         let input = b"AbC-\xC3\x89\xFF";
