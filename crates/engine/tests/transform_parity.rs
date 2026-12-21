@@ -562,6 +562,7 @@ fn parity(transformation: Transformation, scalars: bool) {
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:lowercase changes ASCII letters only (GHSA-cg23)"]
 fn lowercase_matches_coraza() {
     parity(Transformation::Lowercase, true);
 }
@@ -592,16 +593,19 @@ fn compress_whitespace_matches_coraza() {
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:removeWhitespace removes a raw 0xA0 byte (GHSA-q2jg)"]
 fn remove_whitespace_matches_coraza() {
     parity(Transformation::RemoveWhitespace, true);
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:normalizePath keeps the slash after a final dot segment (GHSA-jmf7)"]
 fn normalize_path_matches_coraza() {
     parity(Transformation::NormalizePath, false);
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:normalizePathWin, leading blank and slash, drive-relative .. (GHSA-r8gj, GHSA-6vgf)"]
 fn normalize_path_win_matches_coraza() {
     parity(Transformation::NormalizePathWin, false);
 }
@@ -612,16 +616,19 @@ fn html_entity_decode_matches_coraza() {
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:jsDecode decodes \\a to the letter a (bcb55924)"]
 fn js_decode_matches_coraza() {
     parity(Transformation::JsDecode, true);
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:utf8toUnicode keeps invalid bytes, decodes overlong forms (GHSA-hc79, GHSA-f4rm)"]
 fn utf8_to_unicode_matches_coraza() {
     parity(Transformation::Utf8ToUnicode, true);
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:cssDecode reads a backslash before CR or CRLF as a line continuation"]
 fn css_decode_matches_coraza() {
     parity(Transformation::CssDecode, true);
 }
@@ -652,6 +659,7 @@ fn length_matches_coraza() {
 }
 
 #[test]
+#[ignore = "M2.4 area 1: t:base64Decode decodes the whole value, skipping invalid characters (d3e8ff4e)"]
 fn base64_decode_matches_coraza() {
     parity(Transformation::Base64Decode, false);
 }
@@ -668,6 +676,7 @@ fn remove_comments_char_matches_coraza() {
 
 /// The steps of a typical CRS chain, each fed what the one before made: the inputs the later steps meet in a rule.
 #[test]
+#[ignore = "M2.4 area 1: the transformation changes of the other parity tests of this file"]
 fn chains_match_coraza() {
     if !oracle_available() {
         return;

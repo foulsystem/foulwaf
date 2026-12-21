@@ -518,36 +518,42 @@ fn random_cases() -> Vec<Case> {
 }
 
 #[test]
+#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions; REQUEST_BODY_LENGTH for every processor (intake)"]
 fn multipart_documents_cut_anywhere_parse_as_coraza_parses_them() {
     let count = compare(cut_cases());
     eprintln!("compared {count} cut multipart documents");
 }
 
 #[test]
+#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions; REQUEST_BODY_LENGTH for every processor (intake)"]
 fn multipart_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
     let count = compare(split_cases());
     eprintln!("compared {count} split multipart documents");
 }
 
 #[test]
+#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions; REQUEST_BODY_LENGTH for every processor (intake)"]
 fn multipart_documents_under_every_body_limit_parse_as_coraza_parses_them() {
     let count = compare(limited_cases());
     eprintln!("compared {count} limited multipart documents");
 }
 
 #[test]
+#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions; REQUEST_BODY_LENGTH for every processor (intake)"]
 fn multipart_documents_around_the_reader_window_parse_as_coraza_parses_them() {
     let count = compare(long_cases());
     eprintln!("compared {count} long multipart documents");
 }
 
 #[test]
+#[ignore = "M2.4 area 7: REQUEST_BODY_LENGTH for every processor (intake)"]
 fn multipart_under_every_content_type_parses_as_coraza_parses_it() {
     let count = compare(content_type_cases());
     eprintln!("compared {count} multipart Content-Type values");
 }
 
 #[test]
+#[ignore = "M2.4 area 7: multipart/mixed is parsed as multipart; REQUEST_BODY_LENGTH for every processor (intake)"]
 fn random_multipart_parses_as_coraza_parses_it() {
     let count = compare(random_cases());
     eprintln!("compared {count} random multipart requests");

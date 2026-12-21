@@ -135,7 +135,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Cost:** the go-ftw code changes crate, and the engine builds types it does not use (cases, records); their JSON lines stay behind the `serde` feature, which the engine leaves off. A case written to go-ftw loses exactness, the connection and the truncation flag, so a run under go-ftw can pass where the replay fails. Headers are what HAProxy sent the agent, not what the client sent.
 - **Revisit when:** go-ftw's schema changes (REFERENCES.md pins it), or a third format is asked for.
 
-## D97: The Coraza oracle stays pinned; moving it is a milestone (amends D22)
+## D97: The Coraza oracle stays pinned; moving it is a milestone (amends D22; amended by D118)
 
 - **Decision:** the Go oracle (`oracle/go.mod`) and every `coraza 4e7f9751` citation stay at `4e7f9751` (REFERENCES.md) until a milestone moves them together. That milestone ports each behaviour change of the new version, or records it as a deviation; turns every parity, transformation-parity and score test green against the new oracle; and updates the citations, which count 168 in `docs/`, `REFERENCES.md`, `crates/` and `oracle/`. Renovate still opens the Coraza pull request, but never automerges it (`renovate.json5`): a person closes it, or turns it into that milestone.
 - **Because:** the oracle defines what correct means for the transformations, the body processors and the scores (D22). Moving it changes the expected results, so it is the start of a port, not a dependency bump. The shared preset would have automerged v3.8.2 as a patch (D94) once it was green, and the only way to make it green is to port the changes.
@@ -194,3 +194,30 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
   | `evaluate.attack_pl4` | 2,580,825 | 2,581,310 | 233,186 | 2,705 |
 
 - **Revisit when:** `bench/` lands (D33) and a time moves against its count; gungraun's summary leaves schema 7; or a run in CI passes 20 minutes.
+## D118: The oracle moves to v3.9.0 on an integration branch; the bump parks the parity tests each area un-parks (amends D97)
+
+- **Decision:** M2.4 moves the Go oracle from `4e7f9751` to Coraza v3.9.0 (`c2d25b48`) on the branch `oracle/v3.9.0`, not on `main`.
+  - **The bump** is the branch's first commit: `oracle/go.mod` and `oracle/go.sum` at v3.9.0 (libinjection-go stays v0.3.7); the oracle's Go self-tests, which check the oracle against Coraza, expect v3.9.0's behaviour (`uppercase` changes ASCII letters only, a dropped JSON argument sets `REQBODY_ERROR` so rule 200002 denies before 200005, an XML document cut short is an error); and every Rust test v3.9.0 fails is parked with `#[ignore = "M2.4 area N: <cause>"]`. No behaviour is ported in it, and no citation moves.
+  - **Areas:** 1 transformations, 2 `@rx` without multi-line mode (D36), 3 PHP-name aliases (D59), 4 the request target, 5 XML, 6 JSON, 7 multipart, 8 the rest. A test that waits for several names them all. The body changes no one processor owns, tagged `(intake)` in the reasons (`REQUEST_BODY_LENGTH` set for every processor, a processor chosen by a `Content-Type` with leading white space), go with the first of areas 5 to 7 to land.
+  - **Parked:** 30 tests.
+
+    | Area | Tests |
+    |---|---|
+    | 1 | the 9 of `crates/engine/tests/transform_parity.rs` that fail (`lowercase`, `remove_whitespace`, `normalize_path`, `normalize_path_win`, `js_decode`, `utf8_to_unicode`, `css_decode`, `base64_decode`, `chains`), `foulwaf-oracle-client`'s `lowercase_parity_end_to_end` |
+    | 5 | the 5 XML tests of `state::body::parity` (`xml_*`, `random_xml_*`) |
+    | 6 | the 5 JSON tests of `state::body::parity` (`json_*`, `random_json_*`) |
+    | 7 | the 6 tests of `state::body::parity::multipart` that compare |
+    | 5, 6, 7 | `the_regression_suite_bodies_parse_as_coraza_parses_them`, `random_bodies_parse_as_coraza_parses_them` |
+    | 1, 2, 3, 4, 5, 7 | the 2 score tests (`crates/engine/tests/score/main.rs`) |
+
+  - **Each area** is a pull request against the branch, green on its own CI, that names and un-parks the tests it makes pass (D28); a parked test that passes before its area lands is un-parked at once. The branch merges to `main` when no test is parked and the citations have moved, the step that ends D97's milestone. Until then the citations and the Coraza row of REFERENCES.md stay at `4e7f9751`, which the branch's oracle no longer runs, and `main` keeps `4e7f9751`; a vulnerability found in the engine meanwhile is fixed on `main` first.
+- **Amends:** D97: the milestone runs on a branch, its failing tests parked by area, instead of in one change that turns them all green at once.
+- **Because:** about 60 upstream changes in one change cannot be reviewed (D28). A parked test still compiles and runs with `cargo nextest run --run-ignored only`, so each area proves its port by un-parking, and the branch's CI stays green between areas. `main` keeps a green oracle throughout.
+- **Cost:** on the branch, a parked test checks nothing until its area lands, and a regression it would catch waits until then. Line coverage of the branch falls from 96.48 % to 91.20 % (D74's floor is 90 %; the 1-point drop rule binds pull requests to `main` only). `just score-full` runs `cargo test` without `--ignored`, so on the branch it runs neither score test and passes: run it with `-- --ignored` there.
+- **Measured:** v3.9.0 (2026-12-21) is 238 commits past `4e7f9751`, 196 of them already in v3.8.2, and 99 security advisories were published for it on 2026-12-16; none is checked against our ports yet. Against it, without fail-fast, 30 of 1,043 Rust tests fail, all comparisons with Coraza, and 3 Go self-tests (`TestBodyJSON`, `TestBodyXML`, `TestTransform`):
+  - **body parity:** 18 tests, each failing first on `REQUEST_BODY_LENGTH`; with that field left out, 17 still fail and 23,272 generated cases differ: about 1,500 on the processor chosen (`multipart/mixed` read as multipart, a `Content-Type` with leading white space), 6,900 XML, 13,000 multipart (about 15 new `MULTIPART_STRICT_ERROR` conditions, `Content-Disposition` read as Go's `net/http` reads it, `FILES` keyed by the field name, the argument and file limits on parts), 340 on the JSON argument limit;
+  - **transformations:** 9 tests and the client's; inputs that differ, of every input generated: `base64Decode` 31,903, `lowercase`/`uppercase` 18,615, `removeWhitespace` 16,328, `utf8toUnicode` 16,328, `jsDecode` 256, `cssDecode` 240, `normalizePathWin` 40, `normalizePath` 1;
+  - **score:** 321 unexplained differences of 5,334 regression requests and 387 of 6,969 mutated payloads. With PHP-name aliases and the `@rx` change switched off in a local Coraza, the regression differences fall to 49; with `REQUEST_URI` decoding off too, to 26, and the matrix to 86. The rest: the CONNECT target and a raw `#` (area 4), multipart and XML bodies, overlong UTF-8, and causes not yet confirmed (`\v` in `\s`, cookie parsing, two `Content-Type` headers in 920620-1, 942440 on multipart bodies).
+
+  After the bump, `just check` passes with 1,013 tests and 30 parked, and `--run-ignored only` fails the 30.
+- **Revisit when:** an area finds that a parked test waits for another area (relabel its reason), or the branch drifts so far from `main` that rebasing it costs more than landing the areas on `main` one by one.
