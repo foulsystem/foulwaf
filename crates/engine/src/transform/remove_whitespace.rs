@@ -1,27 +1,28 @@
-//! `removeWhitespace`: every Unicode whitespace character is dropped.
+//! `removeWhitespace`: every Unicode whitespace character and every raw `0xA0` byte is dropped.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/remove_whitespace.go:12-25`, which calls Go's
-//! `strings.Map` with `unicode.IsSpace`; see `NOTICE` (D24).
+//! Ported from Coraza v3.9.0 `internal/transformations/remove_whitespace.go:14-35`; see `NOTICE` (D24).
 //!
-//! `strings.Map` reads an invalid byte as `U+FFFD` and writes `U+FFFD` for it once it builds an output, so the
-//! output holds `U+FFFD` where the input held invalid bytes, and Coraza's flag is not set for that alone.
+//! Every other byte is copied as it is, invalid UTF-8 included. A raw `0xA0` byte is Latin-1's non-breaking space
+//! (GHSA-q2jg); inside a valid UTF-8 sequence it is never at a rune's start, so `à` (`C3 A0`) stays.
 
 use super::Transformed;
-use super::go::map_runes;
+use super::compress_whitespace::RAW_NBSP;
+use super::go::{Rewriter, Runes};
 
-/// Coraza's `removeWhitespace`: the flag is set when a whitespace character was dropped (`:15-18`).
+/// Coraza's `removeWhitespace`: the flag is set when a whitespace character was found (`:15-19`).
 pub(super) fn remove_whitespace(input: &[u8]) -> Transformed<'_> {
-    let mut changed = false;
-    // `unicode.IsSpace` (go1.26.1 `unicode/graphic.go:128`) is Unicode's `White_Space`, as `char::is_whitespace`.
-    let value = map_runes(input, |rune| {
-        if rune.is_whitespace() {
-            changed = true;
-            None
-        } else {
-            Some(rune)
+    let mut rewrite = Rewriter::new(input);
+    for rune in Runes::new(input) {
+        // `unicode.IsSpace` (go1.26.1 `unicode/graphic.go:128`) is Unicode's `White_Space`, as `char::is_whitespace`.
+        if rune.ch.is_whitespace() || input.get(rune.at).copied() == Some(RAW_NBSP) {
+            rewrite.replace(rune.at, rune.end(), b"");
         }
-    });
-    Transformed { value, changed }
+    }
+    let changed = rewrite.edited();
+    Transformed {
+        value: rewrite.finish(),
+        changed,
+    }
 }
 
 #[cfg(test)]
@@ -52,8 +53,14 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_byte_becomes_u_fffd_without_the_flag() {
-        assert_eq!(run(b"a\xffb"), ("a\u{fffd}b".as_bytes().to_vec(), false));
-        assert_eq!(run(b"a \xffb"), ("a\u{fffd}b".as_bytes().to_vec(), true));
+    fn a_raw_a0_byte_goes_and_other_invalid_bytes_stay() {
+        assert_eq!(run(b"SELECT\xa01"), (b"SELECT1".to_vec(), true));
+        assert_eq!(run(b"a\xffb"), (b"a\xffb".to_vec(), false));
+        assert_eq!(run(b"a \xffb"), (b"a\xffb".to_vec(), true));
+        // `à` is C3 A0: its trailing byte is not a raw 0xA0.
+        assert_eq!(
+            run("\u{e0}".as_bytes()),
+            ("\u{e0}".as_bytes().to_vec(), false)
+        );
     }
 }
