@@ -344,6 +344,7 @@ fn pathologies(transformation: Transformation) -> Vec<Vec<u8>> {
         Transformation::HexEncode | Transformation::Length => sizes_pathologies(),
         Transformation::NormalizePath | Transformation::NormalizePathWin => path_pathologies(),
         Transformation::Base64Decode => base64_decode_pathologies(),
+        Transformation::Utf8ToUnicode => utf8_to_unicode_pathologies(),
         _ => Vec::new(),
     }
 }
@@ -570,6 +571,35 @@ fn base64_decode_pathologies() -> Vec<Vec<u8>> {
         &[b"", b"Q", b"QU", b"QUJ", b"QUJD", b"=", b"==Q"],
     );
     out.extend(over_alphabet(b"QUJD+/=-_ \r\n.\0\xff", 4_000, 24));
+    out
+}
+
+/// The pathologies of `utf8toUnicode`: every lead byte before continuation bytes at the edges of the overlong, the
+/// surrogate and the out-of-range forms, since Coraza v3.9.0 keeps an invalid byte and escapes an overlong form
+/// (D121); see `pathologies`.
+fn utf8_to_unicode_pathologies() -> Vec<Vec<u8>> {
+    let mut out = shapes(
+        &[b"", b"a", b"\x80"],
+        0..=u8::MAX,
+        &[
+            b"",
+            b"a",
+            b"\x80",
+            b"\xbf",
+            b"\x80\x80",
+            b"\x9f\xbf",
+            b"\xa0\x80",
+            b"\x8f\xbf\xbf",
+            b"\x90\x80\x80",
+            b"\xbf\xbf\xbf",
+            b"\x80\x80\x80\x80",
+        ],
+    );
+    out.extend(over_alphabet(
+        b"a\x80\xaf\xbf\xc0\xc1\xc3\xe0\xed\xf0\xf4\xf5\xff",
+        4_000,
+        16,
+    ));
     out
 }
 
