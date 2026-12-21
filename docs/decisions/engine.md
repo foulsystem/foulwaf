@@ -124,7 +124,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** a documented difference from Coraza on truncated JSON: the score differential (D22) leaves those requests out. The bytes past the cut are never inspected, so padding hides an attack there unless the deployment denies on `INBOUND_DATA_ERROR`.
 - **Revisit when:** Coraza tolerates truncated JSON (then the difference disappears), or large bodies must be fully inspected (D14).
 
-## D36: `@rx` adds `(?sm)`, like Coraza (amends D8)
+## D36: `@rx` adds `(?sm)`, like Coraza (amends D8; amended by D122)
 
 - **Decision:** every `@rx` pattern is compiled with dot-matches-newline and multi-line mode, the equivalent of Coraza's default `(?sm)` prefix (`internal/operators/rx.go:66-78`). In multi-line mode, `^` and `$` match at each `\n`, as in Go's `regexp`. The byte mode of D8 is unchanged.
 - **Because:** we follow Coraza rather than ModSecurity (no `m`) here. Coraza is the engine production runs today and the oracle of D22, so verdicts and scores stay comparable with a default Coraza build and with coraza-spoa during the A/B (D19). CRS passes both ways: Coraza's CI also runs it with the `coraza.rule.no_regex_multiline` tag.
@@ -452,6 +452,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Measured:** the body differential (`engine/src/state/body/parity.rs`, D22) gives this engine a prefix of each of the 4000 bodies of its random corpus and the whole length, Coraza the whole body: 4000 requests, 0 differences in the refusal (413, rule id 0) under `Reject` and in `INBOUND_DATA_ERROR` wherever the whole body reaches the limit, `ProcessPartial` included. The corpus does not run `DetectionOnly` (see Cost).
 - **Revisit when:** an integration cannot tell the size (the argument would be an `Option`), a chunked body needs its whole size before the verdict, or a `ctl` changes the body limit, action or access mid-transaction.
 
+
 ## D115: Three optimisations wait for M3's profile
 
 - **Decision:** none of these is built before `bench/` (D33) gives the first profile; that profile's decision weighs each against what it measured (D51):
@@ -484,6 +485,16 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - the cache's room: `evaluate.clean_pl1` 768 867 to 761 706, 18 100 to 18 200, 219 to 215; `evaluate.attack_pl1` 1 109 226 to 1 087 733, 31 322 to 27 190, 348 to 343; `evaluate.clean_pl4` 1 191 558 to 1 182 922, 21 043 to 21 143, 262 to 258; `evaluate.attack_pl4` 1 911 309 to 1 893 111, 52 372 to 48 240, 659 to 654.
 - **Cost:** a rule that looks `MATCHED_VARS` up by key or regex lowercases each name it compares, each time. A `Selected` carries two lifetimes and says how long its bytes live; a match still copies a key or a value the collections own (a `TX` key or value, a decoded argument), which a later write could change. `Collections` is no longer `Sync` (the `OnceCell`); a transaction runs on one thread (D10). A clean request allocates 100 bytes more for the cache's map than growing it took, and a request that needs more than 112 pairs still grows it.
 - **Revisit when:** a rule set looks `MATCHED_VARS` up by key on a path a profile shows, or a profile of real traffic shows requests that reach far more or far fewer pairs than 112.
+
+## D122: `@rx` compiles without multi-line mode, as Coraza v3.9.0 (amends D36)
+
+- **Decision:** every `@rx` pattern is compiled with dot-matches-newline only, the equivalent of Coraza v3.9.0's default `(?s)` prefix (`coraza v3.9.0:internal/operators/rx.go:137-147`, `internal/operators/multilineregex_default.go:10`): `^` and `$` match only at the start and the end of the value, and a pattern that writes `(?m)` gets per-line anchors. The byte mode of D8, the `\x{HH}` rewrite and the selector flavor are unchanged (`compile/regexes.rs`). A negated `@rx` needs nothing of its own: Coraza's `(?-m)` before it (`coraza v3.9.0:internal/seclang/rule_parser.go:247-251`) changes nothing once the default has no `m`.
+- **Amends:** D36, as its Revisit-when asked: Coraza dropped the default `m` in v3.9.0 (`b33ede10`, ADR-0076, `docs/adr/0076-rx-anchors-whole-value.md`).
+- **Because:** D36's reason stands: Coraza is the oracle of D22 and the engine production runs, so we follow its default. The new default is also ModSecurity v2's (`PCRE_DOTALL | PCRE_DOLLAR_ENDONLY`, no `PCRE_MULTILINE`) and what CRS assumes: it writes `(?m)` where it wants per-line anchors. At v3.9.0 Coraza's byte matcher gets the same flags (`rx.go:149-154`, `b202045c`), so the nine `\x{HH}` rules of D54's second Cost compile with `(?s)` on both sides.
+- **Cost:** a custom rule that relied on per-line anchors without writing `(?m)` stops matching past the first line, as in Coraza v3.9.0; Coraza's `coraza.rule.regex_multiline` build tag, which restores `(?sm)`, has no counterpart here.
+- **Measured:** the in-process conformance run is unchanged, 5,159 pass and 8 fail of 5,214: CRS passes both ways. The 306 distinct `@rx` patterns of CRS v4.31.0 still compile (D54's golden counts). The parked score tests of D118, run with `--run-ignored only` against the v3.9.0 oracle: on the regression requests, 321 to 315 unexplained differences of 5,334 (gone: our 932340 and 932350 on 5 requests and 942330 on 1; on 4 requests 942440, which only Coraza matched, now matches here too, and their score still differs for another area); on the matrix, 387 to 359 of 6,969 (gone: Coraza's 920120 on 24 requests; our 932171, our 932340 with 932350, our 942540 and Coraza's 942440 on 1 each). The score tests stay parked for areas 1, 3, 4, 5 and 7. D8's throughput was measured without `m`, so it holds again.
+- **Out of scope:** what else v3.9.0 changed in regex flags is not multi-line mode: the `.` of a regex selector and of a `ctl` regex key matches a line feed (`coraza v3.9.0:internal/corazawaf/rule.go:788-793`, `internal/actions/ctl.go:438-439`, `293d1a0f`), and `\s` holds the vertical tab (`internal/operators/rx_space.go:10-14`, `b202045c`; D67).
+- **Revisit when:** Coraza changes its default again, or a deployment needs per-line anchors on patterns it cannot edit.
 
 ## D133: The transform cache starts with room for a request's results (amends D120)
 

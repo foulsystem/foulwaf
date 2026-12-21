@@ -44,7 +44,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D33 [conformance](conformance.md) (amended by D42, D49, D112): performance targets relative to coraza-spoa, measured by `bench/`
 - D34 [conformance](conformance.md) (amended by D52, D67, D109, D116): compatible means the engine check, the HAProxy check and score parity with Coraza
 - D35 [engine](engine.md) (amended by D92, D100): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
-- D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
+- D36 [engine](engine.md) (amends D8; amended by D122): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md) (amended by D108): fail closed on an agent error, whatever the application (the `modsecurity-on-error` key through n42-gateway)
 - D38 [integration](integration.md) (amended by D92): 403 by default, 400 for rules 200002–200005 and 200009, 413 for a body over the limit, 500 for CRS's setup guards, one HAProxy rule per status
 - D39 [build](build.md) (amends D12; amended by D72, D104): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
@@ -127,4 +127,5 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D118 [conformance](conformance.md) (amends D97): the oracle moves to v3.9.0 on an integration branch, `chore/coraza-v3.9.0`; the bump parks the parity tests each area un-parks (`#[ignore = "M2.4 area N: …"]`), each area moves the citations of what it ports, the rest move before the merge
 - D119 [engine](engine.md) (amends D56): a capturing `@rx` asks `is_match` first and builds its slot table only for a value it matches; a miss allocates nothing
 - D120 [engine](engine.md) (amends D55, D57, D58; amended by D133): a match records what it matched without copying it: `MATCHED_VARS` lowercases a name only when a rule looks it up; a value no transformation changed and a key are borrowed from the request; `MATCHED_VAR` and `MATCHED_VAR_NAME` read the last match, whose `NAME:key` is built when read; the transform cache starts with room for 112 pairs
+- D122 [engine](engine.md) (amends D36): `@rx` compiles without multi-line mode, as Coraza v3.9.0: `(?s)`, so `^` and `$` match only at the ends of the value unless the pattern writes `(?m)`
 - D133 [engine](engine.md) (amends D120): the transform cache's store starts with room for 24 results

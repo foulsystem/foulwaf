@@ -1,8 +1,8 @@
-//! The regex table: every pattern of the program compiled once, eagerly, in byte mode (D8, D36).
+//! The regex table: every pattern of the program compiled once, eagerly, in byte mode (D8, D122).
 //!
-//! `@rx` patterns compile as `(?sm)` over bytes with Unicode off, as Coraza does (`coraza 4e7f9751:internal/operators/rx.go:66-78`
-//! for the flags, D36). `\x{HH}` is rewritten to `\xHH` first: the `regex` crate rejects the braced form in byte mode
-//! and Go accepts it (`docs/research/regex.md`); `\s` and `\S` become Go's sets, which lack the vertical tab (D67). Selector patterns (`ARGS:/^id_/`) compile without `s` and `m`, as
+//! `@rx` patterns compile as `(?s)` over bytes with Unicode off, as Coraza does (`coraza v3.9.0:internal/operators/rx.go:137-147`
+//! for the flags, `multilineregex_default.go:10` for the default, D122): `^` and `$` match only at the ends of the value.
+//! `\x{HH}` is rewritten to `\xHH` first: the `regex` crate rejects the braced form in byte mode and Go accepts it (`docs/research/regex.md`); `\s` and `\S` become Go's sets, which lack the vertical tab (D67). Selector patterns (`ARGS:/^id_/`) compile without `s` and `m`, as
 //! Coraza compiles them (`coraza 4e7f9751:internal/corazawaf/rule.go:606-640`), and ignore case where the keys they
 //! match are lowercased (D7).
 //!
@@ -19,7 +19,7 @@ use crate::program::CompileError;
 /// How a pattern is compiled; part of the table's key, because the same text compiles to different automata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Flavor {
-    /// An `@rx` operand: `(?sm)`.
+    /// An `@rx` operand: `(?s)`.
     Operator,
     /// A selector pattern: plain, and case-insensitive when its collection's keys are lowercased.
     Selector { case_insensitive: bool },
@@ -91,7 +91,7 @@ pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error
     builder.unicode(false);
     match flavor {
         Flavor::Operator => {
-            builder.dot_matches_new_line(true).multi_line(true);
+            builder.dot_matches_new_line(true);
         }
         Flavor::Selector { case_insensitive } => {
             builder.case_insensitive(case_insensitive);
@@ -209,20 +209,32 @@ mod tests {
     }
 
     #[test]
-    fn operator_flavor_is_dot_all_multi_line_and_bytes() {
+    fn operator_flavor_is_dot_all_and_bytes() {
         let regex = build(r"^b.c$", Flavor::Operator).expect("compiles");
+        assert!(regex.is_match(b"b\nc"), "dot matches a newline");
         assert!(
-            regex.is_match(b"a\nb\nc\nd"),
-            "dot matches a newline, ^ and $ match at lines"
-        );
-        assert!(
-            regex.is_match(b"\xff\nb\xffc\n"),
+            regex.is_match(b"b\xffc"),
             "a byte that is not UTF-8 is a byte"
         );
         assert!(
             !build(r"^b$", Flavor::Operator)
                 .expect("compiles")
                 .is_match(b"ab")
+        );
+    }
+
+    /// D122: no multi-line mode, as `coraza v3.9.0:internal/operators/rx.go:137-147` compiles by default.
+    #[test]
+    fn caret_and_dollar_match_only_at_the_ends_of_the_value() {
+        let regex = build(r"^[0-9]+$", Flavor::Operator).expect("compiles");
+        assert!(regex.is_match(b"123"));
+        for value in [&b"123\nabc"[..], b"abc\n123", b"123\n", b"\n123"] {
+            assert!(!regex.is_match(value), "{value:?}");
+        }
+        let per_line = build(r"(?m)^[0-9]+$", Flavor::Operator).expect("compiles");
+        assert!(
+            per_line.is_match(b"abc\n123"),
+            "a `(?m)` in the pattern restores per-line anchors"
         );
     }
 
