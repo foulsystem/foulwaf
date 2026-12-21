@@ -353,13 +353,13 @@ impl Collections<'_> {
         }
     }
 
-    /// The `multipart` processor (`internal/bodyprocessors/multipart.go:22-203`): the fields go to `ARGS_POST`, the
-    /// file names to `FILES`, and the rest to the variables [`super::multipart`] lists.
+    /// The `multipart` processor (`coraza v3.9.0:internal/bodyprocessors/multipart.go:27-351`): the fields go to
+    /// `ARGS_POST`, the file names to `FILES`, and the rest to the variables [`super::multipart`] lists.
     ///
     /// What was read before a failure is kept, as in Coraza, and the failure is returned, for [`Self::fail_body`],
     /// with the error Go gives. The `Content-Type` is the first the request sent, as Coraza passes it. **`REQUEST_BODY`
-    /// stays unset.** The entries bypass [`Self::add_post_argument`]: Coraza's `Add` has no
-    /// limit, so `SecArgumentsLimit` does not cut a multipart body.
+    /// stays unset.** The entries bypass [`Self::add_post_argument`]: the processor counts its fields against
+    /// `SecArgumentsLimit` itself, and sets `ARGUMENTS_LIMIT_REACHED` when it drops one.
     ///
     /// On a body the integration cut (D35), a header cut in the middle of its last line is not reported
     /// ([`super::multipart::read`]); the rest of what a cut causes Coraza itself tolerates once `INBOUND_DATA_ERROR`
@@ -375,20 +375,25 @@ impl Collections<'_> {
             flagged: self.flag(Variable::InboundDataError),
             by_integration: self.body.truncated,
         };
-        let parsed = super::multipart::read(&body, &content_type, cut);
+        let parsed = super::multipart::read(&body, &content_type, cut, self.argument_limit);
         // `addField` files each field under its PHP name too (D124; `coraza v3.9.0:internal/bodyprocessors/
         // multipart.go:373-375`).
         for (name, value) in parsed.fields {
             self.args_post
                 .push_argument(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
         }
-        for name in parsed.files {
+        // `FILES` and `FILES_NAMES` are filed by form name, and under its PHP name too (`addFileEntry`, `coraza
+        // v3.9.0:internal/bodyprocessors/multipart.go:387-393`).
+        for (name, filename) in parsed.files {
             self.files
-                .push(&mut self.ids, Cow::Borrowed(b""), Cow::Owned(name));
+                .push_argument(&mut self.ids, Cow::Owned(name), Cow::Owned(filename));
         }
         for name in parsed.files_names {
-            self.files_names
-                .push(&mut self.ids, Cow::Borrowed(b""), Cow::Owned(name));
+            self.files_names.push_argument(
+                &mut self.ids,
+                Cow::Owned(name.clone()),
+                Cow::Owned(name),
+            );
         }
         for (name, line) in parsed.part_headers {
             self.part_headers
@@ -401,6 +406,10 @@ impl Collections<'_> {
             );
         }
         for (flag, variable) in [
+            (
+                parsed.arguments_limit_reached,
+                Variable::ArgumentsLimitReached,
+            ),
             (parsed.strict_error, Variable::MultipartStrictError),
             (
                 parsed.duplicate_part_header,
