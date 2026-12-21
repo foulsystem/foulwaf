@@ -204,7 +204,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Amended by D64:** `ctl:ruleRemove*` act at run time on a per-transaction overlay; the program stays as loaded.
 - **Amended by D66:** a list of ids updates each id, `UpdateActionById` refuses `id`, `phase` and `chain`; the directives are pinned by tests.
 
-## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120)
+## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120, D121)
 
 - **Decision:** `engine/src/transform` ports twenty-one transformations (`internal/transformations/` at `4e7f9751`): the nineteen the CRS uses (`docs/research/crs-inventory.md`), plus `urlDecode` and `replaceNulls`, which no CRS rule names and the parser's profile leaves out (`docs/TODECIDE.md`). The ten of M0.10: `lowercase`, `urlDecodeUni`, `urlDecode`, `removeNulls`, `replaceNulls`, `compressWhitespace`, `removeWhitespace`, `normalizePath`, `normalizePathWin` and `htmlEntityDecode`. The eleven of M1, with the rules that use them: `jsDecode` (37), `utf8toUnicode` (32), `cssDecode` (23), `cmdLine` (13), `replaceComments` (9), `escapeSeqDecode` (7), `hexEncode` (3), `length` (3), `base64Decode` (3), `sha1` (2) and `removeCommentsChar` (1). Nothing else is ported (D2): not `removeComments`, `base64DecodeExt`, `hexDecode`, `trim*`, `md5`, which no CRS rule names. Each is a function from `&[u8]` to `Transformed { value: Cow<[u8]>, changed: bool }`.
   - `value` borrows the input, whole or as a prefix, until a byte changes, and allocates only then (D7, D51).
@@ -452,6 +452,13 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Measured:** the body differential (`engine/src/state/body/parity.rs`, D22) gives this engine a prefix of each of the 4000 bodies of its random corpus and the whole length, Coraza the whole body: 4000 requests, 0 differences in the refusal (413, rule id 0) under `Reject` and in `INBOUND_DATA_ERROR` wherever the whole body reaches the limit, `ProcessPartial` included. The corpus does not run `DetectionOnly` (see Cost).
 - **Revisit when:** an integration cannot tell the size (the argument would be an `Option`), a chunked body needs its whole size before the verdict, or a `ctl` changes the body limit, action or access mid-transaction.
 
+## D121: The transformations follow Coraza v3.9.0 (amends D55)
+
+- **Decision:** each transformation D55 ports follows Coraza v3.9.0 (`c2d25b48`), the oracle's version since D118, byte for byte and flag for flag; a port cites `coraza v3.9.0:internal/transformations/<file>:<lines>`. What changes from `4e7f9751`:
+  - **`lowercase`** lowers the ASCII letters `A` to `Z` only and keeps every other byte, invalid UTF-8 included; the flag is set when one was found (`lowercase.go:8-22`, GHSA-cg23). Go's case ranges (`go_case.rs`) stay for `@pm` alone, which lowers its phrases with Go's `strings.ToLower` (`transform::to_lower`), in v3.9.0 too (`internal/operators/pm.go:74-86`).
+- **Because:** the oracle (D22) and the score parity (D67) compare against v3.9.0, and its changes close bypasses (GHSA advisories) the CRS relies on being closed; a port that kept `4e7f9751` would be a difference from Coraza, which D55 calls a bug.
+- **Measured:** the parity tests of `crates/engine/tests/transform_parity.rs` that D118 parked for these transformations pass again.
+- **Revisit when:** Coraza changes a transformation again (the oracle's next bump), or a change conflicts with CRS's own tests.
 
 ## D115: Three optimisations wait for M3's profile
 

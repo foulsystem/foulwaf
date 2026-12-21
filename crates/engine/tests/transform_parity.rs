@@ -562,7 +562,6 @@ fn parity(transformation: Transformation, scalars: bool) {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:lowercase changes ASCII letters only (GHSA-cg23)"]
 fn lowercase_matches_coraza() {
     parity(Transformation::Lowercase, true);
 }
