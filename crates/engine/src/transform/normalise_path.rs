@@ -1,6 +1,6 @@
 //! `normalizePath`: `path.Clean` that keeps a trailing slash.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/normalise_path.go:8-25`, on the port of
+//! Ported from Coraza v3.9.0 `internal/transformations/normalise_path.go:11-31`, on the port of
 //! Go's `path.Clean` in `go_path.rs`; see `NOTICE` (D24). Coraza registers it as `normalisePath` and
 //! `normalizePath`.
 
@@ -10,7 +10,7 @@ use super::Transformed;
 use super::go_path::{Cleaned, clean};
 
 /// Coraza's `normalisePath`: the flag is set when the output differs from the input, and also when the path
-/// cleans to `.`, which gives the empty string (`:13-16`).
+/// cleans to `.`, which gives the empty string (`:18-20`).
 pub(super) fn normalise_path(data: &[u8]) -> Transformed<'_> {
     if data.is_empty() {
         return Transformed::unchanged(data);
@@ -23,8 +23,11 @@ pub(super) fn normalise_path(data: &[u8]) -> Transformed<'_> {
             changed: true,
         };
     }
-    // A trailing separator stays, except for the root (:17-22).
-    let value = if data.last() == Some(&b'/') && bytes != b"/" {
+    // A trailing separator stays, except for the root, and so does the one a rooted path's final `.` or `..`
+    // segment names (:21-29, GHSA-jmf7).
+    let keeps_slash = data.last() == Some(&b'/')
+        || (data.first() == Some(&b'/') && (data.ends_with(b"/.") || data.ends_with(b"/..")));
+    let value = if keeps_slash && bytes != b"/" {
         with_slash(data, cleaned)
     } else {
         match cleaned {
@@ -73,7 +76,13 @@ mod tests {
     fn a_trailing_slash_stays_except_for_the_root() {
         assert_eq!(run("/a/b/"), (b"/a/b/".to_vec(), false));
         assert_eq!(run("/a//"), (b"/a/".to_vec(), true));
-        assert_eq!(run("/a/b/.."), (b"/a".to_vec(), true));
+        assert_eq!(run("/a/b/.."), (b"/a/".to_vec(), true));
+        assert_eq!(run("/a/b/."), (b"/a/b/".to_vec(), true));
+        assert_eq!(run("/a/.."), (b"/".to_vec(), true));
+        assert_eq!(run("/."), (b"/".to_vec(), true));
+        // Only a rooted path keeps it, and only after a whole `.` or `..` segment.
+        assert_eq!(run("a/b/.."), (b"a".to_vec(), true));
+        assert_eq!(run("/a/b..."), (b"/a/b...".to_vec(), false));
         assert_eq!(run("/a/b/../"), (b"/a/".to_vec(), true));
         assert_eq!(run("//"), (b"/".to_vec(), true));
         assert_eq!(run("/"), (b"/".to_vec(), false));
@@ -96,6 +105,8 @@ mod tests {
         let out = normalise_path(b"/a/b/");
         assert!(matches!(out.value, Cow::Borrowed(_)));
         let out = normalise_path(b"/a//");
+        assert!(matches!(out.value, Cow::Borrowed(b"/a/")));
+        let out = normalise_path(b"/a/b/..");
         assert!(matches!(out.value, Cow::Borrowed(b"/a/")));
     }
 }
