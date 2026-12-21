@@ -54,9 +54,9 @@ pub(super) fn decimal(n: usize) -> Cow<'static, [u8]> {
 /// A key's value and the identity the transform cache keys it by. A write gives the key a new identity, so a cached
 /// transformation of the old value is never read for the new one.
 #[derive(Debug)]
-struct Slot<'a> {
-    value: Cow<'a, [u8]>,
-    id: ValueId,
+pub(super) struct Slot<'a> {
+    pub(super) value: Cow<'a, [u8]>,
+    pub(super) id: ValueId,
 }
 
 /// The `TX` collection of one transaction.
@@ -92,17 +92,15 @@ impl<'a> Tx<'a> {
     }
 
     /// The key `folded`, which is lowercase already, with its value and identity.
-    pub(super) fn entry(&self, folded: &[u8]) -> Option<(&[u8], &[u8], ValueId)> {
+    pub(super) fn entry(&self, folded: &[u8]) -> Option<(&[u8], &Slot<'a>)> {
         self.0
             .get_key_value(folded)
-            .map(|(key, slot)| (&**key, &*slot.value, slot.id))
+            .map(|(key, slot)| (&**key, slot))
     }
 
     /// Every key, in byte order of the lowercase key, with its value and identity.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8], ValueId)> {
-        self.0
-            .iter()
-            .map(|(key, slot)| (&**key, &*slot.value, slot.id))
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&[u8], &Slot<'a>)> {
+        self.0.iter().map(|(key, slot)| (&**key, slot))
     }
 
     pub(super) fn set(&mut self, ids: &mut Ids, key: &[u8], value: Cow<'a, [u8]>) {
@@ -303,9 +301,9 @@ mod tests {
         let mut ids = Ids::default();
         let mut tx = Tx::default();
         tx.set(&mut ids, b"k", Cow::Borrowed(b"1"));
-        let before = tx.iter().map(|(_, _, id)| id).next();
+        let before = tx.iter().map(|(_, slot)| slot.id).next();
         tx.set(&mut ids, b"k", Cow::Borrowed(b"1"));
-        let after = tx.iter().map(|(_, _, id)| id).next();
+        let after = tx.iter().map(|(_, slot)| slot.id).next();
         assert_ne!(before, after);
     }
 

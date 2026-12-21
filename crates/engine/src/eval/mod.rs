@@ -136,11 +136,11 @@ struct Buffers {
     /// The text a `setvar` interprets: the sign of `=+` or `=-`, then the value.
     text: Vec<u8>,
     /// Always empty: the allocation of the values a link selects, lent to each link in turn ([`link`]).
-    selected: Vec<Selected<'static>>,
+    selected: Vec<Selected<'static, 'static>>,
     /// The cache entry of each value a link selected, in order.
     cached: Vec<Option<CacheIdx>>,
     /// The values a link's operator matched, emptied after each target.
-    hits: Vec<link::Hit>,
+    hits: Vec<link::Hit<'static>>,
 }
 
 impl Flow {

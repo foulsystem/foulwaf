@@ -13,7 +13,7 @@
 //!
 //! - [`entries`]: [`Entries`], the ordered keyed list behind `ARGS_GET`, `REQUEST_HEADERS`, ..., and the value
 //!   identities the transform cache keys on.
-//! - [`matched`]: the matches behind `MATCHED_VARS`.
+//! - [`matched`]: the matches behind `MATCHED_VARS`, `MATCHED_VAR` and `MATCHED_VAR_NAME`.
 //! - [`target`]: the request target and the query string, as Go and Coraza parse them.
 //! - [`tx`]: the `TX` collection.
 //! - `request`: the fill methods.
@@ -116,8 +116,8 @@ pub(crate) struct Collections<'a> {
     body: Body,
     headers: Entries<'a>,
     cookies: Entries<'a>,
-    /// `MATCHED_VARS`: the entries are copies, because a matched value may be a transformed one.
-    matched_vars: MatchedVars,
+    /// `MATCHED_VARS`, whose last match is `MATCHED_VAR` and `MATCHED_VAR_NAME`.
+    matched_vars: MatchedVars<'a>,
     tx: Tx<'a>,
     argument_limit: NonZeroUsize,
     /// Set by the first `Content-Type` header: a later one does not choose the body processor.
@@ -125,9 +125,8 @@ pub(crate) struct Collections<'a> {
 }
 
 /// Room for every scalar a transaction sets, so that `scalars` is allocated once: eight from the start, eight from
-/// the request line, `MATCHED_VAR` and `MATCHED_VAR_NAME`, and five from the body. Were a writer added, the vector would
-/// only grow.
-const SCALARS: usize = 23;
+/// the request line and five from the body. Were a writer added, the vector would only grow.
+const SCALARS: usize = 21;
 
 impl<'a> Collections<'a> {
     fn new(snapshot: &'a Snapshot, connection: &Connection, argument_limit: NonZeroUsize) -> Self {
@@ -256,30 +255,11 @@ impl<'a> Collections<'a> {
     /// Records a match for `MATCHED_VAR`, `MATCHED_VAR_NAME` and `MATCHED_VARS`
     /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`, `matchVariable`).
     ///
-    /// `name` is [`Collections::matched_name`]'s. The value is the one the operator matched: a transformed value if a
-    /// `t:` changed it, so the evaluator copied it. `MATCHED_VARS` keeps both; `MATCHED_VAR` and `MATCHED_VAR_NAME` copy
-    /// them into the buffers of the previous match (D51).
-    pub(crate) fn record_match(&mut self, name: Vec<u8>, value: Vec<u8>) {
-        self.copy_to_scalar(Variable::MatchedVar, &value);
-        self.copy_to_scalar(Variable::MatchedVarName, &name);
+    /// `name` is [`Collections::matched_name`]'s. The value is the one the operator matched: the request's or the
+    /// program's bytes when no `t:` changed them, else the evaluator's copy (D120). `MATCHED_VARS` keeps both, and
+    /// `MATCHED_VAR` and `MATCHED_VAR_NAME` read its last match.
+    pub(crate) fn record_match(&mut self, name: Vec<u8>, value: Cow<'a, [u8]>) {
         self.matched_vars.push(&mut self.ids, name, value);
-    }
-
-    /// Sets `variable` to a copy of `value`, made in the buffer of its current value when that one is owned.
-    fn copy_to_scalar(&mut self, variable: Variable, value: &[u8]) {
-        match self
-            .scalars
-            .iter_mut()
-            .find(|(known, _)| *known == variable)
-        {
-            Some((_, stored)) => {
-                let buffer = stored.value.to_mut();
-                buffer.clear();
-                buffer.extend_from_slice(value);
-                stored.id = self.ids.next();
-            }
-            None => self.set_scalar(variable, Cow::Owned(value.to_vec())),
-        }
     }
 
     /// Empties `MATCHED_VARS`: Coraza does it once before each rule, when the previous one left something

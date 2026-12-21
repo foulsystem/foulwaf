@@ -8,19 +8,20 @@ use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
 use crate::seclang::Ctl;
-use crate::state::select::Selected;
+use crate::state::select::{Selected, Text};
 use crate::state::{Collections, State};
 use crate::transaction::Error;
 use crate::transform::{TransformCache, Transformation, apply_chain, changed_steps};
 
-/// A value the operator matched, copied out of the selection so that the writes it calls for can borrow the
-/// collections mutably (D57).
+/// A value the operator matched, kept out of the selection so that the writes it calls for can borrow the
+/// collections mutably (D57, D120).
 #[derive(Debug)]
-pub(super) struct Hit {
+pub(super) struct Hit<'a> {
     /// What `MATCHED_VAR_NAME` becomes: [`Collections::matched_name`].
     name: Vec<u8>,
-    /// The value the operator matched: transformed, if a `t:` changed it.
-    value: Vec<u8>,
+    /// The value the operator matched: transformed, if a `t:` changed it; a borrow of the request or the program when
+    /// nothing changed it and the collections did not own it ([`Text::kept`]).
+    value: Cow<'a, [u8]>,
     /// The groups of `@rx`, when the link captures.
     captures: Vec<Vec<u8>>,
 }
@@ -57,10 +58,10 @@ pub(super) fn eval<'a>(
     for target in &link.targets {
         // Taken out of the flow while the hits are replayed, because replaying borrows the flow; put back, emptied,
         // for the next target (D51).
-        let mut hits = std::mem::take(&mut flow.buffers.hits);
+        let mut hits = recycle(std::mem::take(&mut flow.buffers.hits));
         let collected = collect(compiled, op, link, target, state, flow, &mut hits);
         if matches!(collected, Err(Stop::DeadlineExceeded)) && matched {
-            flow.buffers.hits = hits;
+            flow.buffers.hits = recycle(hits);
             break;
         }
         collected?;
@@ -71,7 +72,7 @@ pub(super) fn eval<'a>(
                 break;
             }
         }
-        flow.buffers.hits = hits;
+        flow.buffers.hits = recycle(hits);
         if flow.deadline.passed() {
             break;
         }
@@ -81,14 +82,14 @@ pub(super) fn eval<'a>(
 
 /// The values of `target` the link's operator matches, in order, in `hits` (which it empties first). Nothing is
 /// written while it runs. It stops with [`Stop::DeadlineExceeded`] once the deadline passed.
-fn collect(
+fn collect<'a>(
     compiled: &Compiled,
     op: &Op,
     link: &Link,
     target: &Target,
-    state: &mut State<'_>,
+    state: &mut State<'a>,
     flow: &mut Flow,
-    hits: &mut Vec<Hit>,
+    hits: &mut Vec<Hit<'a>>,
 ) -> Result<(), Stop> {
     hits.clear();
     let State {
@@ -129,13 +130,10 @@ fn collect(
     inspected
 }
 
-/// Hands back `buffer`'s allocation, emptied, as a buffer of another lifetime: a `Selected` is the same size whatever
-/// it borrows, so the standard library collects in place, and the next link selects without allocating.
-#[expect(
-    clippy::unnecessary_filter_map,
-    reason = "the `filter` clippy offers keeps the lifetime; this changes it"
-)]
-fn recycle<'b>(buffer: Vec<Selected<'_>>) -> Vec<Selected<'b>> {
+/// Hands back `buffer`'s allocation, emptied, as a buffer of `U`, which is `T` with other lifetimes: a type is the
+/// same size whatever it borrows, so the standard library collects in place, and the next link selects or matches
+/// without allocating.
+fn recycle<T, U>(buffer: Vec<T>) -> Vec<U> {
     buffer.into_iter().filter_map(|_| None).collect()
 }
 
@@ -144,16 +142,16 @@ fn recycle<'b>(buffer: Vec<Selected<'_>>) -> Vec<Selected<'b>> {
     clippy::too_many_arguments,
     reason = "the pieces `collect` split out of the state and the flow around the borrowed selection"
 )]
-fn inspect(
+fn inspect<'a>(
     compiled: &Compiled,
     link: &Link,
     target: &Target,
     chain: &[Transformation],
-    selected: &[Selected<'_>],
+    selected: &[Selected<'_, 'a>],
     cache: &mut TransformCache,
     collections: &Collections<'_>,
     flow: &mut Flow,
-    hits: &mut Vec<Hit>,
+    hits: &mut Vec<Hit<'a>>,
 ) -> Result<(), Stop> {
     if selected.is_empty() {
         return Ok(());
@@ -175,7 +173,7 @@ fn inspect(
             Some(id) if !chain.is_empty() && !link.multi_match => Some(cache.ensure(
                 link.transformations,
                 id,
-                &value.value,
+                value.value.bytes(),
                 |bytes| apply_chain(chain, bytes),
             )),
             _ => None,
@@ -191,41 +189,50 @@ fn inspect(
         if flow.deadline.step(1) {
             return Err(Stop::DeadlineExceeded);
         }
-        let input: &[u8] = &value.value;
         if link.multi_match {
             // The value as it is, then each value a step of the chain changed (`rule.go:748-765`), each tried on its
             // own: a rule that matches several of them runs its actions for each (`rule.go:287-303`).
-            let steps = changed_steps(chain, input);
-            for candidate in std::iter::once(input).chain(steps.iter().map(Vec::as_slice)) {
+            let steps = changed_steps(chain, value.value.bytes());
+            let candidates = std::iter::once(value.value.reborrow()).chain(
+                steps
+                    .into_iter()
+                    .map(|step| Text::Transient(Cow::Owned(step))),
+            );
+            for candidate in candidates {
                 let mut captures = Captures::default();
-                if bound.matches(candidate, &mut captures) {
+                if bound.matches(candidate.bytes(), &mut captures) {
+                    let captures = if link.capture {
+                        captures.owned()
+                    } else {
+                        Vec::new()
+                    };
                     hits.push(Hit {
                         name: Collections::matched_name(target.variable, value.key),
-                        value: candidate.to_vec(),
-                        captures: if link.capture {
-                            captures.owned()
-                        } else {
-                            Vec::new()
-                        },
+                        value: candidate.kept(),
+                        captures,
                     });
                 }
             }
             continue;
         }
-        let transformed: Cow<'_, [u8]> = match idx {
-            Some(idx) => Cow::Borrowed(cache.get(idx, input)),
-            None => apply_chain(chain, input),
+        let transformed = match idx {
+            Some(idx) => cache.changed(idx).map_or_else(
+                || value.value.reborrow(),
+                |bytes| Text::Transient(Cow::Borrowed(bytes)),
+            ),
+            None => value.value.through(chain),
         };
         let mut captures = Captures::default();
-        if bound.matches(&transformed, &mut captures) {
+        if bound.matches(transformed.bytes(), &mut captures) {
+            let captures = if link.capture {
+                captures.owned()
+            } else {
+                Vec::new()
+            };
             hits.push(Hit {
                 name: Collections::matched_name(target.variable, value.key),
-                value: transformed.to_vec(),
-                captures: if link.capture {
-                    captures.owned()
-                } else {
-                    Vec::new()
-                },
+                value: transformed.kept(),
+                captures,
             });
         }
     }
@@ -234,7 +241,7 @@ fn inspect(
 
 /// The selection of a target a `ctl` removed whole: no value, except that `&VARIABLE` still counts, and counts zero
 /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:702-710`).
-fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t>>) {
+fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t, '_>>) {
     out.clear();
     if target.count {
         let key = match &target.selector {
@@ -243,7 +250,7 @@ fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t>>) {
         };
         out.push(Selected {
             key,
-            value: Cow::Borrowed(b"0"),
+            value: Text::Lasting(b"0"),
             id: None,
         });
     }
@@ -260,7 +267,7 @@ fn replay<'a>(
     op: &Op,
     link: &Link,
     single: bool,
-    hit: Hit,
+    hit: Hit<'a>,
     state: &mut State<'a>,
     flow: &mut Flow,
     picked: &mut Picked,
@@ -335,10 +342,10 @@ mod tests {
         let mut buffer = Vec::with_capacity(8);
         buffer.push(Selected {
             key: &owned,
-            value: Cow::Borrowed(&owned),
+            value: Text::Lasting(&owned),
             id: None,
         });
-        let recycled: Vec<Selected<'static>> = recycle(buffer);
+        let recycled: Vec<Selected<'static, 'static>> = recycle(buffer);
         assert_eq!(recycled, []);
         assert!(recycled.capacity() >= 8);
     }

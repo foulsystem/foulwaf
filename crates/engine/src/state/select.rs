@@ -20,33 +20,97 @@ use regex::bytes::Regex;
 
 use super::entries::{Entries, Entry};
 use super::matched::Match;
+use super::tx::Slot;
 use super::{Collections, Variable};
 use crate::compile::ir::{Selector, Target};
-use crate::transform::{Transformation, ValueId};
+use crate::transform::{Transformation, ValueId, apply_chain};
 
 /// One value a target selected.
 ///
-/// # The borrow contract (D57)
+/// # The borrow contract (D57, D120)
 ///
-/// A `Selected<'s>` borrows the collections it came from (`'s` is the lifetime of the `&self` of
+/// A `Selected<'s, 'a>` borrows the collections it came from (`'s` is the lifetime of the `&self` of
 /// [`Collections::select`]), and the key and the value are views, never copies. While any is alive, nothing may write
 /// the collections: every writer (`set_capture`, `record_match`, `tx_*`) takes `&mut`.
 ///
-/// So the evaluator runs the operator on each borrowed value, and **only on a match** copies what the writes need
-/// (the matched value, the key, the capture groups) into owned buffers; when the loop over the selection ends, the
-/// borrow ends, and it writes from the copies. That is Coraza's `GetField`, which hands back a copy
-/// (`coraza 4e7f9751:internal/corazawaf/transaction.go:653-719`) where this one copies only what matched, a rare
-/// event (D51). The `Env` that lends the collections to the operators (`MacroSource`) is a shared borrow of the
-/// same data, so it too is built per link and dropped before the writes.
+/// So the evaluator runs the operator on each borrowed value, and **only on a match** keeps what the writes need
+/// (the matched value, the key, the capture groups); when the loop over the selection ends, the borrow ends, and it
+/// writes from what it kept. A value that borrows the request or the program (`'a`, [`Text::Lasting`]) outlives the
+/// collections, so a match keeps the borrow; any other is copied. That is Coraza's `GetField`, which hands back a
+/// copy (`coraza 4e7f9751:internal/corazawaf/transaction.go:653-719`) where this one copies only what matched and
+/// the request does not hold, a rare event (D51). The `Env` that lends the collections to the operators
+/// (`MacroSource`) is a shared borrow of the same data, so it too is built per link and dropped before the writes.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Selected<'s> {
+pub(crate) struct Selected<'s, 'a> {
     /// The key the value was stored under, as the request spelled it; empty for a variable with one value and
     /// for `&`, where it is the selector's key.
     pub(crate) key: &'s [u8],
-    pub(crate) value: Cow<'s, [u8]>,
+    pub(crate) value: Text<'s, 'a>,
     /// The identity the transform cache keys the value on (D51); `None` for a value computed for this selection (a
     /// count, `ARGS_COMBINED_SIZE`, a variable nothing filled), which has no stored value to name.
     pub(crate) id: Option<ValueId>,
+}
+
+/// Selected bytes, by how long they live (D120).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Text<'s, 'a> {
+    /// Bytes that outlive the collections: the request's, the program's, the setup snapshot's. A match keeps them
+    /// as a borrow.
+    Lasting(&'a [u8]),
+    /// Bytes the collections own (a decoded argument, a `TX` value a rule wrote), or bytes made for this selection or
+    /// by a transformation. A match copies those it does not own.
+    Transient(Cow<'s, [u8]>),
+}
+
+impl<'s, 'a> Text<'s, 'a> {
+    /// A value the collections store: lasting when it borrows, transient when they own it.
+    pub(crate) fn of(value: &'s Cow<'a, [u8]>) -> Self {
+        match value {
+            Cow::Borrowed(bytes) => Self::Lasting(bytes),
+            Cow::Owned(bytes) => Self::Transient(Cow::Borrowed(bytes)),
+        }
+    }
+
+    /// A value made for this selection: lasting when it borrows.
+    fn made(value: Cow<'a, [u8]>) -> Self {
+        match value {
+            Cow::Borrowed(bytes) => Self::Lasting(bytes),
+            Cow::Owned(bytes) => Self::Transient(Cow::Owned(bytes)),
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Lasting(bytes) => bytes,
+            Self::Transient(bytes) => bytes,
+        }
+    }
+
+    /// The same bytes, borrowed from `self` when they are transient.
+    pub(crate) fn reborrow(&self) -> Text<'_, 'a> {
+        match self {
+            Self::Lasting(bytes) => Text::Lasting(bytes),
+            Self::Transient(bytes) => Text::Transient(Cow::Borrowed(bytes)),
+        }
+    }
+
+    /// What `chain` makes of the bytes. A result that borrows lasting bytes (the chain left them alone, or cut a
+    /// prefix) lasts too.
+    pub(crate) fn through(&self, chain: &[Transformation]) -> Text<'_, 'a> {
+        match self {
+            Self::Lasting(bytes) => Text::made(apply_chain(chain, bytes)),
+            Self::Transient(bytes) => Text::Transient(apply_chain(chain, bytes)),
+        }
+    }
+
+    /// The bytes, for a write that outlives the selection: lasting ones borrowed, transient ones copied unless they
+    /// are owned already.
+    pub(crate) fn kept(self) -> Cow<'a, [u8]> {
+        match self {
+            Self::Lasting(bytes) => Cow::Borrowed(bytes),
+            Self::Transient(bytes) => Cow::Owned(bytes.into_owned()),
+        }
+    }
 }
 
 /// The selector and the exceptions of a target, with the regexes they refer to.
@@ -104,6 +168,10 @@ enum Home {
         names: bool,
     },
     MatchedVars,
+    /// `MATCHED_VAR`, or with `name` `MATCHED_VAR_NAME`: one value, read from the last match, `""` before any.
+    LastMatch {
+        name: bool,
+    },
     Tx,
     ArgsCombinedSize,
     /// Nothing fills it yet: no value (D4, D53; M2). A test per variable in `tests.rs` pins it.
@@ -127,6 +195,8 @@ const fn home(variable: Variable) -> Home {
         V::RequestCookies => entries(Source::Cookies, false),
         V::RequestCookiesNames => entries(Source::Cookies, true),
         V::MatchedVars => Home::MatchedVars,
+        V::MatchedVar => Home::LastMatch { name: false },
+        V::MatchedVarName => Home::LastMatch { name: true },
         V::Xml => entries(Source::Xml, false),
         V::Files => entries(Source::Files, false),
         V::FilesNames => entries(Source::FilesNames, false),
@@ -137,8 +207,6 @@ const fn home(variable: Variable) -> Home {
         V::ArgumentsLimitReached
         | V::FilesCombinedSize
         | V::InboundDataError
-        | V::MatchedVar
-        | V::MatchedVarName
         | V::MultipartDuplicatePartHeader
         | V::MultipartInvalidQuoting
         | V::MultipartStrictError
@@ -227,6 +295,10 @@ impl<'a> Collections<'a> {
                     .find(|matched| matched.folded() == key)
                     .map(|matched| Cow::Borrowed(&*matched.value))
             }
+            Home::LastMatch { name } => Some(Cow::Borrowed(self.matched_vars.last().map_or(
+                &b""[..],
+                |last| if name { &*last.name } else { &*last.value },
+            ))),
             Home::Tx => self.tx.get(key).map(Cow::Borrowed),
             Home::ArgsCombinedSize => Some(Cow::Owned(
                 self.args_combined_size().to_string().into_bytes(),
@@ -247,7 +319,7 @@ impl<'a> Collections<'a> {
         &'s self,
         target: &'s Target,
         regexes: &[Regex],
-        out: &mut Vec<Selected<'s>>,
+        out: &mut Vec<Selected<'s, 'a>>,
     ) {
         out.clear();
         let filter = Filter { target, regexes };
@@ -256,13 +328,30 @@ impl<'a> Collections<'a> {
                 push_entries(self.entries(source), names, &filter, out);
             }
             Home::MatchedVars => push_matched(self.matched_vars.iter(), &filter, out),
+            Home::LastMatch { name } => out.push(match self.matched_vars.last() {
+                Some(last) if name => Selected {
+                    key: b"",
+                    value: Text::Transient(Cow::Borrowed(&last.name)),
+                    id: Some(last.name_id),
+                },
+                Some(last) => Selected {
+                    key: b"",
+                    value: Text::of(&last.value),
+                    id: Some(last.value_id),
+                },
+                None => Selected {
+                    key: b"",
+                    value: Text::Lasting(b""),
+                    id: None,
+                },
+            }),
             Home::Tx => {
-                let push = |(key, value, id)| {
+                let push = |(key, slot): (&'s [u8], &'s Slot<'a>)| {
                     if filter.keeps(|| key) {
                         out.push(Selected {
                             key,
-                            value: Cow::Borrowed(value),
-                            id: Some(id),
+                            value: Text::of(&slot.value),
+                            id: Some(slot.id),
                         });
                     }
                 };
@@ -277,19 +366,21 @@ impl<'a> Collections<'a> {
             }
             Home::ArgsCombinedSize => out.push(Selected {
                 key: b"",
-                value: Cow::Owned(self.args_combined_size().to_string().into_bytes()),
+                value: Text::made(Cow::Owned(
+                    self.args_combined_size().to_string().into_bytes(),
+                )),
                 id: None,
             }),
             Home::Absent => {}
             Home::Scalar => out.push(match self.scalar(target.variable) {
                 Some(stored) => Selected {
                     key: b"",
-                    value: Cow::Borrowed(&*stored.value),
+                    value: Text::of(&stored.value),
                     id: Some(stored.id),
                 },
                 None => Selected {
                     key: b"",
-                    value: Cow::Borrowed(b""),
+                    value: Text::Lasting(b""),
                     id: None,
                 },
             }),
@@ -303,7 +394,7 @@ impl<'a> Collections<'a> {
             out.clear();
             out.push(Selected {
                 key,
-                value: count,
+                value: Text::made(count),
                 id: None,
             });
         }
@@ -315,32 +406,32 @@ fn push_entries<'s, 'a: 's>(
     entries: impl Iterator<Item = &'s Entry<'a>>,
     names: bool,
     filter: &Filter<'_>,
-    out: &mut Vec<Selected<'s>>,
+    out: &mut Vec<Selected<'s, 'a>>,
 ) {
     for entry in entries.filter(|entry| filter.keeps(|| entry.folded())) {
         let (value, id) = if names {
-            (&*entry.name, entry.name_id)
+            (&entry.name, entry.name_id)
         } else {
-            (&*entry.value, entry.value_id)
+            (&entry.value, entry.value_id)
         };
         out.push(Selected {
             key: &entry.name,
-            value: Cow::Borrowed(value),
+            value: Text::of(value),
             id: Some(id),
         });
     }
 }
 
 /// The matches `filter` keeps, their names folded only if it compares them (D120).
-fn push_matched<'s>(
-    matched: impl Iterator<Item = &'s Match>,
+fn push_matched<'s, 'a: 's>(
+    matched: impl Iterator<Item = &'s Match<'a>>,
     filter: &Filter<'_>,
-    out: &mut Vec<Selected<'s>>,
+    out: &mut Vec<Selected<'s, 'a>>,
 ) {
     for matched in matched.filter(|matched| filter.keeps(|| matched.folded())) {
         out.push(Selected {
             key: &matched.name,
-            value: Cow::Borrowed(&matched.value),
+            value: Text::of(&matched.value),
             id: Some(matched.value_id),
         });
     }

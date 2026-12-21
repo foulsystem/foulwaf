@@ -12,7 +12,7 @@
 //! A rule with several targets (`ARGS|REQUEST_HEADERS`, M0.8) transforms each value and then matches them all. A
 //! single `get_or_transform(&mut self, ..) -> &[u8]` would keep the cache mutably borrowed for as long as its result
 //! lives, so only one transformed value could be held at a time. Instead [`TransformCache::ensure`] takes `&mut self`
-//! and returns a [`CacheIdx`], which borrows nothing, and [`TransformCache::get`] takes `&self`: any number of
+//! and returns a [`CacheIdx`], which borrows nothing, and [`TransformCache::changed`] takes `&self`: any number of
 //! results can be alive at once, and read in any order. The store only grows, so an index stays valid until the
 //! cache is dropped.
 
@@ -40,7 +40,7 @@ enum Entry {
     Stored(usize),
 }
 
-/// Where [`TransformCache::ensure`] left a result, for [`TransformCache::get`]. It belongs to the cache that made it.
+/// Where [`TransformCache::ensure`] left a result, for [`TransformCache::changed`]. It belongs to the cache that made it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CacheIdx(Entry);
 
@@ -56,7 +56,7 @@ impl TransformCache {
     /// Makes sure the cache holds what `transform` makes of `input`, which is the value `value`, for the chain
     /// `chain`: it calls `transform` when the pair is not there yet, and keeps what it returns.
     ///
-    /// `transform` must give the same answer for the same pair; the cache does not check. `get` needs the same `input`.
+    /// `transform` must give the same answer for the same pair; the cache does not check.
     pub(crate) fn ensure(
         &mut self,
         chain: TransformationChainId,
@@ -80,11 +80,14 @@ impl TransformCache {
         CacheIdx(entry)
     }
 
-    /// The result `idx` stands for: `input` itself when the chain left it alone, the stored bytes otherwise.
-    pub(crate) fn get<'a>(&'a self, idx: CacheIdx, input: &'a [u8]) -> &'a [u8] {
+    /// The bytes the chain made of the value `idx` stands for, or `None` when it left the value alone: the input is
+    /// the result then, and the caller keeps it as it holds it, a borrow of the request included (D120).
+    pub(crate) fn changed(&self, idx: CacheIdx) -> Option<&[u8]> {
         match idx.0 {
-            Entry::Same => input,
-            Entry::Stored(position) => self.stored.get(position).map_or_default(|bytes| &**bytes),
+            Entry::Same => None,
+            Entry::Stored(position) => {
+                Some(self.stored.get(position).map_or_default(|bytes| &**bytes))
+            }
         }
     }
 
@@ -118,7 +121,7 @@ mod tests {
                 calls.set(calls.get() + 1);
                 apply_chain(&CHAIN, bytes)
             });
-            assert_eq!(cache.get(idx, input), b"abc");
+            assert_eq!(cache.changed(idx), Some(&b"abc"[..]));
         }
         assert_eq!(calls.get(), 1);
         assert_eq!(cache.len(), 1);
@@ -138,7 +141,7 @@ mod tests {
                     apply_chain(&CHAIN, bytes)
                 },
             );
-            cache.get(idx, input).to_vec()
+            cache.changed(idx).unwrap_or(input).to_vec()
         };
         assert_eq!(ask(0, 0, b"%41"), b"a");
         assert_eq!(ask(1, 0, b"%41"), b"a");
@@ -156,13 +159,8 @@ mod tests {
         let a = cache.ensure(chain, ValueId(0), first, run);
         let b = cache.ensure(chain, ValueId(1), second, run);
         let c = cache.ensure(chain, ValueId(2), third, run);
-        let held = [
-            cache.get(a, first),
-            cache.get(b, second),
-            cache.get(c, third),
-        ];
-        assert_eq!(held, [b"a".as_slice(), b"b", b"abc"]);
-        assert!(std::ptr::eq(held[2], third));
+        let held = [cache.changed(a), cache.changed(b), cache.changed(c)];
+        assert_eq!(held, [Some(b"a".as_slice()), Some(b"b"), None]);
     }
 
     #[test]
@@ -173,7 +171,7 @@ mod tests {
             apply_chain(&CHAIN, bytes)
         });
         assert_eq!(idx, CacheIdx(Entry::Same));
-        assert!(std::ptr::eq(cache.get(idx, input), input.as_slice()));
+        assert_eq!(cache.changed(idx), None);
         assert_eq!(cache.stored.len(), 0);
     }
 
@@ -185,7 +183,7 @@ mod tests {
             Cow::Borrowed(bytes.get(..3).unwrap_or_default())
         });
         assert_eq!(idx, CacheIdx(Entry::Stored(0)));
-        assert_eq!(cache.get(idx, input), b"abc");
+        assert_eq!(cache.changed(idx), Some(&b"abc"[..]));
     }
 
     #[test]
