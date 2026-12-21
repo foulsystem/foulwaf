@@ -138,7 +138,10 @@ musl target:
             if readelf -d "$bin" | grep -q NEEDED; then fail "the binary has a NEEDED entry"; fi
             if readelf -l "$bin" | grep -q INTERP; then fail "the binary has an INTERP header"; fi
             strings "$bin" | grep -q mimalloc || fail "no mimalloc in the binary"
-            if strings "$bin" | grep -qE "/usr/local/cargo|/home/|/Users/"; then fail "a build path is in the binary"; fi
+            # A path starts a string or follows a non-path byte: the embedded CRS data holds `usr/home/user/lighttpd`.
+            if strings "$bin" | grep -qE "(^|[^[:alnum:]_./-])(/usr/local/cargo|/home/|/Users/)"; then
+                fail "a build path is in the binary"
+            fi
             "$bin" --version
         '
 
