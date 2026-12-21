@@ -528,3 +528,59 @@ SecRule XML:/*|XML://@* \"@contains evil\" \"id:2,phase:2,pass,log\"\n"
     let (_, attribute) = run(&program, None, &[b"<a x=\"evil\"/>"], false);
     assert_eq!(ids(&attribute), [1]);
 }
+
+/// `third_party/coraza.conf-recommended` as an application loads it, enforcing, then `rules`.
+fn recommended(rules: &str) -> Program {
+    let text = format!(
+        "{}\nSecRuleEngine On\n{rules}",
+        include_str!("../../../third_party/coraza.conf-recommended")
+    );
+    let sources = [Source {
+        name: "coraza.conf-recommended",
+        text: text.as_bytes(),
+    }];
+    Program::compile(&sources, &NoFiles).expect("the rules compile")
+}
+
+/// GHSA-7734-j387-57m9: rules 200000, 200001 and 200006 skip what comes before the first letter of the
+/// `Content-Type` (`coraza v3.9.0:coraza.conf-recommended:32-33`, `:47-62`), so Unicode space in front no longer hides
+/// a JSON or XML body from the rules; and 200006 takes any token before `+json`.
+#[test]
+fn the_recommended_rules_choose_the_processor_after_leading_space_ghsa_7734() {
+    let program = recommended(
+        "SecRule ARGS:json.attack|XML:/* \"@streq <script>\" \"id:1,phase:2,pass,log\"\n",
+    );
+    let json = b"{\"attack\":\"<script>\"}";
+    let xml = b"<a>&lt;script&gt;</a>";
+    for (content_type, body) in [
+        ("\u{a0}application/json", &json[..]),
+        ("\u{3000}application/json", json),
+        ("\u{c}application/json", json),
+        ("\u{a0}application/problem+json", json),
+        ("application/x_y+json", json),
+        ("\u{a0}text/xml", xml),
+        ("\u{2028}application/soap+xml", xml),
+    ] {
+        let (_, verdict) = run(&program, Some(content_type), &[body], false);
+        assert_eq!(ids(&verdict), [1], "{content_type:?}");
+    }
+}
+
+/// `coraza v3.9.0:internal/corazawaf/transaction.go:1435-1453`: a body argument past `SecArgumentsLimit` sets
+/// `REQBODY_ERROR` too, and rule 200005, above 200002 (`coraza v3.9.0:coraza.conf-recommended:129-146`), denies
+/// first.
+#[test]
+fn a_body_argument_past_the_limit_is_denied_by_rule_200005_before_200002() {
+    let program = recommended("SecArgumentsLimit 2\n");
+    for (content_type, body) in [
+        (FORM, &b"a=1&b=2&c=3"[..]),
+        ("application/json", b"{\"a\":1,\"b\":2,\"c\":3}"),
+    ] {
+        let (_, verdict) = run(&program, Some(content_type), &[body], false);
+        assert_eq!(ids(&verdict), [200_005], "{content_type}");
+        assert_eq!(
+            verdict.interruption.map(|i| (i.rule_id, i.status)),
+            Some((200_005, 400))
+        );
+    }
+}
