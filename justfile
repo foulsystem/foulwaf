@@ -105,6 +105,16 @@ msrv:
     rustup toolchain install {{ msrv }} --profile minimal
     cargo +{{ msrv }} check --workspace --all-targets --locked
 
+# Validate the reference HAProxy config of `apps/spoa/haproxy/` with `haproxy -c` (D108), warnings included, in the
+# pinned `haproxy:3.2` image: the pin is `HAPROXY_VERSION` of `.github/workflows/haproxy.yml`, which Renovate bumps and
+# the CI job sets; locally the recipe reads it from there. Needs docker; a multi-arch digest pulls the host's variant.
+haproxy-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="${HAPROXY_VERSION:-$(grep -m1 'HAPROXY_VERSION:' .github/workflows/haproxy.yml | cut -d'"' -f2)}"
+    docker run --rm -v "$(pwd)/apps/spoa/haproxy:/usr/local/etc/haproxy:ro" "haproxy:${version}" \
+        haproxy -dW -c -f /usr/local/etc/haproxy/haproxy.cfg
+
 # Build, test and verify the static-PIE musl release binary of a target, in a `rust:<channel>-alpine` container on a
 # runner (or a machine) of that architecture, as musl.md of rs-coding asks (D49), linked by mold through
 # `.cargo/mold-cc` (D48). The workspace is mounted read-only at `/src`, which `.cargo/config.toml` remaps. The volumes

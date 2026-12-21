@@ -22,6 +22,12 @@
             "automerge": false,
         },
         {
+            "description": "The image that checks the reference HAProxy config stays on 3.2, the oldest line D16 serves (D108): a newer line is a decision.",
+            "matchDatasources": ["docker"],
+            "matchPackageNames": ["haproxy"],
+            "allowedVersions": "/^3\\.2\\./",
+        },
+        {
             "description": "Coraza is the differential oracle (D22): a new version changes what the parity tests expect, so a person closes its pull request or turns it into the milestone that ports it, never automerged (D97).",
             "matchManagers": ["gomod"],
             "matchPackageNames": ["github.com/corazawaf/coraza/v3"],

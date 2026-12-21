@@ -124,9 +124,9 @@ boundary.
 - **libinjection quality.** All Rust ports are young and partly AI-generated.
   The crate has a single maintainer and is at version 0.1.x: D11 pins and
   audits it behind a seam, and D22 keeps the differential test in CI.
-- **SPOE body cap.** HAProxy sends at most `tune.bufsize` worth of body, and
-  a NOTIFY that is too big fails the message; D37 makes that a reject in
-  deny mode. D18 and D35 cover the rest.
+- **SPOE body cut.** HAProxy sends at most its buffer (`tune.bufsize` less
+  `tune.maxrewrite`) of headers and body, and a NOTIFY that is too big fails
+  the message; D37 makes that a reject. D18, D35 and D108 cover the rest.
 - **"Minimal" erosion.** Every user request ("support `@rbl`", "support
   `SESSION`") pushes toward full SecLang. The fail-closed scope list (D2) is
   the defence.

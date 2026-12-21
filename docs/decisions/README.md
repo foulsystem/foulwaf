@@ -22,10 +22,10 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65, D87): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md) (amended by D106): HAProxy SPOE agent, the first integration
-- D15 [integration](integration.md) (amended by D99, D100, D101): coraza-spoa's wire contract
+- D15 [integration](integration.md) (amended by D99, D100, D101, D108): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
 - D17 [integration](integration.md) (amended by D98, D103, D106): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
-- D18 [integration](integration.md) (amended by D100): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
+- D18 [integration](integration.md) (amended by D100, D108): HAProxy-side rules: buffered body sent whole, truncation signals, one deny per status
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
 - D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
 - D21 [conformance](conformance.md) (amended by D52, D88): CRS regression suite at PL4 and the newest CRS v4 tag gates CI, in-process and over HTTP
@@ -44,12 +44,12 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D34 [conformance](conformance.md) (amended by D52, D67): compatible means the engine check, the HAProxy check and score parity with Coraza
 - D35 [engine](engine.md) (amended by D92, D100): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
 - D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
-- D37 [integration](integration.md): fail closed in deny mode (the `modsecurity-on-error` key through n42-gateway), open in detect mode
-- D38 [integration](integration.md) (amended by D92): 403 by default, 400 for rules 200002–200009, 413 for a body over the limit, one HAProxy rule per status
+- D37 [integration](integration.md) (amended by D108): fail closed on an agent error, whatever the application (the `modsecurity-on-error` key through n42-gateway)
+- D38 [integration](integration.md) (amended by D92): 403 by default, 400 for rules 200002–200005 and 200009, 413 for a body over the limit, 500 for CRS's setup guards, one HAProxy rule per status
 - D39 [build](build.md) (amends D12; amended by D72, D104): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
 - D40 [integration](integration.md) (amends D29, D30, D32; amended by D69, D85): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
 - D41 [integration](integration.md) (amends D29, D30, D32; amended by D81): `foulwaf-crowdsec` pulls the CrowdSec ban list and denies banned `src-ip` before CRS runs
-- D42 [conformance](conformance.md) (amends D22, D23, D33; amended by D67): no waf-checker in CI; its four ideas (benign near-misses, encoding mutations, placement matrix, payload past the cap) built into D22, D23 and D33
+- D42 [conformance](conformance.md) (amends D22, D23, D33; amended by D67, D108): no waf-checker in CI; its four ideas (benign near-misses, encoding mutations, placement matrix, payload past the buffer) built into D22, D23 and D33
 - D43 [engine](engine.md) (amends D12; amended by D63, D65): `quick-xml` (planned, never added: D65's port instead) for XML bodies, a hand-written streaming JSON tokenizer
 - D44 [operations](operations.md): `serde-saphyr` reads the YAML config
 - D45 [engine](engine.md) (amends D8): the `regex` default lazy-DFA cache limit until `bench/` measures memory
@@ -92,7 +92,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D82 [operations](operations.md) (amended by D91): an application with no phase 1 or 2 operation fails the load
 - D83 [operations](operations.md) (amended by D90, D106): `--check` loads a config as a start would, without binding or fetching, and exits 0 or 1
 - D84 [integration](integration.md) (amended by D106): `/healthz` and `/readyz` beside `/metrics`; readiness waits for the runtime and the listener, not the lists
-- D85 [operations](operations.md) (amends D10, D30, D32, D40, D69, D71): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine takes an `Instant` deadline at construction, checks it before each operation, per value and in body walks, and returns `Outcome::DeadlineExceeded`
+- D85 [operations](operations.md) (amends D10, D30, D32, D40, D69, D71; amended by D108): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine takes an `Instant` deadline at construction, checks it before each operation, per value and in body walks, and returns `Outcome::DeadlineExceeded`
 - D87 [engine](engine.md) (amends D9, D10, D12, D22, D30, D50, D53): the `Ruleset`, our resolved rule format, an input too (`ruleset:`), translated both ways; crates `foulwaf-format` (our formats), `foulwaf-seclang` (frontend), `foulwaf-engine` (compiler, evaluator); committed CRS snapshot; Coraza runs the normalised CRS
 - D88 [conformance](conformance.md) (amends D21, D52, D80): one `Case` in `foulwaf-format` (the runtime's `Request`, an `exact` or `matched`/`not_matched` expectation), read from JSON lines, records and go-ftw YAML (`foulwaf-ftw`), written to JSON lines and go-ftw
 - D89 [operations](operations.md) (amends D71, D79, D80; amended by D92): audit lines and captures are one record (`request`, `verdict`); levels choose headers, captures add the body; matched cookie and header values kept; captures as daily JSON-lines files
@@ -106,7 +106,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D97 [conformance](conformance.md) (amends D22): the Coraza oracle and its citations stay at `4e7f9751` until a milestone ports the next version; Renovate never automerges it; v3.8.2 (pull request #13) fails 27 parity tests and was closed
 - D98 [integration](integration.md) (amends D17): `spop` 0.14.0 fits with workarounds: typed frame-header pre-check in `codec.rs` (fuzzed: `spoa_codec`), `error` for a STRING it made lossy, per-half frame limit, bounded `rule_ids`; two upstream changes pending; pinned `=0.14.0`
 - D99 [integration](integration.md) (amends D15): `req.hdrs_bin` and `req.hdrs` decoded byte for byte, a malformed, NULL or missing one an error, fuzzed (`spoa_headers`); the agent's frames come from a test encoder built from the spec and HAProxy's source, checked against `spop`
-- D100 [integration](integration.md) (amends D15, D18, D35): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
+- D100 [integration](integration.md) (amends D15, D18, D35; amended by D108): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
 - D101 [integration](integration.md) (amends D15): the ACK's variables and types as coraza-spoa sets them, `error` codes 2001 to 2008, `rule_ids` always set and cut to fit `max-frame-size`
 - D102 [integration](integration.md) (amends D29): an integration may depend on the engine for types and helpers, never for evaluation; `apps/spoa` trims with `foulwaf_engine::trim_unicode`
 - D103 [integration](integration.md) (amends D17, D30, D31; amended by D106): the connection: handshake and id checks, a task per NOTIFY, in-flight bound `max_in_flight` (default 20)
@@ -114,3 +114,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D105 [build](build.md) (amends D72): Valgrind from `ghcr.io/spnngl/images/valgrind`, pinned by digest, extracted onto the runner with `libc6-dbg`; the benchmarks take it the same way
 - D106 [integration](integration.md) (amends D14, D17, D83, D84, D103): the process: hand-rolled arguments, TCP only, SIGHUP reload (coalesced), a SIGTERM drain that answers until idle, then a lingering close, bounded by `queue_timeout` + `evaluation_timeout`, a second signal exits 1, `/healthz` `/readyz` `/metrics` on hyper
 - D107 [operations](operations.md) (amends D30): an `applications[]` entry may be `file: <path>`, one application in a YAML file of its own, with the keys of an inline one; `file` is relative to the config's directory and an `Include` in it to the application file's; no glob; the files are inputs of the load (D31)
+- D108 [integration](integration.md) (amends D15, D18, D37, D42, D85, D100): the reference HAProxy config in `apps/spoa/haproxy/`: one config for every application (the mode is the application's `SecRuleEngine`), `url` from `pathq` and the body uncapped, a request the agent did not answer (an error, no variable) fails closed with 504, one deny per status (400, 413, 500, 403), `spop-check` on the agent, checked by `haproxy -c` in a pinned image
