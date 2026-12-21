@@ -9,7 +9,7 @@
 //!
 //! Go validates and re-escapes the authority of an absolute-form target (`http://host/path`, `parseAuthority`).
 //! This module keeps the authority as it came, and checks nothing in it. The CRS does not read an authority; the
-//! difference shows only in `REQUEST_URI` of a request with a malformed authority, which `docs/TODECIDE.md` tracks.
+//! difference shows only in `REQUEST_URI` of a request with a malformed authority (D57), and HAProxy sends the path, never the authority (D110).
 
 use std::borrow::Cow;
 

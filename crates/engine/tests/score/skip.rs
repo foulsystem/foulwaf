@@ -57,7 +57,7 @@ pub(crate) struct Skip {
     pub(crate) reason: &'static str,
 }
 
-/// The entries. Every one names a decision or a `docs/TODECIDE.md` item.
+/// The entries. Every one names a decision.
 const SKIPS: &[Skip] = &[
     Skip {
         name: "deferred-validate-url-encoding",
@@ -66,7 +66,7 @@ const SKIPS: &[Skip] = &[
         when: When::Always,
         per_match: true,
         reason: "`@validateUrlEncoding` is deferred (`Matcher::Deferred` matches nothing), so 920240 never logs here; \
-                 docs/TODECIDE.md. First: 920240-1, `x=new %w20$`",
+                 First: 920240-1, `x=new %w20$`",
     },
     Skip {
         name: "deferred-validate-utf8-encoding",
@@ -74,7 +74,7 @@ const SKIPS: &[Skip] = &[
         only_theirs: &[(920_250, WARNING)],
         when: When::Always,
         per_match: true,
-        reason: "`@validateUtf8Encoding` is deferred, so 920250 never logs here; docs/TODECIDE.md. First: 920250-1, \
+        reason: "`@validateUtf8Encoding` is deferred, so 920250 never logs here (D67). First: 920250-1, \
                  `GET /?param=%c0%af`",
     },
     Skip {

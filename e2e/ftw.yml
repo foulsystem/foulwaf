@@ -44,6 +44,6 @@ testoverride:
     '^922130-[127]$': 'multipart: the invalid part header matches 200003 (MULTIPART_STRICT_ERROR) first, as in Coraza (coraza-overrides.yaml: 922130 tests 1, 2 and 7)'
     # log: the regex searches the text of ModSecurity's error log, which the JSON audit line does not hold (D52) (1).
     '^922130-4$': 'log: `[id "922130"]` is ModSecurity''s error-log text; 922130 matches'
-    # engine: the gaps the in-process runner fails too (conformance/baseline.json; D67, docs/TODECIDE.md) (7).
+    # engine: the gaps the in-process runner fails too (conformance/baseline.json; D67) (7).
     '^920240-[156]$': 'engine: @validateUrlEncoding is deferred (D67)'
     '^920250-[1-4]$': 'engine: @validateUtf8Encoding is deferred (D67)'

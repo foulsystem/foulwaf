@@ -452,6 +452,15 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Measured:** the body differential (`engine/src/state/body/parity.rs`, D22) gives this engine a prefix of each of the 4000 bodies of its random corpus and the whole length, Coraza the whole body: 4000 requests, 0 differences in the refusal (413, rule id 0) under `Reject` and in `INBOUND_DATA_ERROR` wherever the whole body reaches the limit, `ProcessPartial` included. The corpus does not run `DetectionOnly` (see Cost).
 - **Revisit when:** an integration cannot tell the size (the argument would be an `Option`), a chunked body needs its whole size before the verdict, or a `ctl` changes the body limit, action or access mid-transaction.
 
+## D115: Three optimisations wait for M3's profile
+
+- **Decision:** none of these is built before `bench/` (D33) gives the first profile; that profile's decision weighs each against what it measured (D51):
+  - **Fold the constant paranoia gates.** CRS gates each paranoia block with `SecRule TX:DETECTION_PARANOIA_LEVEL "@lt N" ... skipAfter:END-...`; the setup snapshot (D54) knows the level, so a gate above it always jumps: at PL1, those of PL2 to PL4. `pre_evaluate` keeps every rule that jumps (`crates/engine/src/compile/setup.rs:82-84`), so a deployment at PL1 carries the ops of PL2 to PL4. Deleting the gate and the block it skips changes no verdict.
+  - **A literal set for the prefilter.** `required_literal` (`crates/engine/src/compile/ir.rs:113`) holds one literal every match contains, and is always `None` (`crates/engine/src/compile/lower.rs:242`): no prefilter reads it (D10, D46). An alternation has no such literal, though each branch has one; a set of literals, one of which every match contains, would cover it.
+  - **`smallvec` in `barbacane-libinjection`**, which D11 turns on only if measured and D62 leaves off.
+- **Because:** each only saves time, and D51 admits an optimisation only against a profile; none changes a verdict. No profile exists yet: `bench/` is M3's (`docs/roadmap.md`).
+- **Revisit when:** M3's `bench/` gives a profile.
+
 ## D119: A capturing `@rx` searches before it builds its slot table (amends D56)
 
 - **Decision:** a capturing `@rx` first asks the regex whether the value matches (`Regex::is_match`), and builds the slot table (`Regex::capture_locations`) and searches again for the groups only when it does (`operator/rx.rs`, `matches`). A value it does not match allocates nothing, as on a link that does not capture. What is written is unchanged: a match fills the captures with the groups of the first leftmost match, no match clears them (D56).
