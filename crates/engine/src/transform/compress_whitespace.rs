@@ -4,14 +4,13 @@
 //! (D24).
 //!
 //! The whitespace is Latin-1's: `\t \n \v \f \r`, space, `U+0085` and `U+00A0`, and also a raw `0xA0` byte that
-//! starts no valid UTF-8 sequence (`:55-68`). Other bytes, invalid ones included, are copied as they are, unlike
-//! `removeWhitespace` and `lowercase`, which read an invalid byte as `U+FFFD`.
+//! starts no valid UTF-8 sequence (`:55-68`). Other bytes, invalid ones included, are copied as they are.
 
 use super::Transformed;
 use super::go::{Rewriter, Rune, Runes};
 
-/// A bare `0xA0` byte (`compress_whitespace.go:68`).
-const RAW_NBSP: u8 = 0xA0;
+/// A bare `0xA0` byte (`compress_whitespace.go:68`); `removeWhitespace` drops it too.
+pub(super) const RAW_NBSP: u8 = 0xA0;
 
 /// Coraza's `compressWhitespace`: the flag is set when a run was shortened or its first byte was not a space
 /// (`:36-44`). Both change the bytes, and nothing else does, so it is set exactly when the output differs.

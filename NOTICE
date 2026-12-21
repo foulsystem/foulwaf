@@ -41,7 +41,7 @@ This product includes software ported from gjson (https://github.com/tidwall/gjs
 and `valid.rs`. Copyright (c) 2016 Josh Baker, licensed under the MIT License.
 
 This product includes software ported from the Go standard library (https://go.dev) 1.26.1: `path.Clean` and
-`strings.ToLower`, `strings.Map`, `unicode/utf8` and the case ranges of `unicode/tables.go` (Unicode 15.0.0), in
+`strings.ToLower`, `unicode/utf8` and the case ranges of `unicode/tables.go` (Unicode 15.0.0), in
 `crates/engine/src/transform/`; the decoder of `encoding/xml` (`xml.go`: the token reader and its tables) in
 `crates/engine/src/state/xml.rs`; `mime/multipart`, `net/textproto`, `bufio`, `mime` (`ParseMediaType`) and
 `mime/quotedprintable` in `crates/engine/src/state/multipart/`, with `strings.TrimSpace` and `strconv.Quote` in
