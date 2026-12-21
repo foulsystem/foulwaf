@@ -4,7 +4,7 @@
 //! byte; the documents under every body limit; a base document under every `Content-Type`; and a seeded random
 //! corpus. What is compared is in [`super::differences`].
 
-use super::{Case, LimitAction, Rng, compare};
+use super::{Case, LimitAction, Rng, compare, parked};
 
 /// The `Content-Type` of most documents; its boundary is `B`.
 const FORM: &[u8] = b"multipart/form-data; boundary=B";
@@ -518,43 +518,38 @@ fn random_cases() -> Vec<Case> {
 }
 
 #[test]
-#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions"]
 fn multipart_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(cut_cases());
+    let count = compare(cut_cases(), parked::multipart);
     eprintln!("compared {count} cut multipart documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions"]
 fn multipart_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(split_cases());
+    let count = compare(split_cases(), parked::multipart);
     eprintln!("compared {count} split multipart documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions"]
 fn multipart_documents_under_every_body_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_cases());
+    let count = compare(limited_cases(), parked::multipart);
     eprintln!("compared {count} limited multipart documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 7: new MULTIPART_STRICT_ERROR conditions"]
 fn multipart_documents_around_the_reader_window_parse_as_coraza_parses_them() {
-    let count = compare(long_cases());
+    let count = compare(long_cases(), parked::multipart);
     eprintln!("compared {count} long multipart documents");
 }
 
 #[test]
 fn multipart_under_every_content_type_parses_as_coraza_parses_it() {
-    let count = compare(content_type_cases());
+    let count = compare(content_type_cases(), parked::none);
     eprintln!("compared {count} multipart Content-Type values");
 }
 
 #[test]
-#[ignore = "M2.4 area 7: multipart/mixed is parsed as multipart"]
 fn random_multipart_parses_as_coraza_parses_it() {
-    let count = compare(random_cases());
+    let count = compare(random_cases(), parked::multipart);
     eprintln!("compared {count} random multipart requests");
 }
 

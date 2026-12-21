@@ -47,6 +47,7 @@ use foulwaf_oracle_client::{
 };
 
 mod multipart;
+mod parked;
 
 use super::*;
 use crate::compile::DEFAULT_BODY_LIMIT;
@@ -599,13 +600,21 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     found
 }
 
-/// Runs every case through the oracle and returns how many it compared; fails on the first one that differs.
-fn compare(cases: impl IntoIterator<Item = Case>) -> usize {
+/// Runs every case through this engine, and each one `parked` does not set aside through the oracle too; returns how
+/// many it compared and fails on the first one that differs. Prints how many cases each cause set aside.
+fn compare(cases: impl IntoIterator<Item = Case>, parked: parked::Parked) -> usize {
     let Some(mut oracle) = shared() else {
         return 0;
     };
     let mut count = 0;
+    let mut set_aside = BTreeMap::<&str, usize>::new();
     for case in cases {
+        if let Some(cause) = parked(&case) {
+            // Still processed, so the case keeps running the parsers; only Coraza's answer is not compared.
+            ours(&case);
+            *set_aside.entry(cause).or_default() += 1;
+            continue;
+        }
         let theirs = match oracle.body(&case.to_request()) {
             Ok(theirs) => theirs,
             Err(Error::Oracle { message, .. }) => {
@@ -626,6 +635,9 @@ fn compare(cases: impl IntoIterator<Item = Case>) -> usize {
             found.join("\n")
         );
         count += 1;
+    }
+    for (cause, cases) in set_aside {
+        eprintln!("parked {cases} cases: {cause}");
     }
     count
 }
@@ -1307,96 +1319,99 @@ fn random_xml_cases() -> Vec<Case> {
 }
 
 #[test]
-#[ignore = "M2.4 area 5: an XML document cut short sets REQBODY_ERROR"]
 fn xml_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(truncated_documents(XML_DOCUMENTS, b"application/xml"));
+    let count = compare(
+        truncated_documents(XML_DOCUMENTS, b"application/xml"),
+        parked::xml,
+    );
     eprintln!("compared {count} cut XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: a malformed XML declaration sets REQBODY_ERROR"]
 fn xml_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(split_documents(XML_DOCUMENTS, b"application/xml"));
+    let count = compare(
+        split_documents(XML_DOCUMENTS, b"application/xml"),
+        parked::xml,
+    );
     eprintln!("compared {count} split XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: a body that is no XML document sets REQBODY_ERROR, and the other XML changes"]
 fn xml_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_xml_documents());
+    let count = compare(limited_xml_documents(), parked::xml);
     eprintln!("compared {count} limited XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: a DOCTYPE with an internal subset is refused, nesting bound"]
 fn xml_blowup_and_deep_nesting_parse_as_coraza_parses_them() {
-    let count = compare(blowup_documents().into_iter().chain(deep_xml_documents()));
+    let count = compare(
+        blowup_documents().into_iter().chain(deep_xml_documents()),
+        parked::xml,
+    );
     eprintln!("compared {count} blowup and deep XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: an XML document cut short sets REQBODY_ERROR, and the other XML changes"]
 fn random_xml_parses_as_coraza_parses_it() {
-    let count = compare(random_xml_cases());
+    let count = compare(random_xml_cases(), parked::xml);
     eprintln!("compared {count} random XML requests");
 }
 
 #[test]
-#[ignore = "M2.4 areas 5, 6, 7: FILES keyed by the field name and the other body processor changes"]
 fn the_regression_suite_bodies_parse_as_coraza_parses_them() {
     if shared().is_none() {
         return;
     }
     if let Some(cases) = regression_cases() {
-        let count = compare(cases);
+        let count = compare(cases, parked::any);
         eprintln!("compared {count} regression requests");
     }
 }
 
 #[test]
-#[ignore = "M2.4 areas 5, 6, 7: an XML document cut short and the other body processor changes"]
 fn random_bodies_parse_as_coraza_parses_them() {
-    let count = compare(random_cases());
+    let count = compare(random_cases(), parked::any);
     eprintln!("compared {count} random requests");
 }
 
 #[test]
 fn a_truncated_body_is_refused_as_coraza_refuses_the_whole_one() {
-    let count = compare(truncated_random_cases());
+    let count = compare(truncated_random_cases(), parked::none);
     eprintln!("compared {count} truncated random requests");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded"]
 fn json_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(truncated_documents(JSON_DOCUMENTS, b"application/json"));
+    let count = compare(
+        truncated_documents(JSON_DOCUMENTS, b"application/json"),
+        parked::json,
+    );
     eprintln!("compared {count} cut JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded"]
 fn json_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(split_documents(JSON_DOCUMENTS, b"application/json"));
+    let count = compare(
+        split_documents(JSON_DOCUMENTS, b"application/json"),
+        parked::json,
+    );
     eprintln!("compared {count} split JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded, and the other JSON changes"]
 fn json_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_documents());
+    let count = compare(limited_documents(), parked::json);
     eprintln!("compared {count} limited JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the flatten budget floor is 64 KiB"]
 fn json_nested_around_the_depth_limit_parses_as_coraza_parses_it() {
-    let count = compare(deep_documents());
+    let count = compare(deep_documents(), parked::json);
     eprintln!("compared {count} deeply nested JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: JSON processor changes (ARGS_POST differs)"]
 fn random_json_parses_as_coraza_parses_it() {
-    let count = compare(random_json_cases());
+    let count = compare(random_json_cases(), parked::json);
     eprintln!("compared {count} random JSON requests");
 }
