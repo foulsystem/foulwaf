@@ -59,6 +59,7 @@ use crate::deadline::Deadline;
 use crate::operator::{MacroSource, Scratch};
 use crate::seclang::{RuleEngine, Template};
 use crate::state::State;
+use crate::state::select::Selected;
 use crate::transaction::{DEFAULT_DENY_STATUS, Error, Interruption, MatchedRule, Outcome, Phase};
 use crate::transform::CacheIdx;
 
@@ -134,6 +135,8 @@ struct Buffers {
     value: Vec<u8>,
     /// The text a `setvar` interprets: the sign of `=+` or `=-`, then the value.
     text: Vec<u8>,
+    /// Always empty: the allocation of the values a link selects, lent to each link in turn ([`link`]).
+    selected: Vec<Selected<'static>>,
     /// The cache entry of each value a link selected, in order.
     cached: Vec<Option<CacheIdx>>,
     /// The values a link's operator matched, emptied after each target.
