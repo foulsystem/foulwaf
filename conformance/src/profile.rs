@@ -147,3 +147,47 @@ impl Resolver for RulesDir {
         fs::read(self.0.join(path)).ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::{OVERRIDES, PLUGINS_AFTER, PLUGINS_BEFORE};
+
+    /// `e2e/foulwaf.yaml` (D109) writes this profile as the agent's `directives`: the engine mode and thresholds, and
+    /// the plugin `Include`s around CRS's rules, in the order `Profile::load` compiles them. A change to one of them
+    /// that misses the other would make the HTTP check test another profile than the in-process one.
+    #[test]
+    fn the_http_checks_agent_config_holds_this_profile() {
+        let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../e2e/foulwaf.yaml"))
+            .expect("e2e/foulwaf.yaml is read");
+        let directives: Vec<&str> = text.lines().map(str::trim).collect();
+
+        let overrides: Vec<&str> = OVERRIDES.lines().collect();
+        assert!(
+            directives
+                .windows(overrides.len())
+                .any(|window| window == overrides),
+            "the lines of OVERRIDES, in a row, are not in e2e/foulwaf.yaml"
+        );
+
+        let plugin = |name: &&str| {
+            format!("Include ../third_party/coreruleset/tests/regression/plugins/{name}")
+        };
+        let expected: Vec<String> = PLUGINS_BEFORE
+            .iter()
+            .map(plugin)
+            .chain(["Include @owasp_crs/*.conf".to_owned()])
+            .chain(PLUGINS_AFTER.iter().map(plugin))
+            .collect();
+        let includes: Vec<&str> = directives
+            .iter()
+            .copied()
+            .filter(|line| {
+                line.starts_with("Include ../third_party/")
+                    || line.starts_with("Include @owasp_crs/")
+            })
+            .collect();
+        assert_eq!(includes, expected);
+    }
+}

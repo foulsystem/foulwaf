@@ -1,8 +1,9 @@
-//! The runtime over the real CRS: concurrent evaluation, the audit lines, and a reload that changes a verdict.
+//! The runtime over the real CRS: concurrent evaluation, the audit lines, a reload that changes a verdict, and the
+//! audit lines of the HTTP check's config as go-ftw reads them (D109).
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -265,4 +266,113 @@ fn an_evaluation_past_its_deadline_is_answered_by_on_timeout() {
         assert_eq!(lines[application]["timeout"], true, "{application}");
         assert_eq!(lines[application]["action"], action, "{application}");
     }
+}
+
+/// The directory of the HTTP check's configs (D109).
+const E2E: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../e2e");
+
+/// The key of `e2e/ftw.yml` that says where go-ftw finds the rule ids in a log line.
+#[derive(serde::Deserialize)]
+struct FtwConfig {
+    custom_log_id_regex: String,
+}
+
+/// The rule ids go-ftw v2.8.0 reads from `line`: the first group of every match of `custom_log_id_regex` of
+/// `e2e/ftw.yml` (`waflog/read.go:55-103`).
+fn ftw_rule_ids(line: &str) -> BTreeSet<u64> {
+    let text = std::fs::read_to_string(format!("{E2E}/ftw.yml")).expect("e2e/ftw.yml is read");
+    let config: FtwConfig = serde_saphyr::from_str(&text).expect("e2e/ftw.yml is go-ftw's config");
+    let regex = regex::Regex::new(&config.custom_log_id_regex).expect("the regex compiles");
+    regex
+        .captures_iter(line)
+        .map(|captures| captures[1].parse().expect("a rule id is digits"))
+        .collect()
+}
+
+/// The ids of the `rules` of an audit line.
+fn logged_rule_ids(line: &serde_json::Value) -> BTreeSet<u64> {
+    line["rules"]
+        .as_array()
+        .expect("rules is a list")
+        .iter()
+        .map(|rule| rule["id"].as_u64().expect("a rule id is a number"))
+        .collect()
+}
+
+/// The agent's config of the HTTP check, `e2e/foulwaf.yaml`, its audit lines going to `sink`. Its deadlines are
+/// lifted, so that a slow run (`just valgrind`) times out no evaluation.
+fn start_e2e(sink: &Sink) -> Runtime {
+    let path = format!("{E2E}/foulwaf.yaml");
+    let text = std::fs::read_to_string(&path).expect("e2e/foulwaf.yaml is read");
+    let lifted = format!("queue_timeout: 10m\nevaluation_timeout: 10m\n{text}");
+    let file = ConfigFile::from_bytes(path.into(), lifted.into_bytes())
+        .expect("e2e/foulwaf.yaml is valid");
+    Runtime::start_with_audit_sink(file, Box::new(sink.clone())).expect("e2e/foulwaf.yaml compiles")
+}
+
+/// go-ftw's marker request leaves one audit line in which go-ftw v2.8.0 finds the marker: the line, lowercased, holds
+/// the header's name and the stage id (`waflog/read.go:302-303`; the request: `runner/run.go:270-305`,
+/// `utils/generic.go:16-26`). The marker rule passes, and stops every other rule: its line holds no rule id but its
+/// own.
+#[test]
+fn a_marker_request_leaves_the_line_go_ftw_looks_for() {
+    let sink = Sink::default();
+    let runtime = start_e2e(&sink);
+    let marker = "920100-4-0f8fad5b-d9cb-469f-a165-70867728950e-s";
+    let mut marking = request("4242", "/status/200");
+    marking.headers = [
+        ("Accept", "*/*"),
+        ("User-Agent", "go-ftw test agent"),
+        ("Host", "localhost"),
+        ("X-CRS-Test", marker),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+    .collect();
+    let summary = runtime
+        .submit(marking)
+        .recv_timeout(WAIT)
+        .expect("a reply comes")
+        .expect("the request is evaluated");
+    assert_eq!(summary.denial, None);
+    drop(runtime);
+
+    let text = sink.text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let lower = lines[0].to_lowercase();
+    assert!(
+        lower.contains("x-crs-test") && lower.contains(marker),
+        "{text}"
+    );
+    assert_eq!(ftw_rule_ids(lines[0]), BTreeSet::from([999_999]), "{text}");
+}
+
+/// The rule ids go-ftw reads from an audit line are exactly those of its `rules`, and never an `id` it only quotes:
+/// the request id, a string, digits though it is, and a `{"id":123` in the matched data, which the line holds with its
+/// quotes escaped. Under the profile's `DetectionOnly` the attack passes, and its line says what would have denied it.
+#[test]
+fn go_ftw_reads_the_matched_rules_of_an_audit_line_and_no_other_id() {
+    // `{"id":123}1' OR '1'='1`, which 942100 matches with the JSON in its data.
+    const QUOTING: &str = "/search?q=%7B%22id%22%3A123%7D1%27%20OR%20%271%27%3D%271";
+    let sink = Sink::default();
+    let runtime = start_e2e(&sink);
+    let summary = answer(&runtime, "4242", QUOTING);
+    assert_eq!(summary.denial, None);
+    drop(runtime);
+
+    let text = sink.text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let line: serde_json::Value = serde_json::from_str(lines[0]).expect("one JSON object");
+    assert_eq!(line["id"], "4242");
+    assert_eq!(line["would_deny"]["rule_id"], 949_110);
+    assert!(
+        lines[0].contains(r#"{\"id\":123"#),
+        "the matched data holds the quoted id: {text}"
+    );
+    let read = ftw_rule_ids(lines[0]);
+    assert!(read.contains(&942_100), "{text}");
+    assert!(!read.contains(&123), "{text}");
+    assert_eq!(read, logged_rule_ids(&line));
 }

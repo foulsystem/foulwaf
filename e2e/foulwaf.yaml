@@ -1,0 +1,37 @@
+# The agent's config of the HTTP check (D109): the in-process profile of the CRS tests (D21, D52), with the marker
+# rule go-ftw finds its log markers by. `just e2e` mounts this file at `/foulwaf/e2e/foulwaf.yaml` and the CRS test
+# plugins at the path the `Include`s below name, so that they mean the same in the container and in the runtime test
+# that loads this file (`crates/runtime/tests/crs.rs`).
+
+bind: 0.0.0.0:9000
+
+# go-ftw reads the rule ids of its stages from these lines (`ftw.yml`, `custom_log_id_regex`).
+audit_log: /logs/audit.log
+
+default_application: main
+applications:
+  - name: main
+    directives: |
+      Include @coraza.conf-recommended
+      Include @crs-setup.conf.example
+
+      # The engine mode and the thresholds of CRS's test rig, as `conformance/src/profile.rs` sets them (D21, D52);
+      # a test there checks that the two agree.
+      SecRuleEngine DetectionOnly
+      SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=4"
+      SecAction "id:900320,phase:1,pass,t:none,nolog,setvar:tx.arg_length=400"
+      SecAction "id:900330,phase:1,pass,t:none,nolog,setvar:tx.total_arg_length=6400"
+      SecAction "id:900340,phase:1,pass,t:none,nolog,setvar:tx.max_file_size=64100"
+      SecAction "id:900350,phase:1,pass,t:none,nolog,setvar:tx.combined_file_sizes=65535"
+
+      # go-ftw's log marker: a request carrying `X-CRS-Test` leaves a line that holds the header's name and value, and
+      # no other rule runs on it. CRS's rig adds the same rule (`CRS_ENABLE_TEST_MARKER`, `tests/docker-compose.yml`).
+      # Ported from coraza-spoa v0.9.1+15, `381ab07:ftw/coraza-spoa.yaml:39-45` (D24); Apache License, Version 2.0.
+      SecRule REQUEST_HEADERS:X-CRS-Test "@rx ^.*$" "id:999999,phase:1,pass,t:none,log,msg:'X-CRS-Test %{MATCHED_VAR}',ctl:ruleRemoveById=1-999999"
+
+      # The plugins of CRS's test rig, in the order of `conformance/src/profile.rs`.
+      Include ../third_party/coreruleset/tests/regression/plugins/empty-config.conf
+      Include ../third_party/coreruleset/tests/regression/plugins/crs-test-plugin-before.conf
+      Include ../third_party/coreruleset/tests/regression/plugins/empty-before.conf
+      Include @owasp_crs/*.conf
+      Include ../third_party/coreruleset/tests/regression/plugins/empty-after.conf

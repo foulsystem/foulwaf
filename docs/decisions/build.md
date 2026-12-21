@@ -109,7 +109,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.

@@ -1,0 +1,41 @@
+# The HTTP check (D109): go-ftw sends CRS's regression tests to HAProxy, which asks the agent through SPOE; go-ftw
+# reads the verdicts from the agent's audit log. Run it with `just e2e`, which sets the variables below: the HAProxy
+# and go-ftw images pinned in the workflows, the agent's musl build and the user that writes the log.
+name: foulwaf-e2e
+
+services:
+  # The static release binary of `just musl <arch>-unknown-linux-musl build`, alone in an image.
+  agent:
+    build:
+      context: ../target/musl/${FOULWAF_MUSL_TARGET:?}
+      dockerfile_inline: |
+        FROM scratch
+        COPY foulwaf-spoa /foulwaf-spoa
+        ENTRYPOINT ["/foulwaf-spoa"]
+    command: [--config, /foulwaf/e2e/foulwaf.yaml]
+    user: ${E2E_USER:?}
+    volumes:
+      # At the paths of the checkout, so that the relative `Include`s of `foulwaf.yaml` find the CRS test plugins.
+      - ./foulwaf.yaml:/foulwaf/e2e/foulwaf.yaml:ro
+      - ../third_party/coreruleset/tests/regression/plugins:/foulwaf/third_party/coreruleset/tests/regression/plugins:ro
+      - ../target/e2e/logs:/logs
+
+  # The reference config of `apps/spoa/haproxy/` (D108), unchanged, its stand-in backend answering 200.
+  haproxy:
+    image: haproxy:${HAPROXY_VERSION:?}
+    depends_on: [agent]
+    environment:
+      FOULWAF_SPOA_ADDR: agent:9000
+    volumes:
+      - ../apps/spoa/haproxy:/usr/local/etc/haproxy:ro
+
+  # Run by `just e2e` with `docker compose run`, once the others are up.
+  ftw:
+    image: ghcr.io/coreruleset/go-ftw:${GO_FTW_VERSION:?}
+    profiles: [ftw]
+    depends_on: [haproxy]
+    working_dir: /
+    volumes:
+      - ./ftw.yml:/ftw.yml:ro
+      - ../third_party/coreruleset/tests/regression:/regression:ro
+      - ../target/e2e/logs:/logs:ro

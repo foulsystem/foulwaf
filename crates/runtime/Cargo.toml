@@ -27,6 +27,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# go-ftw's rule-id regex over the audit line, as the HTTP check reads it (D109).
+regex.workspace = true
 tempfile.workspace = true
 # The tests that read a log (D106).
 tracing-subscriber.workspace = true
