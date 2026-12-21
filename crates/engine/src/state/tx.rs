@@ -37,10 +37,19 @@ use crate::transform::{Transformation, ValueId};
 #[error("the value of the TX key is not a number")]
 pub(crate) struct NotANumber;
 
-/// The keys `0` to `10`: the seeded captures, written without formatting an index on each capture.
+/// The numbers `0` to `10` in decimal: the keys of the seeded captures, and most counts (`&ARGS`), written without
+/// formatting a number each time.
 const INDEX_KEYS: [&[u8]; 11] = [
     b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"10",
 ];
+
+/// `n` in decimal, borrowed from [`INDEX_KEYS`] up to 10.
+pub(super) fn decimal(n: usize) -> Cow<'static, [u8]> {
+    INDEX_KEYS.get(n).map_or_else(
+        || Cow::Owned(n.to_string().into_bytes()),
+        |text| Cow::Borrowed(*text),
+    )
+}
 
 /// A key's value and the identity the transform cache keys it by. A write gives the key a new identity, so a cached
 /// transformation of the old value is never read for the new one.
@@ -191,6 +200,14 @@ mod tests {
     fn text(tx: &Tx<'_>, key: &str) -> Option<String> {
         tx.get(key.as_bytes())
             .map(|v| String::from_utf8_lossy(v).into_owned())
+    }
+
+    #[test]
+    fn decimal_borrows_up_to_ten_and_formats_above() {
+        assert_eq!(decimal(0), Cow::Borrowed(&b"0"[..]));
+        assert!(matches!(decimal(10), Cow::Borrowed(b"10")));
+        assert!(matches!(decimal(11), Cow::Owned(ref text) if text == b"11"));
+        assert_eq!(&*decimal(1234), b"1234");
     }
 
     #[test]
