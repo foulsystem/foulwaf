@@ -437,7 +437,11 @@ mod tests {
             ("dst-ip", "dst", Data::Ipv4(Ipv4Addr::new(192, 0, 2, 2))),
             ("dst-port", "dst_port", Data::Int64(443)),
             ("method", "method", Data::String(b"POST")),
-            ("url", "pathq,bytes(0)", Data::Binary(b"/a?b=c")),
+            (
+                "url",
+                "var(txn.foulwaf.url),bytes(0)",
+                Data::Binary(b"/a?b=c"),
+            ),
             ("version", "req.ver", Data::String(b"1.1")),
             ("headers", "req.hdrs_bin", Data::Binary(&headers)),
             ("body", "req.body", Data::Binary(b"hello")),

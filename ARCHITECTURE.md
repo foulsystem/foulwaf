@@ -84,7 +84,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 
 ### Request through the SPOE agent
 
-1. HAProxy buffers the body (`option http-buffer-request`) and sends one `coraza-req` NOTIFY with the client address, method, `url` (from `pathq`: the path and query, D108), version, headers (`req.hdrs_bin`, D15), the body as buffered, and its lengths (D18).
+1. HAProxy buffers the body (`option http-buffer-request`) and sends one `coraza-req` NOTIFY with the client address, method, `url` (the path and query in origin form, D108, D110), version, headers (`req.hdrs_bin`, D15), the body as buffered, and its lengths (D18).
 2. The agent decodes the arguments into a request and submits it to the runtime, which picks the application: the first matching route, else the `app` argument, else `default_application` (D77). A matching route with an action answers `allow` or `deny` at once, for example a client in a block list (D81). A full queue, or a job older than `queue_timeout`, is answered with `error` set (D29, D40); HAProxy's rule on `txn.coraza.error` rejects it (D37).
 3. A runtime thread creates a transaction on the shared program and runs phase 1, then phase 2 if there is no interruption, and stops at its application's `evaluation_timeout`, answered by `on_timeout` (D85). A truncated body is inspected as far as it goes and sets `INBOUND_DATA_ERROR` (D35).
 4. The agent ACKs with at least one `set-var`, even on pass (D15). The runtime thread sends the audit line to the writer thread at the application's audit level (D79); shadow evaluations (D78) run on their own threads and never delay the ACK.

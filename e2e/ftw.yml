@@ -29,13 +29,12 @@ testoverride:
     '^(920280-3|920430-[39])$': 'status: expects 400, Apache answering HTTP/0.9 and HTTP/0.8; HAProxy forwards them to the backend (coraza-overrides.yaml: 920280 test 3, 920430 tests 3 and 9)'
     '^920290-1$': 'status: expects 400, Apache answering an empty Host; HAProxy forwards it, 920290 matches, the backend answers 200'
     '^920430-5$': 'status: expect_error, a request line without a version that Apache reads as HTTP/0.9 and answers with a closed connection; HAProxy answers 400 (coraza-overrides.yaml: 920430 test 5)'
-    # HAProxy: what HAProxy does to the request before the agent sees it (16).
+    # HAProxy: what HAProxy does to the request before the agent sees it (15).
     '^920100-4$': 'HAProxy: a CONNECT authority unlike its Host header is rejected with 400 before SPOE (src/h1.c:136-145)'
     '^934120-(2[3-6]|39)$': 'HAProxy: a non-ASCII byte in the target is rejected with 400 before SPOE (src/h1.c:535-544)'
     '^920210-[23467]$': 'HAProxy: keep-alive and close are removed from Connection before SPOE (src/h1.c:222-268, :978-983)'
     '^932207-7$': 'HAProxy: header names reach SPOE lowercased (include/haproxy/htx.h:492), so the regex on `REQUEST_HEADERS:Referer` misses `referer`; 932207 matches'
     '^920620-1$': 'HAProxy: two Content-Type headers stay two, where httpd concatenates them and 920620 does not match (coraza-overrides.yaml: 920620 test 1)'
-    '^920100-3$': 'HAProxy: `pathq` of `OPTIONS *` has no sample (src/http_fetch.c:1085-1105, D108), so the target is empty, 920100 and 200009 ("URI failed to parse") match: a valid request denied with 400 under `SecRuleEngine On` (docs/TODECIDE.md)'
     '^920100-16$': 'HAProxy: `pathq` of `GET http://localhost` is `/` (src/http_fetch.c:1085-1105, D108), a valid target, so 920100 does not match'
     '^920410-1$': 'HAProxy: the SPOE message carries the buffered part of the 64 KB body, at most tune.bufsize (D108), so FILES_COMBINED_SIZE stays under the limit'
     # setup: the test needs a threshold that CRS's rig does not set (2).
