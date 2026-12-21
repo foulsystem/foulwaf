@@ -38,7 +38,8 @@ pub(crate) struct Entry<'a> {
     pub(crate) name: Cow<'a, [u8]>,
     /// The lowercased key, when lowercasing changed it. This is the only allocation a key costs, and D7 allows it:
     /// every lookup compares against a lowercased selector, and folding once at insert is cheaper than folding on
-    /// each of the rules that read the collection.
+    /// each of the rules that read the collection. `MATCHED_VARS`, which rules almost never look up by key, folds on
+    /// lookup instead ([`Match`](super::matched::Match), D120).
     folded: Option<Box<[u8]>>,
     pub(crate) value: Cow<'a, [u8]>,
     pub(crate) value_id: ValueId,
@@ -71,10 +72,6 @@ impl<'a> Entries<'a> {
             value_id: ids.next(),
             name_id: ids.next(),
         });
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.0.clear();
     }
 
     pub(crate) fn iter(&self) -> std::slice::Iter<'_, Entry<'a>> {
