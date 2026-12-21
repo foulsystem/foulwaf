@@ -1,6 +1,6 @@
 //! `htmlEntityDecode`: HTML character references become their characters.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/html_entity_decode.go:10-13`, which calls
+//! Ported from Coraza v3.9.0 `internal/transformations/html_entity_decode.go:10-15`, which calls
 //! `html.UnescapeString` of golang.org/x/net v0.64.0: `html/escape.go:17-52` (`replacementTable`), `:59-166`
 //! (`unescapeEntity`), `:172-221` (`unescape`) and `:369-376` (`UnescapeString`); see `NOTICE` (D24). The tables are
 //! in `html_entities.rs`.
@@ -27,8 +27,8 @@ const REPLACEMENT_TABLE: [char; 32] = [
     '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
 ];
 
-/// Coraza's `htmlEntityDecode`: the flag is set when the length changed (`html_entity_decode.go:12`), so a
-/// reference that decodes to as many bytes as it took, `&#0` for `U+FFFD`, is not flagged.
+/// Coraza's `htmlEntityDecode`: the flag is set when the value changed (`html_entity_decode.go:12-14`), a reference
+/// that decodes to as many bytes as it took, `&#0` for `U+FFFD`, included.
 pub(super) fn html_entity_decode(input: &[u8]) -> Transformed<'_> {
     let Some(first_amp) = input.iter().position(|&byte| byte == b'&') else {
         return Transformed::unchanged(input);
@@ -54,7 +54,7 @@ pub(super) fn html_entity_decode(input: &[u8]) -> Transformed<'_> {
         src = end;
     }
     let value = rewrite.finish();
-    let changed = value.len() != input.len();
+    let changed = *value != *input;
     Transformed { value, changed }
 }
 
@@ -331,10 +331,19 @@ mod tests {
     }
 
     #[test]
-    fn the_flag_is_a_length_comparison() {
+    fn the_flag_is_set_when_the_value_changed_even_to_the_same_length() {
         // `&#0` is three bytes and `U+FFFD` is three bytes.
-        assert_eq!(run("&#0"), ("\u{fffd}".to_owned(), false));
+        assert_eq!(run("&#0"), ("\u{fffd}".to_owned(), true));
         assert!(run("&#00;").1);
+        // `&nGt;` is five bytes and decodes to six, so three of them and `&lt;` give as many bytes as they took
+        // (`testing/engine/transformations.go:202-213`, rule 811).
+        let (value, changed) = run("&lt;script>&nGt;&nGt;&nGt;");
+        assert_eq!(value.len(), "&lt;script>&nGt;&nGt;&nGt;".len());
+        assert_eq!(
+            value,
+            "<script>\u{226b}\u{20d2}\u{226b}\u{20d2}\u{226b}\u{20d2}"
+        );
+        assert!(changed);
     }
 
     #[test]
