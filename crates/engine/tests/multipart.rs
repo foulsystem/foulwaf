@@ -86,6 +86,19 @@ fn a_plain_field_is_read_and_is_no_strict_error() {
     );
 }
 
+/// GHSA-jw4w-cm73-8xmp: `net/http` reads a `multipart/mixed` body as a form, so Coraza does too
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:477-482`).
+#[test]
+fn ghsa_jw4w_a_multipart_mixed_body_is_read_as_multipart() {
+    assert_eq!(
+        matched(
+            "multipart/mixed; boundary=B",
+            &one_part("form-data; name=\"q\"", SQLI)
+        ),
+        [FIELD_Q]
+    );
+}
+
 /// GHSA-q5vr-wvcf-w8cg: `filename*` without a plain `filename` is a field (`multipart.go:206-213`), and a strict
 /// error.
 #[test]

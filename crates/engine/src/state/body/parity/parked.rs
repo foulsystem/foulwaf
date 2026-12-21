@@ -19,7 +19,7 @@ pub(super) fn none(_: &Case) -> Option<&'static str> {
 
 /// Any of the areas' causes, for the tests whose cases go to every processor.
 pub(super) fn any(case: &Case) -> Option<&'static str> {
-    xml(case).or_else(|| json(case)).or_else(|| multipart(case))
+    xml(case).or_else(|| json(case))
 }
 
 /// The value of the request's first `Content-Type`.
@@ -589,20 +589,4 @@ fn nesting(body: &[u8]) -> usize {
         }
     }
     deepest
-}
-
-/// Area 7: a case the multipart processor reads whose request exercises a v3.9.0 change of it. Area 7 deletes each
-/// cause as it ports it.
-pub(super) fn multipart(case: &Case) -> Option<&'static str> {
-    if by_rule(case).is_some() {
-        return None;
-    }
-    // `TrimSpace` trims Unicode white space, a no-break space included.
-    let content_type = String::from_utf8_lossy(content_type(case));
-    let media = content_type.trim_start().as_bytes();
-    let lower = media.to_ascii_lowercase();
-    if lower.starts_with(b"multipart/mixed") {
-        return Some("area 7 multipart: multipart/mixed is read as multipart (6d10bfef)");
-    }
-    None
 }

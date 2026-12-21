@@ -519,25 +519,25 @@ fn random_cases() -> Vec<Case> {
 
 #[test]
 fn multipart_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(cut_cases(), parked::multipart);
+    let count = compare(cut_cases(), parked::none);
     eprintln!("compared {count} cut multipart documents");
 }
 
 #[test]
 fn multipart_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(split_cases(), parked::multipart);
+    let count = compare(split_cases(), parked::none);
     eprintln!("compared {count} split multipart documents");
 }
 
 #[test]
 fn multipart_documents_under_every_body_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_cases(), parked::multipart);
+    let count = compare(limited_cases(), parked::none);
     eprintln!("compared {count} limited multipart documents");
 }
 
 #[test]
 fn multipart_documents_around_the_reader_window_parse_as_coraza_parses_them() {
-    let count = compare(long_cases(), parked::multipart);
+    let count = compare(long_cases(), parked::none);
     eprintln!("compared {count} long multipart documents");
 }
 
@@ -549,7 +549,7 @@ fn multipart_under_every_content_type_parses_as_coraza_parses_it() {
 
 #[test]
 fn random_multipart_parses_as_coraza_parses_it() {
-    let count = compare(random_cases(), parked::multipart);
+    let count = compare(random_cases(), parked::none);
     eprintln!("compared {count} random multipart requests");
 }
 
