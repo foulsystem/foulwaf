@@ -213,10 +213,10 @@ impl Flow {
 /// # Errors
 ///
 /// An [`Error`] when a rule reaches `initcol` or the program names a table entry it lacks.
-pub(crate) fn run_phase(
-    compiled: &Compiled,
+pub(crate) fn run_phase<'a>(
+    compiled: &'a Compiled,
     phase: PhaseSlot,
-    state: &mut State<'_>,
+    state: &mut State<'a>,
     flow: &mut Flow,
 ) -> Result<Outcome, Error> {
     match run_ops(compiled, phase, state, flow) {
@@ -226,10 +226,10 @@ pub(crate) fn run_phase(
     }
 }
 
-fn run_ops(
-    compiled: &Compiled,
+fn run_ops<'a>(
+    compiled: &'a Compiled,
     phase: PhaseSlot,
-    state: &mut State<'_>,
+    state: &mut State<'a>,
     flow: &mut Flow,
 ) -> Result<(), Stop> {
     let ops = compiled
@@ -270,11 +270,11 @@ struct Picked {
 }
 
 /// Evaluates one op. Returns how many ops to advance when the whole chain matched and the rule says `skipAfter`.
-fn eval_op(
-    compiled: &Compiled,
+fn eval_op<'a>(
+    compiled: &'a Compiled,
     phase: PhaseSlot,
     op: &Op,
-    state: &mut State<'_>,
+    state: &mut State<'a>,
     flow: &mut Flow,
 ) -> Result<Option<NonZeroUsize>, Stop> {
     let single = op.links.len() == 1;

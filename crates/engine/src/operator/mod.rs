@@ -26,7 +26,7 @@ mod text;
 
 pub(crate) use byte_range::ByteRange;
 pub(crate) use captures::Captures;
-pub(crate) use expand::{MacroSource, expand};
+pub(crate) use expand::{MacroSource, expand, literal};
 pub(crate) use number::atoi;
 pub(crate) use pm::PhraseSet;
 

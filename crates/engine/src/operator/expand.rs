@@ -37,10 +37,8 @@ pub(crate) fn expand<'a>(
     macros: &dyn MacroSource,
     scratch: &'a mut Vec<u8>,
 ) -> &'a [u8] {
-    match template.segments.as_slice() {
-        [] => return &[],
-        [Segment::Literal(text)] => return text.as_bytes(),
-        _ => {}
+    if let Some(text) = literal(template) {
+        return text;
     }
     scratch.clear();
     for segment in &template.segments {
@@ -50,6 +48,15 @@ pub(crate) fn expand<'a>(
         }
     }
     scratch
+}
+
+/// The text of a template without macros, which [`expand`] borrows instead of building.
+pub(crate) fn literal(template: &Template) -> Option<&[u8]> {
+    match template.segments.as_slice() {
+        [] => Some(&[]),
+        [Segment::Literal(text)] => Some(text.as_bytes()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +115,20 @@ mod tests {
         let got = expand(&template, &Stub::default(), &mut scratch);
         assert_eq!(got, b"GET HEAD");
         assert_eq!(scratch, b"old");
+    }
+
+    #[test]
+    fn only_a_template_without_macros_is_literal() {
+        assert_eq!(
+            super::literal(&template(vec![literal("tx.score")])),
+            Some(&b"tx.score"[..])
+        );
+        assert_eq!(super::literal(&template(vec![])), Some(&b""[..]));
+        assert_eq!(super::literal(&template(vec![tx("score")])), None);
+        assert_eq!(
+            super::literal(&template(vec![literal("a="), tx("score")])),
+            None
+        );
     }
 
     #[test]

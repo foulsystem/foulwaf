@@ -37,12 +37,12 @@ pub(super) struct Hit {
 /// values stops at the deadline, not at its end. A link that matched before the deadline ends as matched: each hit
 /// is replayed, then counted as a step, and a deadline found after a hit ends the link there instead of failing it,
 /// so a deny rule that matched still interrupts. The deadline stays passed, and the next link or operation stops.
-pub(super) fn eval(
-    compiled: &Compiled,
+pub(super) fn eval<'a>(
+    compiled: &'a Compiled,
     op: &Op,
     link: &Link,
     single: bool,
-    state: &mut State<'_>,
+    state: &mut State<'a>,
     flow: &mut Flow,
     picked: &mut Picked,
 ) -> Result<bool, Stop> {
@@ -255,13 +255,13 @@ fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t>>) {
     clippy::too_many_arguments,
     reason = "the pieces one replay reads and writes; a struct would only rename them"
 )]
-fn replay(
-    compiled: &Compiled,
+fn replay<'a>(
+    compiled: &'a Compiled,
     op: &Op,
     link: &Link,
     single: bool,
     hit: Hit,
-    state: &mut State<'_>,
+    state: &mut State<'a>,
     flow: &mut Flow,
     picked: &mut Picked,
 ) -> Result<(), Error> {
@@ -280,11 +280,11 @@ fn replay(
 }
 
 /// The link's non-disruptive actions, in source order.
-fn run_effects(
-    compiled: &Compiled,
+fn run_effects<'a>(
+    compiled: &'a Compiled,
     op: &Op,
     link: &Link,
-    state: &mut State<'_>,
+    state: &mut State<'a>,
     flow: &mut Flow,
 ) -> Result<(), Error> {
     for effect in &link.effects {
