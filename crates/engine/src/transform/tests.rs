@@ -296,8 +296,8 @@ mod properties {
             }
         }
 
-        /// `base64Decode` gives back any bytes base64-encoded, padded and wrapped or not (`base64decode.go:11-124`:
-        /// line breaks are skipped).
+        /// `base64Decode` gives back any bytes base64-encoded, padded and wrapped or not (Coraza v3.9.0
+        /// `base64decode.go:10-115`: line breaks and padding are skipped).
         #[test]
         fn base64_encoded_bytes_decode_to_themselves(
             bytes in prop::collection::vec(any::<u8>(), 0..48),
