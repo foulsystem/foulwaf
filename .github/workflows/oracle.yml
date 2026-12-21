@@ -15,7 +15,7 @@ on:
       - "oracle/**"
       - "crates/oracle-client/**"
       - "crates/engine/src/transform/**"
-      - "crates/engine/src/body/**"
+      - "crates/engine/src/state/**"
       - ".github/workflows/oracle.yml"
   workflow_dispatch:
 
