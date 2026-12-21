@@ -90,15 +90,17 @@ impl<'a> Collections<'a> {
     }
 }
 
-/// `REQBODY_PROCESSOR` for a `Content-Type` value, as `AddRequestHeader` picks it: `TrimSpace(ToLower(value))` has
-/// the prefix of a form or of a multipart body. Only the start of the value is trimmed, because only the start can
-/// hide the prefix.
+/// `REQBODY_PROCESSOR` for a `Content-Type` value, as `AddRequestHeader` picks it
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:477-482`): `TrimSpace(ToLower(value))` has the prefix of a form,
+/// of a `multipart/form-data` body or of a `multipart/mixed` one, which `net/http` reads as a form too. Only the start
+/// of the value is trimmed, because only the start can hide the prefix.
 fn body_processor(content_type: &[u8]) -> Option<&'static [u8]> {
     let lowered = Transformation::Lowercase.apply(content_type).value;
     let trimmed = trim_unicode_start(&lowered);
     if trimmed.starts_with(b"application/x-www-form-urlencoded") {
         Some(b"URLENCODED")
-    } else if trimmed.starts_with(b"multipart/form-data") {
+    } else if trimmed.starts_with(b"multipart/form-data") || trimmed.starts_with(b"multipart/mixed")
+    {
         Some(b"MULTIPART")
     } else {
         None
