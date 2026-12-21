@@ -21,6 +21,9 @@ multiple-versions = "warn"
 wildcards = "deny"
 # Workspace path dependencies carry no version.
 allow-wildcard-paths = true
+# `windows-link` 0.101.0 is reached only through `generator` and `loom`, which `evmap` and `metrics-util` (the
+# exporter's) build under `cfg(loom)` alone: it never compiles. 0.2.1 is the one that does.
+skip = [{ crate = "windows-link@0.101.0", reason = "only through `loom`, built under `cfg(loom)`" }]
 
 [sources]
 unknown-registry = "deny"

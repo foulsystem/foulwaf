@@ -21,10 +21,10 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D11 [engine](engine.md) (amended by D62, D95): `barbacane-libinjection` pinned and vetted behind a two-function seam
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65, D87): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
-- D14 [integration](integration.md): HAProxy SPOE agent, the first integration
+- D14 [integration](integration.md) (amended by D106): HAProxy SPOE agent, the first integration
 - D15 [integration](integration.md) (amended by D99, D100, D101): coraza-spoa's wire contract
 - D16 [integration](integration.md): HAProxy 3.2 and later only
-- D17 [integration](integration.md) (amended by D98, D103): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
+- D17 [integration](integration.md) (amended by D98, D103, D106): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
 - D18 [integration](integration.md) (amended by D100): HAProxy-side rules: capped and buffered body, truncation signals, one deny per status
 - D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
 - D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
@@ -90,8 +90,8 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D80 [operations](operations.md) (amends D25; amended by D88, D89, D90): capture whole requests as go-ftw test files, on a rule match or on demand, cookies and credentials redacted unless matched; `foulwaf-replay` (`apps/replay`) replays them against their recorded verdict or between two configs
 - D81 [operations](operations.md) (amends D41): `lists:` of addresses and ranges from `file`, `http` (`lists-http` feature) and `crowdsec` sources, `text` or `jsonl`, entries broader than /8 or /32 refused, merged ranges searched by binary search, swapped in whole; routes read them
 - D82 [operations](operations.md) (amended by D91): an application with no phase 1 or 2 operation fails the load
-- D83 [operations](operations.md) (amended by D90): `--check` loads a config as a start would, without binding or fetching, and exits 0 or 1
-- D84 [integration](integration.md): `/healthz` and `/readyz` beside `/metrics`; readiness waits for the runtime and the listener, not the lists
+- D83 [operations](operations.md) (amended by D90, D106): `--check` loads a config as a start would, without binding or fetching, and exits 0 or 1
+- D84 [integration](integration.md) (amended by D106): `/healthz` and `/readyz` beside `/metrics`; readiness waits for the runtime and the listener, not the lists
 - D85 [operations](operations.md) (amends D10, D30, D32, D40, D69, D71): `evaluation_timeout` and `on_timeout` (`error`, `pass`, `deny`), top level and per application; the engine takes an `Instant` deadline at construction, checks it before each operation, per value and in body walks, and returns `Outcome::DeadlineExceeded`
 - D87 [engine](engine.md) (amends D9, D10, D12, D22, D30, D50, D53): the `Ruleset`, our resolved rule format, an input too (`ruleset:`), translated both ways; crates `foulwaf-format` (our formats), `foulwaf-seclang` (frontend), `foulwaf-engine` (compiler, evaluator); committed CRS snapshot; Coraza runs the normalised CRS
 - D88 [conformance](conformance.md) (amends D21, D52, D80): one `Case` in `foulwaf-format` (the runtime's `Request`, an `exact` or `matched`/`not_matched` expectation), read from JSON lines, records and go-ftw YAML (`foulwaf-ftw`), written to JSON lines and go-ftw
@@ -109,6 +109,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D100 [integration](integration.md) (amends D15, D18, D35): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
 - D101 [integration](integration.md) (amends D15): the ACK's variables and types as coraza-spoa sets them, `error` codes 2001 to 2008, `rule_ids` always set and cut to fit `max-frame-size`
 - D102 [integration](integration.md) (amends D29): an integration may depend on the engine for types and helpers, never for evaluation; `apps/spoa` trims with `foulwaf_engine::trim_unicode`
-- D103 [integration](integration.md) (amends D17, D30, D31): the connection: handshake and id checks, a task per NOTIFY, in-flight bound `max_in_flight` (default 20)
+- D103 [integration](integration.md) (amends D17, D30, D31; amended by D106): the connection: handshake and id checks, a task per NOTIFY, in-flight bound `max_in_flight` (default 20)
 - D104 [build](build.md) (amends D39): a scanning loop advances by a `NonZeroUsize` step, a shrinking slice or an iterator, so that no mutant can stall it
 - D105 [build](build.md) (amends D72): Valgrind from `ghcr.io/spnngl/images/valgrind`, pinned by digest, extracted onto the runner with `libc6-dbg`; the benchmarks take it the same way
+- D106 [integration](integration.md) (amends D14, D17, D83, D84, D103): the process: hand-rolled arguments, TCP only, SIGHUP reload (coalesced), a SIGTERM drain that answers until idle, then a lingering close, bounded by `queue_timeout` + `evaluation_timeout`, a second signal exits 1, `/healthz` `/readyz` `/metrics` on hyper

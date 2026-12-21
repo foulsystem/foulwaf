@@ -70,6 +70,57 @@ pub enum LoadError {
     },
 }
 
+/// What a load accepts and the operator should read (D83): the config loads all the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Warning {
+    /// A coraza-spoa key that means nothing here (D30), as `log_file`.
+    IgnoredKey(String),
+    /// The config defines no application.
+    NoApplication,
+    /// Rules an application compiles and never runs: those of phases 3 and 4 (D4).
+    PhasesNotEvaluated {
+        /// The application.
+        application: String,
+        /// The rules, in source order.
+        rules: Vec<foulwaf_engine::Warning>,
+    },
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IgnoredKey(key) => write!(
+                f,
+                "`{key}` is a coraza-spoa key that means nothing here: ignored"
+            ),
+            Self::NoApplication => {
+                f.write_str("the config defines no application: every request fails")
+            }
+            Self::PhasesNotEvaluated { application, rules } => write!(
+                f,
+                "application {application:?}: {} rules of phase 3 or 4 never run: the runtime inspects requests only",
+                rules.len()
+            ),
+        }
+    }
+}
+
+impl Warning {
+    /// Logs the warning: a line, and for each rule of [`Self::PhasesNotEvaluated`] one at debug level.
+    pub(crate) fn log(&self) {
+        match self {
+            Self::IgnoredKey(key) => tracing::warn!(key, "ignored coraza-spoa key"),
+            Self::NoApplication | Self::PhasesNotEvaluated { .. } => tracing::warn!("{self}"),
+        }
+        if let Self::PhasesNotEvaluated { application, rules } = self {
+            for rule in rules {
+                tracing::debug!(%application, %rule, "rule never runs");
+            }
+        }
+    }
+}
+
 /// The name prefix of a glob input: `glob:<dir>/<pattern>`, whose digest covers the names the glob matched.
 const GLOB_PREFIX: &str = "glob:";
 
@@ -117,6 +168,23 @@ pub(crate) struct Loaded {
     pub(crate) hex: Arc<str>,
     pub(crate) applications: Vec<LoadedApplication>,
     pub(crate) inputs: Vec<Input>,
+    pub(crate) warnings: Vec<Warning>,
+}
+
+/// The warnings the config alone gives.
+fn config_warnings(file: &ConfigFile) -> impl Iterator<Item = Warning> {
+    let config = file.config();
+    config
+        .ignored_keys()
+        .iter()
+        .cloned()
+        .map(Warning::IgnoredKey)
+        .chain(
+            config
+                .applications
+                .is_empty()
+                .then_some(Warning::NoApplication),
+        )
 }
 
 /// Compiles the applications of `file`.
@@ -127,6 +195,7 @@ pub(crate) struct Loaded {
 pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
     let resolver = DiskAndEmbedded::new(file.dir());
     let mut applications = Vec::with_capacity(file.config().applications.len());
+    let mut warnings: Vec<Warning> = config_warnings(file).collect();
     for app in &file.config().applications {
         let name = format!("{INLINE_PREFIX}{}", app.name);
         let source = Source {
@@ -149,16 +218,12 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
                 application: app.name.clone(),
             });
         }
-        let never_run = program.warnings();
-        if !never_run.is_empty() {
-            tracing::warn!(
-                application = %app.name,
-                rules = never_run.len(),
-                "rules of phase 3 and 4 never run: the runtime inspects requests only"
-            );
-            for warning in &never_run {
-                tracing::debug!(application = %app.name, %warning, "rule never runs");
-            }
+        let rules = program.warnings();
+        if !rules.is_empty() {
+            warnings.push(Warning::PhasesNotEvaluated {
+                application: app.name.clone(),
+                rules,
+            });
         }
         applications.push(LoadedApplication {
             name: Arc::from(app.name.as_str()),
@@ -178,6 +243,7 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
         hex: Arc::from(hash.to_string()),
         applications,
         inputs,
+        warnings,
     })
 }
 
@@ -372,7 +438,63 @@ fn wildcard(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, Write};
+    use std::sync::Mutex;
+
+    use tracing_subscriber::fmt::MakeWriter;
+
     use super::*;
+
+    /// What the tracing events of a test wrote, one line each.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .expect("not poisoned")
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl MakeWriter<'_> for Log {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    /// The text `warning.log()` writes.
+    fn logged(warning: &Warning) -> String {
+        let log = Log::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || warning.log());
+        String::from_utf8_lossy(&log.0.lock().expect("not poisoned")).into_owned()
+    }
+
+    #[test]
+    fn a_warning_logs_its_line_at_warn_level() {
+        let ignored = logged(&Warning::IgnoredKey("log_file".to_owned()));
+        assert!(
+            ignored.contains("WARN") && ignored.contains("log_file"),
+            "{ignored}"
+        );
+        let none = logged(&Warning::NoApplication);
+        assert!(
+            none.contains("WARN") && none.contains("no application"),
+            "{none}"
+        );
+    }
 
     #[test]
     fn wildcard_matches_like_a_glob() {

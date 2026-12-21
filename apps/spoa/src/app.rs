@@ -1,0 +1,275 @@
+//! What the binary does (D106): check a config, or serve until told to stop.
+
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, anyhow, bail};
+use foulwaf_runtime::{ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Runtime};
+use foulwaf_spoa::agent;
+use foulwaf_spoa::ops::{Limits, Ops};
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use tokio::net::TcpListener;
+use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::task::{JoinError, JoinHandle, JoinSet};
+use tokio::time::interval;
+use tokio_util::sync::CancellationToken;
+
+use crate::logging;
+
+/// How often the exporter drains its histograms (its builder's own default).
+const UPKEEP: Duration = Duration::from_secs(5);
+
+/// `--check` (D83): loads and compiles the config as a start would, and says what it found. Warnings go to `err`
+/// and the verdict to `out`.
+///
+/// # Errors
+///
+/// The config cannot be read, parsed or compiled, or `out` or `err` cannot be written.
+pub(crate) fn check(path: &Path, out: &mut impl Write, err: &mut impl Write) -> anyhow::Result<()> {
+    let file = ConfigFile::read(path)?;
+    // A start refuses a unix bind: so does a check, or it says ok to a config that does not run.
+    tcp_addr(&file.config().bind)?;
+    for warning in Runtime::check(&file)? {
+        writeln!(err, "warning: {warning}")?;
+    }
+    writeln!(out, "{}: ok", path.display())?;
+    Ok(())
+}
+
+/// The address to listen on (D14): TCP only, for now.
+///
+/// # Errors
+///
+/// `bind` is a Unix socket.
+fn tcp_addr(bind: &Bind) -> anyhow::Result<SocketAddr> {
+    match bind {
+        Bind::Tcp(addr) => Ok(*addr),
+        Bind::Unix(path) => bail!(
+            "`bind: unix://{}` is not supported yet (D14): the agent listens on TCP, as `host:port`",
+            path.display()
+        ),
+    }
+}
+
+/// Serves the config at `path` until SIGTERM or SIGINT (D106).
+///
+/// # Errors
+///
+/// The config does not load, or the agent cannot start: a unix `bind`, an address in use, a thread that does not
+/// start; or the accept loop fails, or a second stop signal comes during the drain.
+pub(crate) fn run(path: &Path) -> anyhow::Result<()> {
+    let file = ConfigFile::read(path)?;
+    let config = file.config();
+    let addr = tcp_addr(&config.bind)?;
+    logging::init(config.log_level, config.log_format)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the async runtime")?;
+    let result = runtime.block_on(serve(file, addr));
+    // A second signal leaves a reload on the blocking pool, which the drop of the runtime would wait for.
+    runtime.shutdown_background();
+    result
+}
+
+/// The recorder behind `/metrics`, with the buckets coraza-spoa sets (D32), and the task that keeps it tidy.
+fn install_metrics() -> anyhow::Result<PrometheusHandle> {
+    let handle = PrometheusBuilder::new()
+        .set_buckets_for_metric(
+            Matcher::Full("foulwaf_inbound_anomaly_score".to_owned()),
+            &ANOMALY_SCORE_BUCKETS,
+        )?
+        .install_recorder()
+        .context("cannot install the metrics recorder")?;
+    let upkeep = handle.clone();
+    tokio::spawn(async move {
+        let mut tick = interval(UPKEEP);
+        loop {
+            tick.tick().await;
+            upkeep.run_upkeep();
+        }
+    });
+    Ok(handle)
+}
+
+/// The endpoint of `metrics.bind` (D84); `/readyz` follows `ready`. The recorder goes in first, so that the runtime's
+/// descriptions and first counts reach it.
+async fn start_ops(bind: SocketAddr, ready: &Arc<AtomicBool>) -> anyhow::Result<Ops> {
+    let handle = install_metrics()?;
+    let ops = Ops::start(
+        bind,
+        Arc::clone(ready),
+        move || handle.render(),
+        Limits::default(),
+    )
+    .await?;
+    tracing::info!(addr = %ops.addr(), "metrics endpoint listening");
+    Ok(ops)
+}
+
+fn signals() -> anyhow::Result<[Signal; 3]> {
+    let listen = |kind| signal(kind).context("cannot listen for signals");
+    Ok([
+        listen(SignalKind::hangup())?,
+        listen(SignalKind::terminate())?,
+        listen(SignalKind::interrupt())?,
+    ])
+}
+
+/// The reloads, run on threads of the blocking pool: a compile takes long enough to stall the accepts. One runs at
+/// a time, and the SIGHUPs that come while it does are one more reload after it, so that a burst does not queue a
+/// compile per signal and the last write of the file is always the one loaded.
+struct Reloads {
+    running: JoinSet<()>,
+    /// A SIGHUP came while one ran.
+    owed: bool,
+}
+
+impl Reloads {
+    fn new() -> Self {
+        Self {
+            running: JoinSet::new(),
+            owed: false,
+        }
+    }
+
+    /// Starts `job`, unless one runs: then one is owed. Says whether it started.
+    fn request(&mut self, job: impl FnOnce() + Send + 'static) -> bool {
+        if self.running.is_empty() {
+            self.running.spawn_blocking(job);
+            true
+        } else {
+            self.owed = true;
+            false
+        }
+    }
+
+    /// Says whether a reload is owed, and clears the debt: the caller pays it by asking for a reload.
+    fn take_owed(&mut self) -> bool {
+        std::mem::take(&mut self.owed)
+    }
+}
+
+fn reload(runtime: &Arc<Runtime>, reloads: &mut Reloads) {
+    let target = Arc::clone(runtime);
+    let started = reloads.request(move || {
+        // The runtime logs a success itself.
+        if let Err(error) = target.reload() {
+            tracing::error!(%error, "reload failed: the old programs stay active");
+        }
+    });
+    if started {
+        tracing::info!("reloading");
+    } else {
+        tracing::info!("a reload is running: another follows it");
+    }
+}
+
+/// The failure of the accept loop, which only a stop signal is to end.
+fn agent_failure(ended: Result<(), JoinError>) -> anyhow::Error {
+    match ended {
+        Ok(()) => anyhow!("the accept loop ended without a stop signal"),
+        Err(error) => anyhow::Error::new(error).context("the accept loop failed"),
+    }
+}
+
+async fn serve(file: ConfigFile, addr: SocketAddr) -> anyhow::Result<()> {
+    // First, so that a signal that comes during the start is acted on once it is done.
+    let [mut hangup, mut terminate, mut interrupt] = signals()?;
+    let ready = Arc::new(AtomicBool::new(false));
+    let config = file.config();
+    let (max_in_flight, metrics_bind) = (config.max_in_flight, config.metrics_bind);
+    let budget = agent::drain_budget(config);
+    let ops = match metrics_bind {
+        Some(bind) => Some(start_ops(bind, &ready).await?),
+        None => None,
+    };
+
+    let runtime = Arc::new(Runtime::start(file)?);
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("cannot listen on {addr}"))?;
+    tracing::info!(%addr, "listening");
+    ready.store(true, Ordering::Release);
+
+    let shutdown = CancellationToken::new();
+    let mut agent = tokio::spawn(agent::run(
+        listener,
+        Arc::clone(&runtime),
+        max_in_flight,
+        budget,
+        shutdown.clone(),
+    ));
+    let mut reloads = Reloads::new();
+    let mut agent_done = false;
+    let stopped = loop {
+        tokio::select! {
+            _ = hangup.recv() => reload(&runtime, &mut reloads),
+            _ = terminate.recv() => break Ok(()),
+            _ = interrupt.recv() => break Ok(()),
+            ended = &mut agent => {
+                agent_done = true;
+                break Err(agent_failure(ended));
+            }
+            Some(_) = reloads.running.join_next() => {
+                if reloads.take_owed() {
+                    reload(&runtime, &mut reloads);
+                }
+            }
+        }
+    };
+
+    match &stopped {
+        Ok(()) => tracing::info!("shutting down: draining the connections"),
+        Err(error) => tracing::error!(%error, "shutting down"),
+    }
+    ready.store(false, Ordering::Release);
+    shutdown.cancel();
+    let wound_down = wind_down(agent, agent_done, reloads, runtime, ops);
+    tokio::select! {
+        wound_down = wound_down => stopped.and(wound_down),
+        _ = terminate.recv() => Err(second_signal()),
+        _ = interrupt.recv() => Err(second_signal()),
+    }
+}
+
+/// The exit of a second stop signal during the wind-down: the status is the failure's (D106).
+fn second_signal() -> anyhow::Error {
+    tracing::error!("second stop signal: exiting without waiting for the drain");
+    anyhow!("a second stop signal came during the drain: exited without waiting for it")
+}
+
+/// What follows the stop of the loop: the drain, the end of a running reload, the drop of the runtime and the stop
+/// of the endpoint, in that order, `/readyz` answering 503 and `/metrics` still served until the end.
+///
+/// A running reload is waited for, however long it takes: it holds the runtime, whose drop flushes the audit log
+/// (D104), and the process would wait for the blocking pool at its exit anyway. The reload that a SIGHUP owes is not
+/// started. A second signal ends the wait (`serve`).
+async fn wind_down(
+    agent: JoinHandle<()>,
+    agent_done: bool,
+    mut reloads: Reloads,
+    runtime: Arc<Runtime>,
+    ops: Option<Ops>,
+) -> anyhow::Result<()> {
+    let drained = if agent_done {
+        Ok(())
+    } else {
+        agent.await.context("the accept loop failed")
+    };
+    while reloads.running.join_next().await.is_some() {}
+    // The runtime's drop joins its threads: not on this one.
+    let dropped = tokio::task::spawn_blocking(move || drop(runtime)).await;
+    if let Some(ops) = ops {
+        ops.stop().await;
+    }
+    dropped?;
+    drained
+}
+
+#[cfg(test)]
+mod tests;

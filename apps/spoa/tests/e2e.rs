@@ -1,0 +1,555 @@
+//! The built binary, end to end (D28, D106): `--check`'s exit status, and an agent that serves HAProxy's frames,
+//! the three endpoints, a SIGHUP that changes a verdict, a SIGTERM that drains and a second one that does not wait.
+//!
+//! Frames are the spec's (`src/spec.rs`, included as it is: its own tests run here too). Nothing waits a fixed time:
+//! every wait polls, up to a deadline that only a hang reaches.
+
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test fails by panicking, and `spec.rs`, included whole, is test code"
+)]
+
+#[path = "../src/spec.rs"]
+#[expect(dead_code, reason = "the e2e uses part of the spec's encoders")]
+mod spec;
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use spec::{Data, Message, Value};
+
+/// How long a wait lasts before the test calls it a hang.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long one HTTP answer is waited for: the endpoint answers at once or not at all.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// The gap between two polls.
+const POLL: Duration = Duration::from_millis(10);
+
+const EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/foulwaf.example.yaml");
+
+/// Calls `probe` until it returns `Some`, and panics at the deadline saying `what` never happened.
+fn eventually<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + DEADLINE;
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        sleep(POLL);
+    }
+}
+
+fn binary() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_foulwaf-spoa"))
+}
+
+/// A loopback port nobody listens on, for the config. Another process could take it before the agent does; the
+/// window is as short as asking the kernel allows.
+fn free_addr() -> SocketAddr {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+}
+
+// ---------------------------------------------------------------------------------------------- `--check`
+
+struct Output {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+fn check(config: &Path) -> Output {
+    let output = binary()
+        .arg("--check")
+        .arg("--config")
+        .arg(config)
+        .output()
+        .expect("runs the binary");
+    Output {
+        status: output.status,
+        stdout: String::from_utf8(output.stdout).expect("UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("UTF-8"),
+    }
+}
+
+fn config_in(dir: &tempfile::TempDir, text: &str) -> PathBuf {
+    let path = dir.path().join("foulwaf.yaml");
+    fs::write(&path, text).expect("writes the config");
+    path
+}
+
+fn application(directives: &str) -> String {
+    format!(
+        "default_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
+    )
+}
+
+#[test]
+fn check_exits_0_and_says_ok_on_the_example_config() {
+    let result = check(Path::new(EXAMPLE));
+    assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, format!("{EXAMPLE}: ok\n"));
+    assert_eq!(result.stderr, "");
+}
+
+#[test]
+fn check_exits_1_and_names_the_rule_on_a_config_that_does_not_compile() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let config = config_in(
+        &dir,
+        &format!(
+            "bind: 127.0.0.1:9000\n{}",
+            application("SecRule ARGS @bogus x")
+        ),
+    );
+    let result = check(&config);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(result.stdout, "");
+    assert!(result.stderr.starts_with("error: "), "{}", result.stderr);
+    assert!(result.stderr.contains("main"), "{}", result.stderr);
+}
+
+#[test]
+fn check_exits_1_on_a_config_that_does_not_parse() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let result = check(&config_in(&dir, "bind: 127.0.0.1:9000\nbogus_key: 1\n"));
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stderr.contains("bogus_key"), "{}", result.stderr);
+}
+
+#[test]
+fn check_exits_1_on_a_config_file_that_is_not_there() {
+    let dir = tempfile::tempdir().expect("a directory");
+    assert_eq!(
+        check(&dir.path().join("absent.yaml")).status.code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn check_prints_the_warnings_and_exits_0() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let text = format!(
+        "bind: 127.0.0.1:9000\nlog_file: /tmp/x\n{}",
+        application(&format!("SecRuleEngine On\n{DENY}"))
+    );
+    let result = check(&config_in(&dir, &text));
+    assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
+    assert!(result.stderr.starts_with("warning: "), "{}", result.stderr);
+    assert!(result.stderr.contains("log_file"), "{}", result.stderr);
+    assert!(result.stdout.ends_with(": ok\n"), "{}", result.stdout);
+}
+
+#[test]
+fn a_usage_error_exits_2_with_the_usage() {
+    let output = binary().arg("--bogus").output().expect("runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+    assert!(
+        stderr.contains("--bogus") && stderr.contains("Usage:"),
+        "{stderr}"
+    );
+    assert_eq!(output.stdout, b"");
+}
+
+#[test]
+fn version_and_help_print_and_exit_0() {
+    let version = binary().arg("--version").output().expect("runs");
+    assert_eq!(version.status.code(), Some(0));
+    let text = String::from_utf8(version.stdout).expect("UTF-8");
+    assert_eq!(
+        text,
+        format!("foulwaf-spoa {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    let help = binary().arg("--help").output().expect("runs");
+    assert_eq!(help.status.code(), Some(0));
+    assert!(
+        String::from_utf8(help.stdout)
+            .expect("UTF-8")
+            .contains("--check")
+    );
+}
+
+#[test]
+fn a_unix_bind_is_refused_at_start_with_exit_1() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let text = format!(
+        "bind: unix:///tmp/foulwaf-test.sock\n{}",
+        application("SecRuleEngine On")
+    );
+    let output = binary()
+        .arg("--config")
+        .arg(config_in(&dir, &text))
+        .output()
+        .expect("runs");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+    assert!(
+        stderr.contains("foulwaf-test.sock") && stderr.contains("TCP"),
+        "{stderr}"
+    );
+}
+
+// ----------------------------------------------------------------------------------------------- the agent
+
+/// The agent's config: one application, `main`, with `rule` for its only directive after `SecRuleEngine On`.
+fn agent_config(bind: SocketAddr, metrics: SocketAddr, log: &str, rule: &str) -> String {
+    let directives = format!("SecRuleEngine On\n{rule}");
+    format!(
+        "bind: {bind}\nmetrics:\n  bind: {metrics}\n{log}queue_timeout: 60s\ndefault_application: main\n\
+         applications:\n  - name: main\n    evaluation_timeout: 2s\n    directives: {directives:?}\n"
+    )
+}
+
+const DENY: &str = r#"SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403""#;
+const PASS: &str = r#"SecRule ARGS:x "@streq bad" "id:2,phase:2,pass""#;
+
+/// A running `foulwaf-spoa`. Dropping it kills it, so that a failed test leaves nothing behind.
+struct Agent {
+    child: Child,
+    dir: tempfile::TempDir,
+    bind: SocketAddr,
+    metrics: SocketAddr,
+}
+
+impl Agent {
+    /// Starts it on free ports with `log` (lines of config) and `rule`, and returns once `/readyz` says 200.
+    fn start(log: &str, rule: &str) -> Self {
+        let dir = tempfile::tempdir().expect("a directory");
+        let (bind, metrics) = (free_addr(), free_addr());
+        let config = config_in(&dir, &agent_config(bind, metrics, log, rule));
+        let stderr = File::create(dir.path().join("stderr.log")).expect("a log file");
+        let child = binary()
+            .arg("--config")
+            .arg(config)
+            .stdout(Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .expect("starts the agent");
+        let mut agent = Self {
+            child,
+            dir,
+            bind,
+            metrics,
+        };
+        eventually("/readyz to say 200", || {
+            let exited = agent.child.try_wait().expect("polls the child");
+            assert!(
+                exited.is_none(),
+                "the agent exited early with {exited:?}:\n{}",
+                agent.stderr()
+            );
+            (get(agent.metrics, "/readyz").map(|(status, _)| status) == Some(200)).then_some(())
+        });
+        agent
+    }
+
+    fn stderr(&self) -> String {
+        fs::read_to_string(self.dir.path().join("stderr.log")).expect("reads the log")
+    }
+
+    /// Rewrites the config file with `rule`, as an operator would before a SIGHUP.
+    fn rewrite(&self, log: &str, rule: &str) {
+        let text = agent_config(self.bind, self.metrics, log, rule);
+        fs::write(self.dir.path().join("foulwaf.yaml"), text).expect("rewrites");
+    }
+
+    fn signal(&self, name: &str) {
+        let status = Command::new("kill")
+            .arg(format!("-{name}"))
+            .arg(self.child.id().to_string())
+            .status()
+            .expect("runs kill");
+        assert!(status.success(), "kill -{name}");
+    }
+
+    /// The exit status, once the agent has exited.
+    fn exited(&mut self) -> ExitStatus {
+        eventually("the agent to exit", || {
+            self.child.try_wait().expect("polls the child")
+        })
+    }
+
+    /// HAProxy's side of a connection, handshake done.
+    fn connect(&self) -> Haproxy {
+        let stream = TcpStream::connect(self.bind).expect("connects");
+        stream
+            .set_read_timeout(Some(DEADLINE))
+            .expect("sets a timeout");
+        let mut haproxy = Haproxy { stream, next: 1 };
+        haproxy.send(&spec::haproxy_hello(&spec::Hello::default()));
+        let hello = spec::agent_hello(&haproxy.frame());
+        // What the agent offers to a HAPROXY-HELLO of the default `tune.bufsize` (D17).
+        assert_eq!(hello.version, "2.0");
+        assert_eq!(hello.max_frame_size, 16380);
+        assert_eq!(hello.capabilities, "pipelining");
+        haproxy
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        // It has exited already in a test that waited for it; killing a gone process is an error to ignore.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The status and body of `GET path` on `addr`, or `None` while nothing listens there.
+fn get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
+    let mut stream = TcpStream::connect(addr).ok()?;
+    stream.set_read_timeout(Some(ANSWER)).ok()?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let status = head.split_whitespace().nth(1)?.parse().ok()?;
+    Some((status, body.to_owned()))
+}
+
+struct Haproxy {
+    stream: TcpStream,
+    next: u64,
+}
+
+impl Haproxy {
+    fn send(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).expect("sends");
+    }
+
+    fn frame(&mut self) -> Vec<u8> {
+        let mut length = [0; 4];
+        self.stream.read_exact(&mut length).expect("a frame");
+        let rest = usize::try_from(u32::from_be_bytes(length)).expect("fits");
+        let mut body = vec![0; rest];
+        self.stream.read_exact(&mut body).expect("a whole frame");
+        [length.as_slice(), &body].concat()
+    }
+
+    /// NOTIFY with `coraza-req` for `GET /?x=bad`, and its ACK.
+    fn request(&mut self) -> spec::Ack {
+        let stream = self.next;
+        self.next += 1;
+        let headers = spec::hdrs_bin(&[(b"host".as_slice(), b"example.test".as_slice())]);
+        let message = Message {
+            name: "coraza-req",
+            args: vec![
+                ("app", Data::String(b"main")),
+                ("src-ip", Data::Ipv4(Ipv4Addr::LOCALHOST)),
+                ("src-port", Data::Int32(40000)),
+                ("method", Data::String(b"GET")),
+                ("path", Data::String(b"/")),
+                ("query", Data::String(b"x=bad")),
+                ("version", Data::String(b"1.1")),
+                ("headers", Data::Binary(&headers)),
+            ],
+        };
+        self.send(&spec::notify(stream, 1, &[message]));
+        let ack = spec::ack(&self.frame());
+        assert_eq!((ack.stream_id, ack.frame_id), (stream, 1));
+        ack
+    }
+
+    /// Reads to the end of the stream; it must be the agent's goodbye, AGENT-DISCONNECT 0, and nothing else. Then
+    /// HAProxy closes too, which ends the agent's lingering close.
+    fn goodbye(mut self) {
+        let goodbye = spec::agent_disconnect(&self.frame());
+        assert_eq!(goodbye.status_code, 0, "{}", goodbye.message);
+        let mut rest = Vec::new();
+        self.stream
+            .read_to_end(&mut rest)
+            .expect("reads to the end");
+        assert!(rest.is_empty(), "no frame after the goodbye: {rest:?}");
+    }
+}
+
+fn var<'a>(ack: &'a spec::Ack, name: &str) -> Option<&'a Value> {
+    ack.vars
+        .iter()
+        .find(|var| var.name == name)
+        .map(|var| &var.value)
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.to_owned())
+}
+
+#[test]
+fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
+    let json = "log_level: info\nlog_format: json\n";
+    let mut agent = Agent::start(json, DENY);
+
+    // Serves: HELLO, NOTIFY, ACK.
+    let mut haproxy = agent.connect();
+    let ack = haproxy.request();
+    assert_eq!(var(&ack, "action"), Some(&text("deny")));
+    assert_eq!(var(&ack, "status"), Some(&Value::Int(403)));
+    assert_eq!(var(&ack, "ruleid"), Some(&Value::Int(1)));
+
+    // The endpoints.
+    assert_eq!(
+        get(agent.metrics, "/healthz"),
+        Some((200, "ok\n".to_owned()))
+    );
+    assert_eq!(
+        get(agent.metrics, "/readyz").map(|(status, _)| status),
+        Some(200)
+    );
+    let (status, metrics) = get(agent.metrics, "/metrics").expect("answers");
+    assert_eq!(status, 200);
+    assert!(
+        metrics.contains("foulwaf_requests_total{application=\"main\"} 1"),
+        "{metrics}"
+    );
+    assert!(get(agent.metrics, "/nothing").is_some_and(|(status, _)| status == 404));
+
+    // SIGHUP: the new rule set answers, on the same connection, once the reload is done.
+    agent.rewrite(json, PASS);
+    agent.signal("HUP");
+    let reloaded = eventually("the reloaded rules to answer", || {
+        let ack = haproxy.request();
+        var(&ack, "action").is_none().then_some(ack)
+    });
+    assert_eq!(var(&reloaded, "status"), None);
+    let (_, metrics) = get(agent.metrics, "/metrics").expect("answers");
+    assert!(
+        metrics.contains("foulwaf_reload_total{result=\"reloaded\"} 1"),
+        "{metrics}"
+    );
+
+    // SIGTERM. A client that has connected and said nothing holds the drain open until its budget (60s + 2s), far
+    // past what the test waits: `/readyz` is seen at 503 while the agent is still up, whatever the machine. It
+    // connects first and is accepted first: once the second connection has its HELLO answered, the first has been
+    // accepted.
+    let silent = TcpStream::connect(agent.bind).expect("connects");
+    let mut last = agent.connect();
+    last.request();
+    agent.signal("TERM");
+
+    // `/readyz` goes 503 at the start of the drain, and the listener closes.
+    eventually("/readyz to say 503", || {
+        (get(agent.metrics, "/readyz").map(|(status, _)| status) == Some(503)).then_some(())
+    });
+    assert_eq!(
+        get(agent.metrics, "/healthz").map(|(status, _)| status),
+        Some(200)
+    );
+    eventually("the listener to close", || {
+        TcpStream::connect(agent.bind).is_err().then_some(())
+    });
+
+    // Each connection past its handshake says goodbye and closes.
+    haproxy.goodbye();
+    last.goodbye();
+
+    // The agent waits for the silent one, which has no handshake to end. It closes: the agent exits 0 at once,
+    // not at the end of its budget.
+    assert!(agent.child.try_wait().expect("polls the child").is_none());
+    drop(silent);
+    assert_eq!(agent.exited().code(), Some(0), "{}", agent.stderr());
+
+    // The logs are JSON, one flat object a line (`level` and `message` at the top, as zerolog writes them).
+    let log = agent.stderr();
+    assert!(
+        log.lines()
+            .all(|line| line.starts_with('{') && line.ends_with('}')),
+        "{log}"
+    );
+    assert!(
+        log.lines().any(|line| line.contains("\"level\":\"INFO\"")
+            && line.contains("\"message\":\"listening\"")
+            && line.contains("\"addr\":")),
+        "{log}"
+    );
+    assert!(!log.contains("\"fields\""), "{log}");
+    assert!(
+        log.contains("\"message\":\"shutting down: draining the connections\""),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_bad_rule_set_on_sighup_keeps_the_old_one_and_the_agent_up() {
+    let log = "log_level: info\nlog_format: console\n";
+    let mut agent = Agent::start(log, DENY);
+    let mut haproxy = agent.connect();
+    assert_eq!(var(&haproxy.request(), "action"), Some(&text("deny")));
+
+    agent.rewrite(log, "SecRule ARGS @bogus x");
+    agent.signal("HUP");
+    eventually("the failed reload to be logged", || {
+        agent.stderr().contains("reload failed").then_some(())
+    });
+    assert_eq!(var(&haproxy.request(), "action"), Some(&text("deny")));
+
+    agent.signal("INT");
+    haproxy.goodbye();
+    assert_eq!(agent.exited().code(), Some(0), "{}", agent.stderr());
+    let stderr = agent.stderr();
+    assert!(stderr.contains(" ERROR "), "text, not JSON: {stderr}");
+    assert!(!stderr.contains('{'), "text, not JSON: {stderr}");
+}
+
+#[test]
+fn log_level_filters_what_the_agent_says() {
+    let mut agent = Agent::start("log_level: warn\n", DENY);
+    agent.signal("TERM");
+    assert_eq!(agent.exited().code(), Some(0));
+    assert_eq!(
+        agent.stderr(),
+        "",
+        "nothing at warn: it listens and drains without a warning"
+    );
+}
+
+#[test]
+fn a_second_stop_signal_during_the_drain_exits_1_at_once() {
+    let mut agent = Agent::start("log_level: info\n", DENY);
+    // Connected and silent: its handshake never ends, so the drain stays open for its budget (60s + 2s).
+    let _silent = TcpStream::connect(agent.bind).expect("connects");
+    let mut last = agent.connect();
+    last.request();
+    agent.signal("TERM");
+    eventually("/readyz to say 503", || {
+        (get(agent.metrics, "/readyz").map(|(status, _)| status) == Some(503)).then_some(())
+    });
+    assert!(agent.child.try_wait().expect("polls the child").is_none());
+
+    agent.signal("INT");
+    assert_eq!(agent.exited().code(), Some(1), "{}", agent.stderr());
+    assert!(
+        agent.stderr().contains("second stop signal"),
+        "{}",
+        agent.stderr()
+    );
+}
+
+#[test]
+fn check_of_a_unix_bind_exits_1_as_a_start_does() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let text = format!(
+        "bind: unix:///tmp/foulwaf-test.sock\n{}",
+        application("SecRuleEngine On")
+    );
+    let result = check(&config_in(&dir, &text));
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(result.stdout, "");
+    assert!(
+        result.stderr.contains("foulwaf-test.sock"),
+        "{}",
+        result.stderr
+    );
+}

@@ -1,0 +1,135 @@
+//! The accept loop and the drain (D106): one task per HAProxy connection, each served by [`connection::serve`].
+//!
+//! A failure of an accept or of a connection is logged and never stops the agent (D37, D40). On shutdown the agent
+//! stops accepting, tells every connection to drain (it answers what comes until it is idle, then says goodbye and
+//! closes, `connection::serve`), and waits for them, but no longer than the budget: what is still open then is
+//! aborted.
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
+use foulwaf_runtime::Config;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
+
+use crate::connection::{self, DRAIN_MARGIN, Submit};
+
+/// How long the loop waits after a failed `accept` before it tries again: the failure is often the process being
+/// out of file descriptors, which a busy loop would only make worse.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+/// How long the drain may take (D106): a connection waits for its in-flight jobs for `queue_timeout`, then for an
+/// evaluation of at most the longest `evaluation_timeout` of any application, and has [`DRAIN_MARGIN`] left to say
+/// goodbye and close.
+#[must_use]
+pub fn drain_budget(config: &Config) -> Duration {
+    let longest = config
+        .applications
+        .iter()
+        .map(|application| application.evaluation_timeout)
+        .max()
+        .unwrap_or_default();
+    config
+        .queue_timeout
+        .saturating_add(longest)
+        .saturating_add(DRAIN_MARGIN)
+}
+
+/// The next connection to serve: it sets `TCP_NODELAY` on it (D106), the ACKs being small frames that must not
+/// wait for Nagle, and retries after a failed `accept`.
+async fn accept(listener: &TcpListener) -> TcpStream {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _peer)) => {
+                if let Err(error) = stream.set_nodelay(true) {
+                    tracing::warn!(%error, "cannot set TCP_NODELAY on a connection");
+                }
+                return stream;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot accept a connection");
+                sleep(ACCEPT_BACKOFF).await;
+            }
+        }
+    }
+}
+
+/// Logs how a connection task ended, if it did not end well.
+fn log_ended(connection: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = connection {
+        tracing::error!(%error, "a connection task failed");
+    }
+}
+
+/// Waits for `connections` for at most `budget`, then aborts the rest; returns how many it cut: a task that ended
+/// before the abort reached it is not one.
+async fn drain(connections: &mut JoinSet<()>, budget: Duration) -> usize {
+    let finished = timeout(budget, async {
+        while let Some(ended) = connections.join_next().await {
+            log_ended(ended);
+        }
+    })
+    .await;
+    if finished.is_ok() {
+        return 0;
+    }
+    connections.abort_all();
+    let mut cut = 0_usize;
+    // A task that ended by itself in the instant between the timeout and the abort ended well, or panicked, which the
+    // panic hook has said: neither is a connection that was cut.
+    while let Some(ended) = connections.join_next().await {
+        if ended.is_err_and(|error| error.is_cancelled()) {
+            cut = cut.saturating_add(1);
+        }
+    }
+    cut
+}
+
+/// Serves `listener` until `shutdown` is cancelled, then drains. Each connection gets a number from 1, in the order
+/// of the accepts (D100), and at most `max_in_flight` NOTIFYs in flight (D103).
+pub async fn run<S>(
+    listener: TcpListener,
+    runtime: Arc<S>,
+    max_in_flight: NonZeroUsize,
+    budget: Duration,
+    shutdown: CancellationToken,
+) where
+    S: Submit + Send + 'static,
+{
+    let mut connections = JoinSet::new();
+    let mut number: u64 = 0;
+    loop {
+        tokio::select! {
+            // Once it is cancelled, no connection is accepted.
+            biased;
+            () = shutdown.cancelled() => break,
+            stream = accept(&listener) => {
+                number = number.wrapping_add(1);
+                let (runtime, shutdown) = (Arc::clone(&runtime), shutdown.clone());
+                connections.spawn(async move {
+                    if let Err(error) =
+                        connection::serve(stream, number, &*runtime, max_in_flight, &shutdown, budget)
+                            .await
+                    {
+                        tracing::warn!(connection = number, %error, "a connection failed");
+                    }
+                });
+            }
+            Some(ended) = connections.join_next() => log_ended(ended),
+        }
+    }
+    drop(listener);
+    let cut = drain(&mut connections, budget).await;
+    if cut > 0 {
+        tracing::warn!(
+            cut,
+            "connections still open after the drain budget were cut"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;
