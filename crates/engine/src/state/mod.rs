@@ -121,13 +121,18 @@ pub(crate) struct Collections<'a> {
     content_type_seen: bool,
 }
 
+/// Room for every scalar a transaction sets, so that `scalars` is allocated once: eight from the start, eight from
+/// the request line, `MATCHED_VAR` and `MATCHED_VAR_NAME`, and five from the body. Were a writer added, the vector would
+/// only grow.
+const SCALARS: usize = 23;
+
 impl<'a> Collections<'a> {
     fn new(snapshot: &'a Snapshot, connection: &Connection, argument_limit: NonZeroUsize) -> Self {
         let mut ids = Ids::default();
         let tx = Tx::new(snapshot, &mut ids);
         let mut collections = Self {
             ids,
-            scalars: Vec::new(),
+            scalars: Vec::with_capacity(SCALARS),
             args_get: Entries::default(),
             args_post: Entries::default(),
             xml: Entries::default(),
