@@ -1,6 +1,6 @@
 # Research: CRS regexes on the Rust `regex` crate
 
-Status: decided in D8, D36, D45.
+Status: decided in D8, D36, D45; D122 drops D36's `m`.
 
 The CRS contribution guidelines forbid lookaround, backreferences, possessive
 quantifiers and atomic groups, "to ensure compatibility with non-backtracking
@@ -49,7 +49,7 @@ The remaining question is semantics, not syntax:
 - Decided in D8: byte mode plus the `\x{HH}` rewrite. parapet left Unicode
   on; zentinel uses byte mode.
 - `(?m)`: ModSecurity does not set it; Coraza does. Decided in D36: follow
-  Coraza.
+  Coraza. Coraza v3.9.0 drops it (ADR-0076), and D122 follows.
 
 ## Raw regex throughput: Rust vs Go
 
