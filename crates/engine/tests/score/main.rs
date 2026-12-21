@@ -400,7 +400,7 @@ fn mix(parts: &[u64]) -> u64 {
 }
 
 #[test]
-#[ignore = "M2.4 areas 4, 5, 7: REQUEST_URI decoded once, CONNECT and # targets (4), multipart and XML bodies (5, 7)"]
+#[ignore = "M2.4 areas 5, 7: multipart and XML bodies"]
 fn regression_requests_score_as_coraza_scores_them() {
     let Some(stages) = stages() else { return };
     if !ready() {
@@ -461,7 +461,7 @@ fn matrix(payloads: &[Payload], sample: u64) -> (Vec<(Case, Request)>, usize) {
 }
 
 #[test]
-#[ignore = "M2.4 areas 4, 5, 7: REQUEST_URI decoded once, CONNECT and # targets (4), multipart and XML bodies (5, 7)"]
+#[ignore = "M2.4 areas 5, 7: multipart and XML bodies"]
 fn mutated_payloads_in_every_placement_score_as_coraza_scores_them() {
     let Some(stages) = stages() else { return };
     if !ready() {
