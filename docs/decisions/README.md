@@ -42,7 +42,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D31 [operations](operations.md) (amends D13; amended by D69, D103, D111): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
 - D32 [operations](operations.md) (amended by D40, D41, D85): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md) (amended by D42, D49, D112): performance targets relative to coraza-spoa, measured by `bench/`
-- D34 [conformance](conformance.md) (amended by D52, D67, D109): compatible means the engine check, the HAProxy check and score parity with Coraza
+- D34 [conformance](conformance.md) (amended by D52, D67, D109, D116): compatible means the engine check, the HAProxy check and score parity with Coraza
 - D35 [engine](engine.md) (amended by D92, D100): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
 - D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md) (amended by D108): fail closed on an agent error, whatever the application (the `modsecurity-on-error` key through n42-gateway)
@@ -60,7 +60,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D49 [build](build.md) (amends D23, D27, D33): targets are `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` only; no glibc build ships
 - D50 [engine](engine.md) (amended by D53, D87): SecLang is the only rule input; the compiled program stays internal, unstable and never serialized; the frontend seam stays pluggable
 - D51 [engine](engine.md) (amends D12): borrow, don't copy, on the request path; `zerocopy` byte views where a copy disappears; optimisation only against a profile
-- D52 [conformance](conformance.md) (amends D21, D34; amended by D88): what passes in the in-process runner: ids logged, `status`-only tests pending, Coraza's overrides applied, passes split into confirmed and vacuous, a checked-in skip list (what transport made true) and an exact baseline of passing tests that only ratchets up
+- D52 [conformance](conformance.md) (amends D21, D34; amended by D88, D116): what passes in the in-process runner: ids logged, `status`-only tests pending, Coraza's overrides applied, passes split into confirmed and vacuous, a checked-in skip list (what transport made true) and an exact baseline of passing tests that only ratchets up
 - D53 [engine](engine.md) (amends D50; amended by D66, D87): the parser's shape: a private owned typed AST, `CompileError` with `Unsupported`, `Syntax` and `Unresolved`, and a two-method `Resolver`
 - D54 [engine](engine.md) (amends D9; amended by D61, D64, D66): the compile model: one op per rule per phase, chains folded, `skipAfter` a forward count of ops, interned chains, templates and regexes, `SecDefaultAction` merged, exclusions applied as loaded, the constant `SecAction` prefix of phase 1 run once into a `TX` snapshot
 - D55 [engine](engine.md) (amends D10, D58): the twenty-one transformations of the CRS ported byte for byte from Coraza (`sha1` through the `sha1` crate); `Transformed { value: Cow, changed }`, Coraza's flag kept as is; `multiMatch` tries the input and each value a changing step made
@@ -123,4 +123,5 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D113 [conformance](conformance.md): `docs/research/crs-inventory.md` keeps its counts from `5623d6e4c`; at the pin, v4.31.0, its script finds the same features with some counts lower, by one to eight; a CRS bump reruns it and the note changes when a feature does
 - D114 [conformance](conformance.md): no oracle op for the `changed` flag or `multiMatch` candidates and no `@pm` overlap mutation; score parity is their differential until a difference traces to one
 - D115 [engine](engine.md): folding the constant paranoia gates, a literal set for the prefilter and `smallvec` in libinjection wait for M3's profile (D51)
+- D116 [conformance](conformance.md) (amends D34, D52): `920430-5` judged in process on CRS's `expect_ids` instead of Coraza's status-only override, its `expect_error` ignored, through `crs_expectations:` in `conformance/skip.yaml`; an entry needs an override; 5,160 passing
 - D119 [engine](engine.md) (amends D56): a capturing `@rx` asks `is_match` first and builds its slot table only for a value it matches; a miss allocates nothing

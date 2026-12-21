@@ -22,6 +22,11 @@ pub enum RunError {
     /// An override names a test the run does not select: a typo, or a test a CRS bump removed.
     #[error("overrides: {0} is not a selected test")]
     UnknownOverride(TestId),
+    /// A test judged on CRS's expectation that no override names: there is no override to set aside, or a CRS bump
+    /// removed the test or its override (D116). An override names only selected tests, so this covers an unselected
+    /// one too.
+    #[error("skip list: {0} is judged on CRS's expectation, but no override names it")]
+    NotOverridden(TestId),
 }
 
 /// Pass, fail and skip counts.
@@ -83,13 +88,24 @@ pub struct ExcludedReport {
     pub tests: usize,
 }
 
-/// A test on the skip list.
+/// A test of `conformance/skip.yaml`, skipped or judged on CRS's expectation.
 #[derive(Debug, Serialize)]
-pub struct SkippedReport {
+pub struct EntryReport {
     /// `<rule id>-<test id>`.
     pub test: String,
     /// Why.
     pub reason: String,
+}
+
+impl EntryReport {
+    fn all<'a>(entries: impl Iterator<Item = (TestId, &'a str)>) -> Vec<Self> {
+        entries
+            .map(|(id, reason)| Self {
+                test: id.to_string(),
+                reason: reason.to_owned(),
+            })
+            .collect()
+    }
 }
 
 /// A failed test.
@@ -113,7 +129,9 @@ pub struct Report {
     /// What was left out of the selection.
     pub excluded: Vec<ExcludedReport>,
     /// The skip list, as applied.
-    pub skipped: Vec<SkippedReport>,
+    pub skipped: Vec<EntryReport>,
+    /// The tests judged on CRS's expectation instead of Coraza's override (D116).
+    pub crs_expectations: Vec<EntryReport>,
     /// The counts over the selection.
     pub total: Counts,
     /// Tests that expect a `status` the runner did not compare (D52; M0.8).
@@ -136,7 +154,8 @@ impl Report {
     /// # Errors
     ///
     /// Returns [`RunError::UnknownSkip`] or [`RunError::UnknownOverride`] if the skip list or the overrides name a
-    /// test that is not selected.
+    /// test that is not selected, and [`RunError::NotOverridden`] if a test judged on CRS's expectation has no
+    /// override.
     pub fn run(
         corpus: &Corpus,
         program: &Program,
@@ -150,6 +169,12 @@ impl Report {
         }
         if let Some(id) = overrides.targets().find(|&id| !is_selected(id)) {
             return Err(RunError::UnknownOverride(id));
+        }
+        if let Some((id, _)) = skip
+            .crs_expectations()
+            .find(|&(id, _)| !overrides.targets().any(|target| target == id))
+        {
+            return Err(RunError::NotOverridden(id));
         }
 
         let mut total = Counts::default();
@@ -166,7 +191,7 @@ impl Report {
                 total.skipped += 1;
                 continue;
             }
-            let result = run_test(program, *test, overrides);
+            let result = run_test(program, *test, overrides, skip.expectation(test.id()));
             status_unchecked += u32::from(result.status_unchecked);
             overrides_applied += u32::from(result.overridden);
             match result.outcome {
@@ -211,13 +236,8 @@ impl Report {
                     tests: e.tests,
                 })
                 .collect(),
-            skipped: skip
-                .iter()
-                .map(|(id, reason)| SkippedReport {
-                    test: id.to_string(),
-                    reason: reason.to_owned(),
-                })
-                .collect(),
+            skipped: EntryReport::all(skip.iter()),
+            crs_expectations: EntryReport::all(skip.crs_expectations()),
             total,
             status_unchecked,
             overrides_applied,
@@ -261,6 +281,9 @@ impl Report {
         }
         for s in &self.skipped {
             let _ = writeln!(out, "skipped {}: {}", s.test, s.reason);
+        }
+        for c in &self.crs_expectations {
+            let _ = writeln!(out, "judged on CRS's expectation {}: {}", c.test, c.reason);
         }
         let mut groups: BTreeMap<&str, Counts> = BTreeMap::new();
         for (path, c) in &self.files {
