@@ -11,9 +11,9 @@
 //! # What a transformation returns
 //!
 //! [`Transformed`] holds the output and Coraza's `changed` flag. The two are separate because Coraza's flag is not
-//! "the bytes differ": `urlDecode` sets it whenever the input holds a `%` or a `+`, `htmlEntityDecode` compares
-//! lengths, and `removeWhitespace` leaves it unset when it only turns an invalid byte into `U+FFFD`. `multiMatch`
-//! reads the flag ([`changed_steps`]), so it is kept as Coraza computes it. The output borrows from the input when no copy was
+//! "the bytes differ": `urlDecode` sets it whenever the input holds a `%` or a `+`, `cssDecode` whenever it holds a
+//! backslash, and `base64Decode` always. `multiMatch` reads the flag ([`changed_steps`]), so it is kept as Coraza
+//! computes it. The output borrows from the input when no copy was
 //! needed (D7, D51).
 //!
 //! # No panics
