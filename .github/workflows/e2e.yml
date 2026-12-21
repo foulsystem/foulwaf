@@ -1,0 +1,66 @@
+name: e2e
+
+# The HTTP check (D109): `just e2e` runs CRS's request-side regression tests with go-ftw through HAProxy 3.2 and the
+# agent's musl build, on both architectures (D49), on a pull request that touches what the binary is built from (the
+# agent, the runtime, the engine, the workspace and cargo config, the lock, the toolchain), the configs or the CRS, and
+# on demand. Informational: outside `required`. On a failure, target/e2e (the audit log, go-ftw's and
+# the containers' output) is uploaded. The go-ftw pin below is the one source of it: the recipe reads it from here,
+# and HAProxy's from `haproxy.yml`.
+on:
+  pull_request:
+    paths:
+      - "apps/spoa/**"
+      - "crates/engine/**"
+      - "crates/runtime/**"
+      - "e2e/**"
+      - third_party/**
+      - ".cargo/**"
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - justfile
+      - .github/workflows/e2e.yml
+      - .github/workflows/haproxy.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    steps:
+      # Egress audited for now; blocked, with this job's endpoints listed, once they are known (D94).
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - run: just e2e
+        env:
+          # renovate: datasource=docker depName=ghcr.io/coreruleset/go-ftw
+          GO_FTW_VERSION: "2.8.0@sha256:ff62bbaaa8f78ad32d223e9d4e9598d39df91987de352e03dca7f858e94deba4"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.runner }}
+          path: target/e2e
+          if-no-files-found: ignore
+          retention-days: 14

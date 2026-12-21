@@ -325,6 +325,7 @@ dependencies = [
  "metrics",
  "oneshot",
  "proptest",
+ "regex",
  "serde",
  "serde-saphyr",
  "serde_json",

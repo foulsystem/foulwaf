@@ -160,6 +160,44 @@ musl target mode="test":
             "$bin" --version
         '
 
+# The HTTP check (D109): go-ftw sends CRS's request-side regression tests through HAProxy 3.2 to the agent and reads
+# the verdicts from its audit log, in the composition of `e2e/compose.yaml`, after the musl build of the host's
+# architecture. The images are the pins of `haproxy.yml` (HAProxy) and `e2e.yml` (go-ftw). The logs land in
+# target/e2e. Arguments go to `ftw run`: just e2e --include '^(911100|920100|930100|932100|942100)-'
+[positional-arguments]
+e2e *args: (musl arch() + "-unknown-linux-musl" "build")
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Exports $1, from the environment or from the workflow `$2` that pins it; fails if neither has it.
+    pin() {
+        local value="${!1:-}"
+        if [[ -z "$value" ]]; then value="$(grep -m1 "$1:" "$2" | cut -d'"' -f2 || true)"; fi
+        if [[ -z "$value" ]]; then echo "e2e: $1 is not set and not pinned in $2" >&2; exit 1; fi
+        export "$1=$value"
+    }
+    pin HAPROXY_VERSION .github/workflows/haproxy.yml
+    pin GO_FTW_VERSION .github/workflows/e2e.yml
+    export FOULWAF_MUSL_TARGET="{{ arch() }}-unknown-linux-musl" E2E_USER="$(id -u):$(id -g)"
+    out=target/e2e
+    rm -rf "$out"
+    mkdir -p "$out/logs"
+    # go-ftw opens the log before the first line is written.
+    : > "$out/logs/audit.log"
+    compose=(docker compose -f e2e/compose.yaml)
+    trap '"${compose[@]}" logs --no-color agent haproxy > "$out/compose.log" 2>&1 || true
+        "${compose[@]}" down --volumes --remove-orphans > /dev/null 2>&1 || true' EXIT
+    "${compose[@]}" up --build --detach agent haproxy
+    "${compose[@]}" run --rm ftw check --config /ftw.yml --dir /regression/tests
+    start=$SECONDS
+    status=0
+    # The marker retries cover a slow first evaluation. No --overrides: CRS's own expectations apply (D109).
+    "${compose[@]}" run --rm ftw run --config /ftw.yml --dir /regression/tests \
+        --wait-for-host http://haproxy:8080/ \
+        --wait-for-expect-status-code 200 --wait-for-timeout 60s --max-marker-retries 50 --read-timeout 10s \
+        --show-failures-only "$@" 2>&1 | tee "$out/ftw.log" || status=$?
+    echo "e2e: go-ftw ran for $((SECONDS - start)) s, exit $status"
+    exit "$status"
+
 # Build, vet and test the Go oracle (D22). Without Go it says so and succeeds locally, so `just check` still runs; with
 # the `CI` environment variable set, a missing Go fails: CI never skips the oracle.
 oracle:

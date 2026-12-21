@@ -33,5 +33,11 @@
             "matchPackageNames": ["github.com/corazawaf/coraza/v3"],
             "automerge": false,
         },
+        {
+            "description": "The in-process runner builds its requests as go-ftw v2.8.0 does (D52): a new go-ftw may send other bytes than the runner, so a person reviews its pull request against both checks, never automerged (D109).",
+            "matchDatasources": ["docker"],
+            "matchPackageNames": ["ghcr.io/coreruleset/go-ftw"],
+            "automerge": false,
+        },
     ],
 }
