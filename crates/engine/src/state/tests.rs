@@ -636,7 +636,10 @@ fn first_value_follows_the_macro_expansion() {
     c.add_header(b"Host", b"example.com");
     c.add_post_argument(Cow::Borrowed(b""), Cow::Borrowed(b"nameless"));
     c.add_post_argument(Cow::Borrowed(b"Body"), Cow::Borrowed(b"3"));
-    c.record_match(Variable::Args, b"Foo", b"1");
+    c.record_match(
+        Collections::matched_name(Variable::Args, b"Foo"),
+        b"1".to_vec(),
+    );
     let read =
         |variable, key: Option<&[u8]>| c.first_value(variable, key).map(|value| text(&value));
     // Keyed: the first value under the key, whatever the case of the key.
@@ -684,10 +687,26 @@ fn a_match_sets_matched_var_and_its_name() {
     let snap = Snapshot::new();
     let mut c = Collections::new(&snap, &connection(), limit(1000));
     assert_eq!(one(&c, Variable::MatchedVar), "");
-    c.record_match(Variable::Args, b"Foo", b"attack");
+    c.record_match(
+        Collections::matched_name(Variable::Args, b"Foo"),
+        b"attack".to_vec(),
+    );
     assert_eq!(one(&c, Variable::MatchedVar), "attack");
     assert_eq!(one(&c, Variable::MatchedVarName), "ARGS:Foo");
-    c.record_match(Variable::RequestMethod, b"", b"GET");
+    let matched_var = target(Variable::MatchedVar);
+    let identity = |c: &Collections<'_>| {
+        let mut out = Vec::new();
+        c.select(&matched_var, &[], &mut out);
+        out.first().and_then(|s| s.id)
+    };
+    let before = identity(&c);
+    c.record_match(
+        Collections::matched_name(Variable::RequestMethod, b""),
+        b"GET".to_vec(),
+    );
+    // Written over the previous match, in its buffers, under a new identity for the transform cache.
+    assert_ne!(before, identity(&c));
+    assert_eq!(one(&c, Variable::MatchedVar), "GET");
     assert_eq!(one(&c, Variable::MatchedVarName), "REQUEST_METHOD");
     assert_eq!(
         select(&c, &target(Variable::MatchedVars), &[]),

@@ -226,21 +226,48 @@ impl<'a> Collections<'a> {
         self.tx.reset_captures(&mut self.ids);
     }
 
+    /// The name a match of `variable` at `key` records ([`Collections::record_match`]): `NAME`, or `NAME:key` for a
+    /// variable with a key, with the key as the request spelled it.
+    pub(crate) fn matched_name(variable: Variable, key: &[u8]) -> Vec<u8> {
+        let prefix = variable.name().as_bytes();
+        if key.is_empty() {
+            return prefix.to_vec();
+        }
+        let mut name = Vec::with_capacity(prefix.len().saturating_add(1).saturating_add(key.len()));
+        name.extend_from_slice(prefix);
+        name.push(b':');
+        name.extend_from_slice(key);
+        name
+    }
+
     /// Records a match for `MATCHED_VAR`, `MATCHED_VAR_NAME` and `MATCHED_VARS`
     /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`, `matchVariable`).
     ///
-    /// The name is `NAME`, or `NAME:key` for a variable with a key, with the key as the request spelled it. The
-    /// value is the one the operator matched: a transformed value if a `t:` changed it, so it is copied.
-    pub(crate) fn record_match(&mut self, variable: Variable, key: &[u8], value: &[u8]) {
-        let mut name = variable.name().as_bytes().to_vec();
-        if !key.is_empty() {
-            name.push(b':');
-            name.extend_from_slice(key);
-        }
-        self.set_scalar(Variable::MatchedVar, Cow::Owned(value.to_vec()));
-        self.set_scalar(Variable::MatchedVarName, Cow::Owned(name.clone()));
+    /// `name` is [`Collections::matched_name`]'s. The value is the one the operator matched: a transformed value if a
+    /// `t:` changed it, so the evaluator copied it. `MATCHED_VARS` keeps both; `MATCHED_VAR` and `MATCHED_VAR_NAME` copy
+    /// them into the buffers of the previous match (D51).
+    pub(crate) fn record_match(&mut self, name: Vec<u8>, value: Vec<u8>) {
+        self.copy_to_scalar(Variable::MatchedVar, &value);
+        self.copy_to_scalar(Variable::MatchedVarName, &name);
         self.matched_vars
-            .push(&mut self.ids, Cow::Owned(name), Cow::Owned(value.to_vec()));
+            .push(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
+    }
+
+    /// Sets `variable` to a copy of `value`, made in the buffer of its current value when that one is owned.
+    fn copy_to_scalar(&mut self, variable: Variable, value: &[u8]) {
+        match self
+            .scalars
+            .iter_mut()
+            .find(|(known, _)| *known == variable)
+        {
+            Some((_, stored)) => {
+                let buffer = stored.value.to_mut();
+                buffer.clear();
+                buffer.extend_from_slice(value);
+                stored.id = self.ids.next();
+            }
+            None => self.set_scalar(variable, Cow::Owned(value.to_vec())),
+        }
     }
 
     /// Empties `MATCHED_VARS`: Coraza does it once before each rule, when the previous one left something

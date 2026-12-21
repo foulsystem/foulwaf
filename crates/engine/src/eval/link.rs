@@ -7,7 +7,7 @@ use super::{Buffers, Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
 use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
-use crate::seclang::{Ctl, Variable};
+use crate::seclang::Ctl;
 use crate::state::select::Selected;
 use crate::state::{Collections, State};
 use crate::transaction::Error;
@@ -17,8 +17,8 @@ use crate::transform::{TransformCache, Transformation, apply_chain, changed_step
 /// collections mutably (D57).
 #[derive(Debug)]
 pub(super) struct Hit {
-    variable: Variable,
-    key: Vec<u8>,
+    /// What `MATCHED_VAR_NAME` becomes: [`Collections::matched_name`].
+    name: Vec<u8>,
     /// The value the operator matched: transformed, if a `t:` changed it.
     value: Vec<u8>,
     /// The groups of `@rx`, when the link captures.
@@ -200,8 +200,7 @@ fn inspect(
                 let mut captures = Captures::default();
                 if bound.matches(candidate, &mut captures) {
                     hits.push(Hit {
-                        variable: target.variable,
-                        key: value.key.to_vec(),
+                        name: Collections::matched_name(target.variable, value.key),
                         value: candidate.to_vec(),
                         captures: if link.capture {
                             captures.owned()
@@ -220,8 +219,7 @@ fn inspect(
         let mut captures = Captures::default();
         if bound.matches(&transformed, &mut captures) {
             hits.push(Hit {
-                variable: target.variable,
-                key: value.key.to_vec(),
+                name: Collections::matched_name(target.variable, value.key),
                 value: transformed.to_vec(),
                 captures: if link.capture {
                     captures.owned()
@@ -273,9 +271,7 @@ fn replay(
             Err(_) => break,
         }
     }
-    state
-        .collections
-        .record_match(hit.variable, &hit.key, &hit.value);
+    state.collections.record_match(hit.name, hit.value);
     run_effects(compiled, op, link, state, flow)?;
     if single && op.log {
         pick_message(compiled, op, state, flow, picked)?;
