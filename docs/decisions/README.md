@@ -3,7 +3,8 @@
 Each decision has three parts: the choice (**Decision**), its reasons (**Because**) and the condition for reopening it (**Revisit when**); it may add what it costs (**Cost**), what was **Measured** and what is **Out of scope**. A new decision goes in its topic's file under the number after the highest below, and gets a line below. Numbers are never reused, and gaps stay unfilled.
 
 - **Replacing a decision:** mark the old one `superseded by Dn` in its header.
-- **Amending a decision:** name the amendment in both headers (`amends Dn` in the new one, `amended by Dn` in the old one).
+- **Amending a decision:** write a new decision and name the amendment in both headers (`amends Dn` in the new one, `amended by Dn` in the old one). The old decision's body stays as it was.
+- **Parallel branches:** each branch open at the same time takes its own range of numbers; a branch that merges after another took its numbers renumbers before it merges.
 - **Index line:** each line below gives the topic file, a gist, and the same header note.
 
 Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
