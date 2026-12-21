@@ -9,7 +9,7 @@ use crate::transform::Transformation;
 
 impl<'a> Collections<'a> {
     /// `ProcessURI`: sets the request line variables from the method, the target and the protocol
-    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:861-913`), and fills `ARGS_GET` from the query string.
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:989-1073`), and fills `ARGS_GET` from the query string.
     ///
     /// The protocol is whatever the client sent (`HTTP/1.1`), and may be empty; `REQUEST_LINE` joins the three with
     /// single spaces, so an empty protocol leaves a trailing space, as `fmt.Sprintf("%s %s %s")` does.
@@ -20,7 +20,7 @@ impl<'a> Collections<'a> {
         let line = [method, &b" "[..], uri, &b" "[..], protocol].concat();
         self.set_scalar(Variable::RequestLine, Cow::Owned(line));
 
-        let target = RequestTarget::parse(uri);
+        let target = RequestTarget::parse(method, uri);
         if target.parse_error {
             self.set_scalar(Variable::UriParseError, Cow::Borrowed(b"1"));
         }
