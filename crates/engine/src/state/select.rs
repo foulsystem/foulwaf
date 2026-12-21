@@ -244,12 +244,22 @@ impl<'a> Collections<'a> {
                 push_entries(self.entries(source), names, &filter, out);
             }
             Home::Tx => {
-                for (key, value, id) in self.tx.iter().filter(|(key, ..)| filter.keeps(key)) {
-                    out.push(Selected {
-                        key,
-                        value: Cow::Borrowed(value),
-                        id: Some(id),
-                    });
+                let push = |(key, value, id)| {
+                    if filter.keeps(key) {
+                        out.push(Selected {
+                            key,
+                            value: Cow::Borrowed(value),
+                            id: Some(id),
+                        });
+                    }
+                };
+                match &target.selector {
+                    // `TX` holds each lowercase key once and the compiler lowercased the selector: a lookup, not a
+                    // scan of every key.
+                    Some(Selector::Key(key)) => {
+                        self.tx.entry(key.as_bytes()).into_iter().for_each(push);
+                    }
+                    Some(Selector::Regex(_)) | None => self.tx.iter().for_each(push),
                 }
             }
             Home::ArgsCombinedSize => out.push(Selected {

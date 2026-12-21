@@ -577,6 +577,11 @@ fn tx_lookup_ignores_case_and_selects_by_regex() {
         ]
     );
     assert_eq!(values(&c, &counted(keyed(Variable::Tx, "missing"))), ["0"]);
+    let excepted = without(
+        keyed(Variable::Tx, "inbound_anomaly_score_pl1"),
+        "inbound_anomaly_score_pl1",
+    );
+    assert_eq!(values(&c, &excepted), Vec::<String>::new());
     c.tx_remove(b"OUTBOUND_anomaly_score");
     assert_eq!(select(&c, &matching(Variable::Tx), &regexes).len(), 1);
 }
