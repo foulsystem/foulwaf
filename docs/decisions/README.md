@@ -46,7 +46,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md): fail closed in deny mode (the `modsecurity-on-error` key through n42-gateway), open in detect mode
 - D38 [integration](integration.md) (amended by D92): 403 by default, 400 for rules 200002–200009, 413 for a body over the limit, one HAProxy rule per status
-- D39 [build](build.md) (amends D12; amended by D72): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
+- D39 [build](build.md) (amends D12; amended by D72, D104): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
 - D40 [integration](integration.md) (amends D29, D30, D32; amended by D69, D85): panic isolation, expired-job drop, bounded audit channel, `oneshot` replies
 - D41 [integration](integration.md) (amends D29, D30, D32; amended by D81): `foulwaf-crowdsec` pulls the CrowdSec ban list and denies banned `src-ip` before CRS runs
 - D42 [conformance](conformance.md) (amends D22, D23, D33; amended by D67): no waf-checker in CI; its four ideas (benign near-misses, encoding mutations, placement matrix, payload past the cap) built into D22, D23 and D33
@@ -109,3 +109,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D100 [integration](integration.md) (amends D15, D18, D35): the NOTIFY read as a request: `coraza-req` among others, each argument's type, NULL (a repeat resets), id, target and protocol rules, no `coraza-req` ignored with an empty ACK, truncation from `body-len` and `body-size` alone, fuzzed (`spoa_notify`)
 - D101 [integration](integration.md) (amends D15): the ACK's variables and types as coraza-spoa sets them, `error` codes 2001 to 2008, `rule_ids` always set and cut to fit `max-frame-size`
 - D102 [integration](integration.md) (amends D29): an integration may depend on the engine for types and helpers, never for evaluation; `apps/spoa` trims with `foulwaf_engine::trim_unicode`
+- D104 [build](build.md) (amends D39): a scanning loop advances by a `NonZeroUsize` step, a shrinking slice or an iterator, so that no mutant can stall it

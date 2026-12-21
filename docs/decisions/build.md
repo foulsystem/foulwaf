@@ -67,7 +67,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** agents converge fast against a machine-checkable target and drift without one. Both prior-art engines were AI-assisted: parapet reached about 94% in days and stalled; zentinel needed about 11 months and 17k lines for 97.7%. Review, not typing, is the bottleneck (`docs/roadmap.md`).
 - **Revisit when:** the long tail is done.
 
-## D39: Rust conventions (amends D12; amended by D72)
+## D39: Rust conventions (amends D12; amended by D72, D104)
 
 - **Decision:** following the rs-coding skill (`spnngl/agent-skills:skills/rust/rs-coding`):
   - **Toolchain:** edition 2024 and the `rust-toolchain.toml` pin of D24; a virtual workspace root with `resolver = "3"`.
@@ -257,3 +257,10 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured:** the first run, by hand on 2026-12-20 at `1046f6c`, seventh 4: the first pass took 74 minutes for a shard's 54 mutants and missed 14 there, so it saves little on the engine, whose own tests are most of the workspace's. The second pass compared coloured names (`CARGO_TERM_COLOR=always`) and retested the whole tree until the 350-minute limit; in shard 38, `squash` mutated to return `(0, Vec::leak(vec![0]))` looped, leaking, until the runner shut down.
 - **Cost:** a seventh is cut from the list of the night it runs, so a week's commits can move a mutant out of every seventh, or into two. The badge mixes up to seven commits. `badges` is outside the `main` ruleset.
 - **Revisit when:** a seventh takes more than four hours (more shards a night); the score has settled (fail on a missed mutant in what a night tests).
+
+## D104: Scanning loops that no mutant can stall (amends D39)
+
+- **Decision:** a loop over bytes advances by a `NonZeroUsize` step (`crates/engine/src/step.rs`), by consuming a suffix of its slice (slice patterns, `split_first`, `strip_prefix`) or by an iterator, never by an index that a helper computes. Amends D39's conventions.
+- **Because:** the first nightly runs (D96) timed out on 17 mutants, each a helper that returned a position or a length turned into a constant, so that the loop reading it never advanced; each one cost a shard 300 seconds, twice. A step that cannot be 0, or a slice that only shrinks, leaves a mutant nothing to stall: it changes the output, which the tests see.
+- **Cost:** a port reads less like its Go source where Go steps an index by hand.
+- **Revisit when:** cargo-mutants skips a timed-out mutant cheaply, or a loop cannot be written this way without an allocation (D7).
