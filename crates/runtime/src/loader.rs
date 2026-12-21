@@ -15,6 +15,14 @@ use crate::embedded;
 /// `Include` in them is read from the config file's directory.
 const INLINE_PREFIX: &str = "config:";
 
+/// The prefix of the source name of the directives of an application file: `file:<path>` and `DIRECTIVES_SUFFIX`. A
+/// relative `Include` in them is read from that file's directory (D107).
+const FILE_PREFIX: &str = "file:";
+
+/// The end of that source name. The engine reports `{name}:{line}` with a line of the `directives`, which is not a
+/// line of the YAML file: the suffix keeps the name from reading as a position in it (D107).
+const DIRECTIVES_SUFFIX: &str = "#directives";
+
 /// A SHA-256: of the config file and of every file the load read (D31).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ContentHash([u8; 32]);
@@ -43,7 +51,7 @@ impl fmt::Debug for ContentHash {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LoadError {
-    /// The config file could not be read or parsed.
+    /// The config file, or an application file it names, could not be read or parsed.
     #[error(transparent)]
     Config(#[from] ConfigError),
     /// An application's directives did not compile. The error names the file and line.
@@ -197,7 +205,14 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
     let mut applications = Vec::with_capacity(file.config().applications.len());
     let mut warnings: Vec<Warning> = config_warnings(file).collect();
     for app in &file.config().applications {
-        let name = format!("{INLINE_PREFIX}{}", app.name);
+        let name = match &app.file {
+            Some(app_file) => {
+                let path = app_file.path.to_string_lossy();
+                resolver.record(&path, &app_file.bytes);
+                format!("{FILE_PREFIX}{path}{DIRECTIVES_SUFFIX}")
+            }
+            None => format!("{INLINE_PREFIX}{}", app.name),
+        };
         let source = Source {
             name: &name,
             text: app.directives.as_bytes(),
@@ -315,7 +330,11 @@ impl<'a> DiskAndEmbedded<'a> {
 
     /// The directory a relative name in the file `from` is relative to.
     fn base(&self, from: &str) -> String {
-        if (from.starts_with('@') || from.starts_with('/'))
+        let (from, in_file) = match from.strip_prefix(FILE_PREFIX) {
+            Some(path) => (path, true),
+            None => (from, false),
+        };
+        if (in_file || from.starts_with('@') || from.starts_with('/'))
             && let Some((dir, _)) = from.rsplit_once('/')
         {
             return dir.to_owned();
@@ -361,7 +380,7 @@ impl Resolver for DiskAndEmbedded<'_> {
             _ => Vec::new(),
         };
         if found.is_empty() {
-            if from.starts_with(INLINE_PREFIX) {
+            if from.starts_with(INLINE_PREFIX) || from.starts_with(FILE_PREFIX) {
                 self.unmatched
                     .borrow_mut()
                     .get_or_insert_with(|| pattern.to_owned());

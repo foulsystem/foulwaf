@@ -37,7 +37,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D27 [build](build.md) (amended by D49, D72, D74, D75, D94): CI grows with the code; shared workflows first
 - D28 [build](build.md): how agent-written changes are scoped and reviewed
 - D29 [integration](integration.md) (amended by D40, D41, D69, D102): integration-neutral engine, shared `foulwaf-runtime`, one thin app per integration
-- D30 [operations](operations.md) (amended by D40, D41, D77, D85, D87, D103): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
+- D30 [operations](operations.md) (amended by D40, D41, D77, D85, D87, D103, D107): one YAML file, a superset of coraza-spoa's, parsed into typed values; pinned CRS embedded
 - D31 [operations](operations.md) (amends D13; amended by D69, D103): reload on SIGHUP or when the content SHA-256 changes; atomic swap, old program kept on failure; every audit line carries the hash
 - D32 [operations](operations.md) (amended by D40, D41, D85): metrics through `metrics` (Prometheus exporter in the apps), logs through `tracing`; nothing in the engine
 - D33 [conformance](conformance.md) (amended by D42, D49): performance targets relative to coraza-spoa, measured by `bench/`
@@ -113,3 +113,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D104 [build](build.md) (amends D39): a scanning loop advances by a `NonZeroUsize` step, a shrinking slice or an iterator, so that no mutant can stall it
 - D105 [build](build.md) (amends D72): Valgrind from `ghcr.io/spnngl/images/valgrind`, pinned by digest, extracted onto the runner with `libc6-dbg`; the benchmarks take it the same way
 - D106 [integration](integration.md) (amends D14, D17, D83, D84, D103): the process: hand-rolled arguments, TCP only, SIGHUP reload (coalesced), a SIGTERM drain that answers until idle, then a lingering close, bounded by `queue_timeout` + `evaluation_timeout`, a second signal exits 1, `/healthz` `/readyz` `/metrics` on hyper
+- D107 [operations](operations.md) (amends D30): an `applications[]` entry may be `file: <path>`, one application in a YAML file of its own, with the keys of an inline one; `file` is relative to the config's directory and an `Include` in it to the application file's; no glob; the files are inputs of the load (D31)

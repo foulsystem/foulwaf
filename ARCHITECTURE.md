@@ -30,7 +30,8 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *transformation chain* | The ordered `t:` list of a rule; interned at compile time and the key of the per-transaction cache (D10). |
 | *anomaly score* | The sum CRS keeps in `TX:inbound_anomaly_score_pl*`; rule 949110 blocks when it reaches the threshold. |
 | *runtime* | The `foulwaf-runtime` layer: config, loading and reload, evaluation pool, audit log, verdict summary, metrics (D29). Say *async executor* for tokio and the like, and *per-request (`ctl:`)* for rule changes made during a transaction. |
-| *application* | A named rule set in the config (`applications[]`, D30), compiled into one program; a request is evaluated by the application a route, the integration or `default_application` chooses (D77). |
+| *application* | A named rule set in the config (`applications[]`, D30), written there or in an *application file*, compiled into one program; a request is evaluated by the application a route, the integration or `default_application` chooses (D77). |
+| *application file* | A YAML file that holds one application, named by `file:` in an entry of `applications[]`; an input of the load, like the config file (D107). |
 | *route* | An entry of `routes:` that chooses the application of the requests it matches, first match wins (D77). |
 | *shadow evaluation* | An evaluation of a request by a route's `shadow` application, besides the routed one, whose verdict is logged and never returned (D78). |
 | *ruleset* | Our description of a rule set: settings, rules and markers, resolved and typed, written as JSON lines; what a frontend produces and the compiler reads, and an input too (D87). |

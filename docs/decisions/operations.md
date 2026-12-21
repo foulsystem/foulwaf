@@ -8,17 +8,17 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107)
 
-- **Decision:** the agent reads one YAML file, given by `--config`. It accepts coraza-spoa's keys with the same meaning:
+- **Decision:** the agent reads one YAML file, given by `--config`, and the application files it names (D107). It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
   - `default_application`, and `applications[]` with `name` and `directives` (inline SecLang).
 
   The integration supplies the application name with each request (over SPOE, the `app` argument, D15). A request naming an unknown application uses `default_application`; without one, the request fails with `error` set. coraza-spoa keys that mean nothing here (`response_check`, `transaction_ttl_ms`, `log_file`, per-application `log_*`) are accepted with a warning. foulwaf's own keys sit at the top level: `workers`, `queue_size`, `max_in_flight` (D103), `queue_timeout` (D40), `evaluation_timeout` and `on_timeout` (D85, also per application), `audit_log`, `metrics.bind`, `reload.check_interval` (D31), `crowdsec` (D41, only with the `crowdsec` feature). Any other key is an error, and so is a value of the wrong type.
 
-  The file is parsed into typed values at the boundary: `Config` deserialises through `#[serde(try_from = "RawConfig")]`, and `RawConfig` is `#[serde(deny_unknown_fields)]`, with each ignored coraza-spoa key declared as `Option<serde::de::IgnoredAny>` (present means warn). Fields are typed: `bind` as `Bind::{Unix(PathBuf), Tcp(SocketAddr)}`, `workers` and `queue_size` as `NonZeroUsize`, durations as `Duration`.
+  The file is parsed into typed values at the boundary: `RawConfig` is `#[serde(deny_unknown_fields)]`, with each ignored coraza-spoa key declared as `Option<serde::de::IgnoredAny>` (present means warn), and `Config` is built from it, after the files of D107 are read. Fields are typed: `bind` as `Bind::{Unix(PathBuf), Tcp(SocketAddr)}`, `workers` and `queue_size` as `NonZeroUsize`, durations as `Duration`.
 
-  `Include @coraza.conf-recommended`, `@crs-setup.conf.example` and `@owasp_crs/<file or glob>` resolve to copies of those files, at the CRS tag the conformance suite runs (D21), compiled into the binary. Any other `Include` path is read from disk, relative to the config file.
+  `Include @coraza.conf-recommended`, `@crs-setup.conf.example` and `@owasp_crs/<file or glob>` resolve to copies of those files, at the CRS tag the conformance suite runs (D21), compiled into the binary. Any other `Include` path is read from disk, relative to the file that holds the directives: the config file, or an application file (D107).
 - **Because:** an existing coraza-spoa config then runs unchanged, which completes D15's drop-in story for the A/B test (D19). Rejecting unknown keys follows D2: a typo must fail at load, not silently disable something. The embedded CRS is exactly the one the conformance suite runs.
 - **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
@@ -240,3 +240,17 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** D82 alone misses the typo it was written for. `third_party/coraza.conf-recommended:34-135` holds eight `SecRule` of phases 1 and 2 and `third_party/coreruleset/crs-setup.conf.example:947` (CRS v4.31.0) a `SecAction` of phase 1, so `Include @owasp_crs/*.cof` after them compiles a program with request operations and without CRS. CRS's own plugin globs (`plugins/*-before.conf`) sit inside its files and match nothing until a plugin is installed, so they cannot fail.
 - **Cost:** an operator who writes an empty glob in `directives` on purpose, such as `Include plugins/*-before.conf` before installing a plugin, gets a load error and must drop the line until the plugin exists.
 - **Revisit when:** a deployment needs an empty glob in its `directives`, or a plugin directory is meant to start empty.
+
+## D107: An application may live in a file of its own (amends D30)
+
+- **Decision:** an entry of `applications[]` is either an application written in the config file, as D30 says, or `file: <path>`, which names a YAML file holding exactly one application, an *application file*.
+  - **Path:** relative to the directory of the config file, or absolute. It is joined as written, with no normalisation and no symlink check, and must name a regular file. A `file` with no path (`file:`, `file: ''`) is an error, and so is any other key beside `file` in an entry.
+  - **Content:** the keys of an inline application, with `name` required in the file, so that it can be grepped. A `file` key in an application file is an unknown key. A top-level `evaluation_timeout` or `on_timeout` (D85) applies to an application file as to an inline one.
+  - **Mixing:** the two forms may share one list. `applications` keeps list order, and a name is unique across both: the error is raised at the later entry, names its file, and names the file of the first.
+  - **Directives:** a relative `Include` in an application file's `directives` is relative to the directory of that file, not of the config file; in an inline application it stays relative to the config file (D30). D91's check applies to both.
+  - **Errors:** an error names the file at fault, the config or the application file, and the line of the entry or key at fault. The engine reports a compile error as `{file}:{line}` with a line of the `directives`, so an application file's directives are named `file:<path>#directives`: the line does not read as a line of the YAML file.
+  - **Reload:** an application file is an input of the load, named by its path (D31): a reload and a poll read it again, so a change to it alone moves the hash, and a broken or missing one fails the reload and keeps the old state.
+  - **No glob, no directory:** each application is listed by its path.
+- **Because:** the user asked that the central YAML take paths to the other files, to keep a config of many applications readable and each application owned, reviewed and reloaded on its own. An explicit list keeps the order of the applications and the choice of the default (D30), the routes (D77) and the shadows (D78) readable in one place. A glob would load whatever a directory holds: a file left behind enlarges the config, a typo that matches nothing loads no application and no error, which is the failure D82 and D91 exist to refuse.
+- **Cost:** an entry has every key optional, so that one shape serves both forms, and an application file has its own shape that repeats the keys: serde-saphyr gives a line to the error of a `TryFrom` on an element or a field, and not on a document. A deployment of many applications lists each path.
+- **Revisit when:** a deployment keeps its applications in a directory it does not want to list, or applications must share a block of directives (use `Include`, D30, meanwhile).

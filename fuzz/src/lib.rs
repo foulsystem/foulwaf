@@ -13,6 +13,7 @@
 #[cfg(test)]
 mod smoke;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
@@ -94,11 +95,31 @@ pub fn seclang(data: &[u8]) {
 
 /// Arbitrary bytes as the runtime's YAML configuration: it parses into typed settings or fails with an error, and
 /// never panics (D30). The unknown keys and the mapping shapes are the seeds (`seeds/runtime_config/`).
+///
+/// The bytes up to the first NUL are the config file; the rest, if any, is what every application file it names holds
+/// (D107), so that the run reads no disk. Both go through the loader's own reading, which refuses what is not UTF-8.
+/// The seeds that set both parts are `*.bin`.
 pub fn runtime_config(data: &[u8]) {
-    drop(foulwaf_runtime::ConfigFile::from_bytes(
-        PathBuf::from("fuzz.yaml"),
-        data.to_vec(),
+    std::hint::black_box(parse_runtime_config(data));
+}
+
+/// [`runtime_config`], and how many application files the config read.
+fn parse_runtime_config(data: &[u8]) -> usize {
+    let (config, application) = match data.iter().position(|byte| *byte == 0) {
+        Some(at) => data.split_at(at),
+        None => (data, &[][..]),
+    };
+    let application = application.get(1..).unwrap_or_default();
+    let reads = Cell::new(0);
+    drop(foulwaf_runtime::ConfigFile::from_bytes_with(
+        PathBuf::from("/fuzz/fuzz.yaml"),
+        config.to_vec(),
+        &|_| {
+            reads.set(reads.get() + 1);
+            Ok(application.to_vec())
+        },
     ));
+    reads.get()
 }
 
 /// Arbitrary bytes as the `headers` argument of `coraza-req`, through both decoders, `req.hdrs_bin` and `req.hdrs`: a
@@ -522,5 +543,17 @@ fn the_targets_rules_compile() {
             text: text.as_bytes(),
         };
         assert!(Program::compile(&[source], &Canned).is_ok(), "{text}");
+    }
+}
+
+/// The two seeds that set an application file reach the reader of the application files, and so its parser.
+#[cfg(test)]
+#[test]
+fn the_runtime_config_seeds_with_an_application_file_read_it() {
+    for seed in [
+        &include_bytes!("../seeds/runtime_config/application-file.bin")[..],
+        &include_bytes!("../seeds/runtime_config/application-file-with-an-unknown-key.bin")[..],
+    ] {
+        assert_eq!(parse_runtime_config(seed), 1);
     }
 }
