@@ -60,6 +60,11 @@ impl<'a> Window<'a> {
         self.start
     }
 
+    /// How much of the body the window took in (`b.w` as a position in the body): what the readers below it saw.
+    pub(super) const fn pulled(&self) -> usize {
+        self.end
+    }
+
     fn slice(&self, from: usize, to: usize) -> &'a [u8] {
         self.data.get(from..to).unwrap_or_default()
     }

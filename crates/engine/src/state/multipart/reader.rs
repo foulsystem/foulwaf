@@ -49,9 +49,6 @@ impl From<RawEnd> for Ending {
 pub(super) struct RawBody<'a> {
     pub(super) bytes: &'a [u8],
     pub(super) end: RawEnd,
-    /// The last chunk the reader gave carried bytes (and so the error with them): [`super::qp`] needs it for a
-    /// line of exactly 4096 bytes.
-    pub(super) last_read_had_data: bool,
 }
 
 /// A part: its header and its body.
@@ -84,6 +81,9 @@ pub(super) struct Reader<'a> {
     /// `nl`: the line end, `\r\n` until the first boundary line ends in `\n` alone.
     nl: &'static [u8],
     parts_read: usize,
+    /// How much of the body the window had taken in when the last `NextPart` returned, before the part's body was
+    /// read: what the readers below the window had seen then.
+    pulled: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -98,7 +98,14 @@ impl<'a> Reader<'a> {
             dash_boundary_dash,
             nl: b"\r\n",
             parts_read: 0,
+            pulled: 0,
         }
+    }
+
+    /// How much of the body the window had taken in when the last [`Self::next_part`] returned, before it read the
+    /// part's body.
+    pub(super) const fn pulled(&self) -> usize {
+        self.pulled
     }
 
     /// `"\r\n--boundary"` or `"\n--boundary"`.
@@ -136,6 +143,15 @@ impl<'a> Reader<'a> {
     ///
     /// [`NextError`], with Go's text.
     pub(super) fn next_part(&mut self) -> Result<Part<'a>, NextError> {
+        let header = self.next_header();
+        self.pulled = self.window.pulled();
+        let header = header?;
+        let body = self.read_body();
+        Ok(Part { header, body })
+    }
+
+    /// `NextPart` up to the part's header.
+    fn next_header(&mut self) -> Result<Header, NextError> {
         if self.dash_boundary == b"--" {
             return Err(NextError::Failed(b"multipart: boundary is empty".to_vec()));
         }
@@ -156,23 +172,21 @@ impl<'a> Reader<'a> {
             }
             if self.is_boundary_delimiter_line(line) {
                 self.parts_read = self.parts_read.saturating_add(1);
-                let header = match read_header(&mut self.window) {
-                    Ok(header) => header,
-                    Err(HeaderFault::Eof) => return Err(NextError::Eof),
+                return match read_header(&mut self.window) {
+                    Ok(header) => Ok(header),
+                    Err(HeaderFault::Eof) => Err(NextError::Eof),
                     Err(HeaderFault::TooLarge) => {
-                        return Err(NextError::Failed(HeaderFault::TooLarge.message()));
+                        Err(NextError::Failed(HeaderFault::TooLarge.message()))
                     }
                     Err(fault @ HeaderFault::Protocol(_)) => {
                         let body = self.window.source();
                         let at_end = self.window.position() == body.len() && !body.ends_with(b"\n");
-                        return Err(NextError::Malformed {
+                        Err(NextError::Malformed {
                             message: fault.message(),
                             at_end,
-                        });
+                        })
                     }
                 };
-                let body = self.read_body();
-                return Ok(Part { header, body });
             }
             if self.is_final_boundary(line) {
                 return Err(NextError::Eof);
@@ -204,7 +218,7 @@ impl<'a> Reader<'a> {
         let nl_dash_boundary = self.nl_dash_boundary();
         let mut total = 0_usize;
         let mut read_err: Option<RawEnd> = None;
-        let (end, had_data) = loop {
+        let end = loop {
             // `for p.n == 0 && p.err == nil`.
             let (count, err) = loop {
                 let (count, err) = scan_until_boundary(
@@ -227,7 +241,7 @@ impl<'a> Reader<'a> {
             self.window.consume(count);
             total = total.saturating_add(count);
             if let Some(end) = err {
-                break (end, count > 0);
+                break end;
             }
         };
         RawBody {
@@ -236,7 +250,6 @@ impl<'a> Reader<'a> {
                 .get(start..start.saturating_add(total))
                 .unwrap_or_default(),
             end,
-            last_read_had_data: had_data,
         }
     }
 
@@ -343,7 +356,7 @@ fn scan_until_boundary(
 }
 
 /// `bytes.Index`.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(super) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
