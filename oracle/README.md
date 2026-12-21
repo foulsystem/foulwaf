@@ -140,7 +140,7 @@ transaction.
 is JSON. Coraza denies every cut JSON body with 400; foulwaf inspects it as
 far as it goes, so the scores differ on purpose. A body is JSON when a
 `Content-Type` header (name matched case-insensitively, value lowercased)
-matches `^application/json` or `^application/[a-z0-9.-]+[+]json`, the
+matches `^[^a-z]*application/json` or `^[^a-z]*application/[^\s;,]*[+]json`, the
 patterns of rules 200001 and 200006. A truncated urlencoded, multipart or XML
 body is not excluded: Coraza tolerates it at its limit, so it is scored and
 compared. A client skips `excluded` cases and does not count them as

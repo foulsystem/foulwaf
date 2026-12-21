@@ -30,7 +30,7 @@ pub(crate) enum Variable {
     QueryString,
     RemoteAddr,
     ReqbodyError,
-    /// Read by a `%{reqbody_error_msg}` macro only: `third_party/coraza.conf-recommended:104`, the `logdata` of
+    /// Read by a `%{reqbody_error_msg}` macro only: `third_party/coraza.conf-recommended:127`, the `logdata` of
     /// rule 200002.
     ReqbodyErrorMsg,
     ReqbodyProcessor,

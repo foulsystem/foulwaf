@@ -171,18 +171,28 @@ impl Collections<'_> {
         self.body.force_variable = on;
     }
 
-    /// `ProcessRequestBody` up to the rules of phase 2 (`transaction.go:1104-1194`): picks the processor and runs
-    /// it over what `write_body` kept.
+    /// `ProcessRequestBody` up to the rules of phase 2 (`coraza v3.9.0:internal/corazawaf/transaction.go:1355-1463`):
+    /// picks the processor and runs it over what `write_body` kept.
     ///
-    /// Nothing happens without `SecRequestBodyAccess On` or with an empty body. With no processor named, `ctl:
-    /// forceRequestBodyVariable=On` makes it `URLENCODED`; a body with no processor stays unparsed. A processor
-    /// that does not exist, or that fails, is `REQBODY_ERROR`, with the message rule 200002 logs ([`Self::fail_body`]).
+    /// Nothing happens without `SecRequestBodyAccess On` or with an empty body. Otherwise `REQUEST_BODY_LENGTH` is
+    /// the length of the body, whatever the processor, none and an unknown one included (`:1391-1392`). With no
+    /// processor named, `ctl:forceRequestBodyVariable=On` makes it `URLENCODED`; a body with no processor stays
+    /// unparsed. A processor that does not exist, or that fails, is `REQBODY_ERROR`, with the message rule 200002 logs
+    /// ([`Self::fail_body`]).
+    ///
+    /// A processor that drops arguments past `SecArgumentsLimit` sets `ARGUMENTS_LIMIT_REACHED`, and that is a body
+    /// error too, `SecArgumentsLimit exceeded` (`:1435-1453`): the flag is cleared around the processor, so that one
+    /// the query or the path set earlier is told apart from the body's, and put back when the body dropped nothing.
     ///
     /// The JSON and XML walks stop once `deadline` passed (D85), and no rule runs on what they gave.
     pub(crate) fn process_body(&mut self, deadline: &mut Deadline) {
         if !self.body.config.access || self.body.buffer.is_empty() {
             return;
         }
+        self.set_scalar(
+            Variable::RequestBodyLength,
+            Cow::Owned(self.body.buffer.len().to_string().into_bytes()),
+        );
         let mut processor = self
             .scalar(Variable::ReqbodyProcessor)
             .map_or(Processor::None, |stored| Processor::named(&stored.value));
@@ -190,37 +200,67 @@ impl Collections<'_> {
             self.set_scalar(Variable::ReqbodyProcessor, Cow::Borrowed(b"URLENCODED"));
             processor = Processor::Urlencoded;
         }
-        match processor {
-            Processor::None => {}
-            Processor::Urlencoded => self.parse_urlencoded(),
-            Processor::Json => self.parse_json(deadline),
-            Processor::Xml => self.parse_xml(deadline),
-            Processor::Multipart => self.parse_multipart(),
-            Processor::Unknown => self.fail_body(b"invalid body processor"),
+        let process = match processor {
+            Processor::None => return,
+            Processor::Unknown => return self.fail_body(b"invalid body processor"),
+            Processor::Urlencoded => Self::parse_urlencoded,
+            Processor::Json => Self::parse_json,
+            Processor::Xml => Self::parse_xml,
+            Processor::Multipart => Self::parse_multipart,
+        };
+        let limit_reached_before = self.flag(Variable::ArgumentsLimitReached);
+        self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"0"));
+        let failure = process(self, deadline);
+        if self.flag(Variable::ArgumentsLimitReached) {
+            self.fail_body(b"SecArgumentsLimit exceeded");
+        } else if limit_reached_before {
+            self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
+        }
+        if let Some(message) = failure {
+            self.fail_body(&message);
         }
     }
 
-    /// `generateRequestBodyError` (`transaction.go:1797-1802`): `REQBODY_ERROR` is 1 and `REQBODY_ERROR_MSG` is the
-    /// processor's name, a colon and the message (`JSON: invalid JSON`). Coraza also sets `REQBODY_PROCESSOR_ERROR`
-    /// to 1 and its message to the bare one; they are no variable of the profile (D2), and they follow from these
-    /// two (the parity test derives them), so they are not stored. Only a failure reaches this, so only a failure
-    /// copies the name.
-    fn fail_body(&mut self, message: &[u8]) {
-        let mut full = self
-            .scalar(Variable::ReqbodyProcessor)
+    /// Whether a flag variable is `1`.
+    fn flag(&self, variable: Variable) -> bool {
+        self.scalar(variable)
+            .is_some_and(|stored| &*stored.value == b"1")
+    }
+
+    /// `generateRequestBodyError` and `recordRequestBodyError` (`coraza v3.9.0:internal/corazawaf/transaction.go:
+    /// 2169-2196`): `REQBODY_ERROR` is 1 and the reason, after the processor's name and a colon (`JSON: invalid
+    /// JSON`), is added to `REQBODY_ERROR_MSG`, after the reasons already there and `; `. Coraza also sets
+    /// `REQBODY_PROCESSOR_ERROR` to 1 and its message to the bare reason of a failing processor; they are no variable
+    /// of the profile (D2), and they follow from these two (the parity test derives them), so they are not stored.
+    /// Coraza skips a reason the message already holds (`hasReason`, `:2200-2214`); here no reason comes twice, since
+    /// a body is processed once and its two reasons, the argument limit and the processor's failure, differ. Only a
+    /// failure reaches this, so only a failure copies the name.
+    fn fail_body(&mut self, reason: &[u8]) {
+        let mut message = self
+            .scalar(Variable::ReqbodyErrorMsg)
             .map_or_default(|stored| stored.value.to_vec());
-        full.extend_from_slice(b": ");
-        full.extend_from_slice(message);
+        if !message.is_empty() {
+            message.extend_from_slice(b"; ");
+        }
+        if let Some(stored) = self
+            .scalar(Variable::ReqbodyProcessor)
+            .filter(|stored| !stored.value.is_empty())
+        {
+            message.extend_from_slice(&stored.value);
+            message.extend_from_slice(b": ");
+        }
+        message.extend_from_slice(reason);
         self.set_scalar(Variable::ReqbodyError, Cow::Borrowed(b"1"));
-        self.set_scalar(Variable::ReqbodyErrorMsg, Cow::Owned(full));
+        self.set_scalar(Variable::ReqbodyErrorMsg, Cow::Owned(message));
     }
 
     /// The `urlencoded` processor (`internal/bodyprocessors/urlencoded.go:17-40`): the pairs of the body go to
     /// `ARGS_POST` as the query string's go to `ARGS_GET`, up to the argument limit; the body is `REQUEST_BODY`.
     ///
     /// The values are owned, as the body is (D57). It never fails: a `%` that is no escape stays as it is
-    /// (`internal/url/url.go:100-135`), so `REQBODY_ERROR` and `URLENCODED_ERROR` have no cause here.
-    fn parse_urlencoded(&mut self) {
+    /// (`internal/url/url.go:100-135`), so `URLENCODED_ERROR` has no cause here, and the argument limit is the one
+    /// cause of `REQBODY_ERROR`.
+    fn parse_urlencoded(&mut self, _deadline: &mut Deadline) -> Option<Vec<u8>> {
         // Taken out of `self` first: the pairs borrow the body, and `self` is borrowed mutably while they are added.
         let body = std::mem::take(&mut self.body.buffer);
         let found = super::target::QueryPairs::parse(&body, self.argument_limit.get());
@@ -234,11 +274,8 @@ impl Collections<'_> {
         if truncated {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
         }
-        self.set_scalar(
-            Variable::RequestBodyLength,
-            Cow::Owned(body.len().to_string().into_bytes()),
-        );
         self.set_scalar(Variable::RequestBody, Cow::Owned(body));
+        None
     }
 
     /// The `json` processor (`internal/bodyprocessors/json.go:23-65`): the body is flattened into `ARGS_POST`
@@ -246,17 +283,17 @@ impl Collections<'_> {
     ///
     /// The entries are added before the failure is known, and they bypass [`Self::add_post_argument`]: Coraza's own
     /// `Add` has no limit (the processor's walk has its own), so the list is not cut at `SecArgumentsLimit` here.
-    /// Cutting the walk sets `ARGUMENTS_LIMIT_REACHED`. **`REQUEST_BODY` and `REQUEST_BODY_LENGTH` stay unset**, as
-    /// in Coraza, where only `urlencoded` and `raw` set them (`urlencoded.go:37-38`, `raw.go:26-27`).
+    /// Cutting the walk sets `ARGUMENTS_LIMIT_REACHED`. **`REQUEST_BODY` stays unset**, as in Coraza, where only
+    /// `urlencoded` and `raw` set it (`urlencoded.go:37-38`, `raw.go:26-27`).
     ///
     /// The walk collects into a scratch list, and the collections take it only when the walk finishes: once
     /// `deadline` passed (D85) it ends and nothing is kept, as for [`Self::parse_xml`].
     ///
-    /// A failure is [`Self::fail_body`]. On a body the integration cut (D35) only `invalid JSON` is suppressed:
-    /// the cut is what made the document invalid, and Coraza, which fails every cut body, is the side D34 check 3
-    /// excludes. A recursion or budget failure is a property of the prefix itself, so it is reported either way
-    /// (the depth limit is the GHSA-6gcq protection).
-    fn parse_json(&mut self, deadline: &mut Deadline) {
+    /// A failure is returned, for [`Self::fail_body`]. On a body the integration cut (D35) only `invalid JSON` is
+    /// suppressed: the cut is what made the document invalid, and Coraza, which fails every cut body, is the side D34
+    /// check 3 excludes. A recursion or budget failure is a property of the prefix itself, so it is reported either
+    /// way (the depth limit is the GHSA-6gcq protection).
+    fn parse_json(&mut self, deadline: &mut Deadline) -> Option<Vec<u8>> {
         let body = std::mem::take(&mut self.body.buffer);
         let limits = super::json::Limits {
             depth: self.body.config.json_depth_limit,
@@ -267,7 +304,7 @@ impl Collections<'_> {
             found.push((name.to_vec(), value.into_owned()));
         });
         if deadline.passed() {
-            return;
+            return None;
         }
         for (name, value) in found {
             self.args_post
@@ -279,24 +316,25 @@ impl Collections<'_> {
         let suppressed = |error: &super::json::Error| {
             self.body.truncated && *error == super::json::Error::Invalid
         };
-        if let Some(error) = outcome.error.filter(|error| !suppressed(error)) {
-            self.fail_body(error.to_string().as_bytes());
-        }
+        outcome
+            .error
+            .filter(|error| !suppressed(error))
+            .map(|error| error.to_string().into_bytes())
     }
 
     /// The `xml` processor (`internal/bodyprocessors/xml.go:18-27`): the attribute values and the text of the body
     /// go to `XML://@*` and `XML:/*` ([`super::xml`]).
     ///
     /// Nothing is kept of a document that fails, as in Coraza, which sets the two only when the read succeeded; the
-    /// failure is [`Self::fail_body`], with Go's message. **`ARGS_POST`, `REQUEST_BODY` and `REQUEST_BODY_LENGTH`
-    /// stay unset**: only `urlencoded` and `raw` set them. On a body the integration cut (D35) the failures the cut
+    /// failure is returned, for [`Self::fail_body`], with Go's message. **`ARGS_POST` and `REQUEST_BODY` stay
+    /// unset**: only `urlencoded` and `raw` set them. On a body the integration cut (D35) the failures the cut
     /// causes are not reported, as for `json`: [`super::xml::read`] ends the read there, and keeps what it read.
     /// Once `deadline` passed (D85) the read ends and nothing is kept.
-    fn parse_xml(&mut self, deadline: &mut Deadline) {
+    fn parse_xml(&mut self, deadline: &mut Deadline) -> Option<Vec<u8>> {
         let body = std::mem::take(&mut self.body.buffer);
         let read = super::xml::read(&body, self.body.truncated, deadline);
         if deadline.passed() {
-            return;
+            return None;
         }
         match read {
             Ok(parsed) => {
@@ -309,23 +347,24 @@ impl Collections<'_> {
                             .push(&mut self.ids, Cow::Borrowed(name), Cow::Owned(value));
                     }
                 }
+                None
             }
-            Err(error) => self.fail_body(&error.message),
+            Err(error) => Some(error.message),
         }
     }
 
     /// The `multipart` processor (`internal/bodyprocessors/multipart.go:22-203`): the fields go to `ARGS_POST`, the
     /// file names to `FILES`, and the rest to the variables [`super::multipart`] lists.
     ///
-    /// What was read before a failure is kept, as in Coraza, and the failure is [`Self::fail_body`], with the error
-    /// Go gives. The `Content-Type` is the first the request sent, as Coraza passes it. **`REQUEST_BODY` and
-    /// `REQUEST_BODY_LENGTH` stay unset.** The entries bypass [`Self::add_post_argument`]: Coraza's `Add` has no
+    /// What was read before a failure is kept, as in Coraza, and the failure is returned, for [`Self::fail_body`],
+    /// with the error Go gives. The `Content-Type` is the first the request sent, as Coraza passes it. **`REQUEST_BODY`
+    /// stays unset.** The entries bypass [`Self::add_post_argument`]: Coraza's `Add` has no
     /// limit, so `SecArgumentsLimit` does not cut a multipart body.
     ///
     /// On a body the integration cut (D35), a header cut in the middle of its last line is not reported
     /// ([`super::multipart::read`]); the rest of what a cut causes Coraza itself tolerates once `INBOUND_DATA_ERROR`
     /// is set.
-    fn parse_multipart(&mut self) {
+    fn parse_multipart(&mut self, _deadline: &mut Deadline) -> Option<Vec<u8>> {
         let body = std::mem::take(&mut self.body.buffer);
         let content_type = self
             .headers
@@ -333,9 +372,7 @@ impl Collections<'_> {
             .find(|entry| entry.folded() == b"content-type")
             .map_or_default(|entry| entry.value.to_vec());
         let cut = super::multipart::Cut {
-            flagged: self
-                .scalar(Variable::InboundDataError)
-                .is_some_and(|stored| &*stored.value == b"1"),
+            flagged: self.flag(Variable::InboundDataError),
             by_integration: self.body.truncated,
         };
         let parsed = super::multipart::read(&body, &content_type, cut);
@@ -375,9 +412,7 @@ impl Collections<'_> {
                 self.set_scalar(variable, Cow::Borrowed(b"1"));
             }
         }
-        if let Some(message) = parsed.error {
-            self.fail_body(&message);
-        }
+        parsed.error
     }
 }
 
