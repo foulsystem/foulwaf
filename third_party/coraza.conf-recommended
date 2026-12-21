@@ -1,6 +1,7 @@
-# Vendored verbatim from Coraza (D5, D24): repo https://github.com/corazawaf/coraza, commit 4e7f9751 (v3.8.1-50-g4e7f9751),
-# path `coraza.conf-recommended`. Bump it with the oracle's Coraza pin (`oracle/go.mod`). Everything below this comment
-# is the stock file, byte for byte.
+# Vendored from Coraza (D5, D24): repo https://github.com/corazawaf/coraza, commit 4e7f9751 (v3.8.1-50-g4e7f9751),
+# path `coraza.conf-recommended`, with the body-intake hunks of v3.9.0 (D123): the Content-Type patterns of 1c07e42f
+# and ba122386, and rules 200004 and 200005 moved above 200002 by 0ffce83f. Bump it with the oracle's Coraza pin
+# (`oracle/go.mod`). Everything below this comment is the stock file, byte for byte, but for those hunks.
 # -- Rule engine initialization ----------------------------------------------
 
 # Enable Coraza, attaching it to every transaction.
@@ -28,23 +29,27 @@ SecRxPreFilter Off
 #
 SecRequestBodyAccess On
 
+# The content-type patterns below skip any leading non-letters (such as Unicode
+# spaces), as a backend trims them before choosing its parser.
+#
 # Enable XML request body parser.
 # Initiate XML Processor in case of xml content-type
 #
-SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*(?:application(?:/soap\+|/)|text/)xml" \
      "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
 
 # Enable JSON request body parser.
 # Initiate JSON Processor in case of JSON content-type; change accordingly
 # if the application does not use 'application/json'
 #
-SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
      "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enable JSON request body parser for more subtypes.
 # Adapt this rule to engage the JSON Processor for "+json" subtypes
+# Any token character may precede the suffix; white space, ";" and "," end the type.
 #
-SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
      "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enforces strict validation for requests whose URI could not be parsed
@@ -65,9 +70,11 @@ SecRequestBodyJsonDepthLimit 1024
 # separately: the query string (ARGS_GET), the path (ARGS_PATH), and
 # urlencoded or JSON request bodies (ARGS_POST). JSON response bodies
 # (RESPONSE_ARGS) use the same limit.
-# Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set.
-# Rules 200004 and 200005 are enforcing this limit, rejecting requests that exceed it.
-# If legitimate requests send more values, raise this value rather than removing those rules.
+# Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set. A dropped
+# request-body argument also sets REQBODY_ERROR. Rules 200002, 200004 and
+# 200005 below reject a request whose query, path or body arguments were
+# dropped. If legitimate requests send more values, raise this value rather
+# than removing those rules.
 SecArgumentsLimit 1000
 
 # Maximum request body size (bytes) Coraza will accept for buffering. When
@@ -93,12 +100,28 @@ SecRequestBodyInMemoryLimit 131072
 #
 SecRequestBodyLimitAction Reject
 
+# Rejects requests when the argument limit has been reached and arguments
+# were dropped. Filler parameters could otherwise push a malicious payload
+# past the limit, out of sight of all ARGS-targeted rules. These rules come
+# before 200002: a request-body overflow also sets REQBODY_ERROR, and placing
+# 200005 first keeps it reported as an argument overflow. Rule 200002 still
+# catches it in configurations that do not load 200005.
+#
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200004',phase:1,t:none,log,deny,status:400, \
+    msg:'Argument limit reached; request rejected (GET/PATH args)'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200005',phase:2,t:none,log,deny,status:400, \
+    msg:'Argument limit reached; request rejected (POST args)'"
+
 # Verifies that the request body was correctly processed.
 # As a rule of thumb, when failing to process a request body
 # the request should be rejected (when deployed in blocking mode)
 # or a high-severity alert logged (when deployed in detection-only mode).
 #
-# It also fires for valid JSON whose flattened form exceeds its memory budget.
+# It also fires for valid JSON whose flattened form exceeds its memory budget,
+# and for a request body with more arguments than SecArgumentsLimit, which
+# rule 200005 above reports first.
 #
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
@@ -123,18 +146,6 @@ SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     msg:'Multipart request body failed strict validation.', \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
     MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
-
-# Rejects requests when the argument limit has been reached and arguments
-# were silently dropped. Without this rule, an attacker can flood a request
-# with filler parameters to push a malicious payload past the limit,
-# causing it to be invisible to all ARGS-targeted rules.
-#
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200004',phase:1,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (GET/PATH args)'"
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200005',phase:2,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (POST args)'"
 
 
 # -- Response body handling --------------------------------------------------
