@@ -725,7 +725,6 @@ fn remove_comments_char_matches_coraza() {
 
 /// The steps of a typical CRS chain, each fed what the one before made: the inputs the later steps meet in a rule.
 #[test]
-#[ignore = "M2.4 area 1: the transformation changes of the other parity tests of this file"]
 fn chains_match_coraza() {
     if !oracle_available() {
         return;
