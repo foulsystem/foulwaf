@@ -621,7 +621,6 @@ fn js_decode_matches_coraza() {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:utf8toUnicode keeps invalid bytes, decodes overlong forms (GHSA-hc79, GHSA-f4rm)"]
 fn utf8_to_unicode_matches_coraza() {
     parity(Transformation::Utf8ToUnicode, true);
 }
