@@ -9,6 +9,7 @@ Before any task, read the decisions' index, `docs/decisions/README.md`, then the
 ## Rules
 
 - Use the words in ARCHITECTURE.md § Vocabulary with exactly that meaning, in code, docs, logs and commits.
+- Change a decision only through a new decision that amends or supersedes it, never by editing its body; give each parallel branch its own decision numbers (`docs/decisions/README.md`).
 - Add a SecLang feature (directive, operator, action, variable) only when CRS, its exclusion mechanisms or `coraza.conf-recommended` use it, and any feature only through a decision (D2).
 - Add an engine dependency only through a decision (D12).
 - Write code against an oracle that already exists, in small increments, and name the tests each change makes pass (D28).
