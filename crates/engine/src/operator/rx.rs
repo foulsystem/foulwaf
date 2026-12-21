@@ -1,6 +1,6 @@
 //! `@rx` on a regex the compiler built (D8, D54).
 //!
-//! The regex is `regex::bytes`, compiled once at load with `(?sm)` and `\x{HH}` rewritten (`compile/regexes.rs`);
+//! The regex is `regex::bytes`, compiled once at load with `(?s)` and `\x{HH}` rewritten (`compile/regexes.rs`, D122);
 //! case-insensitivity comes only from a `(?i)` in the pattern. This module only runs it. Coraza's `@rx`
 //! (`coraza 4e7f9751:internal/operators/rx.go:131-176`) matches, and, when the rule captures, hands the groups to the
 //! transaction.
@@ -136,13 +136,17 @@ mod tests {
         assert!(run(r"\xac\x{ed}", b"\xac\xed"));
     }
 
-    /// `rx_test.go:100-124`: `(?sm)` is on, a pattern may repeat it, and `(?i)` is the pattern's own.
+    /// `coraza v3.9.0:internal/operators/rx_no_multiline_test.go:52-96`: `(?s)` is on, `(?m)` only when the pattern
+    /// writes it, `(?i)` is the pattern's own, and `$` matches at the very end only.
     #[test]
-    fn flags_are_dotall_and_multiline_unless_the_pattern_says_more() {
+    fn flags_are_dotall_unless_the_pattern_says_more() {
         assert!(run("hello.*world", b"hello\nworld"));
-        assert!(run("^hello.*world", b"test\nhello\nworld"));
-        assert!(run("(?sm)hello.*world", b"hello\nworld"));
-        assert!(run("(?i)^hello.*world", b"test\nHELLO\nworld"));
+        assert!(!run("^hello.*world", b"test\nhello\nworld"));
+        assert!(run("(?m)^hello.*world", b"test\nhello\nworld"));
+        assert!(run("(?s)hello.*world", b"hello\nworld"));
+        assert!(run("(?i)hello.*world", b"testHELLO\nworld"));
+        assert!(!run("123$", b"123\n"));
+        assert!(run("123$", b"test123"));
         assert!(!run("^hello", b"HELLO"));
     }
 
