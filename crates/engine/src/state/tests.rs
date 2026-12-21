@@ -454,7 +454,30 @@ fn headers_keep_duplicates_and_ignore_case_in_lookup() {
     );
 }
 
-/// `cookies.go:13-62`: trimming, an empty name kept, `=` alone skipped, no URL decoding, several headers.
+/// `coraza v3.9.0:testing/engine/headers_padding.go`: a value loses the spaces and tabs at its ends, and stays borrowed.
+#[test]
+fn header_values_are_trimmed_of_spaces_and_tabs() {
+    let snap = Snapshot::new();
+    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    c.add_header(b"User-Agent", b" () { :; }; echo");
+    c.add_header(b"X-Role", b"admin\t");
+    c.add_header(b"X-Original-URL", b"\t/admin/users");
+    assert_eq!(
+        select(&c, &target(Variable::RequestHeaders), &[]),
+        [
+            pair("User-Agent", "() { :; }; echo"),
+            pair("X-Role", "admin"),
+            pair("X-Original-URL", "/admin/users"),
+        ]
+    );
+    let mut out = Vec::new();
+    let headers = target(Variable::RequestHeaders);
+    c.select(&headers, &[], &mut out);
+    assert!(out.iter().all(|s| matches!(s.value, Text::Lasting(_))));
+}
+
+/// `coraza v3.9.0:internal/cookies/cookies.go:16-68`: trimming, an empty name kept, `=` alone skipped, a pair
+/// without `=` under the empty name too, a leading space kept in a second reading, no URL decoding, several headers.
 #[test]
 fn cookies_are_parsed_as_coraza_does() {
     let snap = Snapshot::new();
@@ -469,14 +492,19 @@ fn cookies_are_parsed_as_coraza_does() {
         [
             pair("a", "1"),
             pair("B", "%41"),
+            pair("B", " %41"),
             pair("", "payload"),
             pair("", "x"),
             pair("novalue", ""),
+            pair("", "novalue"),
             pair("c", "d=e"),
             pair("a", "2"),
         ]
     );
-    assert_eq!(values(&c, &keyed(Variable::RequestCookies, "b")), ["%41"]);
+    assert_eq!(
+        values(&c, &keyed(Variable::RequestCookies, "b")),
+        ["%41", " %41"]
+    );
     assert_eq!(
         values(&c, &keyed(Variable::RequestCookiesNames, "a")),
         ["a", "a"]
