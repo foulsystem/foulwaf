@@ -339,9 +339,11 @@ impl Collections<'_> {
             by_integration: self.body.truncated,
         };
         let parsed = super::multipart::read(&body, &content_type, cut);
+        // `addField` files each field under its PHP name too (D124; `coraza v3.9.0:internal/bodyprocessors/
+        // multipart.go:373-375`).
         for (name, value) in parsed.fields {
             self.args_post
-                .push(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
+                .push_argument(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
         }
         for name in parsed.files {
             self.files

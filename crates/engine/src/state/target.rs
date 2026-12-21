@@ -308,6 +308,35 @@ impl<'a> QueryPairs<'a> {
     }
 }
 
+/// `PHPName`, `coraza v3.9.0:internal/url/url.go:162-179`: the name PHP files an argument sent as `name` under, when
+/// it is another one (D124). PHP cuts the name at a NUL, drops its leading spaces, and turns ` `, `.` and `[` into `_`,
+/// in the whole name or, when a `]` follows the first `[`, before that `[` only; a name that starts with `[` it
+/// drops. `None` for a name PHP keeps as it is, or drops; the scan copies nothing then.
+pub(super) fn php_name(name: &[u8]) -> Option<Vec<u8>> {
+    const fn folded(byte: u8) -> bool {
+        matches!(byte, b' ' | b'.' | b'[')
+    }
+    let cut = name.split(|&b| b == 0).next().unwrap_or_default();
+    let start = cut.iter().position(|&b| b != b' ').unwrap_or(cut.len());
+    let trimmed = cut.get(start..).unwrap_or_default();
+    let open = match trimmed.iter().position(|&b| b == b'[') {
+        Some(0) => return None,
+        Some(open) if trimmed.get(open..).is_some_and(|rest| rest.contains(&b']')) => open,
+        _ => trimmed.len(),
+    };
+    let (head, tail) = trimmed.split_at_checked(open).unwrap_or((trimmed, b""));
+    // Neither cut nor trimmed, and nothing to fold: PHP keeps the name.
+    if trimmed.len() == name.len() && !head.iter().any(|&b| folded(b)) {
+        return None;
+    }
+    let alias: Vec<u8> = head
+        .iter()
+        .map(|&b| if folded(b) { b'_' } else { b })
+        .chain(tail.iter().copied())
+        .collect();
+    (!alias.is_empty()).then_some(alias)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,5 +525,33 @@ mod tests {
             )
         );
         assert_eq!(pairs("", 1000), (vec![], false));
+    }
+
+    /// `coraza v3.9.0:internal/url/phpname_test.go` `TestPHPName`; `None` where `PHPName` gives the name itself or
+    /// `""`.
+    #[test]
+    fn php_name_follows_coraza() {
+        let php = |name: &[u8]| php_name(name).map(|alias| text(&alias));
+        for (name, alias) in [
+            (&b"user_id"[..], None),
+            (b"user.id", Some("user_id")),
+            (b"user id", Some("user_id")),
+            (b"  user.id", Some("user_id")),
+            (b"user[id", Some("user_id")),
+            (b"user[id]", None),
+            (b"a.b[c.d]", Some("a_b[c.d]")),
+            (b"[id]", None),
+            (b"id\0x", Some("id")),
+            (b"", None),
+            // Beyond Coraza's table: only leading spaces go, a name PHP empties has no alias.
+            (b"  id", Some("id")),
+            (b"id ", Some("id_")),
+            (b"   ", None),
+            (b"\0id", None),
+            (b"a[b[c", Some("a_b_c")),
+            (b"[id", None),
+        ] {
+            assert_eq!(php(name), alias.map(str::to_owned), "{}", text(name));
+        }
     }
 }

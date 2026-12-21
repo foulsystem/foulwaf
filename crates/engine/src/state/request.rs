@@ -32,26 +32,27 @@ impl<'a> Collections<'a> {
         self.set_scalar(Variable::QueryString, Cow::Borrowed(target.query));
     }
 
-    /// `ExtractGetArguments`: the pairs of a query string, up to the argument limit. Cutting the list short sets
-    /// `ARGUMENTS_LIMIT_REACHED` (`transaction.go:792-801`).
+    /// `ExtractGetArguments`: the pairs of a query string, up to the argument limit, each also under its PHP name
+    /// (D124). Cutting the list short sets `ARGUMENTS_LIMIT_REACHED` (`coraza v3.9.0:internal/corazawaf/
+    /// transaction.go:906-928`).
     fn extract_get_arguments(&mut self, query: &'a [u8]) {
         let found = QueryPairs::parse(query, self.argument_limit.get());
         for (name, value) in found.pairs {
-            self.args_get.push(&mut self.ids, name, value);
+            self.args_get.push_argument(&mut self.ids, name, value);
         }
         if found.truncated {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
         }
     }
 
-    /// `AddPostRequestArgument`: one body argument, unless the limit is reached (`transaction.go:803-821`). The body
-    /// processors are its callers.
+    /// `AddPostRequestArgument`: one body argument, also under its PHP name (D124), unless the limit is reached
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:930-941`). The body processors are its callers.
     pub(crate) fn add_post_argument(&mut self, name: Cow<'a, [u8]>, value: Cow<'a, [u8]>) {
         if self.args_post.len() >= self.argument_limit.get() {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
             return;
         }
-        self.args_post.push(&mut self.ids, name, value);
+        self.args_post.push_argument(&mut self.ids, name, value);
     }
 
     /// `AddRequestHeader` (`transaction.go:388-443`): an empty name is ignored; the first `Content-Type` selects
