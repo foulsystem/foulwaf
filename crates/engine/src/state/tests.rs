@@ -89,24 +89,24 @@ fn pair(key: &str, value: &str) -> (String, String) {
 fn request_line_fills_the_scalars() {
     let snap = Snapshot::new();
     let mut c = Collections::new(&snap, &connection(), limit(1000));
-    c.request_line(b"GET", b"/dir/file.php?a=1#frag", b"HTTP/1.1");
+    c.request_line(b"GET", b"/dir/fil%65.php#frag?a=1", b"HTTP/1.1");
     assert_eq!(one(&c, Variable::RequestMethod), "GET");
     assert_eq!(one(&c, Variable::RequestProtocol), "HTTP/1.1");
     // `ProcessURI` sets the raw URI before it strips the fragment.
-    assert_eq!(one(&c, Variable::RequestUriRaw), "/dir/file.php?a=1#frag");
+    assert_eq!(one(&c, Variable::RequestUriRaw), "/dir/fil%65.php#frag?a=1");
     assert_eq!(
         one(&c, Variable::RequestLine),
-        "GET /dir/file.php?a=1#frag HTTP/1.1"
+        "GET /dir/fil%65.php#frag?a=1 HTTP/1.1"
     );
     assert_eq!(one(&c, Variable::RequestUri), "/dir/file.php?a=1");
     assert_eq!(one(&c, Variable::RequestFilename), "/dir/file.php");
     assert_eq!(one(&c, Variable::RequestBasename), "file.php");
     assert_eq!(one(&c, Variable::QueryString), "a=1");
-    assert_eq!(one(&c, Variable::UriParseError), "0");
+    assert_eq!(one(&c, Variable::UriParseError), "1");
     assert_eq!(one(&c, Variable::RemoteAddr), "192.0.2.1");
 }
 
-/// `fmt.Sprintf("%s %s %s", ...)` with an empty protocol (`transaction.go:861-913`).
+/// `fmt.Sprintf("%s %s %s", ...)` with an empty protocol (`coraza v3.9.0:internal/corazawaf/transaction.go:995`).
 #[test]
 fn an_empty_protocol_leaves_a_trailing_space_in_the_request_line() {
     let snap = Snapshot::new();
@@ -115,7 +115,8 @@ fn an_empty_protocol_leaves_a_trailing_space_in_the_request_line() {
     assert_eq!(one(&c, Variable::RequestLine), "GET / ");
 }
 
-/// `TestTxProcessURI`: an absolute-form target, two arguments, the basename of the path.
+/// `TestTxProcessURI`: an absolute-form target loses its scheme and authority; two arguments, the basename of the
+/// path.
 #[test]
 fn an_absolute_form_target_fills_the_arguments() {
     let snap = Snapshot::new();
@@ -127,7 +128,7 @@ fn an_absolute_form_target_fills_the_arguments() {
     );
     assert_eq!(
         one(&c, Variable::RequestUri),
-        "http://example.com/path/to/file.html?query=string&other=value"
+        "/path/to/file.html?query=string&other=value"
     );
     assert_eq!(one(&c, Variable::RequestBasename), "file.html");
     assert_eq!(one(&c, Variable::QueryString), "query=string&other=value");
