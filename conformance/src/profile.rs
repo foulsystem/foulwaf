@@ -1,5 +1,6 @@
 //! The rule set the tests run against: `coraza.conf-recommended`, CRS's `crs-setup.conf.example` and its `rules/*.conf`,
-//! at the thresholds CRS's own test setup uses, and `BLOCKING_PARANOIA: 4` (D21).
+//! at the thresholds CRS's own test setup uses, and `BLOCKING_PARANOIA: 4` (D21). The benchmarks also compile it at
+//! paranoia level 1 (D112).
 //!
 //! `tests/docker-compose.yml` of CRS v4.31.0 (`x-common-env`) sets `BLOCKING_PARANOIA: 4`, `ARG_LENGTH: 400`,
 //! `TOTAL_ARG_LENGTH: 6400`, `COMBINED_FILE_SIZES: 65535` and `MAX_FILE_SIZE: 64100`. The example setup file keeps
@@ -11,19 +12,37 @@ use std::path::{Path, PathBuf};
 
 use foulwaf_engine::{Resolver, Source};
 
-/// The engine mode and the thresholds of CRS's test setup (`tests/docker-compose.yml` at v4.31.0), the thresholds as
+/// The paranoia level the rule set blocks at, `tx.blocking_paranoia_level`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paranoia {
+    /// CRS's default, and production's (D6).
+    Pl1 = 1,
+    /// Level 2.
+    Pl2 = 2,
+    /// Level 3.
+    Pl3 = 3,
+    /// Every rule, as CRS's test setup runs (D21).
+    Pl4 = 4,
+}
+
+/// The engine mode, `paranoia`, and the thresholds of CRS's test setup (`tests/docker-compose.yml` at v4.31.0), as
 /// the `SecAction`s of `crs-setup.conf.example` that would set them.
 ///
 /// `SecRuleEngine DetectionOnly` is the mode of CRS's own rig (`tests/docker-compose.yml:16,60`: `MODSEC_RULE_ENGINE`,
 /// `CORAZA_RULE_ENGINE`) and the default of `coraza.conf-recommended:11`. It is set again here so that the profile
 /// states the mode instead of inheriting it (D52).
-const OVERRIDES: &str = r#"SecRuleEngine DetectionOnly
-SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=4"
+fn overrides(paranoia: Paranoia) -> String {
+    let level = paranoia as u8;
+    format!(
+        r#"SecRuleEngine DetectionOnly
+SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level={level}"
 SecAction "id:900320,phase:1,pass,t:none,nolog,setvar:tx.arg_length=400"
 SecAction "id:900330,phase:1,pass,t:none,nolog,setvar:tx.total_arg_length=6400"
 SecAction "id:900340,phase:1,pass,t:none,nolog,setvar:tx.max_file_size=64100"
 SecAction "id:900350,phase:1,pass,t:none,nolog,setvar:tx.combined_file_sizes=65535"
-"#;
+"#
+    )
+}
 
 /// The plugin files CRS's test rig loads before the rules: configuration, then `-before`, each group in glob order
 /// (`INSTALL.md:103-104`: `plugins/*-config.conf`, then `plugins/*-before.conf`). The rig's own image holds its include
@@ -52,12 +71,13 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Reads the rule set from the workspace root `root`.
+    /// Reads the rule set from the workspace root `root`, blocking at `paranoia`: [`Paranoia::Pl4`] for the regression
+    /// tests.
     ///
     /// # Errors
     ///
     /// Returns the first file that cannot be read.
-    pub fn load(root: &Path) -> Result<Self, ProfileError> {
+    pub fn load(root: &Path, paranoia: Paranoia) -> Result<Self, ProfileError> {
         let crs = root.join("third_party/coreruleset");
         let read = |path: &Path| {
             fs::read(path).map_err(|source| ProfileError {
@@ -74,7 +94,10 @@ impl Profile {
                 "crs-setup.conf.example".to_owned(),
                 read(&crs.join("crs-setup.conf.example"))?,
             ),
-            ("overrides.conf".to_owned(), OVERRIDES.as_bytes().to_vec()),
+            (
+                "overrides.conf".to_owned(),
+                overrides(paranoia).into_bytes(),
+            ),
         ];
         // The coraza-caddy service of CRS's own rig mounts `tests/regression/plugins` as the plugins directory
         // (`tests/docker-compose.yml:143`), and the CRS include order loads a plugin's `-config` and `-before` files
@@ -152,7 +175,7 @@ impl Resolver for RulesDir {
 mod tests {
     use std::fs;
 
-    use super::{OVERRIDES, PLUGINS_AFTER, PLUGINS_BEFORE};
+    use super::{PLUGINS_AFTER, PLUGINS_BEFORE, Paranoia, overrides};
 
     /// `e2e/foulwaf.yaml` (D109) writes this profile as the agent's `directives`: the engine mode and thresholds, and
     /// the plugin `Include`s around CRS's rules, in the order `Profile::load` compiles them. A change to one of them
@@ -163,12 +186,13 @@ mod tests {
             .expect("e2e/foulwaf.yaml is read");
         let directives: Vec<&str> = text.lines().map(str::trim).collect();
 
-        let overrides: Vec<&str> = OVERRIDES.lines().collect();
+        let text = overrides(Paranoia::Pl4);
+        let overrides: Vec<&str> = text.lines().collect();
         assert!(
             directives
                 .windows(overrides.len())
                 .any(|window| window == overrides),
-            "the lines of OVERRIDES, in a row, are not in e2e/foulwaf.yaml"
+            "the lines of the PL4 overrides, in a row, are not in e2e/foulwaf.yaml"
         );
 
         let plugin = |name: &&str| {

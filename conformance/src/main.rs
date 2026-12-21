@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use foulwaf_conformance::baseline::Baseline;
 use foulwaf_conformance::corpus::Corpus;
 use foulwaf_conformance::overrides::Overrides;
-use foulwaf_conformance::profile::{Profile, RulesDir};
+use foulwaf_conformance::profile::{Paranoia, Profile, RulesDir};
 use foulwaf_conformance::report::Report;
 use foulwaf_conformance::skip::SkipList;
 use foulwaf_engine::Program;
@@ -82,7 +82,7 @@ fn run() -> Result<ExitCode> {
     let regression = root.join("third_party/coreruleset/tests/regression");
 
     let corpus = Corpus::load(&regression.join("tests"))?;
-    let profile = Profile::load(&root)?;
+    let profile = Profile::load(&root, Paranoia::Pl4)?;
     let program = Program::compile(&profile.sources(), &RulesDir::new(&root))
         .context("cannot compile the rule set")?;
     let skip = SkipList::load(&root.join("conformance/skip.yaml"))?;

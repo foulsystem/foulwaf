@@ -1,0 +1,72 @@
+name: gungraun
+
+# The engine's instruction counts and heap allocations (D112): `just gungraun-diff` runs gungraun's benchmarks of the
+# base, then of the head, in one job on one runner, and writes the table of their difference to the job's summary. On
+# a pull request the base is the tip of the base branch that the merge commit is built on; on main, the commit before
+# the push; on demand, main. On a change to what the benchmarks build or measure. Informational: outside `required`,
+# and the job never fails the run. Wall-clock times are `bench/`'s (D33).
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/engine/**"
+      - "conformance/**"
+      - third_party/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - justfile
+      - .github/workflows/gungraun.yml
+      - .github/workflows/deep.yml
+  pull_request:
+    # As `push`'s; `deep.yml` holds Valgrind's pin (D105).
+    paths:
+      - "crates/engine/**"
+      - "conformance/**"
+      - third_party/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - justfile
+      - .github/workflows/gungraun.yml
+      - .github/workflows/deep.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  gungraun:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      # Egress audited for now; blocked, with this job's endpoints listed, once they are known (D94).
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          # The base is read from the history.
+          fetch-depth: 0
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.59.0"
+      - shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          {
+            echo "## Instructions and allocations against ${BASE:-origin/main}"
+            echo
+            just gungraun-diff "${BASE:-origin/main}"
+          } >> "$GITHUB_STEP_SUMMARY"

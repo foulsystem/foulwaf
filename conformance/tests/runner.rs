@@ -7,7 +7,7 @@ use foulwaf_conformance::baseline::Regression;
 use foulwaf_conformance::check::{Failure, Outcome, TestResult, run_test};
 use foulwaf_conformance::corpus::{CorpusFile, TestId, TestRef};
 use foulwaf_conformance::overrides::Overrides;
-use foulwaf_conformance::profile::{Profile, RulesDir};
+use foulwaf_conformance::profile::{Paranoia, Profile, RulesDir};
 use foulwaf_conformance::report::{Report, RunError};
 use foulwaf_conformance::schema;
 use foulwaf_conformance::selection::{EXCLUSIONS, select};
@@ -18,7 +18,7 @@ use std::path::Path;
 
 fn program() -> Program {
     let root = common::root();
-    let profile = Profile::load(&root).expect("the rule set is readable");
+    let profile = Profile::load(&root, Paranoia::Pl4).expect("the rule set is readable");
     Program::compile(&profile.sources(), &RulesDir::new(&root)).expect("compiles")
 }
 
@@ -408,5 +408,20 @@ fn the_shipped_baseline_is_what_the_engine_scores() {
         report.baseline(),
         shipped,
         "run `just conformance --update-baseline`"
+    );
+}
+
+/// The binary fails, with exit code 2, on a root that holds no rule set.
+#[test]
+fn the_binary_fails_on_a_root_without_the_rule_set() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_foulwaf-conformance"))
+        .args(["--root", "/nonexistent"])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
