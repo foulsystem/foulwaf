@@ -43,7 +43,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D33 [conformance](conformance.md) (amended by D42, D49): performance targets relative to coraza-spoa, measured by `bench/`
 - D34 [conformance](conformance.md) (amended by D52, D67, D109): compatible means the engine check, the HAProxy check and score parity with Coraza
 - D35 [engine](engine.md) (amended by D92, D100): a truncated body is inspected as far as it goes, sets `INBOUND_DATA_ERROR`, never trips 200002/200003
-- D36 [engine](engine.md) (amends D8): `@rx` adds `(?sm)`, like Coraza
+- D36 [engine](engine.md) (amends D8; amended by D122): `@rx` adds `(?sm)`, like Coraza
 - D37 [integration](integration.md) (amended by D108): fail closed on an agent error, whatever the application (the `modsecurity-on-error` key through n42-gateway)
 - D38 [integration](integration.md) (amended by D92): 403 by default, 400 for rules 200002–200005 and 200009, 413 for a body over the limit, 500 for CRS's setup guards, one HAProxy rule per status
 - D39 [build](build.md) (amends D12; amended by D72, D104): Rust conventions: MSRV, `thiserror`/`anyhow` split, workspace lints, `#[expect]` only
@@ -119,3 +119,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D110 [integration](integration.md) (amends D108, D109): the reference config sends `url` from `txn.foulwaf.url`: `pathq`, else `*` for an `OPTIONS` held in absolute form, else the `url` fetch (`OPTIONS *`, a CONNECT authority), so a valid `OPTIONS *` is no longer denied by rule 200009; `920100-3` leaves the skip list
 - D111 [operations](operations.md) (amends D31, D107): the load and the poll read only regular files, through one function; one that is not fails as a missing file does, so a FIFO swapped in no longer blocks the poll
 - D118 [conformance](conformance.md) (amends D97): the oracle moves to v3.9.0 on an integration branch, `oracle/v3.9.0`; the bump parks the parity tests each area un-parks (`#[ignore = "M2.4 area N: …"]`), the citations stay at `4e7f9751` until the merge
+- D122 [engine](engine.md) (amends D36): `@rx` compiles without multi-line mode, as Coraza v3.9.0: `(?s)`, so `^` and `$` match only at the ends of the value unless the pattern writes `(?m)`
