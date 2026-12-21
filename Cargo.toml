@@ -59,6 +59,9 @@ shuttle = "0.9.12"
 # D73: property tests, `default-features = false` as speculaire's D290 has it (no fork, no timeout). A
 # dev-dependency: no build ships it, so it is no engine dependency (D12).
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# D112: the engine's instruction counts and allocations under Valgrind (`just gungraun`). A dev-dependency: no build
+# ships it, so it is no engine dependency (D12). `gungraun-runner` is installed at the version of Cargo.lock.
+gungraun = "0.20.1"
 
 # Ported from speculaire `Cargo.toml` at 397c06bd (D24), itself from dedens; the `unwrap_used`, `panic` and
 # `allow_attributes_without_reason` levels are D39's.
@@ -102,3 +105,8 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "unwind"
+
+# D112: Callgrind finds the benchmark function by its symbol, and attributes costs by line.
+[profile.bench]
+strip = "none"
+debug = "line-tables-only"

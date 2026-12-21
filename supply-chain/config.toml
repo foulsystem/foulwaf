@@ -54,6 +54,10 @@ criteria = "safe-to-deploy"
 version = "0.1.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.bincode-next]]
+version = "3.1.2"
+criteria = "safe-to-run"
+
 [[exemptions.bitflags]]
 version = "2.13.2"
 criteria = "safe-to-deploy"
@@ -98,9 +102,21 @@ criteria = "safe-to-deploy"
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.derive_more]]
+version = "2.1.1"
+criteria = "safe-to-run"
+
+[[exemptions.derive_more-impl]]
+version = "2.1.1"
+criteria = "safe-to-run"
+
 [[exemptions.digest]]
 version = "0.11.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.either-or-both]]
+version = "0.3.1"
+criteria = "safe-to-run"
 
 [[exemptions.encoding_rs_io]]
 version = "0.1.8"
@@ -145,6 +161,22 @@ criteria = "safe-to-deploy"
 [[exemptions.granit-parser]]
 version = "3.1.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.gungraun]]
+version = "0.20.1"
+criteria = "safe-to-run"
+
+[[exemptions.gungraun-common]]
+version = "0.1.0"
+criteria = "safe-to-run"
+
+[[exemptions.gungraun-macros]]
+version = "0.10.1"
+criteria = "safe-to-run"
+
+[[exemptions.gungraun-runner]]
+version = "0.20.1"
+criteria = "safe-to-run"
 
 [[exemptions.h2]]
 version = "0.4.21"
@@ -250,6 +282,10 @@ criteria = "safe-to-deploy"
 version = "1.2.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.nix]]
+version = "0.32.0"
+criteria = "safe-to-run"
+
 [[exemptions.nom]]
 version = "8.0.0"
 criteria = "safe-to-deploy"
@@ -273,6 +309,14 @@ criteria = "safe-to-deploy"
 [[exemptions.portable-atomic]]
 version = "1.15.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.proc-macro-error-attr3]]
+version = "3.1.1"
+criteria = "safe-to-run"
+
+[[exemptions.proc-macro-error3]]
+version = "3.1.1"
+criteria = "safe-to-run"
 
 [[exemptions.proc-macro2]]
 version = "1.0.107"
@@ -465,6 +509,10 @@ criteria = "safe-to-deploy"
 [[exemptions.unicode-width]]
 version = "0.2.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.unty-next]]
+version = "0.1.2"
+criteria = "safe-to-run"
 
 [[exemptions.wasi]]
 version = "0.11.0+wasi-snapshot-preview1"

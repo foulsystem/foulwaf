@@ -3,7 +3,7 @@
 //! A test is independent of every other: [`run_test`] takes a shared [`Program`] and one test, so a later change can
 //! spread the tests over threads without touching this module.
 
-use foulwaf_engine::{BodyError, Connection, Error, Program, Transaction};
+use foulwaf_engine::{BodyError, Connection, Error, Program, Transaction, Verdict};
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::corpus::TestRef;
@@ -163,16 +163,23 @@ fn judge(program: &Program, stage: &Stage, expectations: &Expectations<'_>) -> O
 /// Sends the stage's request through a transaction and collects the matched rule ids.
 fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
     let request = request::build(&stage.input)?;
-    let connection = Connection {
-        server_port: stage.input.port.unwrap_or(CLIENT.server_port),
-        ..CLIENT
-    };
-    let mut transaction = program.transaction(connection, None);
-    drive(&mut transaction, &request)?;
-    let verdict = transaction.process_logging()?;
+    let verdict = evaluate(program, &request)?;
     Ok(Observed {
         matched: verdict.matched_rules.iter().map(|m| m.id).collect(),
     })
+}
+
+/// Evaluates `request` in a fresh transaction, every phase, from the client the tests do not tell apart. A stage's
+/// `port` is not passed on: the profile reads no variable of the connection's ports (D2). The benchmarks measure it
+/// (D112).
+///
+/// # Errors
+///
+/// Returns the engine's refusal of the body or its failure of the transaction.
+pub fn evaluate(program: &Program, request: &RawRequest) -> Result<Verdict, Failure> {
+    let mut transaction = program.transaction(CLIENT, None);
+    drive(&mut transaction, request)?;
+    Ok(transaction.process_logging()?)
 }
 
 /// Feeds a request to a transaction in the order of `ARCHITECTURE.md` § Engine API, every phase.

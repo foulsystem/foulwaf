@@ -13,6 +13,10 @@ channel := `grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2`
 # rust-toolchain.toml: `docker buildx imagetools inspect rust:<channel>-alpine`.
 alpine_digest := "sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b"
 
+# The digest of `rust:<channel>-slim-trixie`, which `just gungraun` runs in (D112). Bumped with the line above:
+# `docker buildx imagetools inspect rust:<channel>-slim-trixie`.
+trixie_digest := "sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819"
+
 # The one pinned nightly (D72): cargo-fuzz and cargo-careful, which need `-Z` flags. Stable is pinned in
 # rust-toolchain.toml. Speculaire's pin at 397c06bd.
 nightly := "nightly-2026-11-17"
@@ -303,6 +307,66 @@ valgrind:
     "${memcheck[@]}" "$test"
     mkdir -p target/valgrind/dhat
     valgrind --tool=dhat --dhat-out-file=target/valgrind/dhat/conformance.json target/valgrind/release/foulwaf-conformance
+
+# The instruction counts (Callgrind) and heap allocations (DHAT) of the benchmarks of conformance/benches/engine.rs,
+# under gungraun (D112). Results in target/gungraun/results. Arguments go to gungraun: just gungraun --save-baseline=a
+[positional-arguments]
+gungraun *args:
+    {{ just_executable() }} _gungraun . head "$@"
+
+# The benchmarks of the tree at `base` (as `git archive` gives it, with its own pin of CRS, in target/gungraun/base),
+# then of the checkout against them, and the table of the difference, in Markdown on stdout (D112). A `base` without
+# the benchmarks gives the checkout's numbers alone. CI writes the table to the job's summary.
+gungraun-diff base="origin/main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tree=target/gungraun/base crs=third_party/coreruleset
+    rm -rf target/gungraun/results "$tree"
+    mkdir -p "$tree/$crs"
+    rev="$(git rev-parse --verify "{{ base }}^{commit}")"
+    # `-m`: the files are newer than any build of an earlier base, which cargo would otherwise take as fresh.
+    git archive "$rev" | tar -x -m -C "$tree"
+    pin="$(git rev-parse "$rev:$crs")"
+    git -C "$crs" cat-file -e "$pin^{commit}" 2>/dev/null || git -C "$crs" fetch --quiet --depth 1 origin "$pin"
+    git -C "$crs" archive "$pin" | tar -x -m -C "$tree/$crs"
+    baseline=
+    if [[ -f "$tree/conformance/benches/engine.rs" ]]; then
+        {{ just_executable() }} _gungraun "$tree" base --save-baseline=base >&2
+        baseline=--baseline=base
+    fi
+    {{ just_executable() }} _gungraun . head ${baseline:+"$baseline"} --save-summary=json >&2
+    echo "| Benchmark | Instructions | Δ | Bytes allocated | Δ | Blocks allocated | Δ |"
+    echo "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+    find target/gungraun/results -name summary.json | sort | xargs jq -r -f conformance/benches/diff.jq
+
+# gungraun's run of the benchmarks of the tree at `tree`, in a `rust:<channel>-slim-trixie` container on Linux and
+# macOS alike, with Valgrind from its image at `deep.yml`'s pin (D105) and gungraun-runner at the version of
+# Cargo.lock. The volumes foulwaf-registry and foulwaf-gungraun-<arch>-<build> keep the registry and the build: a tree
+# per `build`, since cargo tells a changed source by its time alone. Docker's seccomp profile refuses the
+# `personality` call by which gungraun turns address randomisation off.
+[positional-arguments]
+_gungraun tree build *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shift 2
+    runner="$(grep -A1 '^name = "gungraun-runner"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"
+    valgrind="$(grep -m1 'VALGRIND_VERSION:' .github/workflows/deep.yml | cut -d'"' -f2)"
+    docker build --quiet --tag foulwaf-gungraun --build-arg RUST="{{ channel }}-slim-trixie@{{ trixie_digest }}" \
+        --build-arg VALGRIND="$valgrind" --build-arg RUNNER="$runner" - >/dev/null <<'EOF'
+    ARG RUST VALGRIND
+    FROM ghcr.io/spnngl/images/valgrind:${VALGRIND} AS valgrind
+    FROM rust:${RUST}
+    ARG RUNNER
+    RUN apt-get update && apt-get install -y --no-install-recommends libc6-dbg && rm -rf /var/lib/apt/lists/*
+    COPY --from=valgrind /usr/bin/valgrind /usr/bin/vgdb /usr/bin/
+    COPY --from=valgrind /usr/libexec/valgrind /usr/libexec/valgrind
+    RUN cargo install --locked "gungraun-runner@${RUNNER}" && rm -rf /usr/local/cargo/registry
+    EOF
+    mkdir -p target/gungraun/results
+    docker run --rm --security-opt seccomp=unconfined -v "$(cd "{{ tree }}" && pwd):/src:ro" -w /src -v "$(pwd)/target/gungraun/results:/results" \
+        -v foulwaf-registry:/usr/local/cargo/registry -v "foulwaf-gungraun-{{ arch() }}-{{ build }}:/target" \
+        -e CARGO_TARGET_DIR=/target -e RUSTUP_TOOLCHAIN="{{ channel }}" -e GUNGRAUN_HOME=/results \
+        foulwaf-gungraun cargo bench --locked -p foulwaf-conformance --bench engine -- "$@"
 
 # Mutation testing (D72) in a worktree of HEAD at target/mutants/tree, so that the checkout stays free to edit; results
 # in target/mutants/mutants.out. Arguments go to cargo-mutants: just mutants -f crates/engine/src/transform/mod.rs

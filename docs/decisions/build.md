@@ -265,7 +265,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** a port reads less like its Go source where Go steps an index by hand.
 - **Revisit when:** cargo-mutants skips a timed-out mutant cheaply, or a loop cannot be written this way without an allocation (D7).
 
-## D105: Valgrind from a pinned image (amends D72)
+## D105: Valgrind from a pinned image (amends D72; amended by D112)
 
 - **Decision:**
   - `deep.yml`'s `valgrind` job takes Valgrind from `ghcr.io/spnngl/images/valgrind`, its glibc flavor, pinned by tag and digest, which Renovate bumps. The job extracts the launcher, `vgdb` and `/usr/libexec/valgrind/` onto the runner, at those paths (the image's contract: `--prefix=/usr` is baked into the launcher), and installs Ubuntu's `libc6-dbg`, without which Valgrind exits at startup.
