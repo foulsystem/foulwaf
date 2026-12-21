@@ -34,9 +34,9 @@ func TestTransform(t *testing.T) {
 	}{
 		{"lowercase", []byte("ABC"), []byte("abc")},
 		{"lowercase", []byte{}, []byte{}},
-		// Coraza maps invalid UTF-8 to U+FFFD (strings.ToUpper,
-		// `internal/transformations/uppercase.go:13`, Coraza 4e7f9751).
-		{"uppercase", []byte("abc\xff"), []byte("ABC\xef\xbf\xbd")},
+		// Coraza changes ASCII letters only and keeps every other byte
+		// (`internal/transformations/uppercase.go:9-21`, Coraza v3.9.0).
+		{"uppercase", []byte("abc\xff"), []byte("ABC\xff")},
 		{"hexDecode", []byte("4142"), []byte("AB")},
 		{"length", []byte("abc"), []byte("3")},
 		{"base64Encode", []byte{0, 1, 2, 0xff}, []byte("AAEC/w==")},
