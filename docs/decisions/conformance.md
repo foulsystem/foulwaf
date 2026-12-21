@@ -196,7 +196,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Revisit when:** `bench/` lands (D33) and a time moves against its count; gungraun's summary leaves schema 7; or a run in CI passes 20 minutes.
 ## D118: The oracle moves to v3.9.0 on an integration branch; the bump parks the parity tests each area un-parks (amends D97)
 
-- **Decision:** M2.4 moves the Go oracle from `4e7f9751` to Coraza v3.9.0 (`c2d25b48`) on the branch `oracle/v3.9.0`, not on `main`.
+- **Decision:** M2.4 moves the Go oracle from `4e7f9751` to Coraza v3.9.0 (`c2d25b48`) on the branch `chore/coraza-v3.9.0`, not on `main`.
   - **The bump** is the branch's first commit: `oracle/go.mod` and `oracle/go.sum` at v3.9.0 (libinjection-go stays v0.3.7); the oracle's Go self-tests, which check the oracle against Coraza, expect v3.9.0's behaviour (`uppercase` changes ASCII letters only, a dropped JSON argument sets `REQBODY_ERROR` so rule 200002 denies before 200005, an XML document cut short is an error); and every Rust test v3.9.0 fails is parked with `#[ignore = "M2.4 area N: <cause>"]`. No behaviour is ported in it, and no citation moves.
   - **Areas:** 1 transformations, 2 `@rx` without multi-line mode (D36), 3 PHP-name aliases (D59), 4 the request target, 5 XML, 6 JSON, 7 multipart, 8 the rest. A test that waits for several names them all. The body changes no one processor owns, tagged `(intake)` in the reasons (`REQUEST_BODY_LENGTH` set for every processor, a processor chosen by a `Content-Type` with leading white space), go with the first of areas 5 to 7 to land.
   - **Parked:** 30 tests.
