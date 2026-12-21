@@ -12,7 +12,7 @@
 # SecRuleUpdateTargetById, 1 SecComponentSignature). crs-setup.conf.example adds 1 SecAction, hence 8 SecAction in
 # this file; coraza.conf-recommended holds 8 SecRule.
 # docs/research/crs-inventory.md: its headline 707 SecRule and 79 chained links are from CRS 5623d6e4c (4.32.0-dev), not
-# from the pin; its script run at the pin gives these totals (docs/TODECIDE.md).
+# from the pin; its script run at the pin gives these totals (D113).
 REQUEST-901-INITIALIZATION.conf 42 3 1 1 1
 REQUEST-905-COMMON-EXCEPTIONS.conf 5 3 0 0 0
 REQUEST-911-METHOD-ENFORCEMENT.conf 10 1 0 1 0

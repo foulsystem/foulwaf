@@ -194,3 +194,17 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
   | `evaluate.attack_pl4` | 2,580,825 | 2,581,310 | 233,186 | 2,705 |
 
 - **Revisit when:** `bench/` lands (D33) and a time moves against its count; gungraun's summary leaves schema 7; or a run in CI passes 20 minutes.
+
+## D113: The CRS inventory stays measured at `5623d6e4c`; the pin uses the same features
+
+- **Decision:** `docs/research/crs-inventory.md` keeps its counts from CRS `5623d6e4c` (4.32.0-dev). Its script, run at the pin, finds the same features, so D2's profile, which follows the features and not the counts, holds at v4.31.0. A CRS bump (D21) reruns `docs/research/experiments/crs_inventory.py` on the new tag; the note changes when a feature enters or leaves its lists, which is also D2's revisit.
+- **Because:** the counts serve no check: the parser's golden test (`crates/engine/src/seclang/corpus.snapshot`) holds the pin's directive totals, and the conformance runs (D21, D109) test the rules themselves. Re-counting the note at every tag would only move numbers nothing reads.
+- **Measured:** `python3 docs/research/experiments/crs_inventory.py third_party/coreruleset` at v4.31.0 (`af4996c0`), `rules/*.conf`: 5 directives, 33 variables, 3 selector modifiers, 19 operators, 20 transformations, 23 actions, 6 `ctl` forms, every `setvar` on `TX`: the lists of the note, none added or missing. These counts are lower than the note's (in parentheses): `SecRule` 706 (707), `@rx` 335 (336), `t:none` 449 (450), `t:urlDecodeUni` 141 (142), `t:hexEncode` 2 (3), `REQUEST_FILENAME` 90 (91), `tag` 3106 (3114), `t` 826 (829), `setvar` 700 (702, of which `=+` 615 against 617), `id`, `phase` and `ver` 636 (637), `msg` 359 (360), `severity` 348 (349), `block` 347 (348), `logdata` 333 (334), `capture` 282 (283); every other count is equal, `chain` 77 included.
+- **Revisit when:** a CRS bump adds or drops a feature (D2), or a check starts reading the counts.
+
+## D114: `multiMatch`, the `changed` flag and `@pm` overlaps rest on score parity
+
+- **Decision:** no oracle op returns the `changed` flag or the `multiMatch` candidates of a chain (D55), and the score matrix gets no mutation of overlapping repeats for `@pm` (D61). D67's score parity is their differential: it runs every rule, the eight `multiMatch` uses and the `@pm` rules included, through the engine and Coraza and compares the matched rules. Either addition comes with a score-parity difference or a conformance failure traced to `multiMatch`, a `changed` flag or `@pm`.
+- **Because:** a wrong flag, candidate list or automaton changes what a rule matches, which score parity already compares, and a divergence that changes no match changes no verdict. D55 checked the flag against each Go function and `rule.go:748-765` by reading; D61's tables and the conformance suite cover the automaton.
+- **Measured:** D67 and D68: 280,200 mutated requests and the 5,334 stages of the suite, every difference explained by a skip entry, none of them `multiMatch`, `changed` or `@pm`; `@pm` shows no difference in 213,698 requests, D68's 280,200 adding none (D67).
+- **Revisit when:** a score-parity difference or a conformance failure traces to one of the three.

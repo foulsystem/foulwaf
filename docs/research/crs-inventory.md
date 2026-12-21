@@ -33,6 +33,7 @@ the score oracle (D22). The definition foulwaf adopts is D34.
 
 Measured on CRS `5623d6e4c` (4.32.0-dev), `rules/*.conf` only, with
 [`experiments/crs_inventory.py`](experiments/crs_inventory.py). The counts are uses.
+At the pin, v4.31.0, the features are the same and a few counts lower (D113).
 
 **Size**
 - 707 `SecRule`, 7 `SecAction`, 79 chained links, 637 rule ids.
