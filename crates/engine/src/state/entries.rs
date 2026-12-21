@@ -55,34 +55,82 @@ impl Entry<'_> {
 
 /// An ordered list of keyed values. Duplicate keys stay, in insertion order (D7); lookups are linear scans, because
 /// a request has few values and a hash map would cost an allocation per collection.
+///
+/// An argument list also holds aliases: the entries again under the name PHP gives them, where it differs (D124).
+/// They are apart from the entries, as Coraza keeps them (`coraza v3.9.0:internal/collections/map.go:31-33`): a
+/// lookup by key and a name listing see them, [`Entries::iter`], [`Entries::len`] and so the sizes and the limits do
+/// not.
 #[derive(Debug, Default)]
-pub(crate) struct Entries<'a>(Vec<Entry<'a>>);
+pub(crate) struct Entries<'a> {
+    entries: Vec<Entry<'a>>,
+    aliases: Vec<Entry<'a>>,
+}
 
 impl<'a> Entries<'a> {
     pub(super) fn push(&mut self, ids: &mut Ids, name: Cow<'a, [u8]>, value: Cow<'a, [u8]>) {
+        self.entries.push(Entry::new(name, value, ids.next(), ids));
+    }
+
+    /// [`Self::push`] for an argument, which PHP may file under another name: `Add` then `addPHPAlias`
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:920-950`). The alias is the same value, with the same
+    /// identity, so the transform cache serves both (D51). It costs nothing to a name PHP keeps; for one it renames, it
+    /// copies the name, and the value when the value is itself a copy.
+    pub(super) fn push_argument(
+        &mut self,
+        ids: &mut Ids,
+        name: Cow<'a, [u8]>,
+        value: Cow<'a, [u8]>,
+    ) {
+        let value_id = ids.next();
+        if let Some(alias) = super::target::php_name(&name) {
+            self.aliases
+                .push(Entry::new(Cow::Owned(alias), value.clone(), value_id, ids));
+        }
+        self.entries.push(Entry::new(name, value, value_id, ids));
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.aliases.clear();
+    }
+
+    /// The entries, without the aliases.
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Entry<'a>> {
+        self.entries.iter()
+    }
+
+    /// The entries, then the aliases when `aliases` is set: what `FindAll`, or a lookup by key, walks.
+    pub(crate) fn iter_with(
+        &self,
+        aliases: bool,
+    ) -> std::iter::Chain<std::slice::Iter<'_, Entry<'a>>, std::slice::Iter<'_, Entry<'a>>> {
+        let aliases = if aliases {
+            self.aliases.as_slice()
+        } else {
+            &[]
+        };
+        self.entries.iter().chain(aliases)
+    }
+
+    /// The number of entries, without the aliases.
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+impl<'a> Entry<'a> {
+    fn new(name: Cow<'a, [u8]>, value: Cow<'a, [u8]>, value_id: ValueId, ids: &mut Ids) -> Self {
         let lowered = Transformation::Lowercase.apply(&name);
         let folded = lowered
             .changed
             .then(|| lowered.value.into_owned().into_boxed_slice());
-        self.0.push(Entry {
+        Self {
             name,
             folded,
             value,
-            value_id: ids.next(),
+            value_id,
             name_id: ids.next(),
-        });
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Entry<'a>> {
-        self.0.iter()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        }
     }
 }
 

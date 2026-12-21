@@ -158,23 +158,26 @@ const fn home(variable: Variable) -> Home {
 }
 
 impl<'a> Collections<'a> {
-    /// The entries of a keyed list, in collection order.
-    fn entries(
-        &self,
-        source: Source,
-    ) -> std::iter::Chain<std::slice::Iter<'_, Entry<'a>>, std::slice::Iter<'_, Entry<'a>>> {
+    /// The entries of a keyed list, in collection order, each list followed by its aliases when `aliases` is set
+    /// (D124): `ARGS` is `ARGS_GET`, its aliases, `ARGS_POST`, its aliases, as Coraza concatenates the two
+    /// (`coraza v3.9.0:internal/collections/concat.go:102-127`).
+    fn entries(&self, source: Source, aliases: bool) -> impl Iterator<Item = &Entry<'a>> {
         let (first, second) = match source {
-            Source::Args => (self.args_get.iter(), self.args_post.iter()),
-            Source::ArgsGet => (self.args_get.iter(), [].iter()),
-            Source::Headers => (self.headers.iter(), [].iter()),
-            Source::Cookies => (self.cookies.iter(), [].iter()),
-            Source::MatchedVars => (self.matched_vars.iter(), [].iter()),
-            Source::Xml => (self.xml.iter(), [].iter()),
-            Source::Files => (self.files.iter(), [].iter()),
-            Source::FilesNames => (self.files_names.iter(), [].iter()),
-            Source::PartHeaders => (self.part_headers.iter(), [].iter()),
+            Source::Args => (&self.args_get, Some(&self.args_post)),
+            Source::ArgsGet => (&self.args_get, None),
+            Source::Headers => (&self.headers, None),
+            Source::Cookies => (&self.cookies, None),
+            Source::MatchedVars => (&self.matched_vars, None),
+            Source::Xml => (&self.xml, None),
+            Source::Files => (&self.files, None),
+            Source::FilesNames => (&self.files_names, None),
+            Source::PartHeaders => (&self.part_headers, None),
         };
-        first.chain(second)
+        first.iter_with(aliases).chain(
+            second
+                .into_iter()
+                .flat_map(move |list| list.iter_with(aliases)),
+        )
     }
 
     /// `ARGS_COMBINED_SIZE`: the bytes of every GET and POST key and value (`internal/collections/sized.go`).
@@ -196,8 +199,9 @@ impl<'a> Collections<'a> {
     /// - a keyed one (`ARGS`, `REQUEST_HEADERS`, `TX`, `MATCHED_VARS`, ...) is `Get(key)`, its first value, with the
     ///   key lowercased as the collections do (`internal/collections/map.go:47-62`, `concat.go:60`). No key is the
     ///   empty key, which finds only an entry stored under an empty name: `%{ARGS}` is not "the first argument".
-    ///   A `*_NAMES` variable is keyed too and its `Get` is the plain collection's (`named.go:151-153`), so
-    ///   `%{ARGS_NAMES:foo}` is the value of `foo`, not its name;
+    ///   `Get` does not see the PHP aliases (D124; `coraza v3.9.0:internal/collections/map.go:31-33`). A `*_NAMES`
+    ///   variable is keyed too and its `Get` is the plain collection's (`named.go:151-153`), so `%{ARGS_NAMES:foo}`
+    ///   is the value of `foo`, not its name;
     /// - a single one (`REQUEST_METHOD`, `MATCHED_VAR`, ...) ignores the key and gives its value, `""` when nothing set
     ///   it;
     /// - any other (`ARGS_COMBINED_SIZE`) gives its first match, ignoring the key (`macro.go:81-84`);
@@ -211,7 +215,7 @@ impl<'a> Collections<'a> {
         match home(variable) {
             Home::Entries { source, .. } => {
                 let key = Transformation::Lowercase.apply(key).value;
-                self.entries(source)
+                self.entries(source, false)
                     .find(|entry| entry.folded() == &*key)
                     .map(|entry| Cow::Borrowed(&*entry.value))
             }
@@ -241,7 +245,11 @@ impl<'a> Collections<'a> {
         let filter = Filter { target, regexes };
         match home(target.variable) {
             Home::Entries { source, names } => {
-                push_entries(self.entries(source), names, &filter, out);
+                // The PHP aliases (D124) answer a lookup by key or by regex, and every listing of the names; a walk
+                // of all the values skips them (`coraza v3.9.0:internal/collections/map.go:122-215`,
+                // `named.go:109-232`).
+                let aliases = names || target.selector.is_some();
+                push_entries(self.entries(source, aliases), names, &filter, out);
             }
             Home::Tx => {
                 for (key, value, id) in self.tx.iter().filter(|(key, ..)| filter.keeps(key)) {
