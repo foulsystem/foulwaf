@@ -597,7 +597,6 @@ fn remove_whitespace_matches_coraza() {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:normalizePath keeps the slash after a final dot segment (GHSA-jmf7)"]
 fn normalize_path_matches_coraza() {
     parity(Transformation::NormalizePath, false);
 }
