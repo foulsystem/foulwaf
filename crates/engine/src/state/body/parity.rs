@@ -33,8 +33,6 @@
 //!
 //! Two things differ by design (D59):
 //!
-//! - Coraza keeps `ARGS_POST` in a map by lower-cased name and loses all but one of the names that differ only in
-//!   case (`same_args`): the test accepts that, and this engine keeps them all.
 //! - `RAW`, which Coraza has and CRS never selects, is not in the corpus: `Content-Type` cannot choose it.
 //! - `REQBODY_PROCESSOR_ERROR` and its message are no variable of this engine (D2, D43): they are held to follow from
 //!   `REQBODY_ERROR` and its message, in Coraza's own answer.
@@ -55,7 +53,6 @@ use crate::compile::DEFAULT_BODY_LIMIT;
 use crate::program::{Program, Resolver, Source};
 use crate::state::entries::Entries;
 use crate::transaction::{Connection, Outcome};
-use crate::transform::Transformation;
 
 struct NoFiles;
 
@@ -378,39 +375,12 @@ fn ours(case: &Case) -> Ours {
     }
 }
 
-/// Whether Coraza's `ARGS_POST` is ours, up to what Coraza loses (D59).
-///
-/// The `urlencoded` processor parses into a map by the *exact* name, then `Set`s each name into the case-insensitive
-/// collection (`coraza 4e7f9751:internal/bodyprocessors/urlencoded.go:31-33`, `internal/collections/map.go:161-178`),
-/// and `Set` replaces what the lower-cased name already holds. So of the names that differ only in case, a random
-/// one survives, with all its values; the others are gone, which hides an argument from the rules. This engine keeps
-/// them all. The test accepts Coraza's side when each lower-cased name is there with exactly the values of one of
-/// the exact names behind it.
+/// Whether Coraza's `ARGS_POST` is ours, up to the order of the names. Every processor `Add`s each entry
+/// (`coraza v3.9.0:internal/bodyprocessors/urlencoded.go:30-36`, `json.go:50-57`, `multipart.go:373-375`), so every
+/// name keeps all its values, in order, and names that differ only in case all stay (D124). Coraza lists the values
+/// grouped by lower-cased name (`internal/collections/map.go:191-215`), this engine in the order they came: only the
+/// values of one exact name are in order on both sides.
 fn same_args(ours: &[(Vec<u8>, Vec<u8>)], theirs: &[(Vec<u8>, Vec<u8>)]) -> bool {
-    let ours = by_lowercase_name(ours);
-    let theirs = by_lowercase_name(theirs);
-    ours.keys().eq(theirs.keys())
-        && ours.iter().all(|(lower, ours)| {
-            let Some(theirs) = theirs.get(lower) else {
-                return false;
-            };
-            // The values of one exact name, in order: what survives.
-            ours.iter().any(|(survivor, _)| {
-                let one: Group<'_> = ours
-                    .iter()
-                    .filter(|(name, _)| name == survivor)
-                    .copied()
-                    .collect();
-                one == *theirs
-            })
-        })
-}
-
-/// Whether Coraza's `ARGS_POST` is ours, up to the order of the names, for the `json` processor: it `Add`s each
-/// entry (`internal/bodyprocessors/json.go:50-57`), so every name keeps all its values, in order. Coraza lists the
-/// names in map order, so which of `json.a` and `json.A` comes first is not defined: only the values of one exact
-/// name are in order.
-fn same_args_exact(ours: &[(Vec<u8>, Vec<u8>)], theirs: &[(Vec<u8>, Vec<u8>)]) -> bool {
     fn by_name(pairs: &[(Vec<u8>, Vec<u8>)]) -> BTreeMap<&[u8], Vec<&[u8]>> {
         let mut groups: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
         for (name, value) in pairs {
@@ -419,27 +389,6 @@ fn same_args_exact(ours: &[(Vec<u8>, Vec<u8>)], theirs: &[(Vec<u8>, Vec<u8>)]) -
         groups
     }
     by_name(ours) == by_name(theirs)
-}
-
-/// The pairs of one lower-cased name, in order.
-type Group<'p> = Vec<(&'p [u8], &'p [u8])>;
-
-fn by_lowercase_name(pairs: &[(Vec<u8>, Vec<u8>)]) -> BTreeMap<Vec<u8>, Group<'_>> {
-    let mut groups: BTreeMap<Vec<u8>, Group<'_>> = BTreeMap::new();
-    for (name, value) in pairs {
-        groups
-            .entry(go_lowercase(name))
-            .or_default()
-            .push((name.as_slice(), value.as_slice()));
-    }
-    groups
-}
-
-/// Go's `strings.ToLower`, which `collections.Map` keys by: a byte that is not UTF-8 becomes U+FFFD, so names that
-/// differ in such bytes share a key (`coraza 4e7f9751:internal/collections/map.go:162-165`). This is the engine's own
-/// `lowercase`, which `tests/transform_parity.rs` holds to Go's.
-fn go_lowercase(name: &[u8]) -> Vec<u8> {
-    Transformation::Lowercase.apply(name).value.into_owned()
 }
 
 /// Whether the two variables Coraza sets besides `REQBODY_ERROR` and its message follow from them, as D63 relies on:
@@ -528,8 +477,6 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     {
         return found;
     }
-    // Only `urlencoded` goes through the case-folding `Set`; the others `Add`; `xml` sets no argument.
-    let exact = ours.processor != "URLENCODED";
     check(
         "REQBODY_PROCESSOR_ERROR",
         processor_error_derives(theirs, &their_processor),
@@ -544,11 +491,7 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     );
     check(
         "ARGS_POST",
-        if exact {
-            same_args_exact(&ours.args_post, &theirs.args_post)
-        } else {
-            same_args(&ours.args_post, &theirs.args_post)
-        },
+        same_args(&ours.args_post, &theirs.args_post),
         format!("{:?}", ours.args_post),
         format!("{:?}", theirs.args_post),
     );
