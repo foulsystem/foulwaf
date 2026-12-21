@@ -6,6 +6,9 @@
 //! such bytes, so [`Runes`] decodes the way Go does and the ports built on it keep Go's output byte for byte.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
+
+use super::go_case::{LOWER_RANGES, UPPER_LOWER};
 
 /// `U+FFFD`, Go's `utf8.RuneError`: what `range` yields for an invalid byte.
 const RUNE_ERROR: char = '\u{FFFD}';
@@ -155,6 +158,46 @@ impl<'a> Rewriter<'a> {
     }
 }
 
+/// `strings.ToLower` (go1.26.1 `strings/strings.go:727`) of a valid UTF-8 string: each rune takes its simple
+/// lowercase mapping. `@pm` folds its phrases with it; `t:lowercase` is ASCII-only since Coraza v3.9.0 (D121).
+pub(crate) fn to_lower(text: &str) -> String {
+    text.chars().map(simple_lowercase).collect()
+}
+
+/// `unicode.ToLower` (go1.26.1 `unicode/letter.go:279-287`): the simple case mapping, one rune to one rune, from Go's
+/// own tables: Rust's are of a newer Unicode version (`U+1C89` lowers in Rust and not in Go).
+fn simple_lowercase(rune: char) -> char {
+    if rune.is_ascii() {
+        return rune.to_ascii_lowercase();
+    }
+    let code = u32::from(rune);
+    // `lookupCaseRange` (`letter.go:211-228`): a binary search over the ranges.
+    let found = LOWER_RANGES.binary_search_by(|&(lo, hi, _)| {
+        if code < lo {
+            Ordering::Greater
+        } else if code > hi {
+            Ordering::Less
+        } else {
+            Ordering::Equal
+        }
+    });
+    let Some(&(lo, _, delta)) = found.ok().and_then(|index| LOWER_RANGES.get(index)) else {
+        return rune;
+    };
+    // `convertCase` for `LowerCase` (`letter.go:231-247`).
+    let lowered = if delta == UPPER_LOWER {
+        // An alternating range starts with an upper case letter: an even offset is upper case, the next its lower.
+        if code.saturating_sub(lo).is_multiple_of(2) {
+            code.saturating_add(1)
+        } else {
+            code
+        }
+    } else {
+        code.checked_add_signed(delta).unwrap_or(code)
+    };
+    char::from_u32(lowered).unwrap_or(rune)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +263,26 @@ mod tests {
         rewrite.replace(3, 4, b"++");
         assert!(rewrite.edited());
         assert_eq!(rewrite.finish().as_ref(), b"ab++c");
+    }
+
+    #[test]
+    fn to_lower_takes_the_simple_mapping() {
+        assert_eq!(to_lower("AbC-\u{c9}\u{130}\u{3a3}"), "abc-\u{e9}i\u{3c3}");
+    }
+
+    #[test]
+    fn the_mapping_is_unicode_15_as_in_go() {
+        // Alternating pair, a delta range, and a letter Unicode 16 added: Go 1.26 leaves `U+1C89` alone.
+        assert_eq!(simple_lowercase('\u{100}'), '\u{101}');
+        assert_eq!(simple_lowercase('\u{101}'), '\u{101}');
+        assert_eq!(simple_lowercase('\u{102}'), '\u{103}');
+        assert_eq!(simple_lowercase('\u{1c90}'), '\u{10d0}');
+        assert_eq!(simple_lowercase('\u{1c89}'), '\u{1c89}');
+        assert_eq!(simple_lowercase('\u{10d0}'), '\u{10d0}');
+    }
+
+    #[test]
+    fn the_table_is_sorted_and_disjoint() {
+        assert!(LOWER_RANGES.windows(2).all(|pair| pair[0].1 < pair[1].0));
     }
 }

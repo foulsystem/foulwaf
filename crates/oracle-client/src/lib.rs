@@ -90,12 +90,10 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "M2.4 area 1: t:lowercase changes ASCII letters only (GHSA-cg23)"]
     fn lowercase_parity_end_to_end() {
-        // Coraza lowercases Unicode and maps invalid UTF-8 to U+FFFD, as `str::to_lowercase` on a lossy decoding does.
+        // Coraza lowercases the ASCII letters only and keeps every other byte, invalid UTF-8 included.
         let input = b"AbC-\xC3\x89\xFF";
-        let ours = String::from_utf8_lossy(input).to_lowercase();
-        assert_transform_parity("lowercase", input, ours.as_bytes());
+        assert_transform_parity("lowercase", input, &input.to_ascii_lowercase());
     }
 
     #[test]
