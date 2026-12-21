@@ -23,7 +23,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
 
-## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103)
+## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103, D111)
 
 - **Decision:** the runtime reloads when it receives SIGHUP. It can also poll: with `reload.check_interval` set (off by default), it recomputes the hash on that schedule and reloads when the hash changed.
   - **Hash:** SHA-256 (`sha2`, D39) over the config file and every input of the load, in load order, each as its length-prefixed name and length-prefixed contents. An embedded file enters as its path and the SHA-256 of its bytes, computed once at load (D70), so a poll never re-hashes it. A glob the load expanded enters as `glob:<dir>/<pattern>` and the SHA-256 of the names it matched, so a file appearing under an `Include *` moves the poll hash too; without it, only a SIGHUP reload would see the new file.
@@ -241,7 +241,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** an operator who writes an empty glob in `directives` on purpose, such as `Include plugins/*-before.conf` before installing a plugin, gets a load error and must drop the line until the plugin exists.
 - **Revisit when:** a deployment needs an empty glob in its `directives`, or a plugin directory is meant to start empty.
 
-## D107: An application may live in a file of its own (amends D30)
+## D107: An application may live in a file of its own (amends D30; amended by D111)
 
 - **Decision:** an entry of `applications[]` is either an application written in the config file, as D30 says, or `file: <path>`, which names a YAML file holding exactly one application, an *application file*.
   - **Path:** relative to the directory of the config file, or absolute. It is joined as written, with no normalisation and no symlink check, and must name a regular file. A `file` with no path (`file:`, `file: ''`) is an error, and so is any other key beside `file` in an entry.
@@ -254,3 +254,11 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user asked that the central YAML take paths to the other files, to keep a config of many applications readable and each application owned, reviewed and reloaded on its own. An explicit list keeps the order of the applications and the choice of the default (D30), the routes (D77) and the shadows (D78) readable in one place. A glob would load whatever a directory holds: a file left behind enlarges the config, a typo that matches nothing loads no application and no error, which is the failure D82 and D91 exist to refuse.
 - **Cost:** an entry has every key optional, so that one shape serves both forms, and an application file has its own shape that repeats the keys: serde-saphyr gives a line to the error of a `TryFrom` on an element or a field, and not on a document. A deployment of many applications lists each path.
 - **Revisit when:** a deployment keeps its applications in a directory it does not want to list, or applications must share a block of directives (use `Include`, D30, meanwhile).
+
+
+## D111: The load and the poll read only regular files (amends D31, D107)
+
+- **Decision:** every file the runtime reads from disk, by the load and by the poll alike (the config file, an application file, a file an `Include` names), must be a regular file. One that is not fails as a missing file does: the load reports it with its error, the poll computes no hash and the reload that follows reports it, an `Include` warns and loads nothing for it. A glob still lists every name it matches; the read refuses the file that is not regular. One function, `crates/runtime/src/disk.rs` `read_regular`, does every such read.
+- **Because:** a FIFO or a device would block the read, or never end. D107 refused one only at an application file's first load; the poll re-read every file with a plain read, so a watched path swapped for a FIFO blocked the poll thread for good and stopped every later reload without an error, against D40.
+- **Cost:** the check and the read are two system calls, so a file swapped between them is read as it then is. Closing that window needs an open that does not block, with `O_NONBLOCK`, a constant of `libc`, which the runtime does not depend on.
+- **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.

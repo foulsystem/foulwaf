@@ -608,6 +608,71 @@ fn the_poller_keeps_the_old_rules_while_an_application_file_is_gone() {
     assert_eq!(rules_served(&runtime, &seen), 2);
 }
 
+/// Replaces the file `path` with a link to `/dev/null`, a file that is not a regular one. A FIFO would do for the
+/// poller too, but a test that meant to catch a block would then hang on the failure it looks for.
+fn replace_with_a_device(path: &std::path::Path) {
+    std::fs::remove_file(path).unwrap();
+    std::os::unix::fs::symlink("/dev/null", path).unwrap();
+}
+
+#[test]
+fn a_poll_refuses_an_application_file_replaced_by_a_non_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), RULE);
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let before = runtime.sha256();
+
+    replace_with_a_device(&dir.path().join("apps/main.yaml"));
+    let error = runtime.poll().unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            LoadError::Config(ConfigError::ReadApplication { .. })
+        ),
+        "{error}"
+    );
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+    assert_eq!(runtime.sha256(), before);
+    assert_eq!(rules_served(&runtime, &seen), 1);
+}
+
+#[test]
+fn a_poll_refuses_a_config_file_replaced_by_a_non_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), RULE);
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let before = runtime.sha256();
+
+    replace_with_a_device(&path);
+    let error = runtime.poll().unwrap_err();
+    assert!(
+        matches!(&error, LoadError::Config(ConfigError::Read { .. })),
+        "{error}"
+    );
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+    assert_eq!(runtime.sha256(), before);
+    assert_eq!(rules_served(&runtime, &seen), 1);
+}
+
+#[test]
+fn a_poll_refuses_an_included_file_replaced_by_a_non_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(dir.path(), "Include extra.conf");
+    let included = dir.path().join("apps/extra.conf");
+    std::fs::write(&included, format!("{RULE}\n")).unwrap();
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let before = runtime.sha256();
+
+    replace_with_a_device(&included);
+    let error = runtime.poll().unwrap_err();
+    assert!(matches!(&error, LoadError::Compile { .. }), "{error}");
+    assert_eq!(runtime.sha256(), before);
+    assert_eq!(rules_served(&runtime, &seen), 1);
+}
+
 #[test]
 fn an_application_file_may_be_absolute_or_outside_the_config_directory() {
     let dir = tempfile::tempdir().unwrap();

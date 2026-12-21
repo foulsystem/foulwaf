@@ -9,6 +9,7 @@ use foulwaf_engine::{CompileError, Program, Resolver, Source};
 use sha2::{Digest, Sha256};
 
 use crate::config::{ConfigError, ConfigFile};
+use crate::disk::read_regular;
 use crate::embedded;
 
 /// The prefix of the source name of an application's inline directives: `config:<application>`. A relative
@@ -263,10 +264,10 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
 }
 
 /// The hash a load of `config` with `inputs` would give now: the config file is read again and so is every file
-/// from disk; an embedded file keeps the digest it had. `None` when a file cannot be read, which a reload then
-/// reports with its real error.
+/// from disk; an embedded file keeps the digest it had. `None` when a file cannot be read, or is not a regular
+/// file, which a reload then reports with its real error.
 pub(crate) fn current_hash(config_path: &Path, inputs: &[Input]) -> Option<ContentHash> {
-    let config_bytes = std::fs::read(config_path).ok()?;
+    let config_bytes = read_regular(config_path).ok()?;
     let mut digests = Vec::with_capacity(inputs.len());
     for input in inputs {
         let digest = if input.is_embedded() {
@@ -275,7 +276,7 @@ pub(crate) fn current_hash(config_path: &Path, inputs: &[Input]) -> Option<Conte
             let (dir, wanted) = pattern.rsplit_once('/')?;
             listing_digest(&glob(dir, wanted))
         } else {
-            Sha256::digest(std::fs::read(&input.name).ok()?).into()
+            Sha256::digest(read_regular(Path::new(&input.name)).ok()?).into()
         };
         digests.push((input.name.as_str(), digest));
     }
@@ -395,7 +396,7 @@ impl Resolver for DiskAndEmbedded<'_> {
         let bytes = if name.starts_with('@') {
             embedded::get(name)?.to_vec()
         } else {
-            match std::fs::read(name) {
+            match read_regular(Path::new(name)) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     tracing::warn!(path = %name, %error, "cannot read an included file");
@@ -620,6 +621,39 @@ mod tests {
         std::fs::write(dir.path().join("rules/b.conf"), "x").unwrap();
         let after = current_hash(&config, &inputs).unwrap();
         assert_ne!(after, before);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_regular_file_is_no_input_of_the_poll_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("c.yaml");
+        let included = dir.path().join("a.conf");
+        std::fs::write(&config, "y").unwrap();
+        std::fs::write(&included, "x").unwrap();
+        let resolver = DiskAndEmbedded::new(dir.path());
+        resolver.resolve(included.to_str().unwrap()).unwrap();
+        let inputs = resolver.into_inputs();
+        assert!(current_hash(&config, &inputs).is_some());
+
+        // A link to a device stands for a FIFO that a test could not read without blocking on a failure.
+        for path in [&included, &config] {
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink("/dev/null", path).unwrap();
+            assert_eq!(current_hash(&config, &inputs), None, "{path:?}");
+            std::fs::remove_file(path).unwrap();
+            std::fs::write(path, "z").unwrap();
+        }
+        assert!(current_hash(&config, &inputs).is_some());
+    }
+
+    #[test]
+    fn an_included_file_that_is_not_a_regular_file_is_not_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = dir.path().join("a.conf");
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        let resolver = DiskAndEmbedded::new(dir.path());
+        assert_eq!(resolver.resolve(device.to_str().unwrap()), None);
+        assert!(resolver.into_inputs().is_empty());
     }
 
     #[test]

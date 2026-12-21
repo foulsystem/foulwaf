@@ -15,6 +15,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{self, IgnoredAny};
 
+use crate::disk::read_regular;
+
 /// The default `queue_timeout`; with `DEFAULT_EVALUATION_TIMEOUT` it fits D37's `timeout processing` (D85).
 const DEFAULT_QUEUE_TIMEOUT: Duration = Duration::from_millis(50);
 
@@ -272,7 +274,7 @@ impl ConfigFile {
             source,
         };
         let path = std::path::absolute(path).map_err(read_error)?;
-        let bytes = std::fs::read(&path).map_err(|source| ConfigError::Read {
+        let bytes = read_regular(&path).map_err(|source| ConfigError::Read {
             path: path.clone(),
             source,
         })?;
@@ -603,17 +605,6 @@ impl Resolved {
 
 /// How a file is read from disk: the application files (D107).
 type Reader<'a> = dyn Fn(&Path) -> io::Result<Vec<u8>> + 'a;
-
-/// Reads the regular file `path`: a FIFO or a device would block the load, or never end.
-fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    std::fs::read(path)
-}
 
 /// Reads and parses the application file `path` (D107).
 fn read_application(path: PathBuf, read: &Reader<'_>) -> Result<Resolved, ConfigError> {
