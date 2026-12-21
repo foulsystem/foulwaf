@@ -16,7 +16,7 @@
 use aho_corasick::{AhoCorasick, BuildError, MatchKind};
 
 use super::captures::{CAPACITY, Captures};
-use crate::transform::Transformation;
+use crate::transform::to_lower;
 
 /// The phrases of one `@pm` or `@pmFromFile`, compiled.
 #[derive(Debug)]
@@ -25,20 +25,19 @@ pub(crate) struct PhraseSet(AhoCorasick);
 impl PhraseSet {
     /// The phrases of an `@pm` operand: the operand lower-cased and split on every single space
     /// (`pm.go:47-48`: `strings.ToLower`, then `strings.Split(data, " ")`), so two spaces in a row make an empty
-    /// phrase, which matches every value, as in Coraza. The fold is Go's `strings.ToLower` (D55's `lowercase`,
-    /// the one `t:lowercase` uses), not Rust's.
+    /// phrase, which matches every value, as in Coraza. The fold is Go's `strings.ToLower` ([`to_lower`], with Go's
+    /// case tables), not Rust's.
     ///
     /// # Errors
     ///
     /// [`BuildError`] when the automaton exceeds the crate's size limits.
     pub(crate) fn from_operand(operand: &str) -> Result<Self, BuildError> {
-        let lowered = Transformation::Lowercase.apply(operand.as_bytes());
-        Self::build(lowered.value.split(|&byte| byte == b' '))
+        Self::build(to_lower(operand).split(' '))
     }
 
     /// The phrases of a `@pmFromFile` file: one per line, each trimmed and lower-cased, blank lines and lines
     /// starting with `#` skipped (`pm_from_file.go:46-58`: `bufio.Scanner` lines, `strings.TrimSpace`). Bytes that
-    /// are not UTF-8 become U+FFFD, as `strings.ToLower` makes them; the fold is Go's (D55's `lowercase`). Go's
+    /// are not UTF-8 become U+FFFD, as `strings.ToLower` makes them; the fold is Go's ([`to_lower`]). Go's
     /// scanner also stops at a line over 64 KiB, silently; this keeps going.
     ///
     /// # Errors
@@ -50,12 +49,7 @@ impl PhraseSet {
             text.lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty() && !line.starts_with('#'))
-                .map(|line| {
-                    Transformation::Lowercase
-                        .apply(line.as_bytes())
-                        .value
-                        .into_owned()
-                }),
+                .map(to_lower),
         )
     }
 
