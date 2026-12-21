@@ -1,49 +1,48 @@
-//! `quotedprintable.Reader` over a part that Go's `bufio.Reader` of 4096 bytes feeds from the part's raw reader.
+//! `quotedprintable.Reader` over a `strings.Reader`, read with `io.ReadAll`: what Coraza's `addField` adds beside a
+//! quoted-printable field (`coraza v3.9.0:internal/bodyprocessors/multipart.go:376-381`).
 //!
 //! Ported from `go1.26.1 src/mime/quotedprintable/reader.go:20-200`. Copyright 2009 The Go Authors,
-//! BSD-3-Clause (D24). The part is whole in memory, so the decoder reads it by lines the way `ReadSlice('\n')` cuts
-//! them, and keeps Go's `rerr`: the error that comes with a line is told after the line is decoded.
-
-use super::reader::{Ending, RawEnd};
-use crate::state::gostr::quote;
+//! BSD-3-Clause (D24). The value is whole in memory, so the decoder reads it by lines the way `bufio.Reader`'s
+//! `ReadSlice('\n')` cuts them, and keeps Go's `rerr`: the error that comes with a line is told after the line is
+//! decoded. Coraza keeps what was decoded up to an error and drops the error, so no error is kept here.
 
 /// The size of `bufio.NewReader`'s buffer, the longest line `ReadSlice` gives.
 const LINE_LIMIT: usize = 4096;
 
-/// What a part reads as, once decoded: the bytes and how the read ended.
-#[derive(Debug)]
-pub(super) struct Decoded {
-    pub(super) bytes: Vec<u8>,
-    pub(super) ending: Ending,
+/// The error that comes with a line: `io.EOF`, or any other, which ends the decoding all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rerr {
+    Eof,
+    Failed,
 }
+
+/// The decoding stopped on an error.
+struct Stop;
 
 const fn is_discarded_space(byte: u8) -> bool {
     matches!(byte, b'\n' | b'\r' | b' ' | b'\t')
 }
 
-fn from_hex(byte: u8) -> Result<u8, Ending> {
+const fn from_hex(byte: u8) -> Option<u8> {
     match byte {
-        b'0'..=b'9' => Ok(byte.wrapping_sub(b'0')),
-        b'A'..=b'F' => Ok(byte.wrapping_sub(b'A').wrapping_add(10)),
-        b'a'..=b'f' => Ok(byte.wrapping_sub(b'a').wrapping_add(10)),
-        _ => Err(Ending::Failed(
-            format!("quotedprintable: invalid hex byte 0x{byte:02x}").into_bytes(),
-        )),
+        b'0'..=b'9' => Some(byte.wrapping_sub(b'0')),
+        b'A'..=b'F' => Some(byte.wrapping_sub(b'A').wrapping_add(10)),
+        b'a'..=b'f' => Some(byte.wrapping_sub(b'a').wrapping_add(10)),
+        _ => None,
     }
 }
 
 /// `readHexByte`.
-fn read_hex_byte(text: &[u8]) -> Result<u8, Ending> {
+fn read_hex_byte(text: &[u8]) -> Option<u8> {
     let (Some(&high), Some(&low)) = (text.first(), text.get(1)) else {
-        return Err(Ending::UnexpectedEof);
+        return None;
     };
-    Ok(from_hex(high)?.wrapping_shl(4) | from_hex(low)?)
+    Some(from_hex(high)?.wrapping_shl(4) | from_hex(low)?)
 }
 
-/// The next line of `rest` and the error that comes with it, as `ReadSlice('\n')` gives them over a raw reader
-/// that ends with `end`. `with_data` is whether the last read of the raw reader carried data and the error
-/// together: it decides the line that fills the buffer to the byte.
-fn read_slice(rest: &[u8], end: RawEnd, with_data: bool) -> (&[u8], Option<Ending>) {
+/// The next line of `rest` and the error that comes with it, as `ReadSlice('\n')` gives them over a
+/// `strings.Reader`, which gives its last bytes and `io.EOF` apart.
+fn read_slice(rest: &[u8]) -> (&[u8], Option<Rerr>) {
     let window = rest.get(..LINE_LIMIT.min(rest.len())).unwrap_or_default();
     if let Some(index) = window.iter().position(|&byte| byte == b'\n') {
         return (
@@ -51,19 +50,20 @@ fn read_slice(rest: &[u8], end: RawEnd, with_data: bool) -> (&[u8], Option<Endin
             None,
         );
     }
-    if rest.len() < LINE_LIMIT || (rest.len() == LINE_LIMIT && with_data) {
-        return (rest, Some(end.into()));
+    if rest.len() < LINE_LIMIT {
+        return (rest, Some(Rerr::Eof));
     }
-    (window, Some(Ending::Failed(b"bufio: buffer full".to_vec())))
+    // `bufio.ErrBufferFull`.
+    (window, Some(Rerr::Failed))
 }
 
-/// Decodes `raw`, the bytes of a part that ended with `end`.
-pub(super) fn decode(raw: &[u8], end: RawEnd, with_data: bool) -> Decoded {
+/// Decodes `raw` up to its end or its first error.
+pub(super) fn decode(raw: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(raw.len());
     let mut position = 0_usize;
     let mut work: Vec<u8> = Vec::new();
     loop {
-        let (line, mut rerr) = read_slice(raw.get(position..).unwrap_or_default(), end, with_data);
+        let (line, mut rerr) = read_slice(raw.get(position..).unwrap_or_default());
         position = position.saturating_add(line.len());
 
         let has_lf = line.ends_with(b"\n");
@@ -82,12 +82,9 @@ pub(super) fn decode(raw: &[u8], end: RawEnd, with_data: bool) -> Decoded {
                 .position(|&byte| byte != b' ' && byte != b'\t')
                 .map_or(&[][..], |at| after.get(at..).unwrap_or_default());
             let line_end = stripped.starts_with(b"\n") || stripped.starts_with(b"\r\n");
-            let end_of_body =
-                stripped.is_empty() && !without.is_empty() && matches!(rerr, Some(Ending::Done));
+            let end_of_body = stripped.is_empty() && !without.is_empty() && rerr == Some(Rerr::Eof);
             if !line_end && !end_of_body {
-                let mut message = b"quotedprintable: invalid bytes after =: ".to_vec();
-                message.extend_from_slice(&quote(stripped));
-                rerr = Some(Ending::Failed(message));
+                rerr = Some(Rerr::Failed);
             }
             work.extend_from_slice(without);
         } else {
@@ -97,42 +94,35 @@ pub(super) fn decode(raw: &[u8], end: RawEnd, with_data: bool) -> Decoded {
             }
         }
 
-        if let Err(ending) = decode_line(&work, &mut bytes) {
-            return Decoded { bytes, ending };
-        }
-        if let Some(ending) = rerr {
-            return Decoded { bytes, ending };
+        if decode_line(&work, &mut bytes).is_err() || rerr.is_some() {
+            return bytes;
         }
     }
 }
 
-/// Decodes one line into `out`; the error is what `Read` returns in the middle of it.
-fn decode_line(line: &[u8], out: &mut Vec<u8>) -> Result<(), Ending> {
+/// Decodes one line into `out`, up to the byte `Read` fails on.
+fn decode_line(line: &[u8], out: &mut Vec<u8>) -> Result<(), Stop> {
     let mut index = 0_usize;
     while let Some(&byte) = line.get(index) {
         let decoded = match byte {
-            b'=' => match read_hex_byte(line.get(index.saturating_add(1)..).unwrap_or_default()) {
-                Ok(value) => {
+            b'=' => {
+                if let Some(value) =
+                    read_hex_byte(line.get(index.saturating_add(1)..).unwrap_or_default())
+                {
                     index = index.saturating_add(2);
                     value
-                }
-                Err(error) => {
+                } else {
                     // An `=` that is no escape is itself, unless it ends the line.
                     let next = line.get(index.saturating_add(1)).copied();
                     if matches!(next, Some(next) if next != b'\r' && next != b'\n') {
                         b'='
                     } else {
-                        return Err(error);
+                        return Err(Stop);
                     }
                 }
-            },
-            b'\t' | b'\r' | b'\n' | 0x80.. => byte,
-            ..b' ' | b'\x7f' => {
-                return Err(Ending::Failed(
-                    format!("quotedprintable: invalid unescaped byte 0x{byte:02x} in body")
-                        .into_bytes(),
-                ));
             }
+            b'\t' | b'\r' | b'\n' | 0x80.. => byte,
+            ..b' ' | b'\x7f' => return Err(Stop),
             _ => byte,
         };
         out.push(decoded);

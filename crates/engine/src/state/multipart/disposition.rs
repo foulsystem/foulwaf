@@ -1,13 +1,14 @@
 //! The name and the file name of a part, from its `Content-Disposition`.
 //!
 //! `FormName` is Go's `Part.FormName` (`go1.26.1 src/mime/multipart/multipart.go:74-86`); [`origin`] is Coraza's
-//! `originFileName` and the helpers it calls (`coraza 4e7f9751:internal/bodyprocessors/multipart.go:285-554`).
+//! `originFileName` and the helpers it calls (`coraza v3.9.0:internal/bodyprocessors/multipart.go:577-1160`).
 //! `FormName` is Copyright 2009 The Go Authors, BSD-3-Clause (D24).
 
-use std::borrow::Cow;
-
 use super::media;
-use crate::state::gostr::trim_unicode;
+use super::params::{
+    Segments, cut_equals, find_param, has_backslash_before_closing_quote, unquote_if_quoted,
+};
+use crate::state::gostr::{trim_unicode, trim_unicode_start};
 use crate::transform::Transformation;
 
 /// `Part.FormName()`: the `name` of a `form-data` disposition, and empty for any other, or for one that does not
@@ -19,91 +20,28 @@ pub(super) fn form_name(content_disposition: &[u8]) -> Vec<u8> {
     }
 }
 
-/// What `originFileName` finds. `charset`, `language` and `hasExtended` are no variable of the profile (D2) and are
-/// not kept.
+/// What `originFileName` finds (`filenameFields`, `multipart.go:577-631`). `language` is no variable of the profile
+/// (D2) and is not kept.
 #[derive(Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one of `filenameFields`, set apart from the others"
+)]
 pub(super) struct Origin {
     pub(super) filename: Vec<u8>,
-    /// The plain `filename` when a `filename*` picked another value.
+    /// The other reading of the file name, when a `filename*` or a continuation picked another value.
     pub(super) alt_filename: Vec<u8>,
-    /// A disposition that does not parse, or a `filename*` of no `charset'language'value` shape, or a continuation, or
-    /// an escape that does not resolve.
+    /// The quoted plain `filename` read with every backslash an escape, as RFC 9110 reads it; empty when it has no
+    /// backslash.
+    pub(super) unescaped_filename: Vec<u8>,
+    /// A disposition that does not parse, or that other parsers read differently: see [`origin`].
     pub(super) malformed: bool,
     pub(super) duplicate_param: bool,
     pub(super) invalid_quoting: bool,
-}
-
-/// The segments of a parameter list: split at each `;` outside quotes (`forEachParam`, `multipart.go:493-512`).
-/// The last segment comes even when it is empty.
-struct Segments<'a> {
-    text: &'a [u8],
-    start: usize,
-    index: usize,
-    in_quotes: bool,
-    done: bool,
-}
-
-impl<'a> Segments<'a> {
-    const fn new(text: &'a [u8]) -> Self {
-        Self {
-            text,
-            start: 0,
-            index: 0,
-            in_quotes: false,
-            done: false,
-        }
-    }
-}
-
-impl<'a> Iterator for Segments<'a> {
-    type Item = &'a [u8];
-
-    fn next(&mut self) -> Option<&'a [u8]> {
-        loop {
-            match self.text.get(self.index) {
-                None => {
-                    if self.done {
-                        return None;
-                    }
-                    self.done = true;
-                    return Some(self.text.get(self.start..).unwrap_or_default());
-                }
-                // An escaped character in a quoted string is never a boundary.
-                Some(b'\\') if self.in_quotes => self.index = self.index.saturating_add(2),
-                Some(b'"') => {
-                    self.in_quotes = !self.in_quotes;
-                    self.index = self.index.saturating_add(1);
-                }
-                Some(b';') if !self.in_quotes => {
-                    let segment = self.text.get(self.start..self.index);
-                    self.index = self.index.saturating_add(1);
-                    self.start = self.index;
-                    return Some(segment.unwrap_or_default());
-                }
-                Some(_) => self.index = self.index.saturating_add(1),
-            }
-        }
-    }
-}
-
-/// `strings.Cut(segment, "=")`.
-fn cut_equals(segment: &[u8]) -> Option<(&[u8], &[u8])> {
-    let at = segment.iter().position(|&byte| byte == b'=')?;
-    Some((
-        segment.get(..at).unwrap_or_default(),
-        segment.get(at.saturating_add(1)..).unwrap_or_default(),
-    ))
-}
-
-/// `findParam`: the first parameter named `key` (ASCII case aside, which is all `EqualFold` can tell for the keys it
-/// is given: no letter of them has a non-ASCII fold), trimmed.
-fn find_param<'a>(text: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    Segments::new(text).find_map(|segment| {
-        let (name, value) = cut_equals(segment)?;
-        trim_unicode(name)
-            .eq_ignore_ascii_case(key)
-            .then(|| trim_unicode(value))
-    })
+    /// The part names a file only through `filename*` or a continuation: it is a field.
+    pub(super) not_file: bool,
+    /// The part is a file, and Go reads it as a field: its content is a field too.
+    pub(super) also_field: bool,
 }
 
 /// `hasFilenameContinuation`: a parameter named `filename*N` or `filename*N*`.
@@ -133,11 +71,98 @@ fn has_duplicate_param(text: &[u8]) -> bool {
     })
 }
 
-/// `unquoteIfQuoted`: the inside of a value in double quotes, with each backslash escape resolved.
-fn unquote_if_quoted(value: &[u8]) -> (Cow<'_, [u8]>, bool) {
-    let [b'"', inner @ .., b'"'] = value else {
-        return (Cow::Borrowed(value), false);
+/// `hasBackslashInQuotedName`: Go keeps a backslash before an ordinary character of a quoted `name`, RFC 9110 drops
+/// it.
+fn has_backslash_in_quoted_name(text: &[u8]) -> bool {
+    find_param(text, b"name").is_some_and(|raw| raw.starts_with(b"\"") && raw.contains(&b'\\'))
+}
+
+/// `hasUnexpectedParamName`: a parameter name written other than exactly `name`, `filename` or `filename*`.
+fn has_unexpected_param_name(text: &[u8]) -> bool {
+    Segments::new(text).any(|segment| {
+        cut_equals(segment).is_some_and(|(name, _)| {
+            let start = name
+                .iter()
+                .position(|byte| !matches!(byte, b' ' | b'\t'))
+                .unwrap_or(name.len());
+            let name = name.get(start..).unwrap_or_default();
+            !matches!(name, b"name" | b"filename" | b"filename*")
+        })
+    })
+}
+
+/// `hasSingleQuote`: a single quote outside a double-quoted value, past the two of a `filename*`'s charset and
+/// language.
+fn has_single_quote(text: &[u8]) -> bool {
+    if !text.contains(&b'\'') {
+        return false;
+    }
+    Segments::new(text).any(|segment| {
+        let (name, value) = cut_equals(segment).unwrap_or((segment, b""));
+        let value = if trim_unicode(value).starts_with(b"\"") {
+            b""
+        } else {
+            value
+        };
+        // Three quotes are as many as the test tells apart.
+        let quotes = value.iter().filter(|&&byte| byte == b'\'').take(3).count();
+        let lowered = Transformation::Lowercase.apply(trim_unicode(name)).value;
+        let extended = lowered.starts_with(b"filename") && lowered.ends_with(b"*");
+        let quotes = if quotes <= 2 && extended { 0 } else { quotes };
+        quotes > 0 || name.contains(&b'\'')
+    })
+}
+
+/// `hasLooseParamSpacing`: a parameter written other than as `; name=value`.
+fn has_loose_param_spacing(text: &[u8]) -> bool {
+    // The first segment is the disposition type.
+    Segments::new(text).skip(1).any(|segment| {
+        let Some((name, value)) = cut_equals(segment) else {
+            return true;
+        };
+        let Some(name) = name.strip_prefix(b" ") else {
+            return true;
+        };
+        trim_unicode(name).len() != name.len() || trim_unicode(value).len() != value.len()
+    })
+}
+
+/// `hasSpaceAfterNameEquals`: white space right after the `=` of `name`.
+fn has_space_after_name_equals(text: &[u8]) -> bool {
+    Segments::new(text).any(|segment| {
+        cut_equals(segment).is_some_and(|(name, value)| {
+            trim_unicode(name) == b"name" && trim_unicode_start(value).len() != value.len()
+        })
+    })
+}
+
+/// `hasEncodedWord(strings.ReplaceAll(cd, "\\", ""))`: `=?` and later `?=`, backslashes aside.
+fn has_encoded_word(text: &[u8]) -> bool {
+    let mut bytes = text.iter().copied().filter(|&byte| byte != b'\\');
+    let mut previous = 0_u8;
+    let opened = bytes.by_ref().any(|byte| {
+        let found = previous == b'=' && byte == b'?';
+        previous = byte;
+        found
+    });
+    previous = 0;
+    opened
+        && bytes.any(|byte| {
+            let found = previous == b'?' && byte == b'=';
+            previous = byte;
+            found
+        })
+}
+
+/// `unquotePairs`: a quoted string with every backslash an escape; empty when it is not quoted or has no
+/// backslash.
+fn unquote_pairs(raw: &[u8]) -> Vec<u8> {
+    let [b'"', inner @ .., b'"'] = raw else {
+        return Vec::new();
     };
+    if !raw.contains(&b'\\') {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(inner.len());
     let mut index = 0_usize;
     while let Some(&byte) = inner.get(index) {
@@ -147,7 +172,7 @@ fn unquote_if_quoted(value: &[u8]) -> (Cow<'_, [u8]>, bool) {
         out.push(inner.get(index).copied().unwrap_or(byte));
         index = index.saturating_add(1);
     }
-    (Cow::Owned(out), true)
+    out
 }
 
 fn from_hex(byte: u8) -> Option<u8> {
@@ -184,12 +209,26 @@ fn percent_decode_lenient(text: &[u8]) -> (Vec<u8>, bool) {
     (out, invalid)
 }
 
-/// The plain `filename` as `originFileName` re-reads it from the raw text, unquoted.
-fn raw_plain(text: &[u8]) -> Option<Vec<u8>> {
-    find_param(text, b"filename").map(|raw| unquote_if_quoted(raw).0.into_owned())
+/// `isGoExtendedCharset`: a charset `mime.ParseMediaType` decodes a `filename*` in.
+fn is_go_extended_charset(charset: &[u8]) -> bool {
+    matches!(
+        &*Transformation::Lowercase.apply(charset).value,
+        b"utf-8" | b"us-ascii"
+    )
 }
 
-/// `originFileName`: the effective file name of a part, with what is wrong with its disposition.
+/// `hasBytesOutsideCharset`: a decoded byte its charset does not allow, 0x80 and above in `us-ascii`, a C1 control
+/// in `iso-8859-1`.
+fn has_bytes_outside_charset(charset: &[u8], value: &[u8]) -> bool {
+    let range = match &*Transformation::Lowercase.apply(charset).value {
+        b"us-ascii" => 0x80..=0xFF,
+        b"iso-8859-1" => 0x80..=0x9F,
+        _ => return false,
+    };
+    value.iter().any(|byte| range.contains(byte))
+}
+
+/// `originFileName`: the file names of a part, with what other parsers may read differently in its disposition.
 pub(super) fn origin(content_disposition: &[u8]) -> Origin {
     let mut found = Origin::default();
     let Ok(parsed) = media::parse(content_disposition) else {
@@ -200,19 +239,52 @@ pub(super) fn origin(content_disposition: &[u8]) -> Origin {
         }
         return found;
     };
+    found.invalid_quoting = has_backslash_before_closing_quote(content_disposition)
+        || has_single_quote(content_disposition)
+        || has_backslash_in_quoted_name(content_disposition);
+    // `mime.ParseMediaType` folds the type and the parameter names; other parsers read them as written.
+    if parsed.kind != b"form-data" || has_unexpected_param_name(content_disposition) {
+        found.malformed = true;
+    }
+    if has_encoded_word(content_disposition) {
+        found.malformed = true;
+    }
+    let raw_filename = find_param(content_disposition, b"filename");
+    if raw_filename.is_some() && has_loose_param_spacing(content_disposition) {
+        found.malformed = true;
+    }
+    if has_space_after_name_equals(content_disposition) {
+        found.malformed = true;
+    }
+    // An unquoted value with `{`, `}` or `*`, which Werkzeug drops.
+    for key in [&b"name"[..], b"filename", b"filename*"] {
+        if find_param(content_disposition, key).is_some_and(|raw| {
+            !raw.starts_with(b"\"") && raw.iter().any(|byte| matches!(byte, b'{' | b'}' | b'*'))
+        }) {
+            found.invalid_quoting = true;
+        }
+    }
+    found.unescaped_filename = unquote_pairs(raw_filename.unwrap_or_default());
     let plain = parsed.param(b"filename");
     found.filename = plain.to_vec();
+    // The plain `filename` as written, unquoted: `findParam` then `unquoteIfQuoted`.
+    let raw_plain = raw_filename.map(|raw| unquote_if_quoted(raw).0);
+    // `hasPlainFilename`.
+    let has_plain = raw_plain.as_ref().is_some_and(|raw| !raw.is_empty());
 
     let Some(raw) = find_param(content_disposition, b"filename*") else {
         if has_filename_continuation(content_disposition) {
             // A continuation is not reassembled: the raw `filename` is the value, and the stdlib's reading of the
             // continuation is the other one.
             found.malformed = true;
-            if let Some(raw_plain) = raw_plain(content_disposition) {
-                if !plain.is_empty() && plain != raw_plain {
+            found.not_file = !has_plain;
+            if let Some(raw_plain) = raw_plain {
+                if !plain.is_empty() && plain != &*raw_plain {
                     found.alt_filename = plain.to_vec();
                 }
-                found.filename = raw_plain;
+                // Go read the continuation's empty value: a field.
+                found.also_field = !raw_plain.is_empty() && plain.is_empty();
+                found.filename = raw_plain.into_owned();
             }
         }
         return found;
@@ -221,23 +293,39 @@ pub(super) fn origin(content_disposition: &[u8]) -> Origin {
         found.malformed = true;
     }
     let (raw, quoted) = unquote_if_quoted(raw);
-    found.invalid_quoting = quoted;
+    if quoted {
+        // RFC 5987 has no quoted `ext-value`.
+        found.invalid_quoting = true;
+    }
     // `strings.SplitN(raw, "'", 3)`: the value is what follows the second quote.
     let mut pieces = raw.splitn(3, |&byte| byte == b'\'');
-    let (Some(_charset), Some(_language), Some(encoded)) =
+    let (Some(charset), Some(_language), Some(encoded)) =
         (pieces.next(), pieces.next(), pieces.next())
     else {
         found.malformed = true;
+        found.not_file = !has_plain;
         return found;
     };
     let (filename, invalid_escape) = percent_decode_lenient(encoded);
-    if let Some(raw_plain) = raw_plain(content_disposition)
+    if let Some(raw_plain) = raw_plain
         && !raw_plain.is_empty()
-        && raw_plain != filename
+        && *raw_plain != *filename
     {
-        found.alt_filename = raw_plain;
+        found.alt_filename = raw_plain.into_owned();
+    }
+    // Only a plain `filename` makes a file: PHP and python-multipart ignore `filename*`.
+    if !has_plain {
+        found.not_file = true;
+        found.malformed = true;
+    }
+    if filename.is_empty() && !found.alt_filename.is_empty() {
+        // Go reads the empty value: a field.
+        found.also_field = is_go_extended_charset(charset);
+        found.malformed = true;
+    }
+    if invalid_escape || has_bytes_outside_charset(charset, &filename) {
+        found.malformed = true;
     }
     found.filename = filename;
-    found.malformed |= invalid_escape;
     found
 }

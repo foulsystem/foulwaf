@@ -57,11 +57,6 @@ impl Header {
             .map(Vec::as_slice)
     }
 
-    /// `Header.Del(key)`.
-    pub(super) fn delete(&mut self, key: &[u8]) {
-        self.0.retain(|(name, _)| name != key);
-    }
-
     pub(super) fn iter(&self) -> impl Iterator<Item = (&[u8], &[Vec<u8>])> {
         self.0
             .iter()
