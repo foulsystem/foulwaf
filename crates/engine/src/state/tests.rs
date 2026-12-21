@@ -299,6 +299,128 @@ fn the_argument_limit_cuts_each_list_and_sets_the_flag() {
     assert_eq!(one(&c, Variable::ArgumentsLimitReached), "1");
 }
 
+// --- PHP-name aliases (D124) ---
+
+/// A GET `user.id` and a POST `a b`, aliased `user_id` and `a_b`, with `x[y]`, which PHP keeps.
+fn aliased(snap: &Snapshot) -> Collections<'_> {
+    let mut c = Collections::new(snap, &connection(), limit(1000));
+    c.request_line(b"POST", b"/?user.id=1&x[y]=2", b"HTTP/1.1");
+    c.add_post_argument(Cow::Borrowed(b"a b"), Cow::Borrowed(b"3"));
+    c
+}
+
+/// `coraza v3.9.0:internal/collections/map.go:122-189` and `testing/engine/php_arg_names.go`: a lookup by key or by
+/// regex finds an argument under its PHP name too, after the arguments of its list.
+#[test]
+fn a_key_or_a_regex_finds_an_argument_under_its_php_name() {
+    let snap = Snapshot::new();
+    let c = aliased(&snap);
+    assert_eq!(
+        select(&c, &keyed(Variable::Args, "user_id"), &[]),
+        [pair("user_id", "1")]
+    );
+    assert_eq!(
+        select(&c, &keyed(Variable::ArgsGet, "user_id"), &[]),
+        [pair("user_id", "1")]
+    );
+    assert_eq!(
+        select(&c, &keyed(Variable::Args, "user.id"), &[]),
+        [pair("user.id", "1")]
+    );
+    let any = [Regex::new("").expect("a regex")];
+    assert_eq!(
+        select(&c, &matching(Variable::Args), &any),
+        [
+            pair("user.id", "1"),
+            pair("x[y]", "2"),
+            pair("user_id", "1"),
+            pair("a b", "3"),
+            pair("a_b", "3"),
+        ]
+    );
+    // An exception by the alias removes the alias only.
+    assert_eq!(
+        select(&c, &without(matching(Variable::Args), "user_id"), &any),
+        [
+            pair("user.id", "1"),
+            pair("x[y]", "2"),
+            pair("a b", "3"),
+            pair("a_b", "3"),
+        ]
+    );
+    assert_eq!(
+        values(&c, &counted(keyed(Variable::Args, "user_id"))),
+        ["1"]
+    );
+}
+
+/// `coraza v3.9.0:internal/collections/named.go:195-232`: every listing of the names has the aliases, the whole one
+/// included.
+#[test]
+fn the_names_list_the_php_names() {
+    let snap = Snapshot::new();
+    let c = aliased(&snap);
+    assert_eq!(
+        values(&c, &target(Variable::ArgsNames)),
+        ["user.id", "x[y]", "user_id", "a b", "a_b"]
+    );
+    assert_eq!(
+        values(&c, &target(Variable::ArgsGetNames)),
+        ["user.id", "x[y]", "user_id"]
+    );
+    assert_eq!(values(&c, &keyed(Variable::ArgsNames, "a_b")), ["a_b"]);
+    assert_eq!(values(&c, &counted(target(Variable::ArgsNames))), ["5"]);
+}
+
+/// `coraza v3.9.0:internal/collections/map.go:31-33, 191-215`: the walk of every value, the count of it, the size
+/// and the macro read do not see the aliases.
+#[test]
+fn the_whole_collection_the_size_and_the_macros_skip_the_php_names() {
+    let snap = Snapshot::new();
+    let c = aliased(&snap);
+    assert_eq!(
+        select(&c, &target(Variable::Args), &[]),
+        [pair("user.id", "1"), pair("x[y]", "2"), pair("a b", "3")]
+    );
+    assert_eq!(values(&c, &counted(target(Variable::Args))), ["3"]);
+    assert_eq!(one(&c, Variable::ArgsCombinedSize), "17");
+    assert_eq!(c.first_value(Variable::Args, Some(b"user_id")), None);
+}
+
+/// The alias is the value again, with its identity, so the transform cache serves both (D51); its name is a value
+/// of its own.
+#[test]
+fn an_alias_shares_the_value_identity() {
+    let snap = Snapshot::new();
+    let c = aliased(&snap);
+    let any = [Regex::new("^user").expect("a regex")];
+    let ids = |target: &Target| {
+        let mut out = Vec::new();
+        c.select(target, &any, &mut out);
+        out.iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    let values = ids(&matching(Variable::Args));
+    assert_eq!(values.len(), 2);
+    assert_eq!(values.first(), values.get(1));
+    let names = ids(&matching(Variable::ArgsNames));
+    assert_eq!(names.len(), 2);
+    assert_ne!(names.first(), names.get(1));
+}
+
+/// The query reaches `ARGS_GET` without a copy when no name needs an alias (D7, D124).
+#[test]
+fn a_name_php_keeps_costs_no_alias() {
+    let snap = Snapshot::new();
+    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    c.request_line(b"GET", b"/?a=1&b[c]=2", b"HTTP/1.1");
+    assert!(
+        c.args_get
+            .iter_with(true)
+            .all(|entry| matches!(entry.name, Cow::Borrowed(_)))
+    );
+    assert_eq!(c.args_get.iter_with(true).count(), 2);
+}
+
 // --- headers and cookies ---
 
 #[test]
