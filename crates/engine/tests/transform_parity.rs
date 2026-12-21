@@ -423,11 +423,15 @@ fn css_decode_pathologies() -> Vec<Vec<u8>> {
         out.push(format!("\\{code}").into_bytes());
         out.push(format!("\\{code} \\{code}").into_bytes());
     }
-    out.extend(shapes(&[b"\\", b"a\\"], 0..=u8::MAX, &[b"", b"1", b"\n"]));
+    out.extend(shapes(
+        &[b"\\", b"a\\"],
+        0..=u8::MAX,
+        &[b"", b"1", b"\n", b"\r\n"],
+    ));
     out.push(b"test\\".to_vec());
     out.push(b"\\\n".to_vec());
     out.push(b"\\\r\n".to_vec());
-    out.extend(over_alphabet(b"\\ 0123456789abcdefFg\n\t", 4_000, 20));
+    out.extend(over_alphabet(b"\\ 0123456789abcdefFg\n\t\r\x0c", 4_000, 20));
     out
 }
 
@@ -662,7 +666,6 @@ fn utf8_to_unicode_matches_coraza() {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:cssDecode reads a backslash before CR or CRLF as a line continuation"]
 fn css_decode_matches_coraza() {
     parity(Transformation::CssDecode, true);
 }
