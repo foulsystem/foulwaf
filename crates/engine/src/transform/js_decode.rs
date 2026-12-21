@@ -1,6 +1,6 @@
 //! `jsDecode`: JavaScript escapes.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/js_decode.go:13-188`; see `NOTICE` (D24).
+//! Ported from Coraza v3.9.0 `internal/transformations/js_decode.go:13-197`; see `NOTICE` (D24).
 //!
 //! Go decodes in place into a copy of the input; here the decoded bytes are the edits of a [`Rewriter`], so the
 //! bytes between escapes are copied once, and not at all when no escape decodes. What decodes is the same as in Go,
@@ -125,7 +125,6 @@ fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> NonZeroUsize {
     // the backslash.
     if let Some(next) = at(1) {
         let decoded = match next {
-            b'a' => 0x07,
             b'b' => 0x08,
             b'f' => 0x0c,
             b'n' => b'\n',
@@ -142,18 +141,27 @@ fn escape(input: &[u8], i: usize, rewrite: &mut Rewriter<'_>) -> NonZeroUsize {
     ONE
 }
 
-/// `jsExtendedUnicodeEscapeLen` (`js_decode.go:175-188`): the number of hex digits (1 to 6) of the `\u{H...H}` whose
-/// first digit is at `pos`, or 0 when it has no digit, more than six, or no closing `}`.
+/// `jsExtendedUnicodeEscapeLen` (`js_decode.go:175-197`): the number of hex digits of the `\u{H...H}` whose first
+/// digit is at `pos`, or 0 when it has no digit, more than six after its leading zeros, or no closing `}`.
 fn extended_unicode_escape_len(input: &[u8], pos: usize) -> usize {
     let digits = input
         .get(pos..)
         .unwrap_or_default()
         .iter()
-        .take(6)
         .take_while(|&&byte| hex_nibble(byte).is_some())
         .count();
     let closed = input.get(pos.saturating_add(digits)) == Some(&b'}');
-    if digits == 0 || !closed { 0 } else { digits }
+    let leading_zeros = input
+        .get(pos..pos.saturating_add(digits))
+        .unwrap_or_default()
+        .iter()
+        .take_while(|&&byte| byte == b'0')
+        .count();
+    if digits == 0 || !closed || digits.saturating_sub(leading_zeros) > 6 {
+        0
+    } else {
+        digits
+    }
 }
 
 #[cfg(test)]
@@ -167,7 +175,7 @@ mod tests {
         (out.value.into_owned(), out.changed)
     }
 
-    /// `testdata/jsDecode.json` and `js_decode_test.go:10-60` (`TestCJSDecode`), whose `changed` is `input != want`.
+    /// `testdata/jsDecode.json` and `js_decode_test.go:8-94` (`TestCJSDecode`), whose `changed` is `input != want`.
     #[test]
     fn coraza_cases() {
         for (input, want) in [
@@ -188,7 +196,8 @@ mod tests {
             (b"\\uff21", b"A"),
             (b"\\uff01", b"!"),
             (b"\\uff5e", b"~"),
-            (b"\\a\\b\\f\\n\\r\\t\\v", b"\x07\x08\x0c\n\r\t\x0b"),
+            (b"\\a", b"a"),
+            (b"\\a\\b\\f\\n\\r\\t\\v", b"a\x08\x0c\n\r\t\x0b"),
             (b"\\?", b"?"),
             (b"\\'", b"'"),
             (b"\\\"", b"\""),
@@ -203,12 +212,15 @@ mod tests {
             (b"\\u{00ff01}", b"!"),
             (b"\\u{0ff5e}", b"~"),
             (b"\\u{000061}", b"a"),
+            (b"\\u{0000061}", b"a"),
+            (b"\\u{00000000ff01}", b"!"),
+            (b"\\u{01234567}", b"u{01234567}"),
             (b"\\u{1234567}", b"u{1234567}"),
             (b"\\u{0FF5e}", b"~"),
             (b"\\u{}", b"u{}"),
             (b"\\u{0}", b"\0"),
             (b"\\u{41}\\u0042", b"AB"),
-            // `js_decode_test.go:63-95` (`TestJSDecodeOctal`).
+            // `js_decode_test.go:99-139` (`TestJSDecodeOctal`).
             (b"\\101", b"A"),
             (b"\\0", b"\0"),
             (b"\\1", b"\x01"),
