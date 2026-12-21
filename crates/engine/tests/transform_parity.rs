@@ -343,6 +343,7 @@ fn pathologies(transformation: Transformation) -> Vec<Vec<u8>> {
         }
         Transformation::HexEncode | Transformation::Length => sizes_pathologies(),
         Transformation::NormalizePath | Transformation::NormalizePathWin => path_pathologies(),
+        Transformation::Base64Decode => base64_decode_pathologies(),
         _ => Vec::new(),
     }
 }
@@ -560,6 +561,18 @@ fn path_pathologies() -> Vec<Vec<u8>> {
     out
 }
 
+/// The pathologies of `base64Decode`: every byte at every position of a group, before and after padding, since
+/// Coraza v3.9.0 skips each byte outside the alphabet (D121); see `pathologies`.
+fn base64_decode_pathologies() -> Vec<Vec<u8>> {
+    let mut out = shapes(
+        &[b"", b"Q", b"QU", b"QUJ", b"QUJD", b"QQ=", b"QQ=="],
+        0..=u8::MAX,
+        &[b"", b"Q", b"QU", b"QUJ", b"QUJD", b"=", b"==Q"],
+    );
+    out.extend(over_alphabet(b"QUJD+/=-_ \r\n.\0\xff", 4_000, 24));
+    out
+}
+
 /// The pathologies of `sizes`; see `pathologies`.
 fn sizes_pathologies() -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = Vec::new();
@@ -696,7 +709,6 @@ fn length_matches_coraza() {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:base64Decode decodes the whole value, skipping invalid characters (d3e8ff4e)"]
 fn base64_decode_matches_coraza() {
     parity(Transformation::Base64Decode, false);
 }
