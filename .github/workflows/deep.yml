@@ -193,8 +193,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target/valgrind
+      # Valgrind from its image, at the paths its launcher expects, and the libc symbols it needs (D105).
       - name: Install Valgrind
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+        env:
+          # renovate: datasource=docker depName=ghcr.io/spnngl/images/valgrind
+          VALGRIND_VERSION: "3.28.1@sha256:d358fd2d6871f9f22966e5bece1fc55bcc775dd94b971cb276c1481bd5146a45"
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libc6-dbg
+          id="$(docker create "ghcr.io/spnngl/images/valgrind:${VALGRIND_VERSION}")"
+          docker export "$id" | sudo tar -x -C / usr/bin/valgrind usr/bin/vgdb usr/libexec/valgrind
+          docker rm "$id"
+          valgrind --version
       - run: just valgrind
       # DHAT's heap profile, for https://nnethercote.github.io/dh_view/dh_view.html.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -109,7 +109,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -264,3 +264,12 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the first nightly runs (D96) timed out on 17 mutants, each a helper that returned a position or a length turned into a constant, so that the loop reading it never advanced; each one cost a shard 300 seconds, twice. A step that cannot be 0, or a slice that only shrinks, leaves a mutant nothing to stall: it changes the output, which the tests see.
 - **Cost:** a port reads less like its Go source where Go steps an index by hand.
 - **Revisit when:** cargo-mutants skips a timed-out mutant cheaply, or a loop cannot be written this way without an allocation (D7).
+
+## D105: Valgrind from a pinned image (amends D72)
+
+- **Decision:**
+  - `deep.yml`'s `valgrind` job takes Valgrind from `ghcr.io/spnngl/images/valgrind`, its glibc flavor, pinned by tag and digest, which Renovate bumps. The job extracts the launcher, `vgdb` and `/usr/libexec/valgrind/` onto the runner, at those paths (the image's contract: `--prefix=/usr` is baked into the launcher), and installs Ubuntu's `libc6-dbg`, without which Valgrind exits at startup.
+  - The gungraun benchmarks take Valgrind the same way.
+- **Because:** the image is the latest upstream release, built from its tag and smoke-tested, the same version on every runner and every machine; Ubuntu's package is whatever the runner's release ships. The image is not run as the job's container: it is `scratch`, with no shell and no `ld.so`, and our test binaries link glibc dynamically. A static client would run there, but Valgrind's preloads load through `ld.so`, so memcheck and DHAT would see none of its heap.
+- **Cost:** the flavor's `default.supp` is made for Debian trixie's glibc, and the runner's is newer: an error inside `ld.so` or libc would need a `--suppressions` file.
+- **Revisit when:** such errors appear (run the job in a `debian:trixie-slim` container instead), or the tests run musl binaries (D49), which take the `-musl` flavor.
