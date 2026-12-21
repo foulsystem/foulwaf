@@ -178,13 +178,13 @@ func TestBodyJSON(t *testing.T) {
 		t.Errorf("depth limit: %+v", resp)
 	}
 
-	// A dropped body argument is a request body error too, so rule 200002
-	// denies before 200005 (Coraza v3.9.0,
-	// `internal/corazawaf/transaction.go:1448-1450`).
+	// A dropped body argument is a request body error too, but rule 200005,
+	// above 200002, denies first (Coraza v3.9.0,
+	// `internal/corazawaf/transaction.go:1448-1450`, `coraza.conf-recommended`).
 	resp = request("application/json", `{"a":1,"b":2,"c":3}`, 0, 2)
 	if !resp.ArgumentsLimit || !resp.ReqbodyError ||
 		string(resp.ReqbodyErrorMsg) != "JSON: SecArgumentsLimit exceeded" ||
-		resp.Interruption == nil || resp.Interruption.RuleID != 200002 {
+		resp.Interruption == nil || resp.Interruption.RuleID != 200005 {
 		t.Errorf("argument limit: %+v", resp)
 	}
 }

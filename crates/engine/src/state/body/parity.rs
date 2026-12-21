@@ -5,7 +5,7 @@
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
 //! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:948-955`). Both run
 //! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rule 200000 chooses
-//! `XML`, 200001 and 200006 choose `JSON`, 200002 and 200005 deny on a body error and on the argument limit. For `XML`
+//! `XML`, 200001 and 200006 choose `JSON`, 200005 and 200002 deny on the argument limit and on a body error. For `XML`
 //! the two collections `XML://@*` and `XML:/*` are compared too, in order.
 //!
 //! 1. every request of the CRS regression suite that has a body, as the runner sends it;
@@ -170,18 +170,18 @@ impl Rng {
 /// The request side of `coraza.conf-recommended` that reads and sets what the processors do (the oracle's copy of
 /// the file is `oracle/harness/score.go`).
 const RULES: &str = r#"
-SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*(?:application(?:/soap\+|/)|text/)xml" \
     "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
-SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
     "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
-SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
     "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.'"
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
 "#;
 
 /// One POST both engines get.
@@ -391,21 +391,26 @@ fn same_args(ours: &[(Vec<u8>, Vec<u8>)], theirs: &[(Vec<u8>, Vec<u8>)]) -> bool
     by_name(ours) == by_name(theirs)
 }
 
-/// Whether the two variables Coraza sets besides `REQBODY_ERROR` and its message follow from them, as D63 relies on:
-/// `REQBODY_PROCESSOR_ERROR` is 1 exactly when `REQBODY_ERROR` is, and its message is the bare one.
+/// Whether the two variables Coraza sets besides `REQBODY_ERROR` and its message follow from them, as D63 relies on.
+/// `REQBODY_ERROR_MSG` holds the reasons, each after the processor's name and joined by `; `: the argument limit's
+/// first, then the processor's failure (`coraza v3.9.0:internal/corazawaf/transaction.go:1435-1453`, `:2169-2196`).
+/// `REQBODY_PROCESSOR_ERROR` is 1 exactly when the processor failed, and its message is that failure's bare reason.
 fn processor_error_derives(theirs: &BodyOutcome, processor: &str) -> bool {
-    if theirs.reqbody_error {
-        theirs.reqbody_processor_error
-            && theirs.reqbody_error_msg
-                == [
-                    processor.as_bytes(),
-                    b": ",
-                    &theirs.reqbody_processor_error_msg,
-                ]
-                .concat()
-    } else {
+    let prefix = [processor.as_bytes(), b": "].concat();
+    let limit = [prefix.as_slice(), b"SecArgumentsLimit exceeded"].concat();
+    let message = theirs.reqbody_error_msg.as_slice();
+    let failure = match message.strip_prefix(limit.as_slice()) {
+        Some([]) => &[][..],
+        Some(rest) => rest.strip_prefix(b"; ").unwrap_or(message),
+        None => message,
+    };
+    let processor_error = if failure.is_empty() {
         !theirs.reqbody_processor_error && theirs.reqbody_processor_error_msg.is_empty()
-    }
+    } else {
+        theirs.reqbody_processor_error
+            && failure == [prefix.as_slice(), &theirs.reqbody_processor_error_msg].concat()
+    };
+    theirs.reqbody_error != message.is_empty() && processor_error
 }
 
 /// The differences between this engine and the oracle on `case`; empty when there are none.
@@ -719,8 +724,8 @@ fn truncated_random_cases() -> Vec<Case> {
 }
 
 /// The `Content-Type` values the JSON corpora send: what rules 200001 and 200006 choose `JSON` for, and what they
-/// do not (`coraza.conf-recommended`: `^application/json` and `^application/[a-z0-9.-]+[+]json`, on the lower-cased
-/// value, so a prefix is enough and a parameter does not matter).
+/// do not (`coraza.conf-recommended`: `^[^a-z]*application/json` and `^[^a-z]*application/[^\s;,]*[+]json`, on the
+/// lower-cased value, so a prefix is enough, and neither white space in front nor a parameter matters).
 const JSON_CONTENT_TYPES: &[&[u8]] = &[
     b"application/json",
     b"application/json",
@@ -1302,42 +1307,42 @@ fn random_xml_cases() -> Vec<Case> {
 }
 
 #[test]
-#[ignore = "M2.4 area 5: an XML document cut short sets REQBODY_ERROR; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 5: an XML document cut short sets REQBODY_ERROR"]
 fn xml_documents_cut_anywhere_parse_as_coraza_parses_them() {
     let count = compare(truncated_documents(XML_DOCUMENTS, b"application/xml"));
     eprintln!("compared {count} cut XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: a malformed XML declaration sets REQBODY_ERROR; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 5: a malformed XML declaration sets REQBODY_ERROR"]
 fn xml_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
     let count = compare(split_documents(XML_DOCUMENTS, b"application/xml"));
     eprintln!("compared {count} split XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: XML processor changes; a Content-Type with leading white space picks a processor, REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 5: a body that is no XML document sets REQBODY_ERROR, and the other XML changes"]
 fn xml_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
     let count = compare(limited_xml_documents());
     eprintln!("compared {count} limited XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: a DOCTYPE with an internal subset is refused, nesting bound; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 5: a DOCTYPE with an internal subset is refused, nesting bound"]
 fn xml_blowup_and_deep_nesting_parse_as_coraza_parses_them() {
     let count = compare(blowup_documents().into_iter().chain(deep_xml_documents()));
     eprintln!("compared {count} blowup and deep XML documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 5: an XML document cut short sets REQBODY_ERROR, and the other XML changes; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 5: an XML document cut short sets REQBODY_ERROR, and the other XML changes"]
 fn random_xml_parses_as_coraza_parses_it() {
     let count = compare(random_xml_cases());
     eprintln!("compared {count} random XML requests");
 }
 
 #[test]
-#[ignore = "M2.4 areas 5, 6, 7: FILES keyed by the field name and the other body processor changes; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 areas 5, 6, 7: FILES keyed by the field name and the other body processor changes"]
 fn the_regression_suite_bodies_parse_as_coraza_parses_them() {
     if shared().is_none() {
         return;
@@ -1349,7 +1354,7 @@ fn the_regression_suite_bodies_parse_as_coraza_parses_them() {
 }
 
 #[test]
-#[ignore = "M2.4 areas 5, 6, 7: an XML document cut short and the other body processor changes; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 areas 5, 6, 7: an XML document cut short and the other body processor changes"]
 fn random_bodies_parse_as_coraza_parses_them() {
     let count = compare(random_cases());
     eprintln!("compared {count} random requests");
@@ -1362,35 +1367,35 @@ fn a_truncated_body_is_refused_as_coraza_refuses_the_whole_one() {
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded"]
 fn json_documents_cut_anywhere_parse_as_coraza_parses_them() {
     let count = compare(truncated_documents(JSON_DOCUMENTS, b"application/json"));
     eprintln!("compared {count} cut JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded"]
 fn json_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
     let count = compare(split_documents(JSON_DOCUMENTS, b"application/json"));
     eprintln!("compared {count} split JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: JSON processor changes; a Content-Type with leading white space picks a processor, REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 6: the name of a member holding {} or [] is recorded, and the other JSON changes"]
 fn json_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
     let count = compare(limited_documents());
     eprintln!("compared {count} limited JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the flatten budget floor is 64 KiB; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 6: the flatten budget floor is 64 KiB"]
 fn json_nested_around_the_depth_limit_parses_as_coraza_parses_it() {
     let count = compare(deep_documents());
     eprintln!("compared {count} deeply nested JSON documents");
 }
 
 #[test]
-#[ignore = "M2.4 area 6: the argument limit sets REQBODY_ERROR; REQUEST_BODY_LENGTH for every processor (intake)"]
+#[ignore = "M2.4 area 6: JSON processor changes (ARGS_POST differs)"]
 fn random_json_parses_as_coraza_parses_it() {
     let count = compare(random_json_cases());
     eprintln!("compared {count} random JSON requests");

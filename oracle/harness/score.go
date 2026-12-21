@@ -28,14 +28,16 @@ import (
 const (
 	// corazaConf is a subset of `coraza.conf-recommended` (Coraza root), copied
 	// for the request side: body access, limits and rules 200000-200006 and
-	// 200009, as the file has them. The response, audit and data-dir directives
+	// 200009, in the file's order. The response, audit and data-dir directives
 	// are left out, since they cannot change a request's score, and
 	// `SecRuleEngine On` stands where the file says `DetectionOnly`, as
 	// coraza-spoa has it after its Include (`example/coraza-spoa.yaml:24`).
 	//
 	// Ported from Coraza `coraza.conf-recommended` at v3.8.1+50 (`4e7f9751`),
-	// Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors,
-	// Apache-2.0 (D24).
+	// with the body-intake hunks of v3.9.0 (D123): the Content-Type patterns
+	// of `1c07e42f` and `ba122386`, and rules 200004 and 200005 moved above
+	// 200002 by `0ffce83f`. Copyright 2022 Juan Pablo Tosso and the OWASP
+	// Coraza contributors, Apache-2.0 (D24).
 	corazaConf = `
 SecRuleEngine On
 SecRxPreFilter Off
@@ -46,24 +48,24 @@ SecRequestBodyLimit 13107200
 SecRequestBodyInMemoryLimit 131072
 SecRequestBodyLimitAction Reject
 
-SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*(?:application(?:/soap\+|/)|text/)xml" \
     "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
-SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
     "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
-SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
     "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 SecRule URI_PARSE_ERROR "@eq 1" \
     "id:'200009',phase:1,t:none,log,deny,status:400,msg:'URI failed to parse.'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200004',phase:1,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (GET/PATH args)'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.', \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
     MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200004',phase:1,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (GET/PATH args)'"
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
 `
 
 	// crsTestOverrides is rule 900005 of CRS's regression-suite README with
@@ -195,7 +197,7 @@ func (s *scorer) score(req protocol.ScoreRequest) (protocol.ScoreResponse, error
 
 // jsonContentType matches the lowercased Content-Type that rules 200001 and
 // 200006 of corazaConf route to the JSON body processor.
-var jsonContentType = regexp.MustCompile(`^application/json|^application/[a-z0-9.-]+[+]json`)
+var jsonContentType = regexp.MustCompile(`^[^a-z]*application/json|^[^a-z]*application/[^\s;,]*[+]json`)
 
 // isJSON reports whether any Content-Type header selects the JSON body
 // processor, as corazaConf does.

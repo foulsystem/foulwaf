@@ -108,8 +108,9 @@ fn a_bad_percent_escape_keeps_its_bytes_and_raises_no_error() {
     assert_eq!(scalar(&c, Variable::ReqbodyErrorMsg), "");
 }
 
+/// `coraza v3.9.0:internal/corazawaf/transaction.go:1435-1453`: an argument the body drops is a body error.
 #[test]
-fn the_argument_limit_cuts_the_body_arguments_and_sets_the_flag() {
+fn the_argument_limit_cuts_the_body_arguments_and_is_a_body_error() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.argument_limit = NonZeroUsize::new(2).expect("a non-zero limit");
@@ -118,6 +119,26 @@ fn the_argument_limit_cuts_the_body_arguments_and_sets_the_flag() {
     c.process_body(&mut Deadline::new(None));
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
     assert_eq!(scalar(&c, Variable::ArgumentsLimitReached), "1");
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
+    assert_eq!(
+        scalar(&c, Variable::ReqbodyErrorMsg),
+        "URLENCODED: SecArgumentsLimit exceeded"
+    );
+}
+
+/// `coraza v3.9.0:internal/corazawaf/transaction.go:1435-1453`: the flag the query set stays, and is no body error.
+#[test]
+fn the_argument_limit_the_query_reached_is_no_body_error() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.argument_limit = NonZeroUsize::new(2).expect("a non-zero limit");
+    c.request_line(b"POST", b"/?a=1&b=2&c=3", b"HTTP/1.1");
+    c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
+    c.write_body(b"p=1").expect("under the limit");
+    c.process_body(&mut Deadline::new(None));
+    assert_eq!(post(&c), [pair("p", "1")]);
+    assert_eq!(scalar(&c, Variable::ArgumentsLimitReached), "1");
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
 }
 
 // --- the processor ---
@@ -136,7 +157,8 @@ fn the_content_type_selects_the_processor_whatever_its_case_and_parameters() {
     assert_eq!(post(&c), [pair("a", "1")]);
 }
 
-/// No processor and no force: the body flows through and nothing is raised (`transaction.go:1147-1151`).
+/// No processor and no force: the body flows through and nothing is raised (`transaction.go:1147-1151`), but
+/// `REQUEST_BODY_LENGTH` is set (`coraza v3.9.0:internal/corazawaf/transaction.go:1391-1392`).
 #[test]
 fn a_body_without_a_processor_is_not_parsed() {
     let snap = Snapshot::new();
@@ -147,6 +169,7 @@ fn a_body_without_a_processor_is_not_parsed() {
     assert_eq!(post(&c), []);
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "");
+    assert_eq!(scalar(&c, Variable::RequestBodyLength), "3");
 }
 
 /// `ctl:forceRequestBodyVariable=On` with no processor named makes it `URLENCODED` (`transaction.go:1129-1141`); one
@@ -308,7 +331,7 @@ fn a_multipart_body_fills_its_own_collections_and_not_request_body() {
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
     assert_eq!(scalar(&c, Variable::MultipartStrictError), "");
     assert_eq!(scalar(&c, Variable::RequestBody), "");
-    assert_eq!(scalar(&c, Variable::RequestBodyLength), "0");
+    assert_eq!(scalar(&c, Variable::RequestBodyLength), "133");
 }
 
 /// A body that fails sets `REQBODY_ERROR` with the processor's name and keeps what was read (`transaction.go:1795`).
@@ -338,8 +361,9 @@ fn xml_entries(c: &Collections<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `xml.go:18-27`: the attribute values go to `XML://@*`, the text to `XML:/*`; `ARGS_POST`, `REQUEST_BODY` and
-/// `REQUEST_BODY_LENGTH` stay as they were.
+/// `xml.go:18-27`: the attribute values go to `XML://@*`, the text to `XML:/*`; `ARGS_POST` and `REQUEST_BODY` stay
+/// as they were. `REQUEST_BODY_LENGTH` is set for every processor (`coraza v3.9.0:internal/corazawaf/transaction.go:
+/// 1391-1392`).
 #[test]
 fn an_xml_body_fills_the_xml_collection_and_nothing_else() {
     let snap = Snapshot::new();
@@ -360,7 +384,7 @@ fn an_xml_body_fills_the_xml_collection_and_nothing_else() {
     assert_eq!(post(&c), []);
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
     assert_eq!(scalar(&c, Variable::RequestBody), "");
-    assert_eq!(scalar(&c, Variable::RequestBodyLength), "0");
+    assert_eq!(scalar(&c, Variable::RequestBodyLength), "35");
 }
 
 /// D85: a walk that finds the deadline passed ends and the collections take nothing of it, so no rule reads half a
@@ -430,8 +454,9 @@ fn an_xml_body_cut_by_the_integration_reports_only_what_the_prefix_gets_wrong() 
     assert_eq!(run(b"<a></b>").1, "1");
 }
 
-/// `generateRequestBodyError(errors.New("invalid body processor"))` (`transaction.go:1153-1156`, `:1797-1802`): the
-/// message is the processor's name, then the error; rule 200002 logs it.
+/// `generateRequestBodyError(errors.New("invalid body processor"))` (`coraza v3.9.0:internal/corazawaf/
+/// transaction.go:1424-1428`, `:2169-2196`): the message is the processor's name, then the error; rule 200002 logs
+/// it.
 #[test]
 fn an_unknown_processor_is_a_body_error_with_coraza_s_message() {
     let snap = Snapshot::new();
@@ -445,6 +470,7 @@ fn an_unknown_processor_is_a_body_error_with_coraza_s_message() {
         "FOO: invalid body processor"
     );
     assert_eq!(post(&c), []);
+    assert_eq!(scalar(&c, Variable::RequestBodyLength), "3");
 }
 
 #[test]
