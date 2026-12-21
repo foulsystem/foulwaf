@@ -592,7 +592,6 @@ fn compress_whitespace_matches_coraza() {
 }
 
 #[test]
-#[ignore = "M2.4 area 1: t:removeWhitespace removes a raw 0xA0 byte (GHSA-q2jg)"]
 fn remove_whitespace_matches_coraza() {
     parity(Transformation::RemoveWhitespace, true);
 }

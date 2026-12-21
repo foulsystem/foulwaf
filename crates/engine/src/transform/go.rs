@@ -1,7 +1,7 @@
 //! The pieces of Go's standard library whose behaviour the ports depend on, and the helper that copies on first
 //! change.
 //!
-//! Coraza works on Go strings, which hold arbitrary bytes and are read as UTF-8 by `range`, `strings.Map` and
+//! Coraza works on Go strings, which hold arbitrary bytes and are read as UTF-8 by `range` and
 //! `unicode/utf8`. Those read each byte of an invalid sequence as `U+FFFD` of width 1. Rust's `str` cannot hold
 //! such bytes, so [`Runes`] decodes the way Go does and the ports built on it keep Go's output byte for byte.
 
@@ -85,30 +85,6 @@ fn decode(bytes: &[u8]) -> Option<(char, usize)> {
     };
     let ch = valid.chars().next()?;
     Some((ch, ch.len_utf8()))
-}
-
-/// `strings.Map` (go1.26.1 `strings/strings.go:532-589`): `mapping` applied to every rune, `None` dropping it.
-/// Every invalid byte is read as `U+FFFD`, so each one comes out as `U+FFFD` unless `mapping` drops it. When no
-/// rune changes, the input comes back as it is.
-pub(super) fn map_runes(
-    input: &[u8],
-    mut mapping: impl FnMut(char) -> Option<char>,
-) -> Cow<'_, [u8]> {
-    let mut runes = Runes::new(input);
-    // Go's `r == c && c != RuneError`, and for `RuneError` the `width != 1 && r == c` of :550: a rune that maps to
-    // itself stays, unless it is an invalid byte.
-    let Some(first) = runes.find(|rune| !(rune.valid && mapping(rune.ch) == Some(rune.ch))) else {
-        return Cow::Borrowed(input);
-    };
-    let mut out = input.get(..first.at).unwrap_or_default().to_vec();
-    // The rune found is mapped again here, which Go does not: `mapping` must give the same answer twice.
-    for rune in std::iter::once(first).chain(runes) {
-        if let Some(mapped) = mapping(rune.ch) {
-            let mut buffer = [0; 4];
-            out.extend_from_slice(mapped.encode_utf8(&mut buffer).as_bytes());
-        }
-    }
-    Cow::Owned(out)
 }
 
 /// Copies the input on the first edit and not before, so that an input no edit touches is never copied (D7).
@@ -240,18 +216,6 @@ mod tests {
                 (10, '\u{fffd}', 3, true),
             ]
         );
-    }
-
-    #[test]
-    fn map_borrows_when_nothing_changes() {
-        let out = map_runes("a\u{fffd}b".as_bytes(), Some);
-        assert!(matches!(out, Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn map_rewrites_invalid_bytes_even_when_mapping_is_the_identity() {
-        let out = map_runes(b"a\xFFb", Some);
-        assert_eq!(out.as_ref(), "a\u{fffd}b".as_bytes());
     }
 
     #[test]
