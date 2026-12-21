@@ -92,15 +92,13 @@ impl<'a> Tx<'a> {
     }
 
     /// The key `folded`, which is lowercase already, with its value and identity.
-    pub(super) fn entry(&self, folded: &[u8]) -> Option<(&[u8], &Slot<'a>)> {
-        self.0
-            .get_key_value(folded)
-            .map(|(key, slot)| (&**key, slot))
+    pub(super) fn entry(&self, folded: &[u8]) -> Option<(&Cow<'a, [u8]>, &Slot<'a>)> {
+        self.0.get_key_value(folded)
     }
 
     /// Every key, in byte order of the lowercase key, with its value and identity.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (&[u8], &Slot<'a>)> {
-        self.0.iter().map(|(key, slot)| (&**key, slot))
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&Cow<'a, [u8]>, &Slot<'a>)> {
+        self.0.iter()
     }
 
     pub(super) fn set(&mut self, ids: &mut Ids, key: &[u8], value: Cow<'a, [u8]>) {

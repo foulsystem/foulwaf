@@ -44,7 +44,7 @@ use crate::transform::{Transformation, ValueId, apply_chain};
 pub(crate) struct Selected<'s, 'a> {
     /// The key the value was stored under, as the request spelled it; empty for a variable with one value and
     /// for `&`, where it is the selector's key.
-    pub(crate) key: &'s [u8],
+    pub(crate) key: Text<'s, 'a>,
     pub(crate) value: Text<'s, 'a>,
     /// The identity the transform cache keys the value on (D51); `None` for a value computed for this selection (a
     /// count, `ARGS_COMBINED_SIZE`, a variable nothing filled), which has no stored value to name.
@@ -297,7 +297,7 @@ impl<'a> Collections<'a> {
             }
             Home::LastMatch { name } => Some(Cow::Borrowed(self.matched_vars.last().map_or(
                 &b""[..],
-                |last| if name { &*last.name } else { &*last.value },
+                |last| if name { last.name() } else { &*last.value },
             ))),
             Home::Tx => self.tx.get(key).map(Cow::Borrowed),
             Home::ArgsCombinedSize => Some(Cow::Owned(
@@ -330,26 +330,26 @@ impl<'a> Collections<'a> {
             Home::MatchedVars => push_matched(self.matched_vars.iter(), &filter, out),
             Home::LastMatch { name } => out.push(match self.matched_vars.last() {
                 Some(last) if name => Selected {
-                    key: b"",
-                    value: Text::Transient(Cow::Borrowed(&last.name)),
+                    key: Text::Lasting(b""),
+                    value: Text::Transient(Cow::Borrowed(last.name())),
                     id: Some(last.name_id),
                 },
                 Some(last) => Selected {
-                    key: b"",
+                    key: Text::Lasting(b""),
                     value: Text::of(&last.value),
                     id: Some(last.value_id),
                 },
                 None => Selected {
-                    key: b"",
+                    key: Text::Lasting(b""),
                     value: Text::Lasting(b""),
                     id: None,
                 },
             }),
             Home::Tx => {
-                let push = |(key, slot): (&'s [u8], &'s Slot<'a>)| {
-                    if filter.keeps(|| key) {
+                let push = |(key, slot): (&'s Cow<'a, [u8]>, &'s Slot<'a>)| {
+                    if filter.keeps(|| &**key) {
                         out.push(Selected {
-                            key,
+                            key: Text::of(key),
                             value: Text::of(&slot.value),
                             id: Some(slot.id),
                         });
@@ -365,7 +365,7 @@ impl<'a> Collections<'a> {
                 }
             }
             Home::ArgsCombinedSize => out.push(Selected {
-                key: b"",
+                key: Text::Lasting(b""),
                 value: Text::made(Cow::Owned(
                     self.args_combined_size().to_string().into_bytes(),
                 )),
@@ -374,12 +374,12 @@ impl<'a> Collections<'a> {
             Home::Absent => {}
             Home::Scalar => out.push(match self.scalar(target.variable) {
                 Some(stored) => Selected {
-                    key: b"",
+                    key: Text::Lasting(b""),
                     value: Text::of(&stored.value),
                     id: Some(stored.id),
                 },
                 None => Selected {
-                    key: b"",
+                    key: Text::Lasting(b""),
                     value: Text::Lasting(b""),
                     id: None,
                 },
@@ -393,7 +393,7 @@ impl<'a> Collections<'a> {
             let count = super::tx::decimal(out.len());
             out.clear();
             out.push(Selected {
-                key,
+                key: Text::Transient(Cow::Borrowed(key)),
                 value: Text::made(count),
                 id: None,
             });
@@ -415,7 +415,7 @@ fn push_entries<'s, 'a: 's>(
             (&entry.value, entry.value_id)
         };
         out.push(Selected {
-            key: &entry.name,
+            key: Text::of(&entry.name),
             value: Text::of(value),
             id: Some(id),
         });
@@ -430,7 +430,7 @@ fn push_matched<'s, 'a: 's>(
 ) {
     for matched in matched.filter(|matched| filter.keeps(|| matched.folded())) {
         out.push(Selected {
-            key: &matched.name,
+            key: Text::Transient(Cow::Borrowed(matched.name())),
             value: Text::of(&matched.value),
             id: Some(matched.value_id),
         });

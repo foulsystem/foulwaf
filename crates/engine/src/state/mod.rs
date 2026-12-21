@@ -238,28 +238,19 @@ impl<'a> Collections<'a> {
         self.tx.reset_captures(&mut self.ids);
     }
 
-    /// The name a match of `variable` at `key` records ([`Collections::record_match`]): `NAME`, or `NAME:key` for a
-    /// variable with a key, with the key as the request spelled it.
-    pub(crate) fn matched_name(variable: Variable, key: &[u8]) -> Vec<u8> {
-        let prefix = variable.name().as_bytes();
-        if key.is_empty() {
-            return prefix.to_vec();
-        }
-        let mut name = Vec::with_capacity(prefix.len().saturating_add(1).saturating_add(key.len()));
-        name.extend_from_slice(prefix);
-        name.push(b':');
-        name.extend_from_slice(key);
-        name
-    }
-
     /// Records a match for `MATCHED_VAR`, `MATCHED_VAR_NAME` and `MATCHED_VARS`
     /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`, `matchVariable`).
     ///
-    /// `name` is [`Collections::matched_name`]'s. The value is the one the operator matched: the request's or the
-    /// program's bytes when no `t:` changed them, else the evaluator's copy (D120). `MATCHED_VARS` keeps both, and
-    /// `MATCHED_VAR` and `MATCHED_VAR_NAME` read its last match.
-    pub(crate) fn record_match(&mut self, name: Vec<u8>, value: Cow<'a, [u8]>) {
-        self.matched_vars.push(&mut self.ids, name, value);
+    /// `key` is the key `variable` matched at, as the request spelled it, empty for a variable with one value. The
+    /// value is the one the operator matched. Each borrows the request's or the program's bytes when the evaluator did
+    /// not copy it (D120). `MATCHED_VARS` keeps them, and `MATCHED_VAR` and `MATCHED_VAR_NAME` read its last match.
+    pub(crate) fn record_match(
+        &mut self,
+        variable: Variable,
+        key: Cow<'a, [u8]>,
+        value: Cow<'a, [u8]>,
+    ) {
+        self.matched_vars.push(&mut self.ids, variable, key, value);
     }
 
     /// Empties `MATCHED_VARS`: Coraza does it once before each rule, when the previous one left something

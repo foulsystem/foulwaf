@@ -7,7 +7,7 @@ use super::{Buffers, Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
 use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
-use crate::seclang::Ctl;
+use crate::seclang::{Ctl, Variable};
 use crate::state::select::{Selected, Text};
 use crate::state::{Collections, State};
 use crate::transaction::Error;
@@ -17,8 +17,10 @@ use crate::transform::{TransformCache, Transformation, apply_chain, changed_step
 /// collections mutably (D57, D120).
 #[derive(Debug)]
 pub(super) struct Hit<'a> {
-    /// What `MATCHED_VAR_NAME` becomes: [`Collections::matched_name`].
-    name: Vec<u8>,
+    /// The variable that matched and the key it matched at, which `MATCHED_VAR_NAME` joins: a borrow of the request or
+    /// the program when the collections did not own the key ([`Text::kept`]).
+    variable: Variable,
+    key: Cow<'a, [u8]>,
     /// The value the operator matched: transformed, if a `t:` changed it; a borrow of the request or the program when
     /// nothing changed it and the collections did not own it ([`Text::kept`]).
     value: Cow<'a, [u8]>,
@@ -207,7 +209,8 @@ fn inspect<'a>(
                         Vec::new()
                     };
                     hits.push(Hit {
-                        name: Collections::matched_name(target.variable, value.key),
+                        variable: target.variable,
+                        key: value.key.reborrow().kept(),
                         value: candidate.kept(),
                         captures,
                     });
@@ -230,7 +233,8 @@ fn inspect<'a>(
                 Vec::new()
             };
             hits.push(Hit {
-                name: Collections::matched_name(target.variable, value.key),
+                variable: target.variable,
+                key: value.key.reborrow().kept(),
                 value: transformed.kept(),
                 captures,
             });
@@ -249,7 +253,7 @@ fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t, '_>>) {
             Some(Selector::Regex(_)) | None => b"",
         };
         out.push(Selected {
-            key,
+            key: Text::Transient(Cow::Borrowed(key)),
             value: Text::Lasting(b"0"),
             id: None,
         });
@@ -278,7 +282,9 @@ fn replay<'a>(
             Err(_) => break,
         }
     }
-    state.collections.record_match(hit.name, hit.value);
+    state
+        .collections
+        .record_match(hit.variable, hit.key, hit.value);
     run_effects(compiled, op, link, state, flow)?;
     if single && op.log {
         pick_message(compiled, op, state, flow, picked)?;
@@ -341,7 +347,7 @@ mod tests {
         let owned = vec![1_u8, 2];
         let mut buffer = Vec::with_capacity(8);
         buffer.push(Selected {
-            key: &owned,
+            key: Text::Lasting(&owned),
             value: Text::Lasting(&owned),
             id: None,
         });
