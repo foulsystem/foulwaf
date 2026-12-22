@@ -224,13 +224,14 @@ impl<'a> Collections<'a> {
     }
 
     /// Records a match for `MATCHED_VAR`, `MATCHED_VAR_NAME` and `MATCHED_VARS`
-    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`, `matchVariable`).
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:627-659`, `matchVariable`).
     ///
-    /// The name is `NAME`, or `NAME:key` for a variable with a key, with the key as the request spelled it. The
-    /// value is the one the operator matched: a transformed value if a `t:` changed it, so it is copied.
-    pub(crate) fn record_match(&mut self, variable: Variable, key: &[u8], value: &[u8]) {
+    /// The name is `NAME:key` for a value under a key, even an empty one, with the key as the request spelled it, and
+    /// `NAME` for a value with none (`None`: a scalar, a count). The value is the one the operator matched: a
+    /// transformed value if a `t:` changed it, so it is copied.
+    pub(crate) fn record_match(&mut self, variable: Variable, key: Option<&[u8]>, value: &[u8]) {
         let mut name = variable.name().as_bytes().to_vec();
-        if !key.is_empty() {
+        if let Some(key) = key {
             name.push(b':');
             name.extend_from_slice(key);
         }

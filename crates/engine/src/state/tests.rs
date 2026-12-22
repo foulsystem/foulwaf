@@ -850,7 +850,7 @@ fn first_value_follows_the_macro_expansion() {
     c.add_header(b"Host", b"example.com");
     c.add_post_argument(Cow::Borrowed(b""), Cow::Borrowed(b"nameless"));
     c.add_post_argument(Cow::Borrowed(b"Body"), Cow::Borrowed(b"3"));
-    c.record_match(Variable::Args, b"Foo", b"1");
+    c.record_match(Variable::Args, Some(b"Foo"), b"1");
     let read =
         |variable, key: Option<&[u8]>| c.first_value(variable, key).map(|value| text(&value));
     // Keyed: the first value under the key, whatever the case of the key.
@@ -898,10 +898,10 @@ fn a_match_sets_matched_var_and_its_name() {
     let snap = Snapshot::new();
     let mut c = Collections::new(&snap, &connection(), limit(1000));
     assert_eq!(one(&c, Variable::MatchedVar), "");
-    c.record_match(Variable::Args, b"Foo", b"attack");
+    c.record_match(Variable::Args, Some(b"Foo"), b"attack");
     assert_eq!(one(&c, Variable::MatchedVar), "attack");
     assert_eq!(one(&c, Variable::MatchedVarName), "ARGS:Foo");
-    c.record_match(Variable::RequestMethod, b"", b"GET");
+    c.record_match(Variable::RequestMethod, None, b"GET");
     assert_eq!(one(&c, Variable::MatchedVarName), "REQUEST_METHOD");
     assert_eq!(
         select(&c, &target(Variable::MatchedVars), &[]),
