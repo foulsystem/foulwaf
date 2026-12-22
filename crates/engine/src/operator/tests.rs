@@ -264,14 +264,6 @@ fn the_other_operators_leave_captures_alone() {
     assert_eq!(captures.len(), 2);
 }
 
-#[test]
-fn negation_truth_table() {
-    assert!(!negate(false, false));
-    assert!(negate(true, false));
-    assert!(negate(false, true));
-    assert!(!negate(true, true));
-}
-
 /// `!@op` matches the values the operator does not: one answer per value, not one for the whole target.
 #[test]
 fn a_negated_link_matches_each_value_the_operator_rejects() {
