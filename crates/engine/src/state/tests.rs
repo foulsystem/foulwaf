@@ -476,6 +476,71 @@ fn header_values_are_trimmed_of_spaces_and_tabs() {
     assert!(out.iter().all(|s| matches!(s.value, Text::Lasting(_))));
 }
 
+/// `coraza v3.9.0:internal/corazawaf/transaction_repeated_headers_test.go`: a name sent on several lines is also
+/// given joined, after the lines, under its first spelling, by key, by regex and whole; not in the count nor the
+/// names, and an exception removes it too. Names come in the order they were first sent.
+#[test]
+fn repeated_header_lines_are_also_given_joined() {
+    let snap = Snapshot::new();
+    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    c.add_header(b"X-B", b"b /*");
+    c.add_header(b"X-A", b"a /*");
+    c.add_header(b"Host", b"h");
+    c.add_header(b"x-a", b"*/ a");
+    c.add_header(b"x-b", b"*/ b");
+    c.add_header(b"X-A", b"c");
+    c.join_repeated_headers();
+    assert_eq!(
+        select(&c, &keyed(Variable::RequestHeaders, "x-a"), &[]),
+        [
+            pair("X-A", "a /*"),
+            pair("x-a", "*/ a"),
+            pair("X-A", "c"),
+            pair("X-A", "a /*, */ a, c"),
+        ]
+    );
+    let regexes = [Regex::new("^x-b$").expect("a valid pattern")];
+    assert_eq!(
+        select(&c, &matching(Variable::RequestHeaders), &regexes),
+        [
+            pair("X-B", "b /*"),
+            pair("x-b", "*/ b"),
+            pair("X-B", "b /*, */ b"),
+        ]
+    );
+    assert_eq!(
+        values(&c, &target(Variable::RequestHeaders))[6..],
+        ["b /*, */ b", "a /*, */ a, c"]
+    );
+    assert_eq!(
+        values(&c, &counted(keyed(Variable::RequestHeaders, "x-a"))),
+        ["3"]
+    );
+    assert_eq!(
+        values(&c, &counted(target(Variable::RequestHeaders))),
+        ["6"]
+    );
+    assert_eq!(
+        select(&c, &target(Variable::RequestHeadersNames), &[]).len(),
+        6
+    );
+    assert_eq!(
+        values(&c, &without(target(Variable::RequestHeaders), "x-a")),
+        ["b /*", "h", "*/ b", "b /*, */ b"]
+    );
+}
+
+/// A name sent on one line has no joined value.
+#[test]
+fn a_header_sent_once_is_given_once() {
+    let snap = Snapshot::new();
+    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    c.add_header(b"X-A", b"a");
+    c.add_header(b"X-B", b"b");
+    c.join_repeated_headers();
+    assert_eq!(values(&c, &target(Variable::RequestHeaders)), ["a", "b"]);
+}
+
 /// `coraza v3.9.0:internal/cookies/cookies.go:16-68`: trimming, an empty name kept, `=` alone skipped, a pair
 /// without `=` under the empty name too, a leading space kept in a second reading, no URL decoding, several headers.
 #[test]

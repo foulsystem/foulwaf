@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use super::entries::Entry;
 use super::gostr::trim_unicode_start;
 use super::target::{QueryPairs, RequestTarget};
 use super::{Collections, Variable};
@@ -86,6 +87,37 @@ impl<'a> Collections<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `REQUEST_HEADERS` also gives, for each name sent on more than one line, the values joined with `", "` under the
+    /// name as first sent, as a backend may join them (`coraza v3.9.0:internal/corazawaf/transaction.go:1154-1157`,
+    /// `EachRepeated`, `internal/collections/map.go:266-279`; `0e2e7af0`). `ProcessRequestHeaders` joins them before
+    /// phase 1. Coraza walks a Go map, so its order among names is random; here it is the order the names were first
+    /// sent.
+    pub(crate) fn join_repeated_headers(&mut self) {
+        let mut lines: Vec<(usize, &Entry<'a>)> = self.headers.iter().enumerate().collect();
+        // Stable: the lines of a name stay in the order they were sent.
+        lines.sort_by(|(_, a), (_, b)| a.folded().cmp(b.folded()));
+        let mut joined = Vec::new();
+        for name in lines.chunk_by(|(_, a), (_, b)| a.folded() == b.folded()) {
+            let [(first, entry), rest @ ..] = name else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            let mut value = entry.value.to_vec();
+            for (_, line) in rest {
+                value.extend_from_slice(b", ");
+                value.extend_from_slice(&line.value);
+            }
+            joined.push((*first, entry.name.clone(), value));
+        }
+        joined.sort_by_key(|(first, ..)| *first);
+        for (_, name, value) in joined {
+            self.headers_joined
+                .push(&mut self.ids, name, Cow::Owned(value));
         }
     }
 }
