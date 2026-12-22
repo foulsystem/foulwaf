@@ -485,3 +485,26 @@ fn the_scanners_pass_over_a_line_longer_than_4096_bytes() {
         assert_eq!(parsed.strict_error, strict, "{length}");
     }
 }
+
+/// `multipart_delimiter_scanner.go:83-87`: inside a part, a line that is the delimiter or the closing delimiter once
+/// white space is stripped is flagged, though `mime/multipart` reads it as content. The body is cut by the limit, so
+/// that the count of `--boundary` (`multipart.go:106-116`) does not flag it too.
+#[test]
+fn a_delimiter_line_behind_white_space_is_flagged() {
+    let cut = Cut {
+        flagged: true,
+        by_integration: false,
+    };
+    for (line, strict) in [
+        (" --B", true),
+        (" --B--", true),
+        ("\t--B--\x0b", true),
+        (" --Bx", false),
+    ] {
+        let body =
+            format!("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n{line}\r\nzz");
+        let parsed = read(body.as_bytes(), FORM, cut);
+        assert_eq!(error(&parsed), "", "{line:?}");
+        assert_eq!(parsed.strict_error, strict, "{line:?}");
+    }
+}
