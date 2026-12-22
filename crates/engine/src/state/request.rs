@@ -37,7 +37,7 @@ impl<'a> Collections<'a> {
     /// (D124). Cutting the list short sets `ARGUMENTS_LIMIT_REACHED` (`coraza v3.9.0:internal/corazawaf/
     /// transaction.go:906-928`).
     fn extract_get_arguments(&mut self, query: &'a [u8]) {
-        let found = QueryPairs::parse(query, self.argument_limit.get());
+        let found = QueryPairs::parse(query, self.argument_limit);
         for (name, value) in found.pairs {
             self.args_get.push_argument(&mut self.ids, name, value);
         }
