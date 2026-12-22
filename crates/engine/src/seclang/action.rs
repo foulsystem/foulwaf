@@ -11,7 +11,7 @@ use std::num::NonZeroU16;
 use super::Fault;
 use super::ctl::Ctl;
 use super::template::Template;
-use super::value::{RuleId, number, unquote};
+use super::value::{RuleId, action_value, number};
 
 /// One action of a rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,12 +153,12 @@ pub(crate) struct InitCol {
 pub(super) fn parse_list(text: &str) -> Result<Vec<Action>, Fault> {
     split(text)?
         .into_iter()
-        .map(|(name, value)| action(name, value))
+        .map(|(name, value)| action(name, value.as_deref()))
         .collect()
 }
 
 /// Cuts the list at the commas outside single quotes, and each action at its first colon.
-fn split(text: &str) -> Result<Vec<(&str, Option<&str>)>, Fault> {
+fn split(text: &str) -> Result<Vec<(&str, Option<String>)>, Fault> {
     let mut items = Vec::new();
     let mut start = 0;
     let mut quoted = false;
@@ -183,13 +183,13 @@ fn split(text: &str) -> Result<Vec<(&str, Option<&str>)>, Fault> {
 }
 
 /// One action's name and value; `None` for the empty item a trailing comma leaves.
-fn item(text: Option<&str>) -> Option<(&str, Option<&str>)> {
+fn item(text: Option<&str>) -> Option<(&str, Option<String>)> {
     let text = text?.trim();
     if text.is_empty() {
         return None;
     }
     Some(match text.split_once(':') {
-        Some((name, value)) => (name.trim(), Some(unquote(value))),
+        Some((name, value)) => (name.trim(), Some(action_value(value))),
         None => (text, None),
     })
 }

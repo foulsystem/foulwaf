@@ -498,12 +498,12 @@ fn a_comma_inside_quotes_does_not_split_the_actions() {
 }
 
 #[test]
-fn an_escaped_quote_inside_a_value_does_not_close_it() {
+fn an_escaped_quote_inside_a_value_does_not_close_it_and_is_resolved() {
     let rule = only_rule("SecRule ARGS \"@eq 1\" \"id:1,msg:'it\\'s, ok',pass\"");
     let [Action::Id(_), Action::Msg(msg), Action::Pass] = rule.actions.as_slice() else {
         panic!("{:?}", rule.actions)
     };
-    assert_eq!(msg.segments, [Segment::Literal("it\\'s, ok".to_owned())]);
+    assert_eq!(msg.segments, [Segment::Literal("it's, ok".to_owned())]);
 }
 
 #[test]

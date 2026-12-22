@@ -146,3 +146,22 @@ pub(super) fn unquote(text: &str) -> &str {
     }
     text
 }
+
+/// An action's value as `coraza v3.9.0:internal/seclang/rule_parser.go:881-888` reads it: one pair of quotes removed,
+/// then `\'` resolved inside single quotes and `\"` everywhere.
+pub(super) fn action_value(text: &str) -> String {
+    let text = text.trim();
+    let value = match text
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+    {
+        Some(inner) => inner.replace(r"\'", "'"),
+        None => unquote(text).to_owned(),
+    };
+    unescape_double_quotes(&value)
+}
+
+/// Resolves each `\"` to `"`, as `coraza v3.9.0:internal/strings/strings.go:90-106` (`UnescapeQuotedString`) does.
+pub(super) fn unescape_double_quotes(text: &str) -> String {
+    text.replace(r#"\""#, "\"")
+}
