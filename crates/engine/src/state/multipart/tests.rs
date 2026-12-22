@@ -600,3 +600,39 @@ fn a_long_closing_delimiter_line_ending_in_a_bare_line_feed_is_flagged() {
         assert_eq!(parsed.strict_error, strict, "{start}");
     }
 }
+
+/// `Part.Header` keeps the keys of a part in a map, so that a key sent again is found at once. A part of 9998 distinct
+/// keys, the most one may hold, takes no more than the same lines in 100 parts of 99 (D143): a scan of the earlier
+/// keys at each line makes the first 60 times slower (1.06 s against 17 ms in a debug build). The least of three reads
+/// on each side keeps a busy runner from deciding it.
+#[test]
+fn a_part_of_many_header_keys_is_read_in_linear_time() {
+    let body = |parts: usize, keys: usize| {
+        let mut body = Vec::new();
+        for _ in 0..parts {
+            body.extend_from_slice(b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n");
+            for key in 0..keys {
+                body.extend_from_slice(format!("X{key:04}: v\r\n").as_bytes());
+            }
+            body.extend_from_slice(b"\r\nv\r\n");
+        }
+        body.extend_from_slice(b"--B--\r\n");
+        body
+    };
+    let fastest = |body: &[u8]| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert_eq!(read(body, FORM, NOT_CUT).error, None);
+                start.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let long_part = fastest(&body(1, 9_998));
+    let short_parts = fastest(&body(100, 99));
+    assert!(
+        long_part < short_parts * 4,
+        "one part of 9998 keys took {long_part:?}, 100 parts of 99 keys {short_parts:?}"
+    );
+}

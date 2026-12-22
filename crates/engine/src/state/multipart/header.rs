@@ -6,6 +6,7 @@
 //! memory (`maxMIMEHeaderSize`, `:348`) and 10000 header lines. Copyright 2009 The Go Authors, BSD-3-Clause (D24).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use super::window::Window;
 use crate::state::gostr::quote;
@@ -45,30 +46,33 @@ impl HeaderFault {
 /// A header: the keys in the order they first came, each with its values in order (a Go `MIMEHeader`; its random map
 /// order is the one thing not kept).
 #[derive(Debug, Default)]
-pub(super) struct Header(Vec<(Vec<u8>, Vec<Vec<u8>>)>);
+pub(super) struct Header {
+    keys: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    /// The place of each key in `keys`: a part may hold 10000 keys, and a scan per line is quadratic (D143). A
+    /// `BTreeMap`, as a `HashMap` needs random state.
+    index: BTreeMap<Vec<u8>, usize>,
+}
 
 impl Header {
     /// `Header.Get(key)` for a canonical `key`: the first value.
     pub(super) fn get(&self, key: &[u8]) -> Option<&[u8]> {
-        self.0
-            .iter()
-            .find(|(name, _)| name == key)
-            .and_then(|(_, values)| values.first())
-            .map(Vec::as_slice)
+        let (_, values) = self.keys.get(*self.index.get(key)?)?;
+        values.first().map(Vec::as_slice)
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (&[u8], &[Vec<u8>])> {
-        self.0
+        self.keys
             .iter()
             .map(|(name, values)| (name.as_slice(), values.as_slice()))
     }
 
     fn push(&mut self, key: Vec<u8>, value: Vec<u8>) -> bool {
-        if let Some((_, values)) = self.0.iter_mut().find(|(name, _)| *name == key) {
+        if let Some((_, values)) = self.index.get(&key).and_then(|&at| self.keys.get_mut(at)) {
             values.push(value);
             false
         } else {
-            self.0.push((key, vec![value]));
+            self.index.insert(key.clone(), self.keys.len());
+            self.keys.push((key, vec![value]));
             true
         }
     }
