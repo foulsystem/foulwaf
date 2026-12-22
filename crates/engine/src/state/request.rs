@@ -112,7 +112,7 @@ impl<'a> Collections<'a> {
                 value.extend_from_slice(b", ");
                 value.extend_from_slice(&line.value);
             }
-            joined.push((*first, entry.name.clone(), value));
+            joined.push((*first, entry.name.cow(), value));
         }
         joined.sort_by_key(|(first, ..)| *first);
         for (_, name, value) in joined {

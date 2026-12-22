@@ -442,9 +442,12 @@ impl Collections<'_> {
                 Cow::Owned(name),
             );
         }
-        for (name, line) in parsed.part_headers {
-            self.part_headers
-                .push(&mut self.ids, Cow::Owned(name), Cow::Owned(line));
+        for (name, lines) in parsed.part_headers {
+            let name = super::entries::Name::shared(name);
+            for line in lines {
+                self.part_headers
+                    .push_shared(&mut self.ids, &name, Cow::Owned(line));
+            }
         }
         for (name, charset) in parsed.filename_charsets {
             self.filename_charsets

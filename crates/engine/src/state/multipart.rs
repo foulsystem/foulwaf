@@ -70,9 +70,10 @@ pub(super) struct Parsed {
     pub(super) files: Vec<(Vec<u8>, Vec<u8>)>,
     /// `FILES_NAMES`: the form name of each file part.
     pub(super) files_names: Vec<Vec<u8>>,
-    /// `MULTIPART_PART_HEADERS`: the form name of the part and `Key: value`. Go's map gives a part's headers in a
-    /// random order; they come here in the order they were read.
-    pub(super) part_headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// `MULTIPART_PART_HEADERS`: the form name of each part and its `Key: value` lines, which are as many as 10000: the
+    /// name is kept once for them all (D143). Go's map gives a part's headers in a random order; they come here in
+    /// the order they were read.
+    pub(super) part_headers: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// `MULTIPART_FILENAME_CHARSET`: the form name of the part and the charset its `filename*` declares.
     pub(super) filename_charsets: Vec<(Vec<u8>, Vec<u8>)>,
     /// `FILES_COMBINED_SIZE`, once a part was read.
@@ -291,6 +292,7 @@ fn read_headers(parsed: &mut Parsed, name: &[u8], header: &Header) -> Result<boo
     let mut duplicate_header = false;
     let mut invalid_header_name = false;
     let mut nested_multipart = false;
+    let mut lines = Vec::new();
     for (key, values) in header.iter() {
         duplicate_header |= values.len() > 1;
         // `net/textproto` takes a space in a header name; other parsers read the line as part of a value.
@@ -300,9 +302,10 @@ fn read_headers(parsed: &mut Parsed, name: &[u8], header: &Header) -> Result<boo
             let mut line = key.to_vec();
             line.extend_from_slice(b": ");
             line.extend_from_slice(value);
-            parsed.part_headers.push((name.to_vec(), line));
+            lines.push(line);
         }
     }
+    parsed.part_headers.push((name.to_vec(), lines));
     if invalid_header_name {
         return Err(b"multipart: invalid part header name (contains a space)".to_vec());
     }

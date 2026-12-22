@@ -235,12 +235,12 @@ impl<'a> Collections<'a> {
     ///
     /// `key` is the key `variable` matched at, as the request spelled it, even empty; `None` for a value with none (a
     /// scalar, a count). The value is the one the operator matched. Each borrows the request's or the program's bytes
-    /// when the evaluator did not copy it (D120). `MATCHED_VARS` keeps them, and `MATCHED_VAR` and `MATCHED_VAR_NAME`
+    /// when the evaluator did not copy it (D120); a key many entries share is a pointer (D143). `MATCHED_VARS` keeps them, and `MATCHED_VAR` and `MATCHED_VAR_NAME`
     /// read its last match.
     pub(crate) fn record_match(
         &mut self,
         variable: Variable,
-        key: Option<Cow<'a, [u8]>>,
+        key: Option<matched::Key<'a>>,
         value: Cow<'a, [u8]>,
     ) {
         self.matched_vars.push(&mut self.ids, variable, key, value);

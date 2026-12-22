@@ -15,11 +15,12 @@
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
+use std::rc::Rc;
 
 use regex::bytes::Regex;
 
-use super::entries::{Entries, Entry};
-use super::matched::Match;
+use super::entries::{Entries, Entry, SharedName};
+use super::matched::{Key, Match};
 use super::tx::Slot;
 use super::{Collections, Variable};
 use crate::compile::ir::{Selector, Target};
@@ -60,6 +61,8 @@ pub(crate) enum Text<'s, 'a> {
     /// Bytes the collections own (a decoded argument, a `TX` value a rule wrote), or bytes made for this selection or
     /// by a transformation. A match copies those it does not own.
     Transient(Cow<'s, [u8]>),
+    /// A key that many entries share (D143). A match keeps it as a pointer ([`Text::key`]), a value copies it.
+    Shared(&'s Rc<SharedName>),
 }
 
 impl<'s, 'a> Text<'s, 'a> {
@@ -83,6 +86,7 @@ impl<'s, 'a> Text<'s, 'a> {
         match self {
             Self::Lasting(bytes) => bytes,
             Self::Transient(bytes) => bytes,
+            Self::Shared(shared) => shared.bytes(),
         }
     }
 
@@ -91,6 +95,7 @@ impl<'s, 'a> Text<'s, 'a> {
         match self {
             Self::Lasting(bytes) => Text::Lasting(bytes),
             Self::Transient(bytes) => Text::Transient(Cow::Borrowed(bytes)),
+            Self::Shared(shared) => Text::Shared(shared),
         }
     }
 
@@ -100,6 +105,7 @@ impl<'s, 'a> Text<'s, 'a> {
         match self {
             Self::Lasting(bytes) => Text::made(apply_chain(chain, bytes)),
             Self::Transient(bytes) => Text::Transient(apply_chain(chain, bytes)),
+            Self::Shared(shared) => Text::Transient(apply_chain(chain, shared.bytes())),
         }
     }
 
@@ -109,6 +115,16 @@ impl<'s, 'a> Text<'s, 'a> {
         match self {
             Self::Lasting(bytes) => Cow::Borrowed(bytes),
             Self::Transient(bytes) => Cow::Owned(bytes.into_owned()),
+            Self::Shared(shared) => Cow::Owned(shared.bytes().to_vec()),
+        }
+    }
+
+    /// The bytes as the key of a match: lasting ones borrowed, shared ones as a pointer, the rest copied.
+    pub(crate) fn key(&self) -> Key<'a> {
+        match self {
+            Self::Lasting(bytes) => Key::Bytes(Cow::Borrowed(bytes)),
+            Self::Transient(bytes) => Key::Bytes(Cow::Owned(bytes.to_vec())),
+            Self::Shared(shared) => Key::Shared(Rc::clone(shared)),
         }
     }
 }
@@ -450,13 +466,13 @@ fn push_entries<'s, 'a: 's>(
 ) {
     for entry in entries.filter(|entry| filter.keeps(|| entry.folded())) {
         let (value, id) = if names {
-            (&entry.name, entry.name_id)
+            (entry.name.text(), entry.name_id)
         } else {
-            (&entry.value, entry.value_id)
+            (Text::of(&entry.value), entry.value_id)
         };
         out.push(Selected {
-            key: Text::of(&entry.name),
-            value: Text::of(value),
+            key: entry.name.text(),
+            value,
             id: Some(id),
         });
     }
@@ -470,7 +486,7 @@ fn push_matched<'s, 'a: 's>(
 ) {
     for matched in matched.filter(|matched| filter.keeps(|| matched.folded())) {
         out.push(Selected {
-            key: Text::Transient(Cow::Borrowed(matched.name())),
+            key: matched.name_text(),
             value: Text::of(&matched.value),
             id: Some(matched.value_id),
         });

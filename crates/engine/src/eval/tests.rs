@@ -8,6 +8,7 @@ use super::{Flow, PhaseSlot, Stop, eval_op};
 use crate::deadline::Deadline;
 use crate::seclang::{RuleEngine, Variable};
 use crate::state::State;
+use crate::state::select::Selected;
 use crate::{
     Connection, Error, Interruption, Outcome, Phase, Program, Resolver, Severity, Source,
     Transaction, Verdict,
@@ -1183,6 +1184,7 @@ fn matched_after_phase_1(rules: &str, check: impl FnOnce(&[Kept<'_>], &[u8])) {
         .map(|s| match &s.value {
             crate::state::select::Text::Lasting(bytes) => Kept::Borrowed(bytes),
             crate::state::select::Text::Transient(bytes) => Kept::Copied(bytes),
+            crate::state::select::Text::Shared(shared) => Kept::Copied(shared.bytes()),
         })
         .collect();
     check(&kept, host);
@@ -1749,4 +1751,135 @@ SecRule REQUEST_HEADERS:X-A "@streq a /*, */ b" "id:1,phase:1,pass,log"
 "#;
     let headers = [("X-A", "a /*"), ("x-a", "*/ b")];
     assert_eq!(ids(&run_request(rules, "GET", "/", &headers)), [1]);
+}
+
+/// Runs the rules of `body_rules` on a multipart body of one part named `Aa` with the lines `X-A`, `X-B` and `X-C`, and
+/// gives `check` what `variable` selects from what is left, and the variables it selects from.
+fn after_a_part(
+    body_rules: &str,
+    variable: Variable,
+    check: impl FnOnce(&[Selected<'_, '_>], &crate::state::Collections<'_>),
+) {
+    let program = program(&format!(
+        r#"
+SecRuleEngine On
+SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:Content-Type "@beginsWith multipart/" "id:1,phase:1,pass,nolog,ctl:requestBodyProcessor=MULTIPART"
+{body_rules}
+"#
+    ));
+    let mut transaction = transaction(&program);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Host", b"example.test");
+    transaction.request_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    transaction
+        .request_body_chunk(
+            b"--B\r\nContent-Disposition: form-data; name=\"Aa\"\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\n\r\nv\r\n--B--\r\n",
+        )
+        .expect("under the limit");
+    let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
+    let target = target_of(variable);
+    let mut selected = Vec::new();
+    transaction
+        .collections()
+        .select(&target, &[], &mut selected);
+    check(&selected, transaction.collections());
+}
+
+fn target_of(variable: Variable) -> crate::compile::ir::Target {
+    crate::compile::ir::Target {
+        variable,
+        count: false,
+        selector: None,
+        exceptions: Box::new([]),
+    }
+}
+
+/// The name a selected key points at, or a failure that says what the key is.
+fn shared_key<'a>(
+    selected: &'a Selected<'_, '_>,
+) -> &'a std::rc::Rc<crate::state::entries::SharedName> {
+    match &selected.key {
+        crate::state::select::Text::Shared(name) => name,
+        other => panic!("the key is not shared: {other:?}"),
+    }
+}
+
+/// The header lines of a multipart part share the part's form name, which can be as long as the part's headers, and a
+/// match of a line points at it: a copy per matched line takes memory in proportion to the lines times the name
+/// (D143). Each line is held by its entry and by its match, and the name by nothing else.
+#[test]
+fn a_match_of_a_part_header_line_points_at_the_shared_form_name() {
+    after_a_part(
+        r#"SecRule MULTIPART_PART_HEADERS "@rx ^X" "id:2,phase:2,pass,nolog""#,
+        Variable::MultipartPartHeaders,
+        |selected, _| {
+            // `Content-Disposition` and the three lines, of which the rule matches the three that start with `X`.
+            assert_eq!(selected.len(), 4);
+            assert_eq!(std::rc::Rc::strong_count(shared_key(&selected[0])), 4 + 3);
+        },
+    );
+}
+
+/// `MATCHED_VARS` shows the name `NAME:key` of each match, and Coraza builds it once for the matches of one key
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:645-652`): a copy of a form name per match, as long as the part's
+/// headers, takes memory in proportion to the lines times the name (D143). A link on `MATCHED_VARS` that matches
+/// each of them keeps the name as a pointer to the one copy, and so does the match that it makes.
+#[test]
+fn a_link_on_matched_vars_keeps_the_shared_name_it_selects() {
+    after_a_part(
+        r#"SecRule MULTIPART_PART_HEADERS "@rx ^X" "id:2,phase:2,pass,nolog,chain"
+    SecRule MATCHED_VARS "@rx ^X-" "t:none""#,
+        Variable::MatchedVars,
+        |selected, collections| {
+            // The three matches of the first link, then the three of the second.
+            let [first, second, third, rest @ ..] = selected else {
+                panic!("{} matches", selected.len());
+            };
+            assert_eq!(rest.len(), 3);
+            let name = shared_key(first);
+            assert_eq!(name.bytes(), b"MULTIPART_PART_HEADERS:Aa");
+            assert!(std::rc::Rc::ptr_eq(shared_key(second), name));
+            assert!(std::rc::Rc::ptr_eq(shared_key(third), name));
+            let again = shared_key(&rest[0]);
+            assert_eq!(again.bytes(), b"MATCHED_VARS:MULTIPART_PART_HEADERS:Aa");
+            assert!(
+                rest.iter()
+                    .all(|m| std::rc::Rc::ptr_eq(shared_key(m), again))
+            );
+            // The name of the first link's matches, which the part's key holds, is the key of the second's.
+            let target = target_of(Variable::MultipartPartHeaders);
+            let mut lines = Vec::new();
+            collections.select(&target, &[], &mut lines);
+            let name = shared_key(&lines[0]).joined(Variable::MultipartPartHeaders);
+            assert_eq!(
+                name.map(std::rc::Rc::strong_count),
+                Some(1 + 3),
+                "one copy, held by the key and by the three matches"
+            );
+        },
+    );
+}
+
+/// A rule that expands `%{MATCHED_VAR_NAME}` for each match reads the name of each: one copy of it, as above.
+#[test]
+fn a_macro_on_the_matched_var_name_builds_the_shared_name_once() {
+    after_a_part(
+        r#"SecRule MULTIPART_PART_HEADERS "@rx ^X" "id:2,phase:2,pass,nolog,setvar:'tx.n=%{MATCHED_VAR_NAME}'""#,
+        Variable::MatchedVars,
+        |selected, _| {
+            let [first, rest @ ..] = selected else {
+                panic!("no match");
+            };
+            assert_eq!(rest.len(), 2);
+            let named = shared_key(first);
+            assert_eq!(named.bytes(), b"MULTIPART_PART_HEADERS:Aa");
+            assert!(
+                rest.iter()
+                    .all(|m| std::rc::Rc::ptr_eq(shared_key(m), named))
+            );
+            assert_eq!(std::rc::Rc::strong_count(named), 1);
+        },
+    );
 }

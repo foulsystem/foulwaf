@@ -96,7 +96,8 @@ fn the_headers_of_a_part_are_listed_under_its_name() {
     let lines: Vec<String> = parsed
         .part_headers
         .iter()
-        .map(|(_, line)| text(line))
+        .flat_map(|(_, lines)| lines)
+        .map(|line| text(line))
         .collect();
     assert_eq!(
         lines,
@@ -235,7 +236,14 @@ fn a_quoted_printable_field_is_kept_as_sent_and_decoded() {
             ("a".to_owned(), "hello world!".to_owned())
         ]
     );
-    assert_eq!(parsed.part_headers.len(), 2);
+    assert_eq!(
+        parsed
+            .part_headers
+            .iter()
+            .map(|(_, lines)| lines.len())
+            .sum::<usize>(),
+        2
+    );
     assert!(parsed.strict_error);
     assert_eq!(parsed.error, None);
 }

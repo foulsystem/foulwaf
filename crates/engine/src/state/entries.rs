@@ -1,7 +1,12 @@
 //! The value store's building blocks: identities, stored values and ordered keyed lists.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::ops::Deref;
+use std::rc::Rc;
 
+use super::select::Text;
+use crate::seclang::Variable;
 use crate::transform::{ValueId, fold_key};
 
 /// Hands out [`ValueId`]s: a new one for every value the transaction stores, so that the transform cache never
@@ -28,6 +33,116 @@ pub(crate) struct Stored<'a> {
     pub(crate) id: ValueId,
 }
 
+/// A key as it came in, and its lowercase form when lowercasing changes it.
+///
+/// The folded form is the only allocation a key costs, and D7 allows it: every lookup compares against a lowercased
+/// selector, and folding once at insert is cheaper than folding on each of the rules that read the collection.
+/// `MATCHED_VARS`, which rules almost never look up by key, folds on lookup instead
+/// ([`Match`](super::matched::Match), D120).
+///
+/// A key that many entries repeat is [`Name::shared`]: they point at one copy of it and of its folded form, and so do
+/// the matches of them ([`Key::Shared`](super::matched::Key), D143).
+#[derive(Debug)]
+pub(crate) enum Name<'a> {
+    Own {
+        name: Cow<'a, [u8]>,
+        folded: Option<Box<[u8]>>,
+    },
+    Shared(Rc<SharedName>),
+}
+
+/// A key, with its lowercase form when lowercasing changes it, that any number of entries and matches point at.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SharedName {
+    name: Box<[u8]>,
+    folded: Option<Box<[u8]>>,
+    /// `VARIABLE:name`, the name a match at this key shows, for the variable that first asked: one copy for every
+    /// match at the key, as Coraza keeps one `matchedVarName` for the matches of a long key
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:645-652`, D143).
+    joined: OnceCell<(Variable, Rc<SharedName>)>,
+}
+
+impl SharedName {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.name
+    }
+
+    /// The key as lookups compare it: lowercase.
+    pub(crate) fn folded(&self) -> &[u8] {
+        self.folded.as_deref().unwrap_or(&self.name)
+    }
+
+    /// `variable:name`, built on the first call and shared after it; `None` when another variable built it first, and
+    /// the caller keeps its own.
+    pub(crate) fn joined(&self, variable: Variable) -> Option<&Rc<SharedName>> {
+        let (first, joined) = self.joined.get_or_init(|| {
+            let joined = [variable.name().as_bytes(), b":", self.bytes()].concat();
+            (variable, Name::shared(joined))
+        });
+        (*first == variable).then_some(joined)
+    }
+}
+
+/// `name` lowercased, when lowercasing changes it.
+fn folded_copy(name: &[u8]) -> Option<Box<[u8]>> {
+    match fold_key(name) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(folded) => Some(folded.into_boxed_slice()),
+    }
+}
+
+impl<'a> Name<'a> {
+    fn own(name: Cow<'a, [u8]>) -> Self {
+        let folded = folded_copy(&name);
+        Self::Own { name, folded }
+    }
+
+    /// `name`, to be the key of any number of entries ([`Entries::push_shared`]).
+    pub(crate) fn shared(name: Vec<u8>) -> Rc<SharedName> {
+        let folded = folded_copy(&name);
+        Rc::new(SharedName {
+            name: name.into_boxed_slice(),
+            folded,
+            joined: OnceCell::new(),
+        })
+    }
+
+    /// The key, borrowed from the request when it was.
+    pub(crate) fn cow(&self) -> Cow<'a, [u8]> {
+        match self {
+            Self::Own { name, .. } => name.clone(),
+            Self::Shared(shared) => Cow::Owned(shared.bytes().to_vec()),
+        }
+    }
+
+    /// The key as lookups compare it: lowercase.
+    pub(crate) fn folded(&self) -> &[u8] {
+        match self {
+            Self::Own { name, folded } => folded.as_deref().unwrap_or(name),
+            Self::Shared(shared) => shared.folded(),
+        }
+    }
+
+    /// The key as a value the collections store, to name a selection.
+    pub(super) fn text(&self) -> Text<'_, 'a> {
+        match self {
+            Self::Own { name, .. } => Text::of(name),
+            Self::Shared(shared) => Text::Shared(shared),
+        }
+    }
+}
+
+impl Deref for Name<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Own { name, .. } => name,
+            Self::Shared(shared) => shared.bytes(),
+        }
+    }
+}
+
 /// One key and its value in a keyed collection (`ARGS_GET`, `REQUEST_HEADERS`, ...).
 ///
 /// The key is kept as it came in: `ARGS_NAMES` and `MATCHED_VAR_NAME` show it that way, and `ARGS_COMBINED_SIZE`
@@ -35,12 +150,7 @@ pub(crate) struct Stored<'a> {
 /// lowercased key). Lookups use [`Entry::folded`].
 #[derive(Debug)]
 pub(crate) struct Entry<'a> {
-    pub(crate) name: Cow<'a, [u8]>,
-    /// The lowercased key, when lowercasing changed it. This is the only allocation a key costs, and D7 allows it:
-    /// every lookup compares against a lowercased selector, and folding once at insert is cheaper than folding on
-    /// each of the rules that read the collection. `MATCHED_VARS`, which rules almost never look up by key, folds on
-    /// lookup instead ([`Match`](super::matched::Match), D120).
-    folded: Option<Box<[u8]>>,
+    pub(crate) name: Name<'a>,
     pub(crate) value: Cow<'a, [u8]>,
     pub(crate) value_id: ValueId,
     /// The identity of the key as a value, for the `*_NAMES` views.
@@ -50,7 +160,7 @@ pub(crate) struct Entry<'a> {
 impl Entry<'_> {
     /// The key as lookups compare it: lowercase.
     pub(crate) fn folded(&self) -> &[u8] {
-        self.folded.as_deref().unwrap_or(&self.name)
+        self.name.folded()
     }
 }
 
@@ -69,6 +179,18 @@ pub(crate) struct Entries<'a> {
 
 impl<'a> Entries<'a> {
     pub(super) fn push(&mut self, ids: &mut Ids, name: Cow<'a, [u8]>, value: Cow<'a, [u8]>) {
+        self.entries
+            .push(Entry::new(Name::own(name), value, ids.next(), ids));
+    }
+
+    /// [`Self::push`] under a name other entries share (D143).
+    pub(super) fn push_shared(
+        &mut self,
+        ids: &mut Ids,
+        name: &Rc<SharedName>,
+        value: Cow<'a, [u8]>,
+    ) {
+        let name = Name::Shared(Rc::clone(name));
         self.entries.push(Entry::new(name, value, ids.next(), ids));
     }
 
@@ -84,10 +206,12 @@ impl<'a> Entries<'a> {
     ) {
         let value_id = ids.next();
         if let Some(alias) = super::target::php_name(&name) {
+            let alias = Name::own(Cow::Owned(alias));
             self.aliases
-                .push(Entry::new(Cow::Owned(alias), value.clone(), value_id, ids));
+                .push(Entry::new(alias, value.clone(), value_id, ids));
         }
-        self.entries.push(Entry::new(name, value, value_id, ids));
+        self.entries
+            .push(Entry::new(Name::own(name), value, value_id, ids));
     }
 
     /// The entries, without the aliases.
@@ -115,14 +239,9 @@ impl<'a> Entries<'a> {
 }
 
 impl<'a> Entry<'a> {
-    fn new(name: Cow<'a, [u8]>, value: Cow<'a, [u8]>, value_id: ValueId, ids: &mut Ids) -> Self {
-        let folded = match fold_key(&name) {
-            Cow::Borrowed(_) => None,
-            Cow::Owned(folded) => Some(folded.into_boxed_slice()),
-        };
+    fn new(name: Name<'a>, value: Cow<'a, [u8]>, value_id: ValueId, ids: &mut Ids) -> Self {
         Self {
             name,
-            folded,
             value,
             value_id,
             name_id: ids.next(),
@@ -147,7 +266,10 @@ mod tests {
             Some((&b"Foo"[..], &b"foo"[..]))
         );
         // Already lowercase: no copy.
-        assert!(all.get(1).is_some_and(|e| e.folded.is_none()));
+        assert!(
+            all.get(1)
+                .is_some_and(|e| matches!(e.name, Name::Own { folded: None, .. }))
+        );
     }
 
     #[test]

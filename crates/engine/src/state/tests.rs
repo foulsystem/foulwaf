@@ -411,11 +411,13 @@ fn a_name_php_keeps_costs_no_alias() {
     let snap = Snapshot::new();
     let mut c = Collections::new(&snap, &connection(), limit(1000));
     c.request_line(b"GET", b"/?a=1&b[c]=2", b"HTTP/1.1");
-    assert!(
-        c.args_get
-            .iter_with(true)
-            .all(|entry| matches!(entry.name, Cow::Borrowed(_)))
-    );
+    assert!(c.args_get.iter_with(true).all(|entry| matches!(
+        entry.name,
+        entries::Name::Own {
+            name: Cow::Borrowed(_),
+            ..
+        }
+    )));
     assert_eq!(c.args_get.iter_with(true).count(), 2);
 }
 
@@ -867,12 +869,12 @@ fn first_value_follows_the_macro_expansion() {
     c.add_post_argument(Cow::Borrowed(b"Body"), Cow::Borrowed(b"3"));
     c.record_match(
         Variable::Args,
-        Some(Cow::Borrowed(b"Foo")),
+        Some(Cow::Borrowed(&b"Foo"[..]).into()),
         Cow::Borrowed(b"1"),
     );
     c.record_match(
         Variable::ArgsGet,
-        Some(Cow::Borrowed(b"foo")),
+        Some(Cow::Borrowed(&b"foo"[..]).into()),
         Cow::Borrowed(b"2"),
     );
     let read =
@@ -940,7 +942,7 @@ fn a_match_sets_matched_var_and_its_name() {
     assert_eq!(one(&c, Variable::MatchedVar), "");
     c.record_match(
         Variable::Args,
-        Some(Cow::Borrowed(b"Foo")),
+        Some(Cow::Borrowed(&b"Foo"[..]).into()),
         Cow::Borrowed(b"attack"),
     );
     assert_eq!(one(&c, Variable::MatchedVar), "attack");

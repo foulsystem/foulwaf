@@ -365,7 +365,7 @@ fn ours(case: &Case) -> Ours {
     let xml = |name: &[u8]| -> Vec<Vec<u8>> {
         c.xml
             .iter()
-            .filter(|entry| entry.name == name)
+            .filter(|entry| &*entry.name == name)
             .map(|entry| entry.value.to_vec())
             .collect()
     };
