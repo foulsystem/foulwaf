@@ -280,6 +280,11 @@ fn a_reload_reports_the_settings_that_need_a_restart() {
     assert!(outcome.restart_required.contains(&"bind"));
     assert!(outcome.restart_required.contains(&"workers"));
     assert!(outcome.restart_required.contains(&"max_in_flight"));
+
+    // The old values stay, so a reload that changes nothing still says so.
+    let outcome = runtime.reload().unwrap();
+    assert!(!outcome.changed);
+    assert!(outcome.restart_required.contains(&"bind"));
 }
 
 #[test]
@@ -545,6 +550,36 @@ fn a_reload_re_reads_a_changed_application_file() {
     assert_eq!(rules_served(&runtime, &seen), 2);
 
     assert!(!runtime.reload().unwrap().changed);
+}
+
+/// An included file that changes, and a file that a glob starts to match, are inputs of the hash like the
+/// application file: `reload` sees them before it compiles anything (D31).
+#[test]
+fn a_reload_sees_a_changed_included_file_and_a_new_glob_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_application_file(
+        dir.path(),
+        &format!("Include extra.conf\nInclude rules/*.conf\n{RULE}"),
+        None,
+    );
+    let rule = |id: u32, pattern: &str| {
+        format!("SecRule ARGS \"@rx {pattern}\" \"id:{id},phase:2,pass\"\n")
+    };
+    std::fs::create_dir(dir.path().join("apps/rules")).unwrap();
+    std::fs::write(dir.path().join("apps/extra.conf"), rule(2, "y")).unwrap();
+    std::fs::write(dir.path().join("apps/rules/a.conf"), rule(3, "z")).unwrap();
+    let (evaluator, seen) = counting();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    assert_eq!(rules_served(&runtime, &seen), 3);
+    assert!(!runtime.reload().unwrap().changed);
+
+    std::fs::write(dir.path().join("apps/extra.conf"), rule(2, "yy")).unwrap();
+    assert!(runtime.reload().unwrap().changed);
+    assert!(!runtime.reload().unwrap().changed);
+
+    std::fs::write(dir.path().join("apps/rules/b.conf"), rule(4, "w")).unwrap();
+    assert!(runtime.reload().unwrap().changed);
+    assert_eq!(rules_served(&runtime, &seen), 4);
 }
 
 #[test]
