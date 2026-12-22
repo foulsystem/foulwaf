@@ -170,10 +170,10 @@ fn always_matches_and_the_deferred_operators_do_not_yet() {
     ));
 }
 
-/// `detect_sqli.go:64-70`: a match writes the fingerprint to `TX:0`; no match leaves the captures alone.
-/// `coraza 4e7f9751:internal/operators/detect_xss.go:40-42`: a verdict, with no capture.
+/// `coraza v3.9.0:internal/operators/detect_sqli.go:64-70`: a match writes the fingerprint to `TX:0`; no match leaves
+/// the captures alone. `detect_xss.go:40-47`: a match writes the value to `TX:0`.
 #[test]
-fn detect_sqli_captures_its_fingerprint_and_detect_xss_does_not() {
+fn detect_sqli_captures_its_fingerprint_and_detect_xss_the_value() {
     let tables = tables(vec![], &[]);
     let none = Stub::default();
     let env = Env {
@@ -200,14 +200,22 @@ fn detect_sqli_captures_its_fingerprint_and_detect_xss_does_not() {
     assert_eq!(captures.get(0), Some(expected.as_bytes()));
 
     let mut captures = Captures::default();
+    let attack = b"<script>alert(1)</script>";
     assert!(Matcher::DetectXss.evaluate(
-        b"<script>alert(1)</script>",
+        attack,
         &env,
         &mut Scratch::default(),
         Some(&mut captures)
     ));
-    assert!(captures.is_empty());
-    assert!(!run(&Matcher::DetectXss, b"hello", &tables, &none));
+    assert_eq!(captures.get(0), Some(&attack[..]));
+    assert_eq!(captures.get(1), None);
+    assert!(!Matcher::DetectXss.evaluate(
+        b"hello",
+        &env,
+        &mut Scratch::default(),
+        Some(&mut captures)
+    ));
+    assert_eq!(captures.get(0), Some(&attack[..]));
 }
 
 #[test]

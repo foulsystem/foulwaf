@@ -109,13 +109,20 @@ impl Matcher {
             Self::ByteRange(range) => range.matches(value),
             Self::Always => true,
             Self::Pm(phrases) => phrases.matches(value, captures),
-            Self::DetectSqli => libinjection::detect_sqli(value).is_some_and(|fingerprint| {
-                if let Some(captures) = captures {
-                    captures.fill_fingerprint(fingerprint);
+            Self::DetectSqli => libinjection::detect_sqli(&libinjection::cut_costly_words(value))
+                .is_some_and(|fingerprint| {
+                    if let Some(captures) = captures {
+                        captures.fill_fingerprint(fingerprint);
+                    }
+                    true
+                }),
+            Self::DetectXss => {
+                let found = libinjection::detect_xss(value);
+                if let Some(captures) = captures.filter(|_| found) {
+                    captures.fill(value, 1, |index| (index == 0).then_some((0, value.len())));
                 }
-                true
-            }),
-            Self::DetectXss => libinjection::detect_xss(value),
+                found
+            }
             Self::Deferred(_) => false,
         }
     }
