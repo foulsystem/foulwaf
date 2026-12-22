@@ -31,7 +31,7 @@ use super::ir::{
 };
 use super::lower::Placed;
 use super::tables::Tables;
-use crate::operator::atoi;
+use crate::operator::{atoi, relative_change};
 use crate::seclang::{Ctl, Macro, RulePhase, Segment, Template, Variable};
 use crate::transform::to_lower;
 
@@ -220,11 +220,8 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
     Some(found != link.negated)
 }
 
-/// An empty text is 0, as `setvar.go:160-185` leaves it; text that is not a number (`strconv.Atoi` fails, or is out of
-/// range) is not evaluated here.
-///
-/// It reads with the same `atoi` as the runtime TX (`state/tx.rs`) and the numeric operators; M0.8 should make this
-/// reader and the runtime one a single function.
+/// A side of a numeric operator: an empty text is 0; text that is not a number (`strconv.Atoi` fails, or is out of
+/// range) is not evaluated here. It reads with the same `atoi` as the numeric operators.
 fn number(text: &str) -> Option<i64> {
     if text.is_empty() {
         Some(0)
@@ -254,10 +251,9 @@ fn expand(template: &Template, tx: &Snapshot) -> Option<String> {
     Some(out)
 }
 
-/// `setvar` on the snapshot, as `coraza 4e7f9751:internal/actions/setvar.go:137-203` does for the cases it accepts:
-/// the key is expanded and lowercased, an empty key does nothing, `=+` and `=-` read a missing or empty value as 0
-/// and saturate. A plain value that starts with `+` or `-` is not evaluated here, as the two spellings read it
-/// differently.
+/// `setvar` on the snapshot, as `coraza v3.9.0:internal/actions/setvar.go:156-283` does: the key is expanded and
+/// folded, an empty key does nothing, a plain value is stored as it expands, and `=+` and `=-` are
+/// [`relative_change`]'s, as the runtime's (`state/tx.rs`).
 fn set_var(key: TemplateId, operation: SetVar, tx: &mut Snapshot, tables: &Tables) -> Option<()> {
     let key = fold(&expand(tables.template_of(key)?, tx)?);
     if key.is_empty() {
@@ -266,20 +262,16 @@ fn set_var(key: TemplateId, operation: SetVar, tx: &mut Snapshot, tables: &Table
     match operation {
         SetVar::Set(value) => {
             let value = expand(tables.template_of(value)?, tx)?;
-            if value.starts_with(['+', '-']) {
-                return None;
-            }
             tx.insert(key, value);
         }
         SetVar::Add(value) | SetVar::Subtract(value) => {
-            let operand = number(&expand(tables.template_of(value)?, tx)?)?;
-            let current = number(tx.get(&key).map_or("", String::as_str))?;
-            let result = if matches!(operation, SetVar::Add(_)) {
-                current.saturating_add(operand)
-            } else {
-                current.saturating_sub(operand)
-            };
-            tx.insert(key, result.to_string());
+            let operand = expand(tables.template_of(value)?, tx)?;
+            let current = tx.get(&key).map_or("", String::as_str);
+            let subtracts = matches!(operation, SetVar::Subtract(_));
+            if let Some(result) = relative_change(current.as_bytes(), operand.as_bytes(), subtracts)
+            {
+                tx.insert(key, result.to_string());
+            }
         }
         SetVar::Delete => {
             tx.remove(&key);

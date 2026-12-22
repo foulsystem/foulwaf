@@ -17,25 +17,17 @@
 //!
 //! # `setvar`
 //!
-//! [`Tx::add`] and [`Tx::subtract`] are `setvar:tx.k=+n` and `=-n`
-//! (`coraza 4e7f9751:internal/actions/setvar.go:137-203`). The current value is `Atoi` of the first value of the key
-//! (`strconv.Atoi`, the one [`crate::operator::atoi`] ports), missing or empty is 0, and a value that is not a number
-//! leaves the variable as it is. Go's `+` wraps at `i64`; ours saturates (D7). Two cases of that file belong to the
-//! evaluator, which sees the action's text: an operand that is not a number is stored as the literal text (unless it
-//! starts with `tx.`), and an empty key is skipped.
+//! [`Tx::change`] is `setvar:tx.k=+n` and `=-n` (`coraza v3.9.0:internal/actions/setvar.go:225-279`), the arithmetic
+//! being [`relative_change`]'s. Whether a `setvar` is one is decided by its text, when the rule is parsed (D129); an
+//! empty key is skipped by the evaluator.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::entries::Ids;
 use crate::compile::Snapshot;
-use crate::operator::atoi;
+use crate::operator::relative_change;
 use crate::transform::{ValueId, fold_key};
-
-/// `setvar` found a value that is not a number, so it changed nothing.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-#[error("the value of the TX key is not a number")]
-pub(crate) struct NotANumber;
 
 /// The numbers `0` to `10` in decimal: the keys of the captures (`TX:0` to `TX:9`), and most counts (`&ARGS`),
 /// written without formatting a number each time.
@@ -135,41 +127,13 @@ impl<'a> Tx<'a> {
         self.0.remove(&*folded(key));
     }
 
-    /// `setvar:tx.key=+operand`.
-    pub(super) fn add(
-        &mut self,
-        ids: &mut Ids,
-        key: &[u8],
-        operand: i64,
-    ) -> Result<(), NotANumber> {
-        self.adjust(ids, key, |current| current.saturating_add(operand))
-    }
-
-    /// `setvar:tx.key=-operand`.
-    pub(super) fn subtract(
-        &mut self,
-        ids: &mut Ids,
-        key: &[u8],
-        operand: i64,
-    ) -> Result<(), NotANumber> {
-        self.adjust(ids, key, |current| current.saturating_sub(operand))
-    }
-
-    /// `setvar.go:163-188`: a missing or empty current value is 0, text `Atoi` refuses is an error and changes
-    /// nothing; the result is written as its decimal bytes, the one allocation of the write.
-    fn adjust(
-        &mut self,
-        ids: &mut Ids,
-        key: &[u8],
-        f: impl FnOnce(i64) -> i64,
-    ) -> Result<(), NotANumber> {
-        let current = match self.get(key) {
-            None | Some([]) => 0,
-            Some(text) => atoi(text).map_err(|_| NotANumber)?,
-        };
-        let result = f(current).to_string().into_bytes();
-        self.set(ids, key, Cow::Owned(result));
-        Ok(())
+    /// `setvar:tx.key=+operand` or `=-operand`: [`relative_change`] of the current value, missing or empty being 0,
+    /// written as its decimal bytes, the one allocation of the write; nothing when it gives nothing.
+    pub(super) fn change(&mut self, ids: &mut Ids, key: &[u8], operand: &[u8], subtracts: bool) {
+        let current = self.get(key).unwrap_or_default();
+        if let Some(result) = relative_change(current, operand, subtracts) {
+            self.set(ids, key, Cow::Owned(result.to_string().into_bytes()));
+        }
     }
 
     /// `CaptureField`: `TX:index` gets the capture (`coraza v3.9.0:internal/corazawaf/transaction.go:536-547`). No
@@ -230,62 +194,25 @@ mod tests {
         assert_eq!(text(&tx, "anomaly_score"), None);
     }
 
-    /// `setvar.go:137-203`: `=+` on a numeric string (what a snapshot holds), on a missing key and on an empty one.
+    /// `setvar.go:225-279`: `=+` and `=-` on a numeric string (what a snapshot holds), on a missing key, on an empty
+    /// one and on text; an operand naming a `tx.` variable changes nothing.
     #[test]
-    fn add_on_a_numeric_string() {
-        let snap = snapshot(&[("score", "5"), ("blank", "")]);
+    fn change_on_a_numeric_string() {
+        let snap = snapshot(&[("score", "5"), ("blank", ""), ("word", "7x")]);
         let mut ids = Ids::default();
         let mut tx = Tx::new(&snap, &mut ids);
-        assert_eq!(tx.add(&mut ids, b"score", 3), Ok(()));
+        tx.change(&mut ids, b"SCORE", b"3", false);
         assert_eq!(text(&tx, "score"), Some("8".into()));
-        assert_eq!(tx.add(&mut ids, b"blank", 2), Ok(()));
+        tx.change(&mut ids, b"blank", b"2", false);
         assert_eq!(text(&tx, "blank"), Some("2".into()));
-        assert_eq!(tx.add(&mut ids, b"missing", 4), Ok(()));
+        tx.change(&mut ids, b"missing", b"4", false);
         assert_eq!(text(&tx, "missing"), Some("4".into()));
-        assert_eq!(tx.subtract(&mut ids, b"score", 10), Ok(()));
+        tx.change(&mut ids, b"score", b"10", true);
         assert_eq!(text(&tx, "score"), Some("-2".into()));
-    }
-
-    #[test]
-    fn go_atoi_grammar_decides_what_is_a_number() {
-        let snap = snapshot(&[
-            ("a", "+7"),
-            ("b", "-7"),
-            ("c", "7x"),
-            ("d", " 7"),
-            ("e", "99999999999999999999"),
-        ]);
-        let mut ids = Ids::default();
-        let mut tx = Tx::new(&snap, &mut ids);
-        assert_eq!(tx.add(&mut ids, b"a", 1), Ok(()));
-        assert_eq!(tx.add(&mut ids, b"b", 1), Ok(()));
-        assert_eq!(text(&tx, "a"), Some("8".into()));
-        assert_eq!(text(&tx, "b"), Some("-6".into()));
-        for key in [&b"c"[..], b"d", b"e"] {
-            assert_eq!(tx.add(&mut ids, key, 1), Err(NotANumber));
-        }
-        // Unchanged.
-        assert_eq!(text(&tx, "c"), Some("7x".into()));
-    }
-
-    #[test]
-    fn arithmetic_saturates() {
-        let mut ids = Ids::default();
-        let mut tx = Tx::default();
-        tx.set(
-            &mut ids,
-            b"n",
-            Cow::Owned(i64::MAX.to_string().into_bytes()),
-        );
-        assert_eq!(tx.add(&mut ids, b"n", 1), Ok(()));
-        assert_eq!(text(&tx, "n"), Some(i64::MAX.to_string()));
-        tx.set(
-            &mut ids,
-            b"n",
-            Cow::Owned(i64::MIN.to_string().into_bytes()),
-        );
-        assert_eq!(tx.subtract(&mut ids, b"n", 1), Ok(()));
-        assert_eq!(text(&tx, "n"), Some(i64::MIN.to_string()));
+        tx.change(&mut ids, b"word", b"1", false);
+        assert_eq!(text(&tx, "word"), Some("1".into()));
+        tx.change(&mut ids, b"word", b"tx.a", false);
+        assert_eq!(text(&tx, "word"), Some("1".into()));
     }
 
     #[test]

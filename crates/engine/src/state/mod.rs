@@ -49,7 +49,7 @@ use std::num::NonZeroUsize;
 use self::body::Body;
 use self::entries::{Entries, Ids, Stored};
 use self::matched::MatchedVars;
-use self::tx::{NotANumber, Tx};
+use self::tx::Tx;
 use crate::compile::{BodyConfig, Snapshot};
 use crate::operator::MacroSource;
 use crate::seclang::Variable;
@@ -211,14 +211,9 @@ impl<'a> Collections<'a> {
         self.tx.set_lasting(&mut self.ids, key, value);
     }
 
-    /// `setvar:tx.key=+operand`.
-    pub(crate) fn tx_add(&mut self, key: &[u8], operand: i64) -> Result<(), NotANumber> {
-        self.tx.add(&mut self.ids, key, operand)
-    }
-
-    /// `setvar:tx.key=-operand`.
-    pub(crate) fn tx_subtract(&mut self, key: &[u8], operand: i64) -> Result<(), NotANumber> {
-        self.tx.subtract(&mut self.ids, key, operand)
+    /// `setvar:tx.key=+operand` or `=-operand`.
+    pub(crate) fn tx_change(&mut self, key: &[u8], operand: &[u8], subtracts: bool) {
+        self.tx.change(&mut self.ids, key, operand, subtracts);
     }
 
     /// `setvar:!tx.key`.

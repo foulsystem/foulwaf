@@ -1,8 +1,8 @@
-//! `setvar` on `TX`, as `coraza 4e7f9751:internal/actions/setvar.go:114-203` does it.
+//! `setvar` on `TX`, as `coraza v3.9.0:internal/actions/setvar.go:156-283` does it.
 //!
-//! The text decides: after macro expansion, a value that starts with `+` or `-` is arithmetic, and any other value is
-//! stored as it is (`:164-201`). The compiler split `=+` and `=-` from `=` (`SetVar::Add`, `SetVar::Subtract`), so the
-//! sign is put back in front of the expansion and the one rule below reads all three spellings, as Coraza does.
+//! The rule text decides whether a `setvar` is arithmetic (`isRelativeChange`, `:132-143`): the parser made `=+` and
+//! `=-` [`SetVar::Add`] and [`SetVar::Subtract`] only then, and every other value is stored as it expands, a sign
+//! included.
 //!
 //! A key or a value without a macro is the program's text, which outlives the transaction: `TX` borrows it (D58).
 
@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use super::Buffers;
 use crate::compile::Compiled;
 use crate::compile::ir::{SetVar, TemplateId};
-use crate::operator::{atoi, expand, literal};
+use crate::operator::{expand, literal};
 use crate::state::Collections;
 use crate::transaction::Error;
 
@@ -65,67 +65,30 @@ pub(super) fn run<'a>(
         Some(key) => Key::Lasting(key),
         None => Key::Expanded(expand(key_template, &*collections, &mut buffers.key)),
     };
-    // `:115-120`: a key that expands to nothing (a macro on an unset variable) does nothing.
+    // `:157-162`: a key that expands to nothing (a macro on an unset variable) does nothing.
     if key.bytes().is_empty() {
         return Ok(());
     }
-    let (sign, value) = match operation {
+    let (value, subtracts) = match operation {
         SetVar::Delete => {
             collections.tx_remove(key.bytes());
             return Ok(());
         }
-        SetVar::Set(value) => (None, value),
-        SetVar::Add(value) => (Some(b'+'), value),
-        SetVar::Subtract(value) => (Some(b'-'), value),
-    };
-    let value_template = template(value)?;
-    if let (None, Some(text)) = (sign, literal(value_template)) {
-        assign(collections, key, text, Cow::Borrowed);
-        return Ok(());
-    }
-    let value = expand(value_template, &*collections, &mut buffers.value);
-    let text = match sign {
-        Some(sign) => {
-            buffers.text.clear();
-            buffers.text.push(sign);
-            buffers.text.extend_from_slice(value);
-            &buffers.text[..]
-        }
-        None => value,
-    };
-    assign(collections, key, text, |text| Cow::Owned(text.to_vec()));
-    Ok(())
-}
-
-/// `evaluateTxCollection` for a set (`setvar.go:154-202`). A value stored as text is what `keep` makes of it.
-fn assign<'t, 'a>(
-    collections: &mut Collections<'a>,
-    key: Key<'_, 'a>,
-    text: &'t [u8],
-    keep: impl FnOnce(&'t [u8]) -> Cow<'a, [u8]>,
-) {
-    let Some((&first, rest)) = text.split_first() else {
-        // `:160-162`: an empty value is the empty string.
-        key.set(collections, Cow::Borrowed(b""));
-        return;
-    };
-    if first != b'+' && first != b'-' {
-        key.set(collections, keep(text));
-        return;
-    }
-    // `:165-182`: a lone sign adds 0; text that is not a number is stored as written, unless it names another `tx.`
-    // variable (an unset macro left it): then nothing happens.
-    let operand = if rest.is_empty() { Ok(0) } else { atoi(rest) };
-    match operand {
-        // `:183-199`: a current value that is not a number leaves the variable alone ([`NotANumber`]).
-        Ok(operand) => {
-            let _ = if first == b'+' {
-                collections.tx_add(key.bytes(), operand)
-            } else {
-                collections.tx_subtract(key.bytes(), operand)
+        SetVar::Set(value) => {
+            let value_template = template(value)?;
+            let value = match literal(value_template) {
+                Some(text) => Cow::Borrowed(text),
+                None => {
+                    Cow::Owned(expand(value_template, &*collections, &mut buffers.value).to_vec())
+                }
             };
+            key.set(collections, value);
+            return Ok(());
         }
-        Err(_) if rest.starts_with(b"tx.") => {}
-        Err(_) => key.set(collections, keep(text)),
-    }
+        SetVar::Add(value) => (value, false),
+        SetVar::Subtract(value) => (value, true),
+    };
+    let operand = expand(template(value)?, &*collections, &mut buffers.value);
+    collections.tx_change(key.bytes(), operand, subtracts);
+    Ok(())
 }
