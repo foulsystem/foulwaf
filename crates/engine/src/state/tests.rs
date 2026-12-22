@@ -1,6 +1,6 @@
 //! The collections end to end: what the fill methods store, and what a compiled target selects from it.
 //!
-//! The expectations that come from Coraza cite its tests or its source (`coraza 4e7f9751:path`); the ones that come
+//! The expectations that come from Coraza cite its tests or its source (`coraza v3.9.0:path`); the ones that come
 //! from D7 say so.
 
 use regex::bytes::Regex;
@@ -260,7 +260,7 @@ fn args_is_the_union_of_get_and_post() {
     );
 }
 
-/// `ARGS_COMBINED_SIZE` (`coraza 4e7f9751:internal/collections/sized.go`): key and value bytes of GET and POST,
+/// `ARGS_COMBINED_SIZE` (`coraza v3.9.0:internal/collections/sized.go`): key and value bytes of GET and POST,
 /// keys as the request spelled them, whatever the selector.
 #[test]
 fn args_combined_size_adds_keys_and_values() {
@@ -271,7 +271,7 @@ fn args_combined_size_adds_keys_and_values() {
     assert_eq!(one(&c, Variable::ArgsCombinedSize), "8");
 }
 
-/// `ParseQueryOrdered` limit, `transaction.go:792-821`: a GET or POST list stops at the limit and sets
+/// `ParseQueryOrdered` limit, `transaction.go:909-941`: a GET or POST list stops at the limit and sets
 /// `ARGUMENTS_LIMIT_REACHED`; the two lists count separately.
 #[test]
 fn the_argument_limit_cuts_each_list_and_sets_the_flag() {
@@ -847,8 +847,8 @@ fn captures_land_in_tx_0_to_9() {
     assert_eq!(values(&c, &keyed(Variable::Tx, "2")), Vec::<String>::new());
 }
 
-/// The macro read, `macro.go:72-85`: keyed collections give `Get(key)`, singles ignore the key, the rest give their
-/// first match.
+/// The macro read, `coraza 4e7f9751:experimental/plugins/macro/macro.go:72-85`: keyed collections give `Get(key)`,
+/// singles ignore the key, the rest give their first match.
 #[test]
 fn first_value_follows_the_macro_expansion() {
     let mut snap = Snapshot::new();
@@ -879,7 +879,8 @@ fn first_value_follows_the_macro_expansion() {
         read(Variable::MatchedVars, Some(b"args:foo")),
         Some("1".into())
     );
-    // `*_NAMES` is keyed, and its `Get` is the plain collection's (`named.go:151-153`): the value, not the name.
+    // `*_NAMES` is keyed, and its `Get` is the plain collection's
+    // (`coraza 4e7f9751:internal/collections/named.go:151-153`): the value, not the name.
     assert_eq!(read(Variable::ArgsNames, Some(b"body")), Some("3".into()));
     // No key is the empty key: not the first value. Only an entry stored under an empty name answers.
     assert_eq!(read(Variable::RequestHeaders, None), None);
@@ -904,7 +905,8 @@ fn first_value_follows_the_macro_expansion() {
 
 // --- matched variables ---
 
-/// `matchVariable`, `transaction.go:555-573`: `NAME` or `NAME:key`, the key as the request spelled it.
+/// `matchVariable`, `coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`: `NAME` or `NAME:key`, the key as
+/// the request spelled it.
 #[test]
 fn a_match_sets_matched_var_and_its_name() {
     let snap = Snapshot::new();
@@ -937,7 +939,7 @@ fn a_match_sets_matched_var_and_its_name() {
         values(&c, &keyed(Variable::MatchedVars, "args:foo")),
         ["attack"]
     );
-    // Before each rule (`rulegroup.go:281-282`).
+    // Before each rule (`coraza v3.9.0:internal/corazawaf/rulegroup.go:323-324`).
     c.reset_matched_vars();
     assert_eq!(select(&c, &target(Variable::MatchedVars), &[]), NONE);
     assert_eq!(one(&c, Variable::MatchedVar), "GET");

@@ -1,4 +1,4 @@
-//! Body intake and the `urlencoded` processor. Expectations cite Coraza (`coraza 4e7f9751:path:line`) or D59.
+//! Body intake and the `urlencoded` processor. Expectations cite Coraza (`coraza v3.9.0:path:line`) or D59.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -69,7 +69,7 @@ fn form<'s>(snapshot: &'s Snapshot, body: &[u8]) -> Collections<'s> {
 // --- the parse ---
 
 /// `+` is a space, `%41` is `A`, a piece with no `=` is a key with an empty value, duplicates stay in order
-/// (`internal/url/url.go:36-66`, `:100-135`).
+/// (`internal/url/url.go:36-63`, `:115-147`).
 #[test]
 fn a_form_body_fills_args_post_in_order() {
     let snap = Snapshot::new();
@@ -90,7 +90,7 @@ fn a_form_body_fills_args_post_in_order() {
 }
 
 /// A `%` that is no escape stays as the bytes it was, whole body parsed, no error: `queryUnescape` is non-strict
-/// (`url.go:100-135`), and the processor returns no error (`urlencoded.go:17-40`).
+/// (`url.go:115-147`), and the processor returns no error (`urlencoded.go:20-43`).
 #[test]
 fn a_bad_percent_escape_keeps_its_bytes_and_raises_no_error() {
     let snap = Snapshot::new();
@@ -157,7 +157,7 @@ fn the_content_type_selects_the_processor_whatever_its_case_and_parameters() {
     assert_eq!(post(&c), [pair("a", "1")]);
 }
 
-/// No processor and no force: the body flows through and nothing is raised (`transaction.go:1147-1151`), but
+/// No processor and no force: the body flows through and nothing is raised (`transaction.go:1419-1423`), but
 /// `REQUEST_BODY_LENGTH` is set (`coraza v3.9.0:internal/corazawaf/transaction.go:1391-1392`).
 #[test]
 fn a_body_without_a_processor_is_not_parsed() {
@@ -172,7 +172,7 @@ fn a_body_without_a_processor_is_not_parsed() {
     assert_eq!(scalar(&c, Variable::RequestBodyLength), "3");
 }
 
-/// `ctl:forceRequestBodyVariable=On` with no processor named makes it `URLENCODED` (`transaction.go:1129-1141`); one
+/// `ctl:forceRequestBodyVariable=On` with no processor named makes it `URLENCODED` (`transaction.go:1407-1417`); one
 /// that is named stays.
 #[test]
 fn forcing_the_body_variable_names_urlencoded_only_when_no_processor_is_named() {
@@ -194,7 +194,7 @@ fn forcing_the_body_variable_names_urlencoded_only_when_no_processor_is_named() 
     assert_eq!(post(&c), []);
 }
 
-/// `ctl:requestBodyProcessor=urlencoded` sets the upper-case name (`ctl.go:260-267`).
+/// `ctl:requestBodyProcessor=urlencoded` sets the upper-case name (`ctl.go:262-268`).
 #[test]
 fn the_ctl_form_names_the_processor() {
     let snap = Snapshot::new();
@@ -301,7 +301,7 @@ fn json_cut_by_the_integration_still_fails_past_the_depth_limit() {
     );
 }
 
-/// `multipart.go:22-203`: the fields go to `ARGS_POST`, the files to `FILES` and `FILES_NAMES`, the headers to
+/// `multipart.go:27-351`: the fields go to `ARGS_POST`, the files to `FILES` and `FILES_NAMES`, the headers to
 /// `MULTIPART_PART_HEADERS`, and `REQUEST_BODY` stays unset (D68).
 #[test]
 fn a_multipart_body_fills_its_own_collections_and_not_request_body() {
@@ -334,7 +334,8 @@ fn a_multipart_body_fills_its_own_collections_and_not_request_body() {
     assert_eq!(scalar(&c, Variable::RequestBodyLength), "133");
 }
 
-/// A body that fails sets `REQBODY_ERROR` with the processor's name and keeps what was read (`transaction.go:1795`).
+/// A body that fails sets `REQBODY_ERROR` with the processor's name and keeps what was read
+/// (`transaction.go:2169-2196`).
 #[test]
 fn a_multipart_body_that_fails_sets_the_error_and_keeps_what_was_read() {
     let snap = Snapshot::new();
@@ -361,7 +362,7 @@ fn xml_entries(c: &Collections<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `xml.go:18-27`: the attribute values go to `XML://@*`, the text to `XML:/*`; `ARGS_POST` and `REQUEST_BODY` stay
+/// `xml.go:26-43`: the attribute values go to `XML://@*`, the text to `XML:/*`; `ARGS_POST` and `REQUEST_BODY` stay
 /// as they were. `REQUEST_BODY_LENGTH` is set for every processor (`coraza v3.9.0:internal/corazawaf/transaction.go:
 /// 1391-1392`).
 #[test]
@@ -419,8 +420,8 @@ fn a_json_walk_past_the_deadline_keeps_nothing() {
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
 }
 
-/// `xml.go:41-43`: a malformed document is `REQBODY_ERROR` with Go's message after the processor's name, and keeps
-/// nothing.
+/// `xml.go:30-31`, `:377-378`: a malformed document is `REQBODY_ERROR` with Go's message after the processor's name,
+/// and keeps nothing.
 #[test]
 fn a_malformed_xml_body_is_a_body_error_and_keeps_nothing() {
     let snap = Snapshot::new();
@@ -496,7 +497,7 @@ fn an_empty_body_is_not_parsed_and_names_no_processor_under_force() {
 // --- the limit ---
 
 /// `Reject`: the chunk that brings the body to the limit is refused, with `INBOUND_DATA_ERROR`, and so is every
-/// later one (`transaction.go:992-997`, `:969-973`).
+/// later one (`transaction.go:1241-1246`, `:1218-1222`).
 #[test]
 fn reject_refuses_the_chunk_that_reaches_the_limit_and_every_later_one() {
     let snap = Snapshot::new();
@@ -509,7 +510,7 @@ fn reject_refuses_the_chunk_that_reaches_the_limit_and_every_later_one() {
     assert_eq!(c.body.buffer, b"a=1&");
 }
 
-/// `>=`: a body of exactly the limit is over it, as Coraza has it (`transaction.go:992`).
+/// `>=`: a body of exactly the limit is over it, as Coraza has it (`transaction.go:1241`).
 #[test]
 fn a_body_of_exactly_the_limit_is_rejected() {
     let snap = Snapshot::new();
@@ -520,7 +521,7 @@ fn a_body_of_exactly_the_limit_is_rejected() {
 }
 
 /// `ProcessPartial`: what fits is kept and parsed, the rest dropped, `INBOUND_DATA_ERROR` set, no error raised
-/// (`transaction.go:999-1005`, `:976-978`).
+/// (`transaction.go:1248-1255`, `:1225-1227`).
 #[test]
 fn process_partial_keeps_what_fits_and_parses_it() {
     let snap = Snapshot::new();
@@ -551,7 +552,7 @@ fn a_truncated_body_sets_inbound_data_error_and_no_body_error() {
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "%4")]);
 }
 
-/// `transaction.go:965-967` returns before `:993` sets the flag: with no body access a cut body is no flag (D59).
+/// `transaction.go:1214-1216` returns before `:1242` sets the flag: with no body access a cut body is no flag (D59).
 #[test]
 fn a_truncated_body_without_request_body_access_sets_no_flag() {
     let snap = Snapshot::new();
@@ -560,7 +561,7 @@ fn a_truncated_body_without_request_body_access_sets_no_flag() {
     assert_eq!(scalar(&c, Variable::InboundDataError), "");
 }
 
-/// D92: the size the client sent is judged as a chunk is (`transaction.go:992`, `>=`): at the limit under `Reject` the
+/// D92: the size the client sent is judged as a chunk is (`transaction.go:1241`, `>=`): at the limit under `Reject` the
 /// body is refused, one byte under it is not, and a refused body refuses every later chunk.
 #[test]
 fn a_truncated_body_whose_size_reaches_the_limit_under_reject_is_refused() {
@@ -596,7 +597,7 @@ fn a_truncated_body_past_the_limit_under_process_partial_only_sets_the_flag() {
 }
 
 /// `ProcessPartial` with a body of exactly the limit: `>=` flags it, the whole body fits and is kept, and the next
-/// chunk finds no room and is dropped (`transaction.go:976-978`, `:965-967`).
+/// chunk finds no room and is dropped (`transaction.go:1241-1242`, `:1218-1227`).
 #[test]
 fn process_partial_keeps_a_body_of_exactly_the_limit_and_drops_the_next_chunk() {
     let snap = Snapshot::new();
@@ -633,7 +634,7 @@ fn empty_pieces_are_skipped_and_an_empty_name_is_kept() {
     assert_eq!(post(&form(&snap, b"a&&")), [pair("a", "")]);
 }
 
-/// Only the first `Content-Type` selects the processor (`transaction.go:395-415`).
+/// Only the first `Content-Type` selects the processor (`transaction.go:464-488`).
 #[test]
 fn the_first_content_type_header_wins() {
     let snap = Snapshot::new();
@@ -1152,7 +1153,7 @@ mod properties {
         }
 
         /// `multipart` gives back its fields, its files and their part headers, and counts every part's bytes in
-        /// `FILES_COMBINED_SIZE` (`multipart.go:22-203`).
+        /// `FILES_COMBINED_SIZE` (`multipart.go:27-351`).
         #[test]
         fn a_multipart_body_gives_back_its_parts(
             boundary in "[a-zA-Z0-9]{8,24}",

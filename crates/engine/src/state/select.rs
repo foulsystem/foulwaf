@@ -2,7 +2,7 @@
 //!
 //! A [`Target`] is what the compiler (D54) made of `ARGS|!ARGS:foo`, `&REQUEST_HEADERS:/^x-/`, `TX:score`: a variable,
 //! maybe a selector (a key, or a regex over the keys), the exceptions, and the count flag. [`Collections::select`]
-//! gives the values it names, as Coraza's `GetField` does (`coraza 4e7f9751:internal/corazawaf/transaction.go:653-719`):
+//! gives the values it names, as Coraza's `GetField` does (`coraza v3.9.0:internal/corazawaf/transaction.go:741-824`):
 //!
 //! 1. no selector: every value; a key: the values stored under it; a regex: the values whose key it matches;
 //! 2. every value whose key an exception matches goes;
@@ -37,7 +37,7 @@ use crate::transform::{Transformation, ValueId, apply_chain, fold_key};
 /// (the matched value, the key, the capture groups); when the loop over the selection ends, the borrow ends, and it
 /// writes from what it kept. A value that borrows the request or the program (`'a`, [`Text::Lasting`]) outlives the
 /// collections, so a match keeps the borrow; any other is copied. That is Coraza's `GetField`, which hands back a
-/// copy (`coraza 4e7f9751:internal/corazawaf/transaction.go:653-719`) where this one copies only what matched and
+/// copy (`coraza v3.9.0:internal/corazawaf/transaction.go:741-824`) where this one copies only what matched and
 /// the request does not hold, a rare event (D51). The `Env` that lends the collections to the operators
 /// (`MacroSource`) is a shared borrow of the same data, so it too is built per link and dropped before the writes.
 #[derive(Debug, PartialEq, Eq)]
@@ -274,11 +274,12 @@ impl<'a> Collections<'a> {
     /// the kind of collection:
     ///
     /// - a keyed one (`ARGS`, `REQUEST_HEADERS`, `TX`, `MATCHED_VARS`, ...) is `Get(key)`, its first value, with the
-    ///   key lowercased as the collections do (`internal/collections/map.go:47-62`, `concat.go:60`). No key is the
+    ///   key lowercased as the collections do (`internal/collections/map.go:71-87`, `concat.go:59`). No key is the
     ///   empty key, which finds only an entry stored under an empty name: `%{ARGS}` is not "the first argument".
     ///   `Get` does not see the PHP aliases (D124; `coraza v3.9.0:internal/collections/map.go:31-33`). A `*_NAMES`
-    ///   variable is keyed too and its `Get` is the plain collection's (`named.go:151-153`), so `%{ARGS_NAMES:foo}`
-    ///   is the value of `foo`, not its name;
+    ///   variable is keyed too and its `Get` is the plain collection's
+    ///   (`coraza 4e7f9751:internal/collections/named.go:151-153`), so `%{ARGS_NAMES:foo}` is the value of `foo`, not
+    ///   its name;
     /// - a single one (`REQUEST_METHOD`, `MATCHED_VAR`, ...) ignores the key and gives its value, `""` when nothing set
     ///   it;
     /// - any other (`ARGS_COMBINED_SIZE`) gives its first match, ignoring the key (`macro.go:81-84`);

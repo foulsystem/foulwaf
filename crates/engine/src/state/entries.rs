@@ -31,7 +31,7 @@ pub(crate) struct Stored<'a> {
 /// One key and its value in a keyed collection (`ARGS_GET`, `REQUEST_HEADERS`, ...).
 ///
 /// The key is kept as it came in: `ARGS_NAMES` and `MATCHED_VAR_NAME` show it that way, and `ARGS_COMBINED_SIZE`
-/// counts its bytes (`coraza 4e7f9751:internal/collections/map.go`, which stores `Key_` as given and matches on the
+/// counts its bytes (`coraza v3.9.0:internal/collections/map.go`, which stores `Key_` as given and matches on the
 /// lowercased key). Lookups use [`Entry::folded`].
 #[derive(Debug)]
 pub(crate) struct Entry<'a> {

@@ -2,7 +2,7 @@
 //! (D59, D65, D68).
 //!
 //! Intake mirrors `WriteRequestBody` and `ProcessRequestBody` of Coraza
-//! (`coraza 4e7f9751:internal/corazawaf/transaction.go:960-1015`, `:1104-1194`). The buffer is the transaction's own
+//! (`coraza v3.9.0:internal/corazawaf/transaction.go:1209-1265`, `:1355-1463`). The buffer is the transaction's own
 //! `Vec`: the integration lends each chunk for the call, so nothing here can borrow it (D57).
 
 use std::borrow::Cow;
@@ -44,7 +44,7 @@ impl Body {
 
 /// How `ProcessRequestBody` handles a body, from the value of `REQBODY_PROCESSOR`.
 enum Processor {
-    /// No processor named: the body is read by no one, and raises no error (`transaction.go:1147-1151`).
+    /// No processor named: the body is read by no one, and raises no error (`transaction.go:1419-1423`).
     None,
     Urlencoded,
     Json,
@@ -56,7 +56,7 @@ enum Processor {
 }
 
 impl Processor {
-    /// `strings.ToLower` of the value, then the registry lookup (`transaction.go:1146-1157`,
+    /// `strings.ToLower` of the value, then the registry lookup (`transaction.go:1418-1429`,
     /// `internal/bodyprocessors/bodyprocessors.go:25-31`).
     fn named(name: &[u8]) -> Self {
         let is = |wanted: &[u8]| name.eq_ignore_ascii_case(wanted);
@@ -79,20 +79,20 @@ impl Processor {
 impl Collections<'_> {
     /// `WriteRequestBody`: keeps `chunk`, up to `SecRequestBodyLimit` bytes in all.
     ///
-    /// A chunk that brings the body to the limit or past it (`transaction.go:992`: `>=`, so a body of exactly the
+    /// A chunk that brings the body to the limit or past it (`transaction.go:1241`: `>=`, so a body of exactly the
     /// limit counts) sets `INBOUND_DATA_ERROR`; then `Reject` refuses it and every later one, and `ProcessPartial`
     /// keeps what fits and drops the rest. Nothing is kept or flagged without `SecRequestBodyAccess On`
-    /// (`transaction.go:965-967`).
+    /// (`transaction.go:1214-1216`).
     ///
     /// No chunk is refused for coming after [`Collections::process_body`]: Coraza has no guard there either (D59).
     /// The chunk is copied into the buffer, the one copy of the intake (D59).
     ///
-    /// The caller does not call this when `SecRuleEngine` is `Off` (`transaction.go:961-963`).
+    /// The caller does not call this when `SecRuleEngine` is `Off` (`transaction.go:1210-1212`).
     ///
     /// # Errors
     ///
     /// [`OverLimit`] when the action is `Reject` and the body reached the limit: the caller rejects the body, 413
-    /// enforced or recorded (D92, `transaction.go:948-955`).
+    /// enforced or recorded (D92, `transaction.go:1163-1170`).
     pub(crate) fn write_body(&mut self, chunk: &[u8]) -> Result<(), OverLimit> {
         if !self.body.config.access {
             return Ok(());
@@ -106,7 +106,7 @@ impl Collections<'_> {
             .limit
             .get()
             .saturating_sub(self.body.buffer.len());
-        // At the limit already: only `ProcessPartial` gets here, and it drops the chunk (`:976-978`).
+        // At the limit already: only `ProcessPartial` gets here, and it drops the chunk (`:1225-1227`).
         if room == 0 {
             return Ok(());
         }
@@ -131,12 +131,12 @@ impl Collections<'_> {
     /// The body is truncated and the client sent `sent` bytes, at least (D35, D92): `INBOUND_DATA_ERROR`, as for a
     /// body past the limit. The bytes that came are processed, and a truncated body is not a body error.
     ///
-    /// `sent` is judged as `write_body` judges a chunk (`transaction.go:992`: `>=`): at the limit under `Reject` the
+    /// `sent` is judged as `write_body` judges a chunk (`transaction.go:1241`: `>=`): at the limit under `Reject` the
     /// body is refused, as every later chunk is. `write_body` judges the bytes that came whenever they come, so `sent`
     /// only adds a refusal and needs no `max` with them.
     ///
     /// Without `SecRequestBodyAccess On` nothing is flagged or refused, as in Coraza: `WriteRequestBody` returns at
-    /// `transaction.go:965-967`, before `:992` and `:993`. The caller handles `SecRuleEngine Off`.
+    /// `transaction.go:1214-1216`, before `:1241` and `:1242`. The caller handles `SecRuleEngine Off`.
     ///
     /// # Errors
     ///
@@ -158,7 +158,7 @@ impl Collections<'_> {
     }
 
     /// `ctl:requestBodyProcessor=name`: `REQBODY_PROCESSOR` is the name in upper case (`coraza
-    /// 4e7f9751:internal/actions/ctl.go:260-267`). The caller checks the phase.
+    /// v3.9.0:internal/actions/ctl.go:262-268`). The caller checks the phase.
     pub(crate) fn set_body_processor(&mut self, name: &str) {
         self.set_scalar(
             Variable::ReqbodyProcessor,
@@ -166,7 +166,7 @@ impl Collections<'_> {
         );
     }
 
-    /// `ctl:forceRequestBodyVariable` (`ctl.go:210-222`).
+    /// `ctl:forceRequestBodyVariable` (`ctl.go:212-225`).
     pub(crate) fn force_body_variable(&mut self, on: bool) {
         self.body.force_variable = on;
     }
@@ -254,11 +254,11 @@ impl Collections<'_> {
         self.set_scalar(Variable::ReqbodyErrorMsg, Cow::Owned(message));
     }
 
-    /// The `urlencoded` processor (`internal/bodyprocessors/urlencoded.go:17-40`): the pairs of the body go to
+    /// The `urlencoded` processor (`internal/bodyprocessors/urlencoded.go:20-43`): the pairs of the body go to
     /// `ARGS_POST` as the query string's go to `ARGS_GET`, up to the argument limit; the body is `REQUEST_BODY`.
     ///
     /// The values are owned, as the body is (D57). It never fails: a `%` that is no escape stays as it is
-    /// (`internal/url/url.go:100-135`), so `URLENCODED_ERROR` has no cause here, and the argument limit is the one
+    /// (`internal/url/url.go:115-147`), so `URLENCODED_ERROR` has no cause here, and the argument limit is the one
     /// cause of `REQBODY_ERROR`.
     fn parse_urlencoded(&mut self, _deadline: &mut Deadline) -> Option<Vec<u8>> {
         // Taken out of `self` first: the pairs borrow the body, and `self` is borrowed mutably while they are added.
@@ -284,7 +284,7 @@ impl Collections<'_> {
     /// The entries are added before the failure is known, and they bypass [`Self::add_post_argument`]: Coraza's own
     /// `Add` has no limit (the processor's walk has its own), so the list is not cut at `SecArgumentsLimit` here.
     /// Cutting the walk sets `ARGUMENTS_LIMIT_REACHED`. **`REQUEST_BODY` stays unset**, as in Coraza, where only
-    /// `urlencoded` and `raw` set it (`urlencoded.go:37-38`, `raw.go:26-27`).
+    /// `urlencoded` and `raw` set it (`urlencoded.go:40-41`, `raw.go:26-27`).
     ///
     /// The walk collects into a scratch list, and the collections take it only when the walk finishes: once
     /// `deadline` passed (D85) it ends and nothing is kept, as for [`Self::parse_xml`].
