@@ -19,8 +19,6 @@ use foulwaf_runtime::{Failure, Summary};
 use spop::frames::Ack;
 use spop::{MAX_FRAME_SIZE_LIMIT, MIN_FRAME_SIZE, TypedDataRef, VarScope, varint_len};
 
-use crate::notify::BadMessage;
-
 /// The value of the `error` variable (D101). Any non-zero value is an error to HAProxy; the code says which.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -38,7 +36,7 @@ pub enum ErrorCode {
     Engine,
     /// [`Failure::Stopped`].
     Stopped,
-    /// A [`BadMessage`]: the NOTIFY is not one the agent reads.
+    /// A [`BadMessage`](crate::notify::BadMessage): the NOTIFY is not one the agent reads.
     BadMessage,
 }
 
@@ -140,8 +138,6 @@ pub enum Answer<'a> {
     Bad {
         /// The NOTIFY's id.
         id: &'a str,
-        /// Why it is not a request.
-        bad: &'a BadMessage,
     },
     /// The NOTIFY holds no `coraza-req`: an ACK with no action, as coraza-spoa answers a message it does not know
     /// (D100).
@@ -277,7 +273,7 @@ pub fn ack(target: Target, answer: Answer<'_>) -> Ack {
             vec![Var::int("error", ErrorCode::from(failure).value())],
             None,
         ),
-        Answer::Bad { id, .. } => (
+        Answer::Bad { id } => (
             Some(id),
             vec![Var::int("error", ErrorCode::BadMessage.value())],
             None,
@@ -529,12 +525,8 @@ mod tests {
 
     #[test]
     fn ack_of_a_bad_message_sets_the_id_the_agent_has_and_error_2008() {
-        let bad = BadMessage::MissingHeaders;
         assert_eq!(
-            vars(Answer::Bad {
-                id: "3-7-9",
-                bad: &bad
-            }),
+            vars(Answer::Bad { id: "3-7-9" }),
             expected([("id", text("3-7-9")), ("error", int(2008))])
         );
     }
