@@ -14,6 +14,7 @@ use crate::spec::{
     self, AgentDisconnect as Disconnected, AgentHello as Hello, Data, FIN, HAPROXY_DISCONNECT,
     HAPROXY_HELLO, Message as Spec, NOTIFY, Value,
 };
+use crate::testlog::capture;
 
 type Sent = (Request, oneshot::Sender<Result<Summary, Failure>>);
 
@@ -717,6 +718,32 @@ async fn a_failed_request_does_not_close_the_connection() {
     })
     .await;
     result.expect("closed by the peer");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_notify_that_is_not_a_request_is_logged_with_its_reason() {
+    let (log, _guard) = capture();
+    let (result, ()) = with_agent(20, async |mut peer, _| {
+        peer.handshake().await;
+        peer.send(&spec::notify(
+            3,
+            1,
+            &[Spec {
+                name: "coraza-req",
+                args: vec![],
+            }],
+        ))
+        .await;
+        assert_eq!(int(&peer.ack().await, "error"), Some(2008));
+    })
+    .await;
+    result.expect("closed by the peer");
+    let text = log.text();
+    assert!(
+        text.contains("the NOTIFY is not a request")
+            && text.contains("`headers` is missing or NULL"),
+        "{text}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

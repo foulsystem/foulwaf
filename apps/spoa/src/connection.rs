@@ -299,13 +299,11 @@ fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target
             reply: runtime.submit(request),
         },
         Ok(None) => Handled::Done(ack::ack(target, Answer::Ignored)),
-        Err(bad) => Handled::Done(ack::ack(
-            target,
-            Answer::Bad {
-                id: &notify::id(messages, ids),
-                bad: &bad,
-            },
-        )),
+        Err(bad) => {
+            let id = notify::id(messages, ids);
+            tracing::debug!(connection = ids.connection, %id, %bad, "the NOTIFY is not a request");
+            Handled::Done(ack::ack(target, Answer::Bad { id: &id }))
+        }
     }
 }
 

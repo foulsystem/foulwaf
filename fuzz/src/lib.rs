@@ -190,7 +190,7 @@ pub fn spoa_notify(data: &[u8]) {
                 failure: &failure,
             },
             Ok(None) => Answer::Ignored,
-            Err(bad) => Answer::Bad { id: &id, bad },
+            Err(_) => Answer::Bad { id: &id },
         });
         for size in [256, 16380] {
             let Ok(max_frame_size) = FrameSize::try_from(size) else {
