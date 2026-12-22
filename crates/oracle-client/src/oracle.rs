@@ -1,8 +1,8 @@
 //! The oracle process: building, spawning and talking to it.
 
 use crate::protocol::{
-    BodyOutcome, BodyReply, BodyRequest, ErrorKind, ErrorReply, InjectionAnswers, InjectionReply,
-    Score, ScoreRequest, TransformReply, b64, unb64,
+    BodyOutcome, BodyRequest, ErrorKind, ErrorReply, InjectionAnswers, Score, ScoreRequest,
+    TransformReply, b64,
 };
 use serde_json::Value;
 use std::env;
@@ -45,9 +45,6 @@ pub enum Error {
         /// Why it does not parse.
         source: serde_json::Error,
     },
-    /// A byte field of a reply is not base64.
-    #[error("oracle reply is not base64: {0}")]
-    Base64(#[from] base64::DecodeError),
     /// The oracle answered with an error.
     #[error("oracle error ({kind:?}): {message}")]
     Oracle {
@@ -105,8 +102,7 @@ impl Oracle {
         let reply = self.round_trip(
             &serde_json::json!({ "op": "transform", "name": name, "input": b64(input) }),
         )?;
-        let reply: TransformReply = parse(&reply)?;
-        Ok(unb64(&reply.output)?)
+        Ok(parse::<TransformReply>(&reply)?.output)
     }
 
     /// Coraza's score of `request` under the CRS.
@@ -127,7 +123,7 @@ impl Oracle {
     /// When the oracle fails or rejects the request.
     pub fn body(&mut self, request: &BodyRequest) -> Result<BodyOutcome, Error> {
         let reply = self.round_trip(&request.to_value())?;
-        parse::<BodyReply>(&reply)?.decode().map_err(Error::from)
+        parse(&reply)
     }
 
     /// What Coraza's `@detectSQLi` and `@detectXSS`, and C libinjection, say of each of `inputs`.
@@ -138,9 +134,7 @@ impl Oracle {
     pub fn injection<T: AsRef<[u8]>>(&mut self, inputs: &[T]) -> Result<InjectionAnswers, Error> {
         let inputs: Vec<String> = inputs.iter().map(|input| b64(input.as_ref())).collect();
         let reply = self.round_trip(&serde_json::json!({ "op": "injection", "inputs": inputs }))?;
-        parse::<InjectionReply>(&reply)?
-            .decode()
-            .map_err(Error::from)
+        parse(&reply)
     }
 
     /// Sends one request line and reads its reply line, turning an error reply into [`Error::Oracle`].

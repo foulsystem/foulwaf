@@ -138,28 +138,36 @@ impl BodyRequest {
     clippy::struct_excessive_bools,
     reason = "one field per flag Coraza sets, as the wire has them"
 )]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct BodyOutcome {
     /// `REQBODY_PROCESSOR`; empty when none was chosen.
+    #[serde(deserialize_with = "wire::bytes")]
     pub processor: Vec<u8>,
     /// `ARGS_POST` as `(name, value)`. Coraza groups the values by lower-cased name, the names in the order they were
     /// first added and the values of one name in the order added (`internal/collections/map.go:34-35`, `:192-215`,
     /// `:234-251`); the `json` processor adds them in Go's map order, which is random
     /// (`internal/bodyprocessors/json.go:45-49`). Compare after a stable sort on the lower-cased name, which keeps the
     /// order of the values of one name.
+    #[serde(deserialize_with = "wire::pairs")]
     pub args_post: Vec<(Vec<u8>, Vec<u8>)>,
     /// The values of `XML://@*`, in order.
+    #[serde(deserialize_with = "wire::list")]
     pub xml_attributes: Vec<Vec<u8>>,
     /// The values of `XML:/*`, in order.
+    #[serde(deserialize_with = "wire::list")]
     pub xml_content: Vec<Vec<u8>>,
     /// `FILES` as `(key, value)`: the key is empty, the value is a file name.
+    #[serde(deserialize_with = "wire::pairs")]
     pub files: Vec<(Vec<u8>, Vec<u8>)>,
     /// The values of `FILES_NAMES`: the form name of each file part.
+    #[serde(deserialize_with = "wire::list")]
     pub files_names: Vec<Vec<u8>>,
     /// `FILES_COMBINED_SIZE`, as text.
+    #[serde(deserialize_with = "wire::bytes")]
     pub files_combined_size: Vec<u8>,
     /// `MULTIPART_PART_HEADERS` as `(form name, "Key: value")`. A part's headers come in Go's map order, which is
     /// random: compare them as a multiset.
+    #[serde(deserialize_with = "wire::pairs")]
     pub multipart_part_headers: Vec<(Vec<u8>, Vec<u8>)>,
     /// `MULTIPART_STRICT_ERROR` is `1`.
     pub multipart_strict_error: bool,
@@ -168,16 +176,20 @@ pub struct BodyOutcome {
     /// `MULTIPART_INVALID_QUOTING` is `1`.
     pub multipart_invalid_quoting: bool,
     /// `REQUEST_BODY`.
+    #[serde(deserialize_with = "wire::bytes")]
     pub request_body: Vec<u8>,
     /// `REQUEST_BODY_LENGTH`, as text.
+    #[serde(deserialize_with = "wire::bytes")]
     pub request_body_length: Vec<u8>,
     /// `REQBODY_ERROR` is `1`.
     pub reqbody_error: bool,
     /// `REQBODY_ERROR_MSG`.
+    #[serde(deserialize_with = "wire::bytes")]
     pub reqbody_error_msg: Vec<u8>,
     /// `REQBODY_PROCESSOR_ERROR` is `1`.
     pub reqbody_processor_error: bool,
     /// `REQBODY_PROCESSOR_ERROR_MSG`: the bare message, without the processor's name in front.
+    #[serde(deserialize_with = "wire::bytes")]
     pub reqbody_processor_error_msg: Vec<u8>,
     /// `URLENCODED_ERROR` is `1`.
     pub urlencoded_error: bool,
@@ -188,142 +200,29 @@ pub struct BodyOutcome {
     /// The ids of the logged rules that matched (rules 200002 and 200005 read the flags above).
     pub matched_rules: Vec<u32>,
     /// Set only when the transaction was interrupted.
+    #[serde(default)]
     pub interruption: Option<Interruption>,
 }
 
-/// The wire form of [`BodyOutcome`]: bytes are base64.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one field per flag Coraza sets, as the wire has them"
-)]
-#[derive(Deserialize)]
-pub(crate) struct BodyReply {
-    processor: String,
-    args_post: Vec<(String, String)>,
-    xml_attributes: Vec<String>,
-    xml_content: Vec<String>,
-    files: Vec<(String, String)>,
-    files_names: Vec<String>,
-    files_combined_size: String,
-    multipart_part_headers: Vec<(String, String)>,
-    multipart_strict_error: bool,
-    multipart_duplicate_part_header: bool,
-    multipart_invalid_quoting: bool,
-    request_body: String,
-    request_body_length: String,
-    reqbody_error: bool,
-    reqbody_error_msg: String,
-    reqbody_processor_error: bool,
-    reqbody_processor_error_msg: String,
-    urlencoded_error: bool,
-    arguments_limit_reached: bool,
-    inbound_data_error: bool,
-    matched_rules: Vec<u32>,
-    #[serde(default)]
-    interruption: Option<Interruption>,
-}
-
-impl BodyReply {
-    pub(crate) fn decode(self) -> Result<BodyOutcome, base64::DecodeError> {
-        let pairs = |pairs: &[(String, String)]| {
-            pairs
-                .iter()
-                .map(|(name, value)| Ok((unb64(name)?, unb64(value)?)))
-                .collect::<Result<Vec<_>, base64::DecodeError>>()
-        };
-        let unb64_all = |values: &[String]| {
-            values
-                .iter()
-                .map(|value| unb64(value))
-                .collect::<Result<Vec<_>, base64::DecodeError>>()
-        };
-        Ok(BodyOutcome {
-            processor: unb64(&self.processor)?,
-            args_post: pairs(&self.args_post)?,
-            xml_attributes: unb64_all(&self.xml_attributes)?,
-            xml_content: unb64_all(&self.xml_content)?,
-            files: pairs(&self.files)?,
-            files_names: unb64_all(&self.files_names)?,
-            files_combined_size: unb64(&self.files_combined_size)?,
-            multipart_part_headers: pairs(&self.multipart_part_headers)?,
-            multipart_strict_error: self.multipart_strict_error,
-            multipart_duplicate_part_header: self.multipart_duplicate_part_header,
-            multipart_invalid_quoting: self.multipart_invalid_quoting,
-            request_body: unb64(&self.request_body)?,
-            request_body_length: unb64(&self.request_body_length)?,
-            reqbody_error: self.reqbody_error,
-            reqbody_error_msg: unb64(&self.reqbody_error_msg)?,
-            reqbody_processor_error: self.reqbody_processor_error,
-            reqbody_processor_error_msg: unb64(&self.reqbody_processor_error_msg)?,
-            urlencoded_error: self.urlencoded_error,
-            arguments_limit_reached: self.arguments_limit_reached,
-            inbound_data_error: self.inbound_data_error,
-            matched_rules: self.matched_rules,
-            interruption: self.interruption,
-        })
-    }
-}
-
 /// What one implementation of libinjection says of one input.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Injection {
     /// SQL injection.
     pub sqli: bool,
     /// The `SQLi` fingerprint; empty unless `sqli`.
+    #[serde(deserialize_with = "wire::bytes")]
     pub fingerprint: Vec<u8>,
     /// Cross-site scripting.
     pub xss: bool,
 }
 
 /// The answers to [`Oracle::injection`](crate::Oracle::injection), one per input, in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct InjectionAnswers {
     /// Coraza's `@detectSQLi` (with `capture`, for `TX:0`) and `@detectXSS`, on `corazawaf/libinjection-go`.
     pub coraza: Vec<Injection>,
     /// C libinjection v4.0.3.
     pub c: Vec<Injection>,
-}
-
-/// The wire form of [`Injection`]: the fingerprint is base64.
-#[derive(Deserialize)]
-struct InjectionWire {
-    sqli: bool,
-    fingerprint: String,
-    xss: bool,
-}
-
-impl InjectionWire {
-    fn decode(self) -> Result<Injection, base64::DecodeError> {
-        Ok(Injection {
-            sqli: self.sqli,
-            fingerprint: unb64(&self.fingerprint)?,
-            xss: self.xss,
-        })
-    }
-}
-
-/// The wire form of [`InjectionAnswers`].
-#[derive(Deserialize)]
-pub(crate) struct InjectionReply {
-    coraza: Vec<InjectionWire>,
-    c: Vec<InjectionWire>,
-}
-
-impl InjectionReply {
-    pub(crate) fn decode(self) -> Result<InjectionAnswers, base64::DecodeError> {
-        Ok(InjectionAnswers {
-            coraza: self
-                .coraza
-                .into_iter()
-                .map(InjectionWire::decode)
-                .collect::<Result<_, _>>()?,
-            c: self
-                .c
-                .into_iter()
-                .map(InjectionWire::decode)
-                .collect::<Result<_, _>>()?,
-        })
-    }
 }
 
 /// Why the oracle could not serve a request (the `kind` of an error reply).
@@ -347,8 +246,9 @@ pub enum ErrorKind {
 /// The reply to a transformation.
 #[derive(Deserialize)]
 pub(crate) struct TransformReply {
-    /// Base64 of the transformed bytes.
-    pub(crate) output: String,
+    /// The transformed bytes.
+    #[serde(deserialize_with = "wire::bytes")]
+    pub(crate) output: Vec<u8>,
 }
 
 /// The reply to a request the oracle could not serve.
@@ -362,8 +262,43 @@ pub(crate) fn b64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-pub(crate) fn unb64(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
-    STANDARD.decode(text)
+/// `deserialize_with` functions for the byte fields of a reply, which the oracle sends as base64.
+mod wire {
+    use super::STANDARD;
+    use base64::Engine as _;
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer};
+
+    type Pairs = Vec<(Vec<u8>, Vec<u8>)>;
+
+    /// A byte string in its wire form.
+    struct Bytes(Vec<u8>);
+
+    impl<'de> Deserialize<'de> for Bytes {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let text = String::deserialize(deserializer)?;
+            STANDARD.decode(text).map(Self).map_err(D::Error::custom)
+        }
+    }
+
+    pub(super) fn bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        Bytes::deserialize(deserializer).map(|bytes| bytes.0)
+    }
+
+    pub(super) fn list<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Vec<u8>>, D::Error> {
+        let list = Vec::<Bytes>::deserialize(deserializer)?;
+        Ok(list.into_iter().map(|bytes| bytes.0).collect())
+    }
+
+    pub(super) fn pairs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Pairs, D::Error> {
+        let pairs = Vec::<(Bytes, Bytes)>::deserialize(deserializer)?;
+        Ok(pairs
+            .into_iter()
+            .map(|(name, value)| (name.0, value.0))
+            .collect())
+    }
 }
 
 #[cfg(test)]
