@@ -92,7 +92,7 @@ impl<'a> Tx<'a> {
         self.write(ids, key, value, |key| Cow::Owned(key.into_owned()));
     }
 
-    /// [`Tx::set`] with a key that outlives the transaction, the program's: a new key that is lowercase already is
+    /// [`Tx::set`] with a key that outlives the transaction (the program's, or a static one): a new key that is lowercase already is
     /// borrowed, not copied.
     pub(super) fn set_lasting(&mut self, ids: &mut Ids, key: &'a [u8], value: Cow<'a, [u8]>) {
         self.write(ids, key, value, std::convert::identity);
@@ -137,8 +137,8 @@ impl<'a> Tx<'a> {
         let key = INDEX_KEYS
             .get(..CAPTURES)
             .and_then(|keys| keys.get(usize::from(index)));
-        if let Some(key) = key {
-            self.set(ids, key, Cow::Owned(value));
+        if let Some(&key) = key {
+            self.set_lasting(ids, key, Cow::Owned(value));
         }
     }
 }
