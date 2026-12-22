@@ -141,20 +141,22 @@ fn has_space_after_name_equals(text: &[u8]) -> bool {
 
 /// `hasEncodedWord(strings.ReplaceAll(cd, "\\", ""))`: `=?` and later `?=`, backslashes aside.
 fn has_encoded_word(text: &[u8]) -> bool {
-    let mut bytes = text.iter().copied().filter(|&byte| byte != b'\\');
+    let mut opened = false;
     let mut previous = 0_u8;
-    let opened = bytes.by_ref().any(|byte| {
-        let found = previous == b'=' && byte == b'?';
+    for byte in text.iter().copied().filter(|&byte| byte != b'\\') {
+        match [previous, byte] {
+            [b'?', b'='] if opened => return true,
+            // The `?` of `=?` does not begin the `?=` (`strings.Cut`).
+            [b'=', b'?'] if !opened => {
+                opened = true;
+                previous = 0;
+                continue;
+            }
+            _ => {}
+        }
         previous = byte;
-        found
-    });
-    previous = 0;
-    opened
-        && bytes.any(|byte| {
-            let found = previous == b'?' && byte == b'=';
-            previous = byte;
-            found
-        })
+    }
+    false
 }
 
 /// `unquotePairs`: a quoted string with every backslash an escape; empty when it is not quoted or has no
