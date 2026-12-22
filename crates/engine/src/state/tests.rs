@@ -766,10 +766,10 @@ fn tx_starts_from_the_snapshot() {
         values(&c, &keyed(Variable::Tx, "blocking_paranoia_level")),
         ["2"]
     );
-    // The `TX:0` to `TX:10` of `waf.go:282-286`.
+    // No capture before a match (6adf2817).
     assert_eq!(
         select(&c, &counted(matching(Variable::Tx)), &digits()),
-        [pair("", "11")]
+        [pair("", "0")]
     );
 }
 
@@ -844,9 +844,7 @@ fn captures_land_in_tx_0_to_9() {
     c.set_capture(1, b"one".to_vec());
     assert_eq!(values(&c, &keyed(Variable::Tx, "0")), ["whole"]);
     assert_eq!(values(&c, &keyed(Variable::Tx, "1")), ["one"]);
-    c.reset_captures();
-    assert_eq!(values(&c, &keyed(Variable::Tx, "0")), [""]);
-    assert_eq!(values(&c, &keyed(Variable::Tx, "1")), [""]);
+    assert_eq!(values(&c, &keyed(Variable::Tx, "2")), Vec::<String>::new());
 }
 
 /// The macro read, `macro.go:72-85`: keyed collections give `Get(key)`, singles ignore the key, the rest give their

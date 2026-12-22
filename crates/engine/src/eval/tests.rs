@@ -1505,6 +1505,54 @@ SecRule REQUEST_HEADERS:X-Original-URL "@beginsWith /admin" "id:9167012,phase:1,
     assert_eq!(ids(&verdict), [9_167_010, 9_167_011, 9_167_012]);
 }
 
+/// `coraza v3.9.0:testing/engine/capture_unset.go`: `TX:0` to `TX:10` do not exist before a capture (`6adf2817`).
+#[test]
+fn no_capture_exists_before_a_match() {
+    let rules = r#"
+SecRuleEngine On
+SecRule &TX "@gt 0" "id:9202,phase:1,log"
+SecRule &TX:1 "@eq 0" "id:9200,phase:1,log,setvar:'tx.no_capture=[%{tx.1}]'"
+SecRule TX:1 "!@rx ." "id:9201,phase:1,log"
+SecRule TX:no_capture "@streq []" "id:9203,phase:1,log"
+SecRule &TX:10 "@eq 0" "id:9204,phase:1,log"
+"#;
+    let verdict = run_request(rules, "GET", "/index.php", &[]);
+    assert_eq!(ids(&verdict), [9200, 9203, 9204]);
+}
+
+/// `8fae0d03`: an `@rx` writes its ninth group to `TX:9`.
+#[test]
+fn rx_captures_group_9() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS:a "@rx (a)(b)(c)(d)(e)(f)(g)(h)(i)(j)" "id:1,phase:1,pass,log,capture,chain"
+    SecRule TX:9 "@streq i" "chain"
+        SecRule &TX:10 "@eq 0" ""
+"#;
+    let verdict = run_request(rules, "GET", "/?a=abcdefghij", &[]);
+    assert_eq!(ids(&verdict), [1]);
+}
+
+/// `coraza v3.9.0:testing/engine/pm_capture_first.go`: `@pm` captures its first match as `TX:0` only, so the groups
+/// an earlier `@rx` stored in `TX:1` to `TX:9` stay.
+#[test]
+fn pm_captures_only_tx_0() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_FILENAME "@rx ^/(guest|staff)/" "id:900,phase:1,log,pass,capture,chain"
+  SecRule ARGS:filter "@pm union select" "capture,chain"
+    SecRule TX:1 "@streq guest" ""
+SecRule ARGS:filter "@pm union select" "id:902,phase:1,log,pass,capture,chain"
+  SecRule TX:0 "@streq union" ""
+SecRule ARGS:filter "@pm union select" "id:903,phase:1,log,pass,capture,chain"
+  SecRule TX:1 "@streq select" ""
+"#;
+    let guest = run_request(rules, "GET", "/guest/r?filter=0+union+select+1", &[]);
+    assert_eq!(ids(&guest), [900, 902]);
+    let staff = run_request(rules, "GET", "/staff/r?filter=0+union+select+1", &[]);
+    assert_eq!(ids(&staff), [902]);
+}
+
 /// `coraza v3.9.0:internal/corazawaf/transaction_repeated_headers_test.go`: phase 1 sees a payload split across two
 /// lines of one header whole, as a backend that joins them does (`transaction.go:1154-1157`).
 #[test]

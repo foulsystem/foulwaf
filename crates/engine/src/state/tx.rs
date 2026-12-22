@@ -12,8 +12,8 @@
 //! key. A copy-on-write overlay (a shared base, a per-transaction map of what changed) would cost none until a write,
 //! and would make every read two lookups; D51 asks for a profile first.
 //!
-//! The map starts with `TX:0` to `TX:10` empty, as `coraza 4e7f9751:internal/corazawaf/waf.go:282-286` makes them;
-//! a snapshot key replaces the seed.
+//! The map holds no capture until a match writes one: `TX:0` to `TX:9` do not exist before (`6adf2817`, which took
+//! the seeding of `TX:0` to `TX:10` out of `coraza v3.9.0:internal/corazawaf/waf.go`), so `&TX:1` is 0.
 //!
 //! # `setvar`
 //!
@@ -37,11 +37,14 @@ use crate::transform::{Transformation, ValueId};
 #[error("the value of the TX key is not a number")]
 pub(crate) struct NotANumber;
 
-/// The numbers `0` to `10` in decimal: the keys of the seeded captures, and most counts (`&ARGS`), written without
-/// formatting a number each time.
+/// The numbers `0` to `10` in decimal: the keys of the captures (`TX:0` to `TX:9`), and most counts (`&ARGS`),
+/// written without formatting a number each time.
 const INDEX_KEYS: [&[u8]; 11] = [
     b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"10",
 ];
+
+/// How many captures `TX` holds: `TX:0` to `TX:9` (D129).
+const CAPTURES: usize = 10;
 
 /// `n` in decimal, borrowed from [`INDEX_KEYS`] up to 10.
 pub(super) fn decimal(n: usize) -> Cow<'static, [u8]> {
@@ -71,9 +74,6 @@ fn folded(key: &[u8]) -> Cow<'_, [u8]> {
 impl<'a> Tx<'a> {
     pub(super) fn new(snapshot: &'a Snapshot, ids: &mut Ids) -> Self {
         let mut tx = Self::default();
-        for key in INDEX_KEYS {
-            tx.set_lasting(ids, key, Cow::Borrowed(b""));
-        }
         for (key, value) in snapshot {
             tx.0.insert(
                 Cow::Borrowed(key.as_bytes()),
@@ -172,19 +172,14 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
-    /// `CaptureField`: `TX:index` gets the capture (`coraza 4e7f9751:internal/corazawaf/transaction.go:465`). An
-    /// index above 10 is ignored; `@rx` stops at 8 (D56), `@pm` at 9 (D61).
+    /// `CaptureField`: `TX:index` gets the capture (`coraza v3.9.0:internal/corazawaf/transaction.go:536-547`). No
+    /// operator writes above 9 (`@rx` stops there, D56); a higher index is ignored.
     pub(super) fn capture(&mut self, ids: &mut Ids, index: u8, value: Vec<u8>) {
-        if let Some(key) = INDEX_KEYS.get(usize::from(index)) {
+        let key = INDEX_KEYS
+            .get(..CAPTURES)
+            .and_then(|keys| keys.get(usize::from(index)));
+        if let Some(key) = key {
             self.set(ids, key, Cow::Owned(value));
-        }
-    }
-
-    /// `resetCaptures`: `TX:0` to `TX:9` are empty again (`transaction.go:477-486`). Test-only, as in Coraza.
-    #[cfg(test)]
-    pub(super) fn reset_captures(&mut self, ids: &mut Ids) {
-        for index in 0..=9_u8 {
-            self.capture(ids, index, Vec::new());
         }
     }
 }
@@ -214,15 +209,14 @@ mod tests {
     }
 
     #[test]
-    fn starts_from_the_snapshot_and_the_seeded_captures() {
+    fn starts_from_the_snapshot_without_captures() {
         let snap = snapshot(&[("blocking_paranoia_level", "2"), ("5", "from setup")]);
         let tx = Tx::new(&snap, &mut Ids::default());
         assert_eq!(text(&tx, "blocking_paranoia_level"), Some("2".into()));
-        // waf.go:282-286: TX:0..10 exist and are empty; the snapshot replaces a seed.
-        assert_eq!(text(&tx, "0"), Some(String::new()));
-        assert_eq!(text(&tx, "10"), Some(String::new()));
-        assert_eq!(text(&tx, "11"), None);
+        // 6adf2817: no TX:0..10 before a capture.
+        assert_eq!(text(&tx, "0"), None);
         assert_eq!(text(&tx, "5"), Some("from setup".into()));
+        assert_eq!(tx.iter().count(), 2);
     }
 
     #[test]
@@ -305,19 +299,17 @@ mod tests {
         assert_ne!(before, after);
     }
 
-    /// `transaction.go:465,477-486`.
+    /// `transaction.go:536-547`.
     #[test]
-    fn captures_set_and_reset_tx_0_to_9() {
+    fn captures_set_tx_0_to_9() {
         let mut ids = Ids::default();
         let mut tx = Tx::default();
         tx.capture(&mut ids, 0, b"whole".to_vec());
-        tx.capture(&mut ids, 1, b"group".to_vec());
-        tx.capture(&mut ids, 11, b"ignored".to_vec());
-        assert_eq!(text(&tx, "1"), Some("group".into()));
-        assert_eq!(text(&tx, "11"), None);
-        tx.reset_captures(&mut ids);
-        assert_eq!(text(&tx, "0"), Some(String::new()));
-        assert_eq!(text(&tx, "9"), Some(String::new()));
+        tx.capture(&mut ids, 9, b"ninth".to_vec());
+        tx.capture(&mut ids, 10, b"ignored".to_vec());
+        assert_eq!(text(&tx, "0"), Some("whole".into()));
+        assert_eq!(text(&tx, "9"), Some("ninth".into()));
         assert_eq!(text(&tx, "10"), None);
+        assert_eq!(tx.iter().count(), 2);
     }
 }

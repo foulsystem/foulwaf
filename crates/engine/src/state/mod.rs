@@ -226,24 +226,13 @@ impl<'a> Collections<'a> {
         self.tx.remove(key);
     }
 
-    /// `TX:index` is a capture of the operator that just matched (`@rx`: index 0 to 8, D56).
+    /// `TX:index` is a capture of the operator that just matched (`@rx`: index 0 to 9, D56).
     ///
     /// `value` is **owned**: the evaluator copies the group out of the selection when the operator matches (a
     /// `Selected` borrows the collections, and this takes `&mut self`; see the contract on
     /// [`Selected`](select::Selected), D57), then calls this after the selection is dropped.
     pub(crate) fn set_capture(&mut self, index: u8, value: Vec<u8>) {
         self.tx.capture(&mut self.ids, index, value);
-    }
-
-    /// `TX:0` to `TX:9` are empty again.
-    ///
-    /// Test-only, because Coraza never does it while it runs: `resetCaptures` (`coraza
-    /// 4e7f9751:internal/corazawaf/transaction.go:477-486`) has one caller, `transaction_test.go:1064`. Per rule,
-    /// Coraza only sets `tx.Capture = r.Capture` (`rule.go:192`), so `TX:1` from an earlier rule persists, and so
-    /// does it here (D57).
-    #[cfg(test)]
-    pub(crate) fn reset_captures(&mut self) {
-        self.tx.reset_captures(&mut self.ids);
     }
 
     /// Records a match for `MATCHED_VAR`, `MATCHED_VAR_NAME` and `MATCHED_VARS`
