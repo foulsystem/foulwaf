@@ -37,7 +37,8 @@ fn read_hex_byte(text: &[u8]) -> Option<u8> {
     let (Some(&high), Some(&low)) = (text.first(), text.get(1)) else {
         return None;
     };
-    Some(from_hex(high)?.wrapping_shl(4) | from_hex(low)?)
+    // `hb<<4 | lb` (`reader.go:54`): the two digits share no bit, so the sum is the same.
+    Some(from_hex(high)?.wrapping_mul(16).wrapping_add(from_hex(low)?))
 }
 
 /// The next line of `rest` and the error that comes with it, as `ReadSlice('\n')` gives them over a
