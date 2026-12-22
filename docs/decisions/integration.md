@@ -43,7 +43,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Because:** the request HAProxy buffers, headers and body, is at most `tune.bufsize - tune.maxrewrite` (`v3.2.0:src/http_ana.c:836`, `:4238-4243`), 15 KB of the 16 KB default and under `max-frame-size` with room for the other arguments, so the message does not outgrow its frame at the default buffer (measured, D108). A NOTIFY that did would fail whole (error 3) and the request would pass unless `set-on-error` and a deny rule say otherwise (D37). Without buffering, coraza-spoa #377 sees partial JSON bodies in 10–15% of requests.
 - **Revisit when:** D14's body limit is lifted.
 
-## D19: Roll out through n42-gateway with an external HAProxy 3.2, in detect mode
+## D19: Roll out through n42-gateway with an external HAProxy 3.2, in detect mode (superseded by D139)
 
 - **Decision:** production moves to n42-gateway v0.17 in external-HAProxy mode: `--master-socket`, with an HAProxy 3.2 sidecar sharing `/etc/haproxy`, `/var/lib/haproxy` and `/var/run/haproxy` (`v0.17.0:docs/content/en/docs/configuration/command-line.md:450-462`); rebuilding n42-gateway's image on `haproxy:3.2` is the fallback. The first rollout then uses n42-gateway's keys as they are:
   - `waf: modsecurity` and `waf-mode: detect` on the chosen routes, so the template's fail-open is acceptable;
@@ -58,7 +58,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** `waf` on any path of a backend runs the filter for the whole backend (`v0.16.4:pkg/haproxy/types/backend.go:228-235`). In Coraza mode, one `deny` path makes the deny rules apply to the backend's `detect` paths as well (`v0.17.0:rootfs/etc/templates/haproxy/haproxy.tmpl:694-705`), so every path of a backend must use the same `waf-mode` until D20 lands.
 - **Revisit when:** n42-gateway embeds HAProxy 3.2 or later: drop the sidecar. Or D20 is released, or verdicts and latency match coraza-spoa's well enough to enforce.
 
-## D20: Upstream the SPOE template fix to n42-gateway
+## D20: Upstream the SPOE template fix to n42-gateway (amended by D139)
 
 - **Decision:** pull requests to n42-gateway's `rootfs/etc/templates/modsecurity/modsecurity.tmpl` and `haproxy/haproxy.tmpl`:
   - the `modsecurity-on-error` key: global, Coraza only, `pass` by default; `deny` adds `option set-on-error error` to the SPOE agent. Optionally a body-buffering key later;
@@ -305,3 +305,23 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 
   `just e2e` (D109): 5,141 pass, 0 fail, 35 ignored, `920100-3` among the passes; with `ignore` emptied, exactly the 35 listed fail.
 - **Revisit when:** HAProxy gains a fetch or converter that falls back to another, a supported HAProxy forwards an `OPTIONS` target in another form, or D19's A/B needs the target coraza-spoa sees.
+
+## D139: Roll out in detect mode on production's n42-gateway v0.16.4, beside CrowdSec AppSec (supersedes D19; amends D20)
+
+- **Decision:** the first rollout keeps production's controller, n42-gateway v0.16.4, and moves its external HAProxy container from 2.8 to 3.2. Then:
+  - foulwaf runs as a native sidecar of the HAProxy pod, beside the CrowdSec bouncer, on `127.0.0.1`;
+  - HAProxy reaches it through our own SPOE file (`apps/spoa/haproxy/spoe.cfg`), a frontend snippet and a `mode spop` backend with `option spop-check` in the sections snippet, not through n42-gateway's `waf` keys;
+  - detect mode holds twice: the application's `SecRuleEngine` is `DetectionOnly`, and the snippet has no `deny`, so errors and timeouts pass the request too (fail open), with `timeout processing 100ms`;
+  - the snippet runs before CrowdSec's, so foulwaf also sees the requests CrowdSec bans;
+  - the rules are plain CRS at paranoia level 1, from the binary (D70); exclusions come from the false positives found;
+  - verdicts are compared with CrowdSec AppSec's: its in-band blocks from HAProxy's log, its out-of-band CRS alerts from CrowdSec, joined on HAProxy's unique id;
+  - order: one staging release, then production, then busier clusters, sampled with `rand(100) lt N` where the rate needs it.
+
+  D20's fixes stay upstream contributions; nothing here waits for them. Enforcing is a decision of its own.
+- **Because:** production no longer runs coraza-spoa: CrowdSec AppSec replaced it, so D19's A/B and n42-gateway's Coraza keys have nothing to compare against. Moving to v0.17 is a change of its own, which the rollout does not need. The controller in production accepts only global snippets, which is how the CrowdSec bouncer is wired already; our SPOE file through them keeps D108's request target and coraza-spoa's arguments (D15). With no `deny`, the template's fail-open and per-path issues (D20) do not arise.
+- **Measured:**
+  - n42-gateway v0.16.4's generated config, taken from a production staging release with its maps, Lua and CrowdSec SPOE file, certificates stubbed, passes `haproxy -c` on 3.2.28 with 2.8.33's warnings plus one: `hlua: please set "tune.lua.bool-sample-conversion"`, defaulting to the behaviour before 3.1. The controller writes `config-global` after its `lua-load-per-thread` lines, so the snippet cannot set it.
+  - CrowdSec's SPOE file still loads on 3.2: `maxerrrate`, `timeout hello` and `timeout idle` are parsed and ignored, and its `mode tcp` backend is turned to `mode spop` (`v3.2.0:src/flt_spoe.c:1280-1283`, `:1615-1622`, `:1827-1835`).
+  - The bouncer sends AppSec no unique id, only its `X-Crowdsec-Appsec-*` headers and the request's headers (`cs-haproxy-spoa-bouncer f3a79a1:internal/appsec/root.go:240-257`); HAProxy's `X-Correlation-ID`, set from the unique id, is the join key for out-of-band alerts, still to verify.
+- **Cost:** on 3.2, CrowdSec's agent loses its error-rate cut-off; its health check stays. Every request waits for both agents, foulwaf's wait capped at 100 ms.
+- **Revisit when:** verdicts and latency are good enough to enforce, production moves to another controller or version, or the unique id does not reach CrowdSec's alerts.
