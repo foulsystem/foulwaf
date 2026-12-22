@@ -16,6 +16,16 @@ use crate::seclang::LimitAction;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OverLimit;
 
+/// Whether `DetectionOnly` makes the limit action `ProcessPartial` (D135): it does when the WAF and the transaction
+/// both run `DetectionOnly` (`coraza v3.9.0:waf.go:120-133`, `internal/corazawaf/transaction.go:1188-1196`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Partial {
+    /// The action is `ProcessPartial`.
+    Forced,
+    /// The action is the one `SecRequestBodyLimitAction` wrote.
+    AsWritten,
+}
+
 /// What the transaction holds of the body.
 #[derive(Debug)]
 pub(super) struct Body {
@@ -87,13 +97,14 @@ impl Collections<'_> {
     /// No chunk is refused for coming after [`Collections::process_body`]: Coraza has no guard there either (D59).
     /// The chunk is copied into the buffer, the one copy of the intake (D59).
     ///
-    /// The caller does not call this when `SecRuleEngine` is `Off` (`transaction.go:1210-1212`).
+    /// The caller does not call this when `SecRuleEngine` is `Off` (`transaction.go:1210-1212`), and says with `partial`
+    /// when `DetectionOnly` makes the action `ProcessPartial`, whatever `SecRequestBodyLimitAction` says (D135).
     ///
     /// # Errors
     ///
     /// [`OverLimit`] when the action is `Reject` and the body reached the limit: the caller rejects the body, 413
     /// enforced or recorded (D92, `transaction.go:1163-1170`).
-    pub(crate) fn write_body(&mut self, chunk: &[u8]) -> Result<(), OverLimit> {
+    pub(crate) fn write_body(&mut self, chunk: &[u8], partial: Partial) -> Result<(), OverLimit> {
         if !self.body.config.access {
             return Ok(());
         }
@@ -113,7 +124,7 @@ impl Collections<'_> {
         let mut kept = chunk;
         if chunk.len() >= room {
             self.set_scalar(Variable::InboundDataError, Cow::Borrowed(b"1"));
-            match self.body.config.action {
+            match self.limit_action(partial) {
                 LimitAction::Reject => {
                     self.body.rejected = true;
                     // The bytes kept are a prefix of the body: no body error for a cut tail (D35).
@@ -136,13 +147,18 @@ impl Collections<'_> {
     /// only adds a refusal and needs no `max` with them.
     ///
     /// Without `SecRequestBodyAccess On` nothing is flagged or refused, as in Coraza: `WriteRequestBody` returns at
-    /// `transaction.go:1214-1216`, before `:1241` and `:1242`. The caller handles `SecRuleEngine Off`.
+    /// `transaction.go:1214-1216`, before `:1241` and `:1242`. The caller handles `SecRuleEngine Off`, and `partial`
+    /// as for [`Self::write_body`].
     ///
     /// # Errors
     ///
     /// [`OverLimit`] when the action is `Reject` and `sent` reached the limit: the caller rejects the body, 413
     /// enforced or recorded (D92).
-    pub(crate) fn mark_body_truncated(&mut self, sent: u64) -> Result<(), OverLimit> {
+    pub(crate) fn mark_body_truncated(
+        &mut self,
+        sent: u64,
+        partial: Partial,
+    ) -> Result<(), OverLimit> {
         self.body.truncated = true;
         if !self.body.config.access {
             return Ok(());
@@ -150,11 +166,20 @@ impl Collections<'_> {
         self.set_scalar(Variable::InboundDataError, Cow::Borrowed(b"1"));
         let reached =
             usize::try_from(sent).map_or(true, |sent| sent >= self.body.config.limit.get());
-        if self.body.rejected || (reached && self.body.config.action == LimitAction::Reject) {
+        if self.body.rejected || (reached && self.limit_action(partial) == LimitAction::Reject) {
             self.body.rejected = true;
             return Err(OverLimit);
         }
         Ok(())
+    }
+
+    /// The action at the limit: `ProcessPartial` when `partial` forces it, else `SecRequestBodyLimitAction`
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:1188-1196`).
+    fn limit_action(&self, partial: Partial) -> LimitAction {
+        match partial {
+            Partial::Forced => LimitAction::ProcessPartial,
+            Partial::AsWritten => self.body.config.action,
+        }
     }
 
     /// `ctl:requestBodyProcessor=name`: `REQBODY_PROCESSOR` is the name in upper case (`coraza

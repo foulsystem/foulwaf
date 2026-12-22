@@ -339,35 +339,71 @@ fn a_truncated_body_reported_smaller_than_what_came_is_not_refused() {
     assert_eq!(ids(&verdict), [7, 200_003]);
 }
 
-/// D92: under `DetectionOnly` the refusal is recorded and never enforced, whether a chunk or the size the client sent
-/// reaches the limit: `INBOUND_DATA_ERROR` is 1, the 413 of no rule is `would_interrupt`, and phase 2 runs on the bytes
-/// kept.
+/// D135: `SecRuleEngine DetectionOnly` makes the limit action `ProcessPartial`, `Reject` written or not (`coraza
+/// v3.9.0:waf.go:120-133`): a size the client sent at the limit only sets `INBOUND_DATA_ERROR`, and the chunk that
+/// reaches the limit is kept up to it, so phase 2 reads the pair it cuts. Nothing is refused, nothing would interrupt.
 #[test]
-fn under_detection_only_a_body_that_reaches_the_limit_is_recorded_and_never_enforced() {
+fn under_detection_only_a_body_past_the_limit_is_inspected_up_to_it() {
     let program = limited(
-        &format!("{ACCESS_ON}SecRuleEngine DetectionOnly\n"),
+        &format!(
+            "{ACCESS_ON}SecRuleEngine DetectionOnly\n\
+             SecRule ARGS:b \"@streq 2\" \"id:9,phase:2,pass,log\"\n"
+        ),
         "Reject",
     );
     let (reported, outcome, verdict) = truncated_body(&program, b"a=1", 10);
-    assert!(matches!(reported, Err(BodyError::LimitExceeded)));
+    assert!(reported.is_ok());
     assert_eq!(outcome, Outcome::Continue);
     assert_eq!(verdict.interruption, None);
-    assert_eq!(verdict.would_interrupt, Some(REJECTED));
+    assert_eq!(verdict.would_interrupt, None);
     assert_eq!(ids(&verdict), [7, 200_003]);
 
     let mut transaction = program.transaction(connection(), None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
-    assert!(transaction.request_body_chunk(b"a=1&b=2&c=3").is_err());
+    assert!(transaction.request_body_chunk(b"a=1&b=2&c=3").is_ok());
+    assert!(transaction.request_body_chunk(b"&d=4").is_ok());
     assert_eq!(
         transaction.process_request_body().expect("phase 2"),
         Outcome::Continue
     );
     let verdict = transaction.process_logging().expect("phase 5");
     assert_eq!(verdict.interruption, None);
-    assert_eq!(verdict.would_interrupt, Some(REJECTED));
-    assert_eq!(ids(&verdict), [7, 200_003]);
+    assert_eq!(verdict.would_interrupt, None);
+    // The 10 bytes kept are `a=1&b=2&c=`.
+    assert_eq!(ids(&verdict), [9, 7, 200_003]);
+}
+
+/// D135, `coraza v3.9.0:waf_ctl_body_limit_test.go:13-52`, the request half: under `SecRuleEngine DetectionOnly` a
+/// transaction `ctl:ruleEngine=On` switched gets back the action written (`internal/corazawaf/transaction.go:
+/// 1188-1196`), and `Reject` interrupts with 413; one that stays in `DetectionOnly` is processed partially.
+#[test]
+fn ctl_rule_engine_on_under_detection_only_restores_the_written_action() {
+    let program = program(
+        "SecRuleEngine DetectionOnly\nSecRequestBodyAccess On\nSecRequestBodyLimit 16\n\
+         SecRequestBodyLimitAction Reject\n\
+         SecRule REQUEST_URI \"@beginsWith /admin\" \"id:1,phase:1,pass,nolog,ctl:ruleEngine=On\"\n",
+    );
+    let body = [b'a'; 64];
+    for (uri, refused) in [(&b"/admin"[..], true), (b"/other", false)] {
+        let mut transaction = program.transaction(connection(), None);
+        transaction.request_line(b"POST", uri, b"HTTP/1.1");
+        let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+        let written = transaction.request_body_chunk(&body);
+        let outcome = transaction.process_request_body().expect("phase 2");
+        let verdict = transaction.process_logging().expect("phase 5");
+        if refused {
+            assert!(matches!(written, Err(BodyError::LimitExceeded)));
+            assert_eq!(outcome, Outcome::Interrupted(REJECTED));
+            assert_eq!(verdict.interruption, Some(REJECTED));
+        } else {
+            assert!(written.is_ok());
+            assert_eq!(outcome, Outcome::Continue);
+            assert_eq!(verdict.interruption, None);
+            assert_eq!(verdict.would_interrupt, None);
+        }
+    }
 }
 
 /// D92: `ctl:ruleEngine=DetectionOnly` in phase 1 under `SecRuleEngine On` is the same mode: the size at the limit is
@@ -388,10 +424,10 @@ fn ctl_rule_engine_detection_only_records_the_refusal_of_a_size_at_the_limit() {
     assert_eq!(ids(&verdict), [7, 200_003]);
 }
 
-/// D92, D35: under `DetectionOnly` phase 2 parses the prefix a refused chunk leaves; the cut tail is no body error, so
-/// 200002 stays quiet and the flag rule 200003 alone matches.
+/// D135: under `DetectionOnly` the chunk that reaches the limit is cut, as under `ProcessPartial`, and phase 2 parses
+/// the 10 bytes kept: the JSON they cut is a body error, which 200002 would deny.
 #[test]
-fn under_detection_only_the_prefix_a_refused_chunk_leaves_is_no_body_error() {
+fn under_detection_only_a_json_body_cut_at_the_limit_is_a_body_error() {
     let program = limited(
         &format!(
             "{ACCESS_ON}SecRuleEngine DetectionOnly\n\
@@ -403,14 +439,20 @@ fn under_detection_only_the_prefix_a_refused_chunk_leaves_is_no_body_error() {
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
     assert!(transaction.request_body_chunk(br#"{"a":"bcd"#).is_ok());
-    assert!(transaction.request_body_chunk(br#"ef"}"#).is_err());
+    assert!(transaction.request_body_chunk(br#"ef"}"#).is_ok());
     assert_eq!(
         transaction.process_request_body().expect("phase 2"),
         Outcome::Continue
     );
     let verdict = transaction.process_logging().expect("phase 5");
-    assert_eq!(verdict.would_interrupt, Some(REJECTED));
-    assert_eq!(ids(&verdict), [7, 200_003]);
+    let denied = Interruption {
+        rule_id: 200_002,
+        status: 400,
+        phase: Phase::RequestBody,
+    };
+    assert_eq!(verdict.interruption, None);
+    assert_eq!(verdict.would_interrupt, Some(denied));
+    assert_eq!(ids(&verdict), [7, 200_002, 200_003]);
 }
 
 /// D92: a size reported after phase 2 is ignored: it would replace the interruption of a rule with the 413.

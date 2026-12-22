@@ -1,7 +1,7 @@
 //! The body intake and the `urlencoded`, `json`, `xml` and `multipart` processors against Coraza's, through the
 //! oracle (D22, D28; plan M0.11 task 6, M1 items 3 and 4, M2 item 1).
 //!
-//! Eleven corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
+//! Twelve corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
 //! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:1163-1170`). Both run
 //! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rule 200000 chooses
@@ -27,7 +27,8 @@
 //!     seeded random corpus;
 //! 11. the random corpus of 2 again, with this engine given a prefix of the body and the whole length through
 //!     `request_body_truncated` (D92), Coraza the whole body: only the refusal and `INBOUND_DATA_ERROR` are compared,
-//!     since a prefix does not parse as the whole does.
+//!     since a prefix does not parse as the whole does;
+//! 12. the corpora of 2 and 11 again under `SecRuleEngine DetectionOnly`, which makes `Reject` `ProcessPartial` (D135).
 //!
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it the test skips
 //! locally and fails when `CI` is set (`foulwaf_oracle_client`).
@@ -212,6 +213,8 @@ struct Case {
     /// This engine is given only this many bytes of the body, in one chunk, then `request_body_truncated` with the
     /// whole length (D92); the oracle gets the whole body. `None` gives both the whole body.
     kept: Option<usize>,
+    /// `SecRuleEngine DetectionOnly` after the `On` of both sides (D135).
+    detection_only: bool,
 }
 
 impl Case {
@@ -226,6 +229,7 @@ impl Case {
             arguments_limit: None,
             json_depth_limit: None,
             kept: None,
+            detection_only: false,
         }
     }
 
@@ -246,6 +250,7 @@ impl Case {
             split: self.split,
             arguments_limit: self.arguments_limit,
             json_depth_limit: self.json_depth_limit,
+            detection_only: self.detection_only,
         }
     }
 
@@ -303,8 +308,13 @@ fn ours(case: &Case) -> Ours {
     let depth = case.json_depth_limit.map_or_else(String::new, |limit| {
         format!("SecRequestBodyJsonDepthLimit {limit}\n")
     });
+    let mode = if case.detection_only {
+        "SecRuleEngine DetectionOnly\n"
+    } else {
+        ""
+    };
     let text = format!(
-        "SecRuleEngine On\nSecRequestBodyAccess On\n{limit}SecRequestBodyLimitAction {action}\n{arguments}{depth}{RULES}"
+        "SecRuleEngine On\nSecRequestBodyAccess On\n{limit}SecRequestBodyLimitAction {action}\n{arguments}{depth}{mode}{RULES}"
     );
     let sources = [Source {
         name: "body.conf",
@@ -629,13 +639,14 @@ fn compare(cases: impl IntoIterator<Item = Case>) -> usize {
         let found = differences(&case, &theirs);
         assert!(
             found.is_empty(),
-            "body {:?} with headers {:?}, limit {:?} {:?}, split {:?}, kept {:?}:\n{}",
+            "body {:?} with headers {:?}, limit {:?} {:?}, split {:?}, kept {:?}, detection only {}:\n{}",
             String::from_utf8_lossy(&case.body),
             case.headers,
             case.limit,
             case.action,
             case.split,
             case.kept,
+            case.detection_only,
             found.join("\n")
         );
         count += 1;
@@ -1405,6 +1416,22 @@ fn random_bodies_parse_as_coraza_parses_them() {
 fn a_truncated_body_is_refused_as_coraza_refuses_the_whole_one() {
     let count = compare(truncated_random_cases());
     eprintln!("compared {count} truncated random requests");
+}
+
+/// D135: under `DetectionOnly` both engines process a body past the limit partially, whatever the action written.
+#[test]
+fn under_detection_only_bodies_past_the_limit_are_processed_as_coraza_processes_them() {
+    let detection_only = |case| Case {
+        detection_only: true,
+        ..case
+    };
+    let count = compare(
+        random_cases()
+            .into_iter()
+            .chain(truncated_random_cases())
+            .map(detection_only),
+    );
+    eprintln!("compared {count} random requests under DetectionOnly");
 }
 
 #[test]

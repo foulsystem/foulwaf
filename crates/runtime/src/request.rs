@@ -179,8 +179,9 @@ pub(crate) fn evaluate(
 
     let started = Instant::now();
     if !stopped {
-        // A body over `SecRequestBodyLimit` under `Reject` interrupts the transaction itself, or records the 413
-        // under `DetectionOnly` (D59, D92): the verdict holds it, so the error carries nothing more.
+        // A body over `SecRequestBodyLimit` under `Reject` interrupts the transaction itself, or records the 413 in a
+        // transaction `ctl:ruleEngine` moved to `DetectionOnly` (D59, D92, D135): the verdict holds it, so the error
+        // carries nothing more.
         let _ = transaction.request_body_chunk(&request.body);
         if let Some(sent) = request.body_truncated {
             // The same refusal as above.

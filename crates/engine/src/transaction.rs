@@ -8,7 +8,7 @@ use crate::eval::{self, Flow, PhaseSlot};
 use crate::operator::atoi;
 use crate::program::Program;
 use crate::seclang::Variable;
-use crate::state::State;
+use crate::state::{Partial, State};
 
 pub use crate::seclang::{RuleEngine, Severity};
 
@@ -231,17 +231,33 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     ///
     /// Returns [`BodyError::LimitExceeded`] when the body reached the limit and the action is `Reject`: later
     /// chunks are dropped too. With `SecRuleEngine On` the transaction is interrupted with status 413 and no rule id,
-    /// and [`Transaction::process_request_body`] returns that interruption without running the phase. Under
-    /// `DetectionOnly` nothing is interrupted: the 413 is [`Verdict::would_interrupt`], and phase 2 runs on the bytes
-    /// kept (D92).
+    /// and [`Transaction::process_request_body`] returns that interruption without running the phase. A transaction
+    /// `ctl:ruleEngine` moved to `DetectionOnly` is not interrupted: the 413 is [`Verdict::would_interrupt`], and
+    /// phase 2 runs on the bytes kept (D92). Under `SecRuleEngine DetectionOnly` the action is `ProcessPartial`, so the
+    /// body is kept up to the limit and nothing is refused (D135).
     pub fn request_body_chunk(&mut self, chunk: &[u8]) -> Result<(), BodyError> {
         if self.flow.rule_engine() == RuleEngine::Off {
             return Ok(());
         }
+        let partial = self.partial();
         self.state
             .collections
-            .write_body(chunk)
+            .write_body(chunk, partial)
             .map_err(|_| self.reject_body())
+    }
+
+    /// `ProcessPartial` is forced while the WAF and the transaction both run `DetectionOnly`: a transaction
+    /// `ctl:ruleEngine` moved out of it, or into it under `On`, keeps the action written (D135, `coraza
+    /// v3.9.0:waf.go:120-133`, `internal/corazawaf/transaction.go:1188-1196`).
+    fn partial(&self) -> Partial {
+        let detection_only = RuleEngine::DetectionOnly;
+        if self.program.compiled().settings.rule_engine == detection_only
+            && self.flow.rule_engine() == detection_only
+        {
+            Partial::Forced
+        } else {
+            Partial::AsWritten
+        }
     }
 
     /// The body reached the limit under `Reject`: 413, enforced or recorded as the engine mode says (D59, D92).
@@ -262,15 +278,17 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     /// # Errors
     ///
     /// Returns [`BodyError::LimitExceeded`] when `sent` reaches `SecRequestBodyLimit` and the action is `Reject`, as
-    /// [`Transaction::request_body_chunk`] does: 413 and no rule id, enforced or recorded as the engine mode says.
+    /// [`Transaction::request_body_chunk`] does: 413 and no rule id, enforced or recorded as the engine mode says, and
+    /// never under `SecRuleEngine DetectionOnly` (D135).
     pub fn request_body_truncated(&mut self, sent: u64) -> Result<(), BodyError> {
         let judged = !matches!(self.last_phase, None | Some(Phase::RequestHeaders));
         if judged || self.flow.rule_engine() == RuleEngine::Off {
             return Ok(());
         }
+        let partial = self.partial();
         self.state
             .collections
-            .mark_body_truncated(sent)
+            .mark_body_truncated(sent, partial)
             .map_err(|_| self.reject_body())
     }
 

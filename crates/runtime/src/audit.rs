@@ -395,8 +395,8 @@ mod tests {
         assert!(!is_logged(&Verdict::default()));
     }
 
-    /// D92: under `DetectionOnly` a body refused for its size is only recorded: the line passes and says the 413 of no
-    /// rule would have denied.
+    /// D92: in a transaction `ctl:ruleEngine` moved to `DetectionOnly` (D135) a body refused for its size is only
+    /// recorded: the line passes and says the 413 of no rule would have denied.
     #[test]
     fn detection_only_line_records_a_body_refused_for_its_size() {
         let evaluation = Evaluation {

@@ -168,10 +168,10 @@ fn process_partial_inspects_the_body_up_to_the_limit_only() {
     assert_eq!(truncated.denial, None);
 }
 
-/// D92: under `DetectionOnly` nothing is denied, the 413 of a size that reaches the limit included: the summary says
-/// pass, and the audit line records the 413 of no rule as `would_deny` (D71).
+/// D135: under `DetectionOnly` a size that reaches the limit is processed partially, as Coraza v3.9.0 has it: nothing
+/// is denied or would be, so no rule and no `would_deny` puts a line in the audit log (D71, D89).
 #[test]
-fn under_detection_only_a_truncated_body_whose_size_reaches_the_limit_is_not_denied() {
+fn under_detection_only_a_truncated_body_whose_size_reaches_the_limit_is_not_refused() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("foulwaf.yaml");
     let audit = dir.path().join("audit.jsonl");
@@ -190,16 +190,6 @@ fn under_detection_only_a_truncated_body_whose_size_reaches_the_limit_is_not_den
     // Dropping the runtime drains and flushes the audit channel.
     drop(runtime);
 
-    let text = std::fs::read_to_string(&audit).expect("the audit log is written");
-    let lines: Vec<serde_json::Value> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("every line is one JSON object"))
-        .collect();
-    assert_eq!(lines.len(), 1, "{text}");
-    let line = &lines[0];
-    assert_eq!(line["action"], "pass");
-    assert_eq!(line.get("status"), None);
-    assert_eq!(line.get("interrupted_by"), None);
-    assert_eq!(line["would_deny"]["rule_id"], 0);
-    assert_eq!(line["would_deny"]["status"], 413);
+    let text = std::fs::read_to_string(&audit).expect("the audit log is opened");
+    assert_eq!(text, "");
 }

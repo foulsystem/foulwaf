@@ -47,6 +47,7 @@ use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 use self::body::Body;
+pub(crate) use self::body::Partial;
 use self::entries::{Entries, Ids, Stored};
 use self::matched::MatchedVars;
 use self::tx::Tx;

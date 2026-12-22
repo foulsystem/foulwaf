@@ -180,9 +180,10 @@ impl Flow {
 
     /// The body reached `SecRequestBodyLimit` and the limit action is `Reject`: status 413, no rule
     /// (`coraza v3.9.0:internal/corazawaf/transaction.go:1163-1170`, `:1241-1245`), interrupted as a rule's `deny` is.
-    /// With the engine `On` nothing else runs in phase 2 (D59). Under `DetectionOnly` it is only recorded, as `deny`
-    /// is: Coraza's `setAndReturnBodyLimitInterruption` checks no mode, and this engine does, so that `DetectionOnly`
-    /// never blocks (D92).
+    /// With the engine `On` nothing else runs in phase 2 (D59). Under `DetectionOnly`, which reaches here only in a
+    /// transaction `ctl:ruleEngine` moved to it (D135), it is only recorded, as `deny` is: Coraza's
+    /// `setAndReturnBodyLimitInterruption` checks no mode, and this engine does, so that `DetectionOnly` never blocks
+    /// (D92).
     pub(crate) fn reject_body(&mut self) {
         self.interrupt(Interruption {
             rule_id: 0,
