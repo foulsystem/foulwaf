@@ -170,8 +170,8 @@ fn always_matches_and_the_deferred_operators_do_not_yet() {
     ));
 }
 
-/// `detect_sqli.go:40-47`: a match writes the fingerprint to `TX:0`; no match leaves the captures alone.
-/// `detect_xss.go:40-42`: a verdict, with no capture.
+/// `detect_sqli.go:64-70`: a match writes the fingerprint to `TX:0`; no match leaves the captures alone.
+/// `coraza 4e7f9751:internal/operators/detect_xss.go:40-42`: a verdict, with no capture.
 #[test]
 fn detect_sqli_captures_its_fingerprint_and_detect_xss_does_not() {
     let tables = tables(vec![], &[]);
@@ -399,7 +399,7 @@ fn pm_captures_the_first_match_as_written_in_the_value() {
     assert_eq!(captures.owned(), [b"union".to_vec()]);
 }
 
-/// `coraza 4e7f9751:internal/corazawaf/rule.go:740-746`: the operator captures, then the result is negated.
+/// `coraza v3.9.0:internal/corazawaf/rule.go:886-896`: the operator captures, then the result is negated.
 #[test]
 fn a_negated_rx_that_matches_still_captures() {
     let tables = tables(vec![], &["(b)"]);

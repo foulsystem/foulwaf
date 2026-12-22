@@ -1,6 +1,6 @@
 //! `urlDecodeUni`: `%XX`, `%uXXXX` and `+`.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/url_decode_uni.go:10-148`, with the table of
+//! Ported from Coraza v3.9.0 `internal/transformations/url_decode_uni.go:10-148`, with the table of
 //! `unicode_bestfit.go` (`best_fit.rs`); see `NOTICE` (D24).
 //!
 //! Go decodes in place into a copy of the input, shifting the bytes after each escape; here the input is read and the

@@ -1,6 +1,6 @@
 //! `removeCommentsChar`: the characters that open or close a comment.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/remove_comments_char.go:8-46`; see `NOTICE`
+//! Ported from Coraza v3.9.0 `internal/transformations/remove_comments_char.go:8-46`; see `NOTICE`
 //! (D24).
 //!
 //! Go copies what stays into a new buffer; here each removed sequence is one edit of a [`Rewriter`].

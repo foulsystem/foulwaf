@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(atoi_lenient(b"-99999999999999999999"), i64::MIN);
     }
 
-    /// The `SpiderLabs` rows of `coraza 4e7f9751:internal/operators/testdata/{eq,ge,gt,lt}.json`: (value, operand).
+    /// The `SpiderLabs` rows of `coraza v3.9.0:internal/operators/testdata/{eq,ge,gt,lt}.json`: (value, operand).
     /// `@le` is outside the CRS profile and not run.
     #[test]
     fn coraza_testdata() {
@@ -259,7 +259,7 @@ mod tests {
         assert!(!eq("1", "1.0"));
     }
 
-    /// The value is the left side (`ge.go:49-53`, `gt.go:49-53`, `lt.go:49-53`).
+    /// The value is the left side (`coraza v3.9.0:internal/operators/ge.go:48-51`, `gt.go:48-51`, `lt.go:48-51`).
     #[test]
     fn ordering_puts_the_value_on_the_left() {
         let run = |operator, value: &str, operand: &str| {

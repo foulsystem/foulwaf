@@ -1,6 +1,6 @@
 //! `compressWhitespace`: each run of whitespace becomes one space.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/compress_whitespace.go:12-82`; see `NOTICE`
+//! Ported from Coraza v3.9.0 `internal/transformations/compress_whitespace.go:12-82`; see `NOTICE`
 //! (D24).
 //!
 //! The whitespace is Latin-1's: `\t \n \v \f \r`, space, `U+0085` and `U+00A0`, and also a raw `0xA0` byte that

@@ -7,7 +7,7 @@
 //! - [`Captures`], what `@rx`, `@pm` and `@detectSQLi` hand the transaction for `TX:0`..`TX:8`;
 //! - [`MacroSource`], what an operand's `%{tx.x}` reads.
 //!
-//! Every operator follows its Go twin at `coraza 4e7f9751:internal/operators/` (behaviour only, D24); each file cites
+//! Every operator follows its Go twin at `coraza v3.9.0:internal/operators/` (behaviour only, D24); each file cites
 //! its lines. Nothing here panics (D10) and the match path allocates only where its documentation says.
 
 #![cfg_attr(
@@ -124,8 +124,9 @@ impl Matcher {
 /// A link's operator with its operand expanded, ready to run on each value the link inspects ([`Link::bind`]).
 ///
 /// The operand does not depend on the value, so a link expands it once for its whole selection, where Coraza
-/// expands it per value (`coraza 4e7f9751:internal/operators/`, each `Evaluate` calls `Expand`): the result is the
-/// same as long as nothing writes the collections in between, which holds because the evaluator writes only after
+/// expands it per value (`coraza v3.9.0:internal/operators/`: each `Evaluate` of an operator with a macro operand
+/// calls `Expand`, or `expandFitting`, which skips an expansion too long to match, `macro_fit.go:17-24`): the result is
+/// the same as long as nothing writes the collections in between, which holds because the evaluator writes only after
 /// the selection (D57).
 pub(crate) struct Bound<'o> {
     link: &'o Link,
@@ -149,7 +150,7 @@ impl Bound<'_> {
     /// Whether the link's operator matches one inspected value, `!` applied.
     ///
     /// `ModSecurity` runs the operator once per value, and a negated operator matches the values the operator does not
-    /// match (`coraza 4e7f9751:internal/corazawaf/rule.go:740-746`). A target with no value runs it zero times, so
+    /// match (`coraza v3.9.0:internal/corazawaf/rule.go:886-896`). A target with no value runs it zero times, so
     /// a negated link does not match it; that is the evaluator's, not this function's.
     ///
     /// `captures` is used only when the link captures, and an `@rx`, `@pm` or `@detectSQLi` fills it whenever it matches, even when

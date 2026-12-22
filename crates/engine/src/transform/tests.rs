@@ -115,8 +115,8 @@ fn a_chain_applies_in_order_and_borrows_when_nothing_changes() {
     assert!(matches!(none, Cow::Borrowed(b"%41")));
 }
 
-/// `rule.go:748-765`: the input is not in the result, a step that changes nothing adds nothing, and a step runs on
-/// the last value a step changed.
+/// `rule.go:898-915`: a step that changes nothing adds nothing, and a step runs on the last value a step changed. The
+/// input, which Go puts first (`:900`), is not in `changed_steps`'s result.
 #[test]
 fn multi_match_collects_the_value_each_changing_step_makes() {
     let chain = [

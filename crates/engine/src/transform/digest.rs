@@ -1,6 +1,6 @@
 //! The transformations that make a new value of the input rather than edit it: `hexEncode`, `length` and `sha1`.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/hex_encode.go:10-14`, `length.go:10-13` and
+//! Ported from Coraza v3.9.0 `internal/transformations/hex_encode.go:10-14`, `length.go:10-13` and
 //! `sha1.go:41-56`; see `NOTICE` (D24). Each always sets Coraza's flag: the Go says so (`hex_encode.go:13`,
 //! `length.go:12`, `sha1.go:54`, "the occurrence of an invariant transformation is so unlikely that we can assume
 //! the transformation returns a changed value").

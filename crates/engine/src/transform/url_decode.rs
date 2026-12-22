@@ -1,6 +1,6 @@
 //! `urlDecode`: `%XX` and `+`.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/url_decode.go:10-67`; see `NOTICE` (D24).
+//! Ported from Coraza v3.9.0 `internal/transformations/url_decode.go:10-67`; see `NOTICE` (D24).
 //! Go decodes in place; here the decoded bytes are the edits of a [`Rewriter`] (see `url_decode_uni.rs`).
 
 use super::go::Rewriter;
