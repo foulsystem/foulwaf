@@ -805,19 +805,19 @@ fn tx_lookup_ignores_case_and_selects_by_regex() {
     assert_eq!(select(&c, &matching(Variable::Tx), &regexes).len(), 1);
 }
 
-/// `setvar.go:137-203` on a numeric string: the snapshot holds text, `=+` makes it a number.
+/// `setvar.go:225-279` on a numeric string: the snapshot holds text, `=+` makes it a number.
 #[test]
-fn tx_add_on_a_numeric_string_from_the_snapshot() {
+fn tx_change_on_a_numeric_string_from_the_snapshot() {
     let mut snap = Snapshot::new();
     snap.insert("score".into(), "5".into());
     snap.insert("word".into(), "abc".into());
     let mut c = Collections::new(&snap, &connection(), limit(1000));
-    assert_eq!(c.tx_add(b"SCORE", 3), Ok(()));
+    c.tx_change(b"SCORE", b"3", false);
     assert_eq!(values(&c, &keyed(Variable::Tx, "score")), ["8"]);
-    assert_eq!(c.tx_subtract(b"score", 10), Ok(()));
+    c.tx_change(b"score", b"10", true);
     assert_eq!(values(&c, &keyed(Variable::Tx, "score")), ["-2"]);
-    assert_eq!(c.tx_add(b"word", 1), Err(NotANumber));
-    assert_eq!(values(&c, &keyed(Variable::Tx, "word")), ["abc"]);
+    c.tx_change(b"word", b"1", false);
+    assert_eq!(values(&c, &keyed(Variable::Tx, "word")), ["1"]);
 }
 
 #[test]

@@ -133,8 +133,6 @@ struct Buffers {
     key: Vec<u8>,
     /// The value of a `setvar`, and a message.
     value: Vec<u8>,
-    /// The text a `setvar` interprets: the sign of `=+` or `=-`, then the value.
-    text: Vec<u8>,
     /// Always empty: the allocation of the values a link selects, lent to each link in turn ([`link`]).
     selected: Vec<Selected<'static, 'static>>,
     /// The cache entry of each value a link selected, in order.

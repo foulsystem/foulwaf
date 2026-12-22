@@ -281,13 +281,7 @@ fn set_var(value: &str) -> Result<SetVar, Fault> {
     let key = Template::parse(key.trim())?;
     let operation = match (deleting, assignment) {
         (true, None) => SetVarOperation::Delete,
-        (false, Some(assignment)) => {
-            match (assignment.strip_prefix('+'), assignment.strip_prefix('-')) {
-                (Some(add), _) => SetVarOperation::Add(Template::parse(add)?),
-                (_, Some(subtract)) => SetVarOperation::Subtract(Template::parse(subtract)?),
-                _ => SetVarOperation::Set(Template::parse(assignment)?),
-            }
-        }
+        (false, Some(assignment)) => assign(assignment)?,
         _ => {
             return Err(Fault::syntax(format!(
                 "setvar `{value}` needs `!` or `=`, not both or neither"
@@ -295,6 +289,25 @@ fn set_var(value: &str) -> Result<SetVar, Fault> {
         }
     };
     Ok(SetVar { key, operation })
+}
+
+/// `isRelativeChange` (`coraza v3.9.0:internal/actions/setvar.go:132-143`): the text decides, not its expansion. A
+/// sign followed by nothing, a macro, or an integer before any macro is arithmetic; any other value, `+abc` included,
+/// is set as written.
+fn assign(assignment: &str) -> Result<SetVarOperation, Fault> {
+    let relative = |operand: &str| {
+        let head = operand.split_once("%{").map_or(operand, |(head, _)| head);
+        head.is_empty() || head.parse::<i64>().is_ok()
+    };
+    Ok(
+        match (assignment.strip_prefix('+'), assignment.strip_prefix('-')) {
+            (Some(add), _) if relative(add) => SetVarOperation::Add(Template::parse(add)?),
+            (_, Some(subtract)) if relative(subtract) => {
+                SetVarOperation::Subtract(Template::parse(subtract)?)
+            }
+            _ => SetVarOperation::Set(Template::parse(assignment)?),
+        },
+    )
 }
 
 fn init_col(value: &str) -> Result<InitCol, Fault> {
