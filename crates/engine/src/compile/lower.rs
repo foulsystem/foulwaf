@@ -123,9 +123,9 @@ impl Lowering<'_> {
     }
 
     /// The effect of a `ctl`: the forms that remove rules or targets are resolved here, so the evaluator only has
-    /// to apply them (D64).
-    fn ctl(&mut self, ctl: &Ctl, site: &Site) -> Result<Effect, CompileError> {
-        Ok(match ctl {
+    /// to apply them (D64). `auditEngine` has none (D58).
+    fn ctl(&mut self, ctl: &Ctl, site: &Site) -> Result<Option<Effect>, CompileError> {
+        Ok(Some(match ctl {
             Ctl::RuleRemoveById(ids) => Effect::RemoveRules(RuleSelector::Ids(*ids)),
             Ctl::RuleRemoveByTag(tag) => {
                 Effect::RemoveRules(RuleSelector::Tag(tag.as_str().into()))
@@ -136,11 +136,11 @@ impl Lowering<'_> {
             Ctl::RuleRemoveTargetByTag { tag, target } => {
                 self.removed_target(RuleSelector::Tag(tag.as_str().into()), target, site)?
             }
-            Ctl::AuditEngine(_)
-            | Ctl::ForceRequestBodyVariable(_)
-            | Ctl::RequestBodyProcessor(_)
-            | Ctl::RuleEngine(_) => Effect::Ctl(ctl.clone()),
-        })
+            Ctl::RuleEngine(mode) => Effect::RuleEngine(*mode),
+            Ctl::RequestBodyProcessor(name) => Effect::RequestBodyProcessor(name.as_str().into()),
+            Ctl::ForceRequestBodyVariable(on) => Effect::ForceRequestBodyVariable(*on),
+            Ctl::AuditEngine(_) => return Ok(None),
+        }))
     }
 
     fn removed_target(
@@ -193,7 +193,7 @@ impl Lowering<'_> {
                     };
                     effects.push(Effect::SetVar { key, operation });
                 }
-                Action::Ctl(ctl) => effects.push(self.ctl(ctl, &site)?),
+                Action::Ctl(ctl) => effects.extend(self.ctl(ctl, &site)?),
                 Action::InitCol(_) => effects.push(Effect::InitCol),
                 // The starter's, lowered into the op by `rule`.
                 Action::Id(_)

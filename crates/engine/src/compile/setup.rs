@@ -32,7 +32,7 @@ use super::ir::{
 use super::lower::Placed;
 use super::tables::Tables;
 use crate::operator::{atoi, relative_change};
-use crate::seclang::{Ctl, Macro, RulePhase, Segment, Template, Variable};
+use crate::seclang::{Macro, RulePhase, Segment, Template, Variable};
 use crate::transform::to_lower;
 
 /// The `TX` collection as the setup rules leave it: lowercase key to value.
@@ -91,11 +91,7 @@ fn harmless(op: &Op, jumps: bool, tables: &Tables) -> bool {
                 && link.effects.iter().all(|effect| {
                     matches!(
                         effect,
-                        Effect::Ctl(
-                            Ctl::AuditEngine(_)
-                                | Ctl::ForceRequestBodyVariable(_)
-                                | Ctl::RequestBodyProcessor(_)
-                        )
+                        Effect::ForceRequestBodyVariable(_) | Effect::RequestBodyProcessor(_)
                     )
                 })
                 && match &link.matcher {
@@ -132,7 +128,9 @@ fn run(op: &Op, skips: bool, tx: &mut Snapshot, tables: &Tables) -> Option<()> {
             for effect in &link.effects {
                 match effect {
                     Effect::SetVar { key, operation } => set_var(*key, *operation, tx, tables)?,
-                    Effect::Ctl(_)
+                    Effect::RuleEngine(_)
+                    | Effect::RequestBodyProcessor(_)
+                    | Effect::ForceRequestBodyVariable(_)
                     | Effect::RemoveRules(_)
                     | Effect::RemoveTarget { .. }
                     | Effect::InitCol => return None,
