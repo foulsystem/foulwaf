@@ -280,6 +280,32 @@ fn a_chain_is_one_op() {
     assert_eq!(op.disposition, Disposition::Deny);
 }
 
+/// The op takes its metadata and log flags from the starter, so a link's would be dropped: refused at load (D2).
+#[test]
+fn a_chain_link_with_metadata_is_refused() {
+    for action in [
+        "msg:'x'",
+        "logdata:'x'",
+        "tag:'x'",
+        "severity:CRITICAL",
+        "ver:'x'",
+        "log",
+        "nolog",
+        "auditlog",
+        "noauditlog",
+    ] {
+        let error = build(&format!(
+            "SecRule ARGS \"@rx a\" \"id:1,phase:2,deny,chain\"\n\
+             SecRule ARGS \"@rx b\" \"{action}\"\n"
+        ))
+        .expect_err(action);
+        assert!(
+            matches!(error, CompileError::Invalid { line: 2, .. }),
+            "{action}: {error}"
+        );
+    }
+}
+
 #[test]
 fn block_takes_the_default_action_of_its_phase() {
     let denies = build(
