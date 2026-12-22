@@ -1,9 +1,6 @@
-# Vendored from Coraza (D5, D24): repo https://github.com/corazawaf/coraza, commit 4e7f9751 (v3.8.1-50-g4e7f9751),
-# path `coraza.conf-recommended`, with the body-intake hunks of v3.9.0 (D123): the Content-Type patterns of 1c07e42f
-# and ba122386, and rules 200004 and 200005 moved above 200002 by 0ffce83f; the multipart hunks (D128):
-# SecUploadFileLimit (e73e9f88), rule 200003's comment and logdata, rules 200007 (04591be4) and 200016 (bef516e3);
-# and the XML hunks of ec88d02b and 97009b7e (D126). Bump it with the oracle's Coraza pin (`oracle/go.mod`).
-# Everything below this comment is the stock file, byte for byte, but for those hunks.
+# Vendored from Coraza (D5, D24): repo https://github.com/corazawaf/coraza, tag v3.9.0 (c2d25b48), path
+# `coraza.conf-recommended`. Bump it with the oracle's Coraza pin (`oracle/go.mod`).
+# Everything below this comment is the stock file, byte for byte.
 # -- Rule engine initialization ----------------------------------------------
 
 # Enable Coraza, attaching it to every transaction.
@@ -12,6 +9,10 @@
 # only logging matched rules without performing disruptive actions.
 #
 SecRuleEngine DetectionOnly
+
+# Rules in every phase are logged and audited by default (log,auditlog,pass),
+# as in ModSecurity. Use nolog, or SecDefaultAction "phase:N,nolog,noauditlog,pass",
+# to silence a rule or a phase.
 
 # -- Performance optimizations -----------------------------------------------
 
@@ -34,6 +35,15 @@ SecRequestBodyAccess On
 # The content-type patterns below skip any leading non-letters (such as Unicode
 # spaces), as a backend trims them before choosing its parser.
 #
+# Deny several Content-Type headers.
+# Content-Type is a single-value header (RFC 9110, section 8.3). With several,
+# rules 200000 and 200001 below may select a body processor from a different
+# value than the one the backend parses. CRS covers this with rule 920620; this
+# rule protects deployments without CRS. Remove it only for a known client.
+#
+SecRule &REQUEST_HEADERS:Content-Type "@gt 1" \
+     "id:'200013',phase:1,t:none,deny,status:400,log,msg:'Multiple Content-Type request headers'"
+
 # Enable XML request body parser.
 # Initiate XML Processor in case of xml content-type
 #
@@ -55,12 +65,13 @@ SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
      "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enforces strict validation for requests whose URI could not be parsed
-# (for example, because it contains raw control bytes). This mainly affects
+# (for example, because it contains raw control bytes, or a raw "#"). This mainly affects
 # non-net/http integrations, as net/http servers already reject such URIs
 # with a 400 response before Coraza ever sees them.
 # Even when URI_PARSE_ERROR is flagged, QUERY_STRING/ARGS_GET are still
 # populated on a best-effort basis and REQUEST_URI_RAW always
-# holds the untouched URI regardless.
+# holds the untouched URI regardless. The flag is also set for a "scheme:rest"
+# target (no slash after the colon, other than CONNECT).
 #
 SecRule URI_PARSE_ERROR "@eq 1" \
     "id:'200009',phase:1,t:none,log,deny,status:400,msg:'URI failed to parse.'"
@@ -71,14 +82,14 @@ SecRequestBodyJsonDepthLimit 1024
 
 # Maximum number of arguments Coraza keeps from each source, counted
 # separately: the query string (ARGS_GET), the path (ARGS_PATH), and
-# urlencoded or JSON request bodies (ARGS_POST). JSON response bodies
+# urlencoded, multipart or JSON request bodies (ARGS_POST). JSON response bodies
 # (RESPONSE_ARGS) use the same limit, and so do XML request bodies (XML), whose
 # attribute values and text values share one count.
 # Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set. A dropped
 # request-body argument also sets REQBODY_ERROR. Rules 200002, 200004 and
 # 200005 below reject a request whose query, path or body arguments were
-# dropped. If legitimate requests send more values, raise this value rather
-# than removing those rules.
+# dropped; rule 200012 does the same for parsed responses. If legitimate
+# requests send more values, raise this value rather than removing those rules.
 SecArgumentsLimit 1000
 
 # Maximum number of file parts of a multipart request body that Coraza stores.
@@ -136,6 +147,22 @@ SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
 #
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+
+# Body processors do not decode the charset declared in the Content-Type, but
+# some backends do, so a form in another charset (for example EBCDIC) reaches
+# them as bytes the rules never saw. Rule 200010 denies a Content-Type that
+# declares a charset outside the list below; edit the list to suit your
+# application. Rule 200011 denies a charset declared twice, as backends
+# disagree about which declaration wins.
+#
+SecRule REQUEST_HEADERS:Content-Type "@rx charset" \
+    "id:'200010',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is not allowed.',logdata:'%{MATCHED_VAR}',severity:2,chain"
+    SecRule REQUEST_HEADERS:Content-Type "!@rx charset\s*=\s*\"?(?:utf-8|utf8|us-ascii|iso-8859-1|iso-8859-15|windows-1252)\"?\s*(?:;|$)" \
+        "t:none,t:lowercase"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
+    "id:'200011',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is declared more than once.',logdata:'%{MATCHED_VAR}',severity:2"
 
 # Enforces strict validation by default for what is accepted in the
 # multipart/form-data request body. If the rule below proves to be
@@ -201,6 +228,13 @@ SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
 SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" \
     "id:'200016',phase:2,t:none,log,deny,status:400, \
     msg:'Multipart: filename parameter inside a quoted part name'"
+
+# Rejects parsed (JSON) responses whose values past the limit were dropped from
+# RESPONSE_ARGS. The chain keeps it off transactions whose response was not parsed.
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200012',phase:4,t:none,log,deny,status:500, \
+    msg:'Argument limit reached; response rejected (RESPONSE_ARGS)',chain"
+    SecRule &RESPONSE_ARGS "@gt 0" "t:none"
 
 
 # -- Response body handling --------------------------------------------------
@@ -289,8 +323,9 @@ SecDataDir /tmp/
 
 # Configure the audit logging engine, which logs transaction details.
 # Possible values: On, Off, RelevantOnly
-# RelevantOnly logs the transactions marked by a matched rule with auditlog,
-# or relevant transaction based on response status (see SecAuditLogRelevantStatus).
+# RelevantOnly logs the transactions marked by a matched rule (every rule marks it unless
+# it carries noauditlog, or nolog without auditlog), or relevant transactions based on
+# response status (see SecAuditLogRelevantStatus).
 #
 SecAuditEngine RelevantOnly
 

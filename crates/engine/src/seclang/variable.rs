@@ -32,7 +32,7 @@ pub(crate) enum Variable {
     QueryString,
     RemoteAddr,
     ReqbodyError,
-    /// Read by a `%{reqbody_error_msg}` macro only: `third_party/coraza.conf-recommended:127`, the `logdata` of
+    /// Read by a `%{reqbody_error_msg}` macro only: `third_party/coraza.conf-recommended:149`, the `logdata` of
     /// rule 200002.
     ReqbodyErrorMsg,
     ReqbodyProcessor,
@@ -49,6 +49,7 @@ pub(crate) enum Variable {
     RequestProtocol,
     RequestUri,
     RequestUriRaw,
+    ResponseArgs,
     ResponseBody,
     ResponseHeaders,
     ResponseStatus,
@@ -127,6 +128,7 @@ const VARIABLES: &[(&str, Variable, Shape)] = &[
     ("REQUEST_PROTOCOL", V::RequestProtocol, Scalar),
     ("REQUEST_URI", V::RequestUri, Scalar),
     ("REQUEST_URI_RAW", V::RequestUriRaw, Scalar),
+    ("RESPONSE_ARGS", V::ResponseArgs, Collection),
     ("RESPONSE_BODY", V::ResponseBody, Scalar),
     ("RESPONSE_HEADERS", V::ResponseHeaders, Collection),
     ("RESPONSE_STATUS", V::ResponseStatus, Scalar),

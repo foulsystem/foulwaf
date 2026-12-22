@@ -28,19 +28,14 @@ import (
 const (
 	// corazaConf is a subset of `coraza.conf-recommended` (Coraza root), copied
 	// for the request side: body access, limits and rules 200000-200007,
-	// 200009 and 200016, in the file's order. The response, audit and data-dir directives
-	// are left out, since they cannot change a request's score, and
+	// 200009-200011, 200013 and 200016, in the file's order. The response
+	// rule 200012 and the response, audit and data-dir directives are left
+	// out, since they cannot change a request's score, and
 	// `SecRuleEngine On` stands where the file says `DetectionOnly`, as
 	// coraza-spoa has it after its Include (`example/coraza-spoa.yaml:24`).
 	//
-	// Ported from Coraza `coraza.conf-recommended` at v3.8.1+50 (`4e7f9751`),
-	// with the body-intake hunks of v3.9.0 (D123): the Content-Type patterns
-	// of `1c07e42f` and `ba122386`, and rules 200004 and 200005 moved above
-	// 200002 by `0ffce83f`; the multipart hunks (D128): SecUploadFileLimit
-	// (`e73e9f88`), rule 200003's logdata, rules 200007 (`04591be4`) and 200016
-	// (`bef516e3`); and the message of 200005 that `97009b7e` gives (D126).
-	// Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors,
-	// Apache-2.0 (D24).
+	// Ported from Coraza v3.9.0 `coraza.conf-recommended`. Copyright 2022
+	// Juan Pablo Tosso and the OWASP Coraza contributors, Apache-2.0 (D24).
 	corazaConf = `
 SecRuleEngine On
 SecRxPreFilter Off
@@ -52,6 +47,8 @@ SecRequestBodyLimit 13107200
 SecRequestBodyInMemoryLimit 131072
 SecRequestBodyLimitAction Reject
 
+SecRule &REQUEST_HEADERS:Content-Type "@gt 1" \
+     "id:'200013',phase:1,t:none,deny,status:400,log,msg:'Multiple Content-Type request headers'"
 SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*(?:application(?:/soap\+|/)|text/)xml" \
     "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
 SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
@@ -66,6 +63,14 @@ SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (request body)'"
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset" \
+    "id:'200010',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is not allowed.',logdata:'%{MATCHED_VAR}',severity:2,chain"
+    SecRule REQUEST_HEADERS:Content-Type "!@rx charset\s*=\s*\"?(?:utf-8|utf8|us-ascii|iso-8859-1|iso-8859-15|windows-1252)\"?\s*(?:;|$)" \
+        "t:none,t:lowercase"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
+    "id:'200011',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is declared more than once.',logdata:'%{MATCHED_VAR}',severity:2"
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.', \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \

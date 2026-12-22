@@ -1018,6 +1018,7 @@ fn a_request_without_a_body_has_the_body_defaults() {
 fn todo_response_variables_resolve_empty_because_phases_3_and_4_never_run() {
     // D4, D53: not a milestone; flip only if the response side is ever added.
     empty_collection(Variable::ResponseHeaders);
+    empty_collection(Variable::ResponseArgs);
     empty_scalar(Variable::ResponseBody, "");
     empty_scalar(Variable::ResponseStatus, "");
 }

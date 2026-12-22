@@ -25,7 +25,10 @@ type bodyRunner struct{}
 
 func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	var logged []int
-	directives := corazaConf
+	// Rule 200013 denies several Content-Type headers in phase 1; it is
+	// removed so that the processor chosen among them stays compared
+	// (`internal/corazawaf/transaction.go:464-488`).
+	directives := corazaConf + "SecRuleRemoveById 200013\n"
 	if req.Limit > 0 {
 		// `SecRequestBodyInMemoryLimit` may not exceed the limit
 		// (`internal/corazawaf/waf.go:476-484`).

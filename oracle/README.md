@@ -230,8 +230,11 @@ An error answers that line only; the process keeps serving. `kind`:
 Directives, in order (`harness/score.go`):
 
 1. A subset of `coraza.conf-recommended`, copied: the request side (body
-   access, body limits, rules 200000-200006 and 200009). Response, audit
-   and data-dir directives are left out; they cannot change a request's score.
+   access, body limits and its request rules, 200000-200007, 200009-200011,
+   200013 and 200016). The response rule 200012 and the response, audit and
+   data-dir directives are left out; they cannot change a request's score.
+   The body runner removes 200013, so that the processor chosen among several
+   `Content-Type` headers stays compared.
    `SecRuleEngine On` replaces `DetectionOnly`, as coraza-spoa does after its
    include (`example/coraza-spoa.yaml:24`).
 2. CRS's regression-test overrides (rule 900005 of
