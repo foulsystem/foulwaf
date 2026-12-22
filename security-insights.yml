@@ -155,6 +155,12 @@ repository:
         rulesets: [.github/zizmor.yml]
         integration: { adhoc: false, ci: true, release: false }
         results: {}
+      - name: poutine
+        type: SAST
+        comment: Workflow supply chain audits, in code scanning (lint-workflows.yml).
+        rulesets: [default]
+        integration: { adhoc: false, ci: true, release: false }
+        results: {}
       - name: OpenSSF Scorecard
         type: other
         comment: After each push to main and weekly, published and in code scanning (scorecard.yml, D76).
