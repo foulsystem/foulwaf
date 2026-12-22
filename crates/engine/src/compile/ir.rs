@@ -8,7 +8,7 @@ use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
 use crate::operator::{ByteRange, PhraseSet};
-use crate::seclang::{Ctl, IdRange, RuleId, RulePhase, Severity, Variable};
+use crate::seclang::{IdRange, RuleEngine, RuleId, RulePhase, Severity, Variable};
 
 /// Where a rule or one of its chain links was written, for errors and logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,9 +164,12 @@ pub(crate) enum Effect {
         key: TemplateId,
         operation: SetVar,
     },
-    /// A `ctl` that sets a mode or the body handling. The forms that remove rules or targets are lowered to
-    /// [`Effect::RemoveRules`] and [`Effect::RemoveTarget`] and never appear here.
-    Ctl(Ctl),
+    /// `ctl:ruleEngine`: the mode for the rest of the transaction.
+    RuleEngine(RuleEngine),
+    /// `ctl:requestBodyProcessor`: the processor, by name (D59).
+    RequestBodyProcessor(Box<str>),
+    /// `ctl:forceRequestBodyVariable` (D59).
+    ForceRequestBodyVariable(bool),
     /// `ctl:ruleRemoveById`, `ctl:ruleRemoveByTag`: the rules the transaction stops running (D64).
     RemoveRules(RuleSelector),
     /// `ctl:ruleRemoveTargetById`, `ctl:ruleRemoveTargetByTag`: the transaction stops reading `variable` (only the

@@ -7,7 +7,7 @@ use super::{Buffers, Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
 use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
-use crate::seclang::{Ctl, Variable};
+use crate::seclang::Variable;
 use crate::state::select::{Selected, Text};
 use crate::state::{Collections, State};
 use crate::transaction::Error;
@@ -319,8 +319,8 @@ fn run_effects<'a>(
             )?,
             // `ctl:ruleEngine` changes the mode for the rest of the transaction (`coraza
             // v3.9.0:internal/actions/ctl.go`, `ctlRuleEngine`). The body forms act on the body (D59); the forms
-            // that remove rules act on the overlay (D64). The rest, `auditEngine`, has no effect here (D58).
-            Effect::Ctl(Ctl::RuleEngine(mode)) => flow.rule_engine = *mode,
+            // that remove rules act on the overlay (D64).
+            Effect::RuleEngine(mode) => flow.rule_engine = *mode,
             Effect::RemoveRules(rules) => flow.overlay.remove_rules(rules),
             Effect::RemoveTarget {
                 rules,
@@ -330,16 +330,15 @@ fn run_effects<'a>(
                 .overlay
                 .remove_target(rules, *variable, selector.as_ref()),
             // `ctl.go:262-269`: only while the request headers are the last phase that ran.
-            Effect::Ctl(Ctl::RequestBodyProcessor(name)) => {
+            Effect::RequestBodyProcessor(name) => {
                 if flow.phase == PhaseSlot::RequestHeaders {
                     state.collections.set_body_processor(name);
                 }
             }
             // `ctl.go:212-224`: no phase guard.
-            Effect::Ctl(Ctl::ForceRequestBodyVariable(on)) => {
+            Effect::ForceRequestBodyVariable(on) => {
                 state.collections.force_body_variable(*on);
             }
-            Effect::Ctl(_) => {}
             Effect::InitCol => return Err(Error::InitCol { rule_id: op.id.0 }),
         }
     }

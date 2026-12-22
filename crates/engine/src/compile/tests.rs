@@ -761,6 +761,23 @@ fn constant_setup_rules_run_once_and_leave_the_program() {
     assert_eq!(tx, [("a", "5"), ("b", "5"), ("c", "3"), ("d", "7")]);
 }
 
+/// `ctl:auditEngine` has no effect (D58), so a setup rule that carries it is still pre-evaluated.
+#[test]
+fn a_ctl_audit_engine_does_not_end_the_setup_prefix() {
+    let program =
+        build("SecAction \"id:1,phase:1,pass,nolog,ctl:auditEngine=Off,setvar:tx.a=1\"\n")
+            .expect("compiles");
+    assert_eq!(program.compiled().stats.pre_evaluated, 1);
+    assert_eq!(ids(&program, 1), Vec::<u32>::new());
+    let tx: Vec<(&str, &str)> = program
+        .compiled()
+        .initial_tx
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(tx, [("a", "1")]);
+}
+
 #[test]
 fn a_rule_that_reads_the_request_ends_the_setup_prefix() {
     let program = build(
