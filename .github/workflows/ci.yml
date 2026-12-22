@@ -38,8 +38,9 @@ jobs:
       check-artifact-path: target/conformance-report.json
       check-artifact-name: conformance-report
       # Set, it blocks the recipe jobs' egress to rust-ci.yml's own endpoints and these (D94): Alpine's packages, which
-      # the musl build adds, and the audits that cargo-vet imports (supply-chain/config.toml).
-      allowed-endpoints: dl-cdn.alpinelinux.org:443 raw.githubusercontent.com:443
+      # the musl build adds, and what cargo-vet fetches: the imported audits (supply-chain/config.toml) and crates.io's
+      # API.
+      allowed-endpoints: cdn.alpinelinux.org:443 crates.io:443 raw.githubusercontent.com:443
 
   # The ruleset requires this job's status (`required`, from GitHub Actions). A skipped required check counts as
   # passed, so `always()`, and anything but success fails: a cancelled run included.
