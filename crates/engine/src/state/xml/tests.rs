@@ -4,7 +4,7 @@ use std::time::Instant;
 use super::tables::{AUTO_CLOSE, HTML_ENTITY};
 use super::{
     Cut, Decoder, Ending, Error, Limits, Parsed, Token, entity, in_character_range, is_name,
-    proc_inst, quote, read,
+    proc_inst, read,
 };
 use crate::deadline::{Deadline, STEPS};
 
@@ -469,8 +469,6 @@ fn a_declared_value_that_is_cut_or_invalid_is_quoted_byte_for_byte() {
         failure(b"<?xml encoding=\"UTF-8\xd7\"?><a/>"),
         "xml: encoding \"UTF-8\\xd7\" declared but Decoder.CharsetReader is nil"
     );
-    assert_eq!(quote(b"a\xe2\x82"), b"\"a\\xe2\\x82\"");
-    assert_eq!(quote(b"\xffb"), b"\"\\xffb\"");
 }
 
 #[test]
@@ -541,11 +539,4 @@ fn a_passed_deadline_ends_the_read_within_one_batch_of_tokens() {
         "{} values",
         parsed.content.len()
     );
-}
-
-#[test]
-fn quote_is_strconv_quote() {
-    assert_eq!(quote(b"a\"b\\c\n\xff"), b"\"a\\\"b\\\\c\\n\\xff\"");
-    assert_eq!(quote("é".as_bytes()), "\"é\"".as_bytes());
-    assert_eq!(quote(b"\x01"), b"\"\\x01\"");
 }

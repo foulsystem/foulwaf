@@ -137,6 +137,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn quote_is_strconv_quote() {
+        assert_eq!(quote(b"a\"b\\c\n\xff"), b"\"a\\\"b\\\\c\\n\\xff\"");
+        assert_eq!(quote("é".as_bytes()), "\"é\"".as_bytes());
+        assert_eq!(quote(b"\x01"), b"\"\\x01\"");
+        // A sequence the end cuts is quoted byte for byte.
+        assert_eq!(quote(b"a\xe2\x82"), b"\"a\\xe2\\x82\"");
+        assert_eq!(quote(b"\xffb"), b"\"\\xffb\"");
+    }
+
     /// An invalid byte is not space, and a cut multi-byte space is not either.
     #[test]
     fn trim_unicode_leaves_invalid_utf8_alone() {
