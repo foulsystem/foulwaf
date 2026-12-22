@@ -149,6 +149,14 @@ impl Variable {
             .find(|(_, variable, _)| *variable == self)
             .map_or("", |(name, ..)| name)
     }
+
+    /// Whether the variable is a collection, whose values each have a key (`coraza v3.9.0:internal/variables/
+    /// variablesmap.gen.go:244-318`, `CanBeSelected`, for the variables this engine has).
+    pub(crate) fn is_collection(self) -> bool {
+        VARIABLES
+            .iter()
+            .any(|(_, variable, shape)| *variable == self && *shape == Collection)
+    }
 }
 
 fn lookup(name: &str) -> Result<(Variable, Shape), Fault> {

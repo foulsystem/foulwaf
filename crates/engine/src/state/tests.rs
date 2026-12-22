@@ -858,7 +858,11 @@ fn first_value_follows_the_macro_expansion() {
     c.add_header(b"Host", b"example.com");
     c.add_post_argument(Cow::Borrowed(b""), Cow::Borrowed(b"nameless"));
     c.add_post_argument(Cow::Borrowed(b"Body"), Cow::Borrowed(b"3"));
-    c.record_match(Variable::Args, Cow::Borrowed(b"Foo"), Cow::Borrowed(b"1"));
+    c.record_match(
+        Variable::Args,
+        Some(Cow::Borrowed(b"Foo")),
+        Cow::Borrowed(b"1"),
+    );
     let read =
         |variable, key: Option<&[u8]>| c.first_value(variable, key).map(|value| text(&value));
     // Keyed: the first value under the key, whatever the case of the key.
@@ -908,7 +912,7 @@ fn a_match_sets_matched_var_and_its_name() {
     assert_eq!(one(&c, Variable::MatchedVar), "");
     c.record_match(
         Variable::Args,
-        Cow::Borrowed(b"Foo"),
+        Some(Cow::Borrowed(b"Foo")),
         Cow::Borrowed(b"attack"),
     );
     assert_eq!(one(&c, Variable::MatchedVar), "attack");
@@ -920,11 +924,7 @@ fn a_match_sets_matched_var_and_its_name() {
         out.first().and_then(|s| s.id)
     };
     let before = identity(&c);
-    c.record_match(
-        Variable::RequestMethod,
-        Cow::Borrowed(b""),
-        Cow::Owned(b"GET".to_vec()),
-    );
+    c.record_match(Variable::RequestMethod, None, Cow::Owned(b"GET".to_vec()));
     // The last match, under its own identity for the transform cache.
     assert_ne!(before, identity(&c));
     assert_eq!(one(&c, Variable::MatchedVar), "GET");
