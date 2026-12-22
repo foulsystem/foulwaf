@@ -54,7 +54,7 @@ mod tests {
             .then(|| captures.iter().map(<[u8]>::to_vec).collect())
     }
 
-    /// The `SpiderLabs` rows of `coraza 4e7f9751:internal/operators/testdata/rx.json`: (value, pattern, expected).
+    /// The `SpiderLabs` rows of `coraza v3.9.0:internal/operators/testdata/rx.json`: (value, pattern, expected).
     #[test]
     fn coraza_testdata() {
         let rows: [(&str, &str, bool); 18] = [

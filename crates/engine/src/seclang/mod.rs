@@ -6,7 +6,7 @@
 //! (D9). The AST owns its text, because an `Include`d file's bytes live only while the resolver's answer does; D51's
 //! borrowing is a rule for the request path, and this is the load path.
 //!
-//! Behaviour follows Coraza's parser (`coraza 4e7f9751:internal/seclang/parser.go:119-217` for lines and directives,
+//! Behaviour follows Coraza's parser (`coraza v3.9.0:internal/seclang/parser.go:136-296` for lines and directives,
 //! `rule_parser.go` for rules, `directives.go` for arguments), cited where each module takes a rule from it (D24).
 //!
 //! Where it deliberately differs from Coraza, D53 lists it. A source must be UTF-8 (Coraza reads any bytes, as Go

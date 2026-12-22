@@ -139,7 +139,7 @@ mod tests {
             .collect()
     }
 
-    /// `coraza 4e7f9751:internal/operators/testdata/pm.json`: (operand, value, expected).
+    /// `coraza v3.9.0:internal/operators/testdata/pm.json`: (operand, value, expected).
     #[test]
     fn coraza_testdata_pm() {
         let rows = [

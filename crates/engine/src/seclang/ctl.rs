@@ -1,8 +1,12 @@
 //! `ctl:` actions: only the exclusion surface of D2.
 //!
-//! The `name=value[;COLLECTION:key]` syntax follows `coraza 4e7f9751:internal/actions/ctl.go:406-423` (`parseCtl`;
-//! behaviour only, D24): the cut at `=` is `:407`, the cut at `;` is `:411`, the collection key is `:414`, and a key
-//! between slashes is a regular expression (`:419`, `internal/strings/strings.go:122`).
+//! The `name=value[;COLLECTION:key]` syntax follows `coraza v3.9.0:internal/actions/ctl.go:411-439` (`parseCtl`;
+//! behaviour only, D24): the cut at `=` is `:412`, the cut at `;` is `:416` (`ruleRemoveByTag` keeps its whole value,
+//! `:417-420`), the collection key is `:424-425`, and a key between slashes is a regular expression (`:432`,
+//! `internal/strings/strings.go:123-145`). Three v3.9.0 rules differ here, and no CRS rule or exclusion example meets
+//! them (D132): `ARGS:` names the empty-named variable there (`:429-431`) and is an error here; a `'quoted'` key
+//! loses its quotes here and keeps them there; a regex key with a `\xNN` byte escape above `\x7f` compiles as
+//! Latin-1 there (`:433`, `internal/strings/keyregex.go:13-78`).
 
 use super::Fault;
 use super::value::{AuditEngine, IdRange, RuleEngine, on_off};

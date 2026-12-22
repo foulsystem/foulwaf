@@ -2,12 +2,12 @@
 //!
 //! The [`Program`](crate::Program) is shared and never written to (D54), so a removal cannot edit it: it is recorded
 //! here, in the transaction, and the evaluator asks before it runs an op and before it reads a target. Coraza does
-//! the same, with the sets on its `Transaction` (`coraza 4e7f9751:internal/corazawaf/transaction.go:102-112`). A
+//! the same, with the sets on its `Transaction` (`coraza v3.9.0:internal/corazawaf/transaction.go:103-120`). A
 //! transaction that fires no such `ctl` holds two empty vectors, which allocate nothing, and each question is a
 //! length check on one of them (D7, D51).
 //!
 //! `ctl` names its rules by id range or by tag. Coraza resolves them against every loaded rule when the action runs
-//! (`internal/actions/ctl.go:160-180,279-316`); the program does not change, so the selector is kept as written and
+//! (`internal/actions/ctl.go:162-182,281-318`); the program does not change, so the selector is kept as written and
 //! resolved against each op when asked, with the same result.
 
 use crate::compile::ir::{Op, RuleSelector, Selector, Target};

@@ -1,12 +1,15 @@
 //! Directives: `SecRule`, `SecAction`, `SecMarker`, the exclusion directives and the engine knobs of D5.
 //!
-//! The rule line is cut as `coraza 4e7f9751:internal/seclang/rule_parser.go:460-491` does (`parseActionOperator`:
-//! variables up to the first space, `:463`; a double-quoted operator, `:470-479`; optional double-quoted actions,
-//! `:487-490`) with `cutQuotedString` (`:495-523`: a quote ends the operator unless an odd run of backslashes
-//! precedes it). The directive arguments follow `coraza v3.9.0:internal/seclang/directives.go` (behaviour only,
-//! D24): `SecRuleRemoveById` `:565-601`, `SecRuleUpdateTargetById` `:1543-1661`, `SecRuleUpdateActionById`
-//! `:1732-1861`, `SecRuleUpdateTargetByTag` `:1988-2013`, `SecDefaultAction` `:999-1007`, `SecMarker` `:113`, and
-//! `On`/`Off` as `parseBoolean` reads it, `:2199-2209`.
+//! The rule line is cut as `coraza v3.9.0:internal/seclang/rule_parser.go:586-624` does (`parseActionOperator`:
+//! variables up to the first space or tab, `:589`; a double-quoted operator, `:597-606`; optional double-quoted
+//! actions, `:614-622`) with `cutQuotedString` (`:627-655`: a quote ends the operator unless an odd run of
+//! backslashes precedes it). One difference no CRS rule meets: v3.9.0 refuses text after the first unescaped quote
+//! that closes the actions (`:618-621`), where the actions here run to the last quote.
+//!
+//! The directive arguments follow `coraza v3.9.0:internal/seclang/directives.go` (behaviour only, D24):
+//! `SecRuleRemoveById` `:565-601`, `SecRuleUpdateTargetById` `:1543-1661`, `SecRuleUpdateActionById` `:1732-1861`,
+//! `SecRuleUpdateTargetByTag` `:1988-2013`, `SecDefaultAction` `:999-1007`, `SecMarker` `:113`, and `On`/`Off` as
+//! `parseBoolean` reads it, `:2199-2209`.
 
 use super::Fault;
 use super::action::{self, Action};
