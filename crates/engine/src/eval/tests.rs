@@ -1504,3 +1504,15 @@ SecRule REQUEST_HEADERS:X-Original-URL "@beginsWith /admin" "id:9167012,phase:1,
     let verdict = run_request(rules, "GET", "/", &headers);
     assert_eq!(ids(&verdict), [9_167_010, 9_167_011, 9_167_012]);
 }
+
+/// `coraza v3.9.0:internal/corazawaf/transaction_repeated_headers_test.go`: phase 1 sees a payload split across two
+/// lines of one header whole, as a backend that joins them does (`transaction.go:1154-1157`).
+#[test]
+fn phase_1_sees_repeated_header_lines_joined() {
+    let rules = r#"
+SecRuleEngine On
+SecRule REQUEST_HEADERS:X-A "@streq a /*, */ b" "id:1,phase:1,pass,log"
+"#;
+    let headers = [("X-A", "a /*"), ("x-a", "*/ b")];
+    assert_eq!(ids(&run_request(rules, "GET", "/", &headers)), [1]);
+}

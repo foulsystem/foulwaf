@@ -338,6 +338,11 @@ impl<'a> Collections<'a> {
                 // `named.go:109-232`).
                 let aliases = names || target.selector.is_some();
                 push_entries(self.entries(source, aliases), names, &filter, out);
+                // The joined values of the repeated headers come after the lines, and are not counted
+                // (`coraza v3.9.0:internal/corazawaf/transaction.go:750-775`).
+                if matches!(source, Source::Headers) && !names && !target.count {
+                    push_entries(self.headers_joined.iter(), false, &filter, out);
+                }
             }
             Home::MatchedVars => push_matched(self.matched_vars.iter(), &filter, out),
             Home::LastMatch { name } => out.push(match self.matched_vars.last() {
