@@ -8,6 +8,7 @@ use std::time::Instant;
 use foulwaf_engine::{Connection, Program};
 
 use super::*;
+use crate::config::ConfigError;
 use crate::request::Evaluation;
 
 const WAIT: Duration = Duration::from_secs(10);
