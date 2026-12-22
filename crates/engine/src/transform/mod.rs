@@ -1,6 +1,6 @@
 //! The transformations, ported byte for byte from Coraza (D55).
 //!
-//! Each port is the Rust twin of one Go function of Coraza's `internal/transformations` at v3.8.1+50 (`4e7f9751`);
+//! Each port is the Rust twin of one Go function of Coraza's `internal/transformations` at v3.9.0;
 //! its file cites the Go file and lines. A port does not improve on the Go: where Coraza's behaviour is odd, ours is
 //! odd the same way, and a difference is a bug (D22). The differential tests (`tests/transform_parity.rs`) compare
 //! every transformation with Coraza's through the oracle.
@@ -276,7 +276,7 @@ pub(crate) fn apply_chain<'a>(chain: &[Transformation], input: &'a [u8]) -> Cow<
 }
 
 /// What `multiMatch` tries after the input: the value each step of `chain` changed, in order
-/// (`coraza 4e7f9751:internal/corazawaf/rule.go:748-765`). A step runs on the last value a step changed, or on the
+/// (`coraza v3.9.0:internal/corazawaf/rule.go:898-915`). A step runs on the last value a step changed, or on the
 /// input; one that leaves its flag unset is not collected, even if its bytes differ, and the next step does not see
 /// them.
 #[must_use]

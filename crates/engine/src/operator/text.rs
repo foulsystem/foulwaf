@@ -1,6 +1,6 @@
 //! The string operators, byte-wise.
 //!
-//! Each follows its Go twin at `coraza 4e7f9751:internal/operators/` (behaviour only, D24); `data` is the expanded
+//! Each follows its Go twin at `coraza v3.9.0:internal/operators/` (behaviour only, D24); `data` is the expanded
 //! operand and `value` the transformed value the rule inspects.
 
 use crate::compile::ir::TextOperator;
@@ -10,8 +10,8 @@ use crate::compile::ir::TextOperator;
 /// | operator | holds when | Coraza |
 /// |---|---|---|
 /// | `@streq` | `value == operand` | `streq.go:45-48` |
-/// | `@within` | the operand contains the value: the value is the needle | `within.go:48-51` |
-/// | `@contains` | the value contains the operand | `contains.go:49-52` |
+/// | `@within` | the operand contains the value: the value is the needle | `within.go:46-49` |
+/// | `@contains` | the value contains the operand | `contains.go:47-50` |
 /// | `@beginsWith` | the value starts with the operand | `begins_with.go:49-52` |
 /// | `@endsWith` | the value ends with the operand | `ends_with.go:49-52` |
 ///
@@ -42,8 +42,9 @@ mod tests {
         compare(operator, value.as_bytes(), operand.as_bytes())
     }
 
-    /// The `SpiderLabs` rows of `coraza 4e7f9751:internal/operators/testdata/{streq,within,contains,beginsWith,endsWith}.json`:
-    /// (value, operand, expected).
+    /// The `SpiderLabs` rows of
+    /// `coraza v3.9.0:internal/operators/testdata/{streq,within,contains,beginsWith,endsWith}.json`: (value, operand,
+    /// expected).
     #[test]
     fn coraza_testdata() {
         type Rows<'a> = &'a [(&'a str, &'a str, bool)];
@@ -130,7 +131,7 @@ mod tests {
         assert!(run(TextOperator::Streq, "", ""));
     }
 
-    /// `within.go:48-51`: `strings.Contains(data, value)`. `ModSecurity`'s orientation: the operand is the list.
+    /// `within.go:46-49`: `containsLinear(data, value)`. `ModSecurity`'s orientation: the operand is the list.
     #[test]
     fn within_searches_the_value_in_the_operand() {
         assert!(run(TextOperator::Within, "GET", "GET HEAD POST"));

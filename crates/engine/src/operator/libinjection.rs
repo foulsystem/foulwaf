@@ -4,7 +4,7 @@
 //!
 //! - `@detectSQLi` (`coraza 4e7f9751:internal/operators/detect_sqli.go:40-47`): `libinjection.IsSQLi(value)`; on a
 //!   match it also does `tx.CaptureField(0, fingerprint)`, which writes `TX:0` when the rule has `capture`
-//!   (`internal/corazawaf/transaction.go:465-475`). [`detect_sqli`] returns the fingerprint for that.
+//!   (`coraza v3.9.0:internal/corazawaf/transaction.go:538-548`). [`detect_sqli`] returns the fingerprint for that.
 //! - `@detectXSS` (`detect_xss.go:40-42`): `libinjection.IsXSS(value)`, a verdict only, with no capture.
 //!
 //! Coraza calls `corazawaf/libinjection-go` v0.3.7, a Go port of libinjection; the Rust crate ports the C library
