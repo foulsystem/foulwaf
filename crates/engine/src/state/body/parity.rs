@@ -5,7 +5,8 @@
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
 //! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:1163-1170`). Both run
 //! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rule 200000 chooses
-//! `XML`, 200001 and 200006 choose `JSON`, 200005 and 200002 deny on the argument limit and on a body error. For `XML`
+//! `XML`, 200001 and 200006 choose `JSON`, 200005 and 200002 deny on the argument limit and on a body error, 200010
+//! and 200011 on the charset. For `XML`
 //! the two collections `XML://@*` and `XML:/*` are compared too, in order.
 //!
 //! 1. every request of the CRS regression suite that has a body, as the runner sends it;
@@ -127,6 +128,8 @@ const CONTENT_TYPES: &[&[&[u8]]] = &[
     &[b"application/x-www-form-urlencoded"],
     &[b"application/x-www-form-urlencoded"],
     &[b"Application/X-WWW-Form-Urlencoded; charset=UTF-8"],
+    &[b"application/x-www-form-urlencoded; charset=\"utf-7\""],
+    &[b"application/x-www-form-urlencoded; charset=utf-8; charset=utf-8"],
     &[b"  application/x-www-form-urlencoded"],
     &[b"\xc2\xa0application/x-www-form-urlencoded"],
     &[b"\xe3\x80\x80\xe2\x80\xa8application/x-www-form-urlencoded"],
@@ -167,8 +170,10 @@ impl Rng {
     }
 }
 
-/// The request side of `coraza.conf-recommended` that reads and sets what the processors do (the oracle's copy of
-/// the file is `oracle/harness/score.go`).
+/// The request side of `coraza.conf-recommended` that reads and sets what the processors do, and the charset rules
+/// 200010 and 200011 that deny on the `Content-Type` the corpora send (the oracle's copy of the file is
+/// `oracle/harness/score.go`; its body runner removes rule 200013, so that requests with several `Content-Type`
+/// headers still reach the processors).
 const RULES: &str = r#"
 SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*(?:application(?:/soap\+|/)|text/)xml" \
     "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
@@ -180,6 +185,14 @@ SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (request body)'"
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset" \
+    "id:'200010',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is not allowed.',logdata:'%{MATCHED_VAR}',severity:2,chain"
+    SecRule REQUEST_HEADERS:Content-Type "!@rx charset\s*=\s*\"?(?:utf-8|utf8|us-ascii|iso-8859-1|iso-8859-15|windows-1252)\"?\s*(?:;|$)" \
+        "t:none,t:lowercase"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
+    "id:'200011',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is declared more than once.',logdata:'%{MATCHED_VAR}',severity:2"
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.'"
 "#;

@@ -205,7 +205,7 @@ const fn home(variable: Variable) -> Home {
         V::MultipartFilenameCharset => entries(Source::FilenameCharsets, false),
         V::Tx => Home::Tx,
         V::ArgsCombinedSize => Home::ArgsCombinedSize,
-        V::ResponseHeaders => Home::Absent,
+        V::ResponseArgs | V::ResponseHeaders => Home::Absent,
         V::ArgumentsLimitReached
         | V::FilesCombinedSize
         | V::InboundDataError
