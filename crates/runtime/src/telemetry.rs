@@ -110,9 +110,10 @@ impl Counters {
         counter!("foulwaf_errors_total", "kind" => failure.kind()).increment(1);
     }
 
-    /// A request of `application` that a failure ended before any finished transaction counted it: the failure, and
-    /// the transaction with the `error` or `expired` outcome.
-    pub(crate) fn failed_transaction(&self, failure: &Failure, application: &str) {
+    /// A request of `application` that a failure ended before any finished transaction counted it, `took` since it
+    /// arrived: the failure, the transaction with the `error` or `expired` outcome, and `handle_spoe_duration_seconds`
+    /// with `result="error"`, which coraza-spoa records for every message (`internal/agent.go:68-71`).
+    pub(crate) fn failed_transaction(&self, failure: &Failure, application: &str, took: Duration) {
         self.failure(failure);
         let outcome = match failure {
             Failure::Expired => "expired",
@@ -126,6 +127,13 @@ impl Counters {
             "suspicious" => "false",
         )
         .increment(1);
+        histogram!(
+            "foulwaf_handle_spoe_duration_seconds",
+            "application" => application.to_owned(),
+            "phase" => "request",
+            "result" => "error",
+        )
+        .record(took.as_secs_f64());
     }
 
     /// An evaluation of `application` that passed its deadline (D85).
@@ -197,7 +205,8 @@ impl ReloadResult {
 ///
 /// `outcome` is the `answer`: `deny` when it denies, `error` when it is an error (a timeout under `on_timeout:
 /// error`, D85) and `allow` otherwise. The engine's interruption carries no action, so `drop` and `redirect` do not
-/// exist here. `mode` is `detect_only` when the engine ended the transaction under `DetectionOnly`. `suspicious` is
+/// exist here. `handle_spoe_duration_seconds` labels the same answer `interrupted`, `error` or `success`, as
+/// coraza-spoa does (`internal/agent.go:68`, `:125`, `:131`). `mode` is `detect_only` when the engine ended the transaction under `DetectionOnly`. `suspicious` is
 /// an allowed request with a positive score the engine would not have denied: the engine does not expose CRS's
 /// threshold.
 pub(crate) fn transaction(
@@ -207,15 +216,16 @@ pub(crate) fn transaction(
     waited: Duration,
 ) {
     let verdict = &evaluation.verdict;
-    let (outcome, suspicious) = match answer {
+    let (outcome, result, suspicious) = match answer {
         Ok(Summary {
             denial: Some(_), ..
-        }) => ("deny", false),
+        }) => ("deny", "interrupted", false),
         Ok(_) => (
             "allow",
+            "success",
             verdict.blocking_anomaly_score > 0 && verdict.would_interrupt.is_none(),
         ),
-        Err(_) => ("error", false),
+        Err(_) => ("error", "error", false),
     };
     let mode = if verdict.rule_engine == RuleEngine::DetectionOnly {
         "detect_only"
@@ -260,27 +270,25 @@ pub(crate) fn transaction(
         "foulwaf_handle_spoe_duration_seconds",
         "application" => application.to_owned(),
         "phase" => "request",
-        "result" => outcome,
+        "result" => result,
     )
     .record((waited + evaluation.total()).as_secs_f64());
 }
 
-/// The severity as coraza-spoa labels it: Go's `RuleSeverity.String()`, upper case.
-pub(crate) fn severity_name(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Emergency => "EMERGENCY",
-        Severity::Alert => "ALERT",
-        Severity::Critical => "CRITICAL",
-        Severity::Error => "ERROR",
-        Severity::Warning => "WARNING",
-        Severity::Notice => "NOTICE",
-        Severity::Info => "INFO",
-        Severity::Debug => "DEBUG",
-    }
-}
-
+/// The severity as coraza-spoa labels it: Go's `RuleSeverity.String()` (coraza v3.8.1, `types/severity.go:52-72`),
+/// lower case, and `unknown` for a rule with none.
 fn severity(rule: &MatchedRule) -> &'static str {
-    rule.severity.map_or("UNSET", severity_name)
+    match rule.severity {
+        Some(Severity::Emergency) => "emergency",
+        Some(Severity::Alert) => "alert",
+        Some(Severity::Critical) => "critical",
+        Some(Severity::Error) => "error",
+        Some(Severity::Warning) => "warning",
+        Some(Severity::Notice) => "notice",
+        Some(Severity::Info) => "info",
+        Some(Severity::Debug) => "debug",
+        None => "unknown",
+    }
 }
 
 /// Sets `foulwaf_ruleset_info{application,sha256}` to `1` for the programs now active, and to `0` for the ones a
@@ -393,20 +401,33 @@ mod tests {
             Gauge::noop()
         }
 
-        fn register_histogram(&self, _: &Key, _: &Metadata<'_>) -> Histogram {
+        fn register_histogram(&self, key: &Key, _: &Metadata<'_>) -> Histogram {
+            let mut labels: Vec<String> = key
+                .labels()
+                .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
+                .collect();
+            labels.sort();
+            self.0
+                .borrow_mut()
+                .push(format!("{}{{{}}}", key.name(), labels.join(",")));
             Histogram::noop()
         }
     }
 
-    /// The `foulwaf_transactions_total` counters `record` registers.
-    fn transactions(record: impl FnOnce()) -> Vec<String> {
+    /// What `record` registers whose name starts with `prefix`.
+    fn registered(prefix: &str, record: impl FnOnce()) -> Vec<String> {
         let spy = Spy::default();
         with_local_recorder(&spy, record);
         spy.0
             .into_inner()
             .into_iter()
-            .filter(|name| name.starts_with("foulwaf_transactions_total"))
+            .filter(|name| name.starts_with(prefix))
             .collect()
+    }
+
+    /// The `foulwaf_transactions_total` counters `record` registers.
+    fn transactions(record: impl FnOnce()) -> Vec<String> {
+        registered("foulwaf_transactions_total", record)
     }
 
     /// A job dropped after `queue_timeout` is a transaction of its own outcome, not an `error`.
@@ -414,15 +435,36 @@ mod tests {
     fn an_expired_job_is_counted_as_a_transaction_with_the_expired_outcome() {
         let counters = Counters::default();
         assert_eq!(
-            transactions(|| counters.failed_transaction(&Failure::Expired, "main")),
+            transactions(|| counters.failed_transaction(&Failure::Expired, "main", Duration::ZERO)),
             [
                 "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"expired\",suspicious=\"false\"}"
             ]
         );
         assert_eq!(
-            transactions(|| counters.failed_transaction(&Failure::QueueFull, "main")),
+            transactions(|| counters.failed_transaction(
+                &Failure::QueueFull,
+                "main",
+                Duration::ZERO
+            )),
             [
                 "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"error\",suspicious=\"false\"}"
+            ]
+        );
+    }
+
+    /// coraza-spoa times every message, the failed ones as `result="error"` (`internal/agent.go:68-71`).
+    #[test]
+    fn a_failed_request_is_timed_as_an_error() {
+        let counters = Counters::default();
+        assert_eq!(
+            registered("foulwaf_handle_spoe_duration_seconds", || counters
+                .failed_transaction(
+                    &Failure::Expired,
+                    "main",
+                    Duration::from_millis(5)
+                )),
+            [
+                "foulwaf_handle_spoe_duration_seconds{application=\"main\",phase=\"request\",result=\"error\"}"
             ]
         );
     }

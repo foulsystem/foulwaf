@@ -157,7 +157,7 @@ fn the_runtime_records_the_metrics_of_d32() {
     );
     assert_eq!(
         count(&format!(
-            "foulwaf_rule_matches_total{{{main},rule_id=\"942100\",severity=\"CRITICAL\"}}"
+            "foulwaf_rule_matches_total{{{main},rule_id=\"942100\",severity=\"critical\"}}"
         )),
         Some(1)
     );
@@ -173,7 +173,7 @@ fn the_runtime_records_the_metrics_of_d32() {
     );
     assert_eq!(
         count(&format!(
-            "foulwaf_handle_spoe_duration_seconds{{{main},phase=\"request\",result=\"deny\"}}"
+            "foulwaf_handle_spoe_duration_seconds{{{main},phase=\"request\",result=\"interrupted\"}}"
         )),
         Some(1)
     );

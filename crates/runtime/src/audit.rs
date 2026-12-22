@@ -9,13 +9,13 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use foulwaf_engine::{Interruption, Verdict};
+use foulwaf_engine::{Interruption, Severity, Verdict};
 use serde::Serialize;
 
 use crate::request::{Evaluation, Failure, Request, Summary};
 use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use crate::sync::thread::{self, JoinHandle};
-use crate::telemetry::{Counters, severity_name};
+use crate::telemetry::Counters;
 
 /// The sending end of the audit channel; cheap to clone, one per evaluation thread.
 #[derive(Clone, Debug)]
@@ -235,6 +235,20 @@ pub(crate) fn line(
     bytes
 }
 
+/// The severity as the audit line spells it: upper case. The metric label is lower case, as coraza-spoa's (D32).
+fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Emergency => "EMERGENCY",
+        Severity::Alert => "ALERT",
+        Severity::Critical => "CRITICAL",
+        Severity::Error => "ERROR",
+        Severity::Warning => "WARNING",
+        Severity::Notice => "NOTICE",
+        Severity::Info => "INFO",
+        Severity::Debug => "DEBUG",
+    }
+}
+
 fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
@@ -271,7 +285,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use foulwaf_engine::{Connection, MatchedRule, Phase, Severity};
+    use foulwaf_engine::{Connection, MatchedRule, Phase};
 
     use super::*;
     use crate::request::Denial;
