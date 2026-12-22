@@ -43,8 +43,11 @@ pub(crate) struct CacheIdx(Entry);
 #[derive(Debug)]
 pub(crate) struct TransformCache {
     entries: HashMap<(TransformationChainId, ValueId), Entry>,
-    /// The results that differ from their input, in the order they were made.
-    stored: Vec<Box<[u8]>>,
+    /// The results that differ from their input, in the order they were made. A `Vec<u8>` keeps the spare capacity
+    /// its transform left (a `Rewriter` result up to twice its length, `base64_decode` its input's) for the
+    /// transaction: the bytes allocated fall, but the peak of one transaction can rise, which gungraun's total does
+    /// not show.
+    stored: Vec<Vec<u8>>,
 }
 
 /// The (chain, value) pairs the cache holds before its map grows: the most a table of 128 buckets takes, 7/8 of them.
@@ -86,7 +89,7 @@ impl TransformCache {
             Cow::Borrowed(bytes) if std::ptr::eq(bytes, input) => Entry::Same,
             changed => {
                 let position = self.stored.len();
-                self.stored.push(changed.into_owned().into_boxed_slice());
+                self.stored.push(changed.into_owned());
                 Entry::Stored(position)
             }
         };
@@ -100,7 +103,7 @@ impl TransformCache {
         match idx.0 {
             Entry::Same => None,
             Entry::Stored(position) => {
-                Some(self.stored.get(position).map_or_default(|bytes| &**bytes))
+                Some(self.stored.get(position).map_or_default(Vec::as_slice))
             }
         }
     }
