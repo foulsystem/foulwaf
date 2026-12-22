@@ -1,5 +1,5 @@
 //! The request body through the public API (D59): limits, processor selection by header and by `ctl`, and what rules
-//! see. Expectations cite Coraza (`coraza 4e7f9751:path:line`) or D59.
+//! see. Expectations cite Coraza (`coraza v3.9.0:path:line`) or D59.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -137,7 +137,7 @@ fn ctl_request_body_processor_in_phase_1_chooses_urlencoded() {
     assert_eq!(ids(&verdict), [2, 1]);
 }
 
-/// `ctl.go:260-267`: after phase 1 the form does nothing. Here the ctl runs in phase 2, which is too late for a
+/// `ctl.go:262-268`: after phase 1 the form does nothing. Here the ctl runs in phase 2, which is too late for a
 /// body already parsed.
 #[test]
 fn ctl_request_body_processor_after_phase_1_does_nothing() {
@@ -217,8 +217,8 @@ fn a_truncated_body_sets_inbound_data_error_and_trips_no_body_error_rule() {
     assert_eq!(verdict.interruption, None);
 }
 
-/// Coraza sets its own flag past the access check (`transaction.go:965-967`, `:993`), so without body access a truncated body
-/// sets none, and rule 200003 does not trip (D59).
+/// Coraza sets its own flag past the access check (`transaction.go:1214-1216`, `:1242`), so without body access a
+/// truncated body sets none, and rule 200003 does not trip (D59).
 #[test]
 fn a_truncated_body_without_request_body_access_trips_no_rule() {
     let program = program(BODY_ERROR_RULES);
@@ -227,7 +227,7 @@ fn a_truncated_body_without_request_body_access_trips_no_rule() {
 }
 
 /// `Reject` (the default): the chunk that reaches the limit is refused, and phase 2 returns the 413 interruption of
-/// no rule (`transaction.go:948-955`).
+/// no rule (`transaction.go:1163-1170`).
 #[test]
 fn reject_interrupts_with_413_and_no_rule() {
     let program = program(&format!(
@@ -298,7 +298,7 @@ const REJECTED: Interruption = Interruption {
     phase: Phase::RequestBody,
 };
 
-/// D92: under `Reject` the size the client sent is judged as a chunk is (`transaction.go:992`, `>=`): at the limit the
+/// D92: under `Reject` the size the client sent is judged as a chunk is (`transaction.go:1241`, `>=`): at the limit the
 /// body is refused with 413 and phase 2 does not run; one byte under, and the flag alone.
 #[test]
 fn a_truncated_body_whose_size_reaches_the_limit_under_reject_interrupts_with_413() {
@@ -435,7 +435,7 @@ fn a_size_reported_after_phase_2_is_ignored() {
     assert_eq!(verdict.interruption, Some(rule));
 }
 
-/// D92: without `SecRequestBodyAccess On` Coraza returns before its limit (`transaction.go:965-967`): nothing is
+/// D92: without `SecRequestBodyAccess On` Coraza returns before its limit (`transaction.go:1214-1216`): nothing is
 /// refused or flagged, and with `SecRuleEngine Off` the engine does nothing at all.
 #[test]
 fn a_truncated_body_past_the_limit_is_ignored_without_access_or_with_the_engine_off() {
@@ -469,7 +469,7 @@ fn process_partial_inspects_what_fits() {
     assert_eq!(verdict.interruption, None);
 }
 
-/// `waf.go:457-463`: a limit of 0 or past 1 GiB does not load.
+/// `waf.go:467-473`: a limit of 0 or past 1 GiB does not load.
 #[test]
 fn a_body_limit_coraza_refuses_does_not_compile() {
     for limit in ["0", "1073741825"] {
@@ -492,7 +492,7 @@ fn a_body_limit_coraza_refuses_does_not_compile() {
 }
 
 /// Rule 920539 (`REQUEST-920-PROTOCOL-ENFORCEMENT.conf`, phase 2): once the body is JSON, `ctl:ruleRemoveById`
-/// takes 920540 out, which runs after it in the same phase (`rulegroup.go:206-218`).
+/// takes 920540 out, which runs after it in the same phase (`rulegroup.go:303-318`).
 #[test]
 fn ctl_rule_remove_by_id_in_phase_2_follows_the_json_body_processor() {
     let program = program(&format!(

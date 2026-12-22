@@ -8,7 +8,7 @@
 //! # One op
 //!
 //! An op is a rule with its chain folded. Its links run in order, and every one must match
-//! (`coraza 4e7f9751:internal/corazawaf/rule.go:363-388`). A link visits its targets in order, and for each target:
+//! (`coraza v3.9.0:internal/corazawaf/rule.go:406-431`). A link visits its targets in order, and for each target:
 //!
 //! 1. **select** the values (a shared borrow of the collections);
 //! 2. **transform** each through the cache, then **match** it, still on borrowed bytes; a value that matches is
@@ -16,24 +16,24 @@
 //! 3. the borrow ends, and each hit is **replayed** in value order: captures, `MATCHED_VAR*`, then the link's
 //!    effects (`setvar`, `ctl`), then, for a one-link rule, the message.
 //!
-//! So actions run once per matched value (`rule.go:296-317`, `matchVariable` runs the actions of every match), where
+//! So actions run once per matched value (`rule.go:332-355`, `matchVariable` runs the actions of every match), where
 //! parapet runs them once per rule; `tests::each_matched_value_runs_the_actions` is the regression. They run even when
 //! a later link of the chain fails, as Coraza's do. What runs only once, and only when the whole chain matched, is
-//! the disruptive part: `deny`, `skipAfter` and the matched-rule record (`rule.go:401-422`, "disruptive actions and
+//! the disruptive part: `deny`, `skipAfter` and the matched-rule record (`rule.go:444-466`, "disruptive actions and
 //! flow only by parent rules").
 //!
 //! # One phase
 //!
-//! Ops run in order (`rulegroup.go:184-312`). A skip is a count of ops to advance, never zero, so a jump cannot go
+//! Ops run in order (`rulegroup.go:213-354`). A skip is a count of ops to advance, never zero, so a jump cannot go
 //! back (`skipAfter` is compiled to one, D54). Before each op the loop stops if the request is interrupted, except
-//! in the logging phase (`:188`); `MATCHED_VARS` is emptied (`:281-283`); after it, the loop stops if
-//! `ctl:ruleEngine=Off` ran (`:305-311`).
+//! in the logging phase (`:217`); `MATCHED_VARS` is emptied (`:323-325`); after it, the loop stops if
+//! `ctl:ruleEngine=Off` ran (`:347-353`).
 //!
 //! # Removals
 //!
 //! `ctl:ruleRemoveById` and `ByTag` act on the ops not run yet: the rest of the phase and the later phases, as the
-//! check at `rulegroup.go:206-218` is made for each rule when its turn comes. `ctl:ruleRemoveTargetById` and
-//! `ByTag` act on the links not evaluated yet, the later links of the same chain included (`rule.go:237`). Both are
+//! check at `rulegroup.go:303-318` is made for each rule when its turn comes. `ctl:ruleRemoveTargetById` and
+//! `ByTag` act on the links not evaluated yet, the later links of the same chain included (`rule.go:272`). Both are
 //! recorded in the transaction's [`Overlay`](overlay::Overlay), never in the program (D64).
 //!
 //! # Not here
@@ -179,10 +179,10 @@ impl Flow {
     }
 
     /// The body reached `SecRequestBodyLimit` and the limit action is `Reject`: status 413, no rule
-    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:948-955`), interrupted as a rule's `deny` is. With the
-    /// engine `On` nothing else runs in phase 2 (D59). Under `DetectionOnly` it is only recorded, as `deny` is: Coraza's
-    /// `setAndReturnBodyLimitInterruption` checks no mode, and this engine does, so that `DetectionOnly` never blocks
-    /// (D92).
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:1163-1170`, `:1241-1245`), interrupted as a rule's `deny` is.
+    /// With the engine `On` nothing else runs in phase 2 (D59). Under `DetectionOnly` it is only recorded, as `deny`
+    /// is: Coraza's `setAndReturnBodyLimitInterruption` checks no mode, and this engine does, so that `DetectionOnly`
+    /// never blocks (D92).
     pub(crate) fn reject_body(&mut self) {
         self.interrupt(Interruption {
             rule_id: 0,
@@ -191,7 +191,7 @@ impl Flow {
         });
     }
 
-    /// `Transaction.Interrupt` (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-353`): with the engine `On` the
+    /// `Transaction.Interrupt` (`coraza v3.9.0:internal/corazawaf/transaction.go:375-388`): with the engine `On` the
     /// interruption stands, and a later one replaces it; under `DetectionOnly` the first is kept and nothing stops;
     /// `Off` keeps none.
     fn interrupt(&mut self, interruption: Interruption) {
@@ -243,7 +243,7 @@ fn run_ops<'a>(
         if flow.deadline.check() {
             return Err(Stop::DeadlineExceeded);
         }
-        // `rulegroup.go:206-218`: a removed rule is skipped before anything of it runs, so it does not empty
+        // `rulegroup.go:303-318`: a removed rule is skipped before anything of it runs, so it does not empty
         // `MATCHED_VARS` and its `skipAfter` does not jump.
         if flow.overlay.removes(op) {
             next = next.saturating_add(1);
@@ -259,7 +259,7 @@ fn run_ops<'a>(
     Ok(())
 }
 
-/// The message a rule matched with, picked among its matches (`transaction.go:621-628`: the first match whose
+/// The message a rule matched with, picked among its matches (`transaction.go:709-716`: the first match whose
 /// message is not empty gives both).
 #[derive(Debug, Default)]
 struct Picked {
@@ -278,7 +278,7 @@ fn eval_op<'a>(
     let single = op.links.len() == 1;
     let mut picked = Picked::default();
     for (position, link) in op.links.iter().enumerate() {
-        // `rule.go:366-372`: a link before this one turned the engine off, so the chain does not go on. A link that
+        // `rule.go:409-415`: a link before this one turned the engine off, so the chain does not go on. A link that
         // turns it off as the last one still matched.
         if position > 0 && flow.rule_engine == RuleEngine::Off {
             return Ok(None);
@@ -289,7 +289,7 @@ fn eval_op<'a>(
         }
     }
     if !single && op.log {
-        // `rule.go:390-399`: a chain's message is expanded once, after its last link, from what that link matched.
+        // `rule.go:433-442`: a chain's message is expanded once, after its last link, from what that link matched.
         pick_message(compiled, op, state, flow, &mut picked)?;
     }
     if op.disposition == Disposition::Deny {

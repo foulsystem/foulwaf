@@ -3,7 +3,7 @@
 //!
 //! Eleven corpora go to both engines as one POST each, driven through a real [`Transaction`] on one side and the oracle
 //! on the other, and the same things are compared: the processor chosen, `ARGS_POST`, `REQUEST_BODY` and its length,
-//! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:948-955`). Both run
+//! the error and limit flags, and the interruption, in full: rule id and status (`transaction.go:1163-1170`). Both run
 //! the request side of `coraza.conf-recommended` that chooses the processor and reads the flags: rule 200000 chooses
 //! `XML`, 200001 and 200006 choose `JSON`, 200005 and 200002 deny on the argument limit and on a body error. For `XML`
 //! the two collections `XML://@*` and `XML:/*` are compared too, in order.
@@ -120,7 +120,7 @@ const TOKENS: &[&[u8]] = &[
 ];
 
 /// The `Content-Type` headers the random requests send, each as the list of its values in order: what selects the
-/// processor, and what does not. Only the first of several selects it (`transaction.go:395-415`); `\xc2\xa0` is
+/// processor, and what does not. Only the first of several selects it (`transaction.go:464-488`); `\xc2\xa0` is
 /// U+00A0, `\xe3\x80\x80` U+3000 and `\xe2\x80\xa8` U+2028: space to `strings.TrimSpace`, though not to ASCII.
 const CONTENT_TYPES: &[&[&[u8]]] = &[
     &[b"application/x-www-form-urlencoded"],

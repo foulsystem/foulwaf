@@ -70,7 +70,7 @@ impl<'a> State<'a> {
     /// defaults, and `REMOTE_ADDR` is the client's.
     ///
     /// `argument_limit` is `SecArgumentsLimit`, which is 1000 when the configuration does not set it
-    /// (`coraza 4e7f9751:internal/corazawaf/waf.go:377`); `body` is what the `SecRequestBody*` directives say.
+    /// (`coraza v3.9.0:internal/corazawaf/waf.go:386`); `body` is what the `SecRequestBody*` directives say.
     pub(crate) fn new(
         snapshot: &'a Snapshot,
         connection: &Connection,
@@ -247,7 +247,8 @@ impl<'a> Collections<'a> {
     }
 
     /// Empties `MATCHED_VARS`: Coraza does it once before each rule, when the previous one left something
-    /// (`rulegroup.go:281-282`), not before each link of a chain. `MATCHED_VAR` and `MATCHED_VAR_NAME` stay.
+    /// (`coraza v3.9.0:internal/corazawaf/rulegroup.go:323-324`), not before each link of a chain. `MATCHED_VAR` and
+    /// `MATCHED_VAR_NAME` stay.
     pub(crate) fn reset_matched_vars(&mut self) {
         self.matched_vars.clear();
     }
