@@ -913,15 +913,31 @@ mod properties {
         }
 
         /// The entries `json.rs` documents: the path as the name, a string unescaped, `null` as nothing, the rest as
-        /// written, and after the elements of an array that has some, its length under its own path.
+        /// written, after the elements of an array that has some, its length under its own path, and nothing under
+        /// the path of a member whose value is empty. An entry whose name holds `ſ` or `K` comes again under the name
+        /// with `s` and `k`.
         fn flattened(&self, name: &mut Vec<u8>, out: &mut Vec<(Vec<u8>, Vec<u8>)>) {
             let base = name.len();
+            let entry = |value: Vec<u8>, name: &[u8], out: &mut Vec<(Vec<u8>, Vec<u8>)>| {
+                out.push((name.to_vec(), value.clone()));
+                let folded = String::from_utf8_lossy(name)
+                    .replace('\u{17f}', "s")
+                    .replace('\u{212a}', "k");
+                if folded.as_bytes() != name {
+                    out.push((folded.into_bytes(), value));
+                }
+            };
             match self {
                 Self::Object(members) => {
                     for (key, value) in members {
                         name.push(b'.');
                         name.extend(key.value());
                         value.flattened(name, out);
+                        if matches!(value, Self::Object(items) if items.is_empty())
+                            || matches!(value, Self::Array(items) if items.is_empty())
+                        {
+                            Self::Null.flattened(name, out);
+                        }
                         name.truncate(base);
                     }
                 }
@@ -932,13 +948,13 @@ mod properties {
                         name.truncate(base);
                     }
                     if !items.is_empty() {
-                        out.push((name.clone(), items.len().to_string().into_bytes()));
+                        entry(items.len().to_string().into_bytes(), name, out);
                     }
                 }
-                Self::String(text) => out.push((name.clone(), text.value())),
-                Self::Number(number) => out.push((name.clone(), number.clone().into_bytes())),
-                Self::Bool(value) => out.push((name.clone(), value.to_string().into_bytes())),
-                Self::Null => out.push((name.clone(), Vec::new())),
+                Self::String(text) => entry(text.value(), name, out),
+                Self::Number(number) => entry(number.clone().into_bytes(), name, out),
+                Self::Bool(value) => entry(value.to_string().into_bytes(), name, out),
+                Self::Null => entry(Vec::new(), name, out),
             }
         }
     }
