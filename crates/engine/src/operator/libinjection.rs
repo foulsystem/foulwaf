@@ -231,6 +231,16 @@ mod tests {
         );
     }
 
+    /// A word that costs 4,096 exactly is not past the word budget (`detect_sqli.go:95`: `>`), so it is never cut, even
+    /// when the value is over its own budget: 257 words of 32 dots and 96 letters (cost 32 × 128, 1,052,672 in all) are
+    /// kept as written.
+    #[test]
+    fn a_word_at_the_word_budget_is_never_cut() {
+        let word = ".".repeat(32) + &"a".repeat(96);
+        let value = vec![word.as_str(); 257].join(" ");
+        assert_eq!(*cut_costly_words(value.as_bytes()), *value.as_bytes());
+    }
+
     /// The costliest word is cut first, and the cutting stops once the value is within budget, which may be exactly at
     /// it; the words around keep their place.
     #[test]
