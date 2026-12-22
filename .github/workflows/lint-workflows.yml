@@ -1,7 +1,9 @@
 name: lint-workflows
 
-# actionlint and zizmor on the workflows and actions when a pull request or a push to main changes them; configured
-# by .github/actionlint.yaml and .github/zizmor.yml.
+# actionlint, zizmor and poutine on the workflows and actions when a pull request or a push to main changes them;
+# configured by .github/actionlint.yaml and .github/zizmor.yml; poutine finds nothing to accept here (a `.poutine.yml`
+# would, main's on a pull request). Its findings also go to code scanning (tool `poutine`), hence
+# `security-events: write`; the pushes to main upload the analysis code scanning compares a pull request's with.
 on:
   push:
     branches:
@@ -22,4 +24,5 @@ jobs:
   lint:
     permissions:
       contents: read
+      security-events: write
     uses: foulsystem/.github/.github/workflows/lint-workflows.yml@main
