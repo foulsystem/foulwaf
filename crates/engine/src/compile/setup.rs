@@ -76,12 +76,17 @@ pub(super) fn pre_evaluate(placed: &mut Vec<Placed>, tables: &Tables) -> (Snapsh
 }
 
 /// Whether a rule the pre-evaluation cannot run may stay where it is while the rules after it are evaluated first:
-/// it neither reads nor writes `TX`, does not jump, and has no `ctl` that changes which rules run. Moving a setup
-/// rule before it then changes nothing the rule can observe. It may deny: a request it interrupts goes on to phase 5
+/// it neither reads nor writes `TX` (its `msg` and `logdata` included: they expand when it matches), does not jump,
+/// and has no `ctl` that changes which rules run. Moving a setup rule before it then changes nothing the rule can
+/// observe. It may deny: a request it interrupts goes on to phase 5
 /// with the setup values in `TX` instead of without them, which changes no verdict (D54).
 fn harmless(op: &Op, jumps: bool, tables: &Tables) -> bool {
     // `op.skip` is not set yet: `split` resolves it after this pass, so the rule's `skipAfter` is the guard.
     !jumps
+        && [op.msg, op.log_data]
+            .into_iter()
+            .flatten()
+            .all(|template| !reads_tx(template, tables))
         && op.links.iter().all(|link| {
             !link.capture
                 && link
@@ -103,6 +108,21 @@ fn harmless(op: &Op, jumps: bool, tables: &Tables) -> bool {
                     _ => true,
                 }
         })
+}
+
+/// Whether the template expands a `TX` macro.
+fn reads_tx(template: TemplateId, tables: &Tables) -> bool {
+    tables.template_of(template).is_none_or(|t| {
+        t.segments.iter().any(|s| {
+            matches!(
+                s,
+                Segment::Macro(Macro {
+                    variable: Variable::Tx,
+                    ..
+                })
+            )
+        })
+    })
 }
 
 /// Runs `op` against `tx`. `None` when it cannot be evaluated here; `tx` is then in no useful state.
