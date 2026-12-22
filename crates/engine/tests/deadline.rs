@@ -209,18 +209,15 @@ fn no_deadline_never_stops_the_transaction() {
     assert_eq!(verdict.deadline_exceeded, None);
 }
 
-/// The quadratic JSON body of D63: each level scans the rest of the body, so the walk reads the clock once per level
-/// and stops within a level of the deadline.
+/// The body that was quadratic under D63, where each level scanned the rest of the body: the walk reads it once
+/// (D127), and with no deadline it ends at the depth limit at once. The walk's stop at a deadline is pinned by the
+/// unit test of `state::json`.
 #[test]
-fn a_deeply_nested_json_body_stops_at_the_deadline() {
+fn a_deeply_nested_json_body_is_read_once() {
     let body = vec![b'['; 2 * 1024 * 1024];
     let program = program();
     let start = Instant::now();
-    let mut transaction = transaction(
-        &program,
-        Some(start + Duration::from_millis(50)),
-        &[(b"Content-Type", b"application/json")],
-    );
+    let mut transaction = transaction(&program, None, &[(b"Content-Type", b"application/json")]);
     assert_eq!(
         transaction.process_request_headers().expect("phase 1"),
         Outcome::Continue
@@ -230,11 +227,9 @@ fn a_deeply_nested_json_body_stops_at_the_deadline() {
         .expect("the body fits");
     assert_eq!(
         transaction.process_request_body().expect("phase 2"),
-        Outcome::DeadlineExceeded
+        Outcome::Continue
     );
     let took = start.elapsed();
-    let verdict = transaction.process_logging().expect("the verdict so far");
-    assert_eq!(verdict.deadline_exceeded, Some(Phase::RequestBody));
     assert!(took < BOUND, "the walk took {took:?}");
 }
 
