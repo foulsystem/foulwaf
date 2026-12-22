@@ -247,6 +247,32 @@ fn a_quoted_printable_value_that_fails_keeps_its_decoded_start() {
     assert_eq!(qp::decode(b"a=\x01b"), b"a=");
     assert_eq!(qp::decode(b"a\x01b"), b"a");
     assert_eq!(qp::decode(b"a=\r\nb\x01c"), b"ab");
+    assert_eq!(qp::decode(b"a\x01b\nc"), b"a");
+}
+
+/// `go1.26.1 src/mime/quotedprintable/reader.go:95-101`: a soft line break is `=` and spaces or tabs before `\n`
+/// or `\r\n`; any other byte after the `=` is an error, after which the value keeps what came before.
+#[test]
+fn a_soft_line_break_ends_in_a_line_feed() {
+    assert_eq!(qp::decode(b"a=\nb"), b"ab");
+    assert_eq!(qp::decode(b"a= \t\r\nb"), b"ab");
+    assert_eq!(qp::decode(b"a=\r \nb"), b"a");
+    assert_eq!(qp::decode(b"a=\r\r\nb"), b"a");
+    assert_eq!(qp::decode(b"ab="), b"ab");
+}
+
+/// `go1.26.1 src/mime/quotedprintable/reader.go:30-55`, `:114-121`: hex digits in either case; an `=` before any other byte
+/// is itself.
+#[test]
+fn an_escape_takes_hex_digits_in_either_case() {
+    assert_eq!(qp::decode(b"=4a=4A=4g"), b"JJ=4g");
+}
+
+/// `go1.26.1 src/mime/quotedprintable/reader.go:125-132`: a tab, a line end and a byte from 0x80 are kept as they
+/// are; any other control byte is an error.
+#[test]
+fn a_tab_a_line_end_or_a_high_byte_is_kept() {
+    assert_eq!(qp::decode(b"a\tb\rc\xffd"), b"a\tb\rc\xffd");
 }
 
 /// `multipart.go:30`: `Content-Type` parameters are read as `mime.ParseMediaType` reads them.
