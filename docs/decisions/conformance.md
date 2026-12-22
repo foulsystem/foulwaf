@@ -135,7 +135,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Cost:** the go-ftw code changes crate, and the engine builds types it does not use (cases, records); their JSON lines stay behind the `serde` feature, which the engine leaves off. A case written to go-ftw loses exactness, the connection and the truncation flag, so a run under go-ftw can pass where the replay fails. Headers are what HAProxy sent the agent, not what the client sent.
 - **Revisit when:** go-ftw's schema changes (REFERENCES.md pins it), or a third format is asked for.
 
-## D97: The Coraza oracle stays pinned; moving it is a milestone (amends D22; amended by D118)
+## D97: The Coraza oracle stays pinned; moving it is a milestone (amends D22; amended by D117, D118)
 
 - **Decision:** the Go oracle (`oracle/go.mod`) and every `coraza 4e7f9751` citation stay at `4e7f9751` (REFERENCES.md) until a milestone moves them together. That milestone ports each behaviour change of the new version, or records it as a deviation; turns every parity, transformation-parity and score test green against the new oracle; and updates the citations, which count 168 in `docs/`, `REFERENCES.md`, `crates/` and `oracle/`. Renovate still opens the Coraza pull request, but never automerges it (`renovate.json5`): a person closes it, or turns it into that milestone.
 - **Because:** the oracle defines what correct means for the transformations, the body processors and the scores (D22). Moving it changes the expected results, so it is the start of a port, not a dependency bump. The shared preset would have automerged v3.8.2 as a patch (D94) once it was green, and the only way to make it green is to port the changes.
@@ -194,7 +194,20 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
   | `evaluate.attack_pl4` | 2,580,825 | 2,581,310 | 233,186 | 2,705 |
 
 - **Revisit when:** `bench/` lands (D33) and a time moves against its count; gungraun's summary leaves schema 7; or a run in CI passes 20 minutes.
-## D118: The oracle moves to v3.9.0 on an integration branch; the bump parks the parity tests each area un-parks (amends D97)
+
+## D117: The Coraza oracle is v3.9.0; each later version moves as D118 moved it (amends D97, D118)
+
+- **Decision:** the Go oracle (`oracle/go.mod`), the Coraza row of REFERENCES.md, the Coraza entries of `NOTICE` and the citations of Coraza in code, tests and docs name v3.9.0 (`c2d25b48`). D97's milestone ends when `chore/coraza-v3.9.0` merges into `main`. Each later Coraza version moves the same way:
+  - **The pull request** Renovate opens is never automerged (D97): a person closes it, or starts the milestone with it.
+  - **The milestone** follows D118 with that version: a branch `chore/coraza-<version>`; the bump as its first commit, each failing test parked by area (`#[ignore = "<milestone> area N: <cause>"]`) and each differing body case by a property of its input; one pull request per area, which ports its behaviour, un-parks its tests and moves its citations; a last step that moves the other citations, the Coraza row of REFERENCES.md and `NOTICE`. The branch merges into `main` when no test is parked.
+  - **A citation is re-read, not renumbered.** Its path and lines are checked at the new version, and so is what its sentence says of Coraza. One whose code changed meaning keeps the old version, so that it still names the code the engine follows, until its behaviour is ported or recorded as a deviation. A decision body and a research note keep the version they were written against; a new decision amends them.
+  - **Questions closed by v3.9.0:** the nine `\x{HH}` rules compile with `(?s)` on both sides (D122), and `SecRuleUpdateActionById N "block"` resolves `block` against `SecDefaultAction` in Coraza too (`coraza v3.9.0:internal/seclang/directives.go:1863-1910`), as D54 does; their `docs/TODECIDE.md` entries are deleted.
+- **Amends:** D97: the oracle and the citations are at v3.9.0, no longer `4e7f9751`. D118: its process, written for v3.9.0, is the process of every Coraza version.
+- **Because:** D118's branch kept `main`'s oracle green while eight areas landed, each reviewed on its own (D28); writing the process down once spares the next milestone deciding it again. Re-reading each citation is what found the changes no area had ported (the rule parser's quoting, the default actions of every phase, `setvar`'s arithmetic, `@pm`'s captures): renumbering would have pointed them at code that no longer says what the comment claims.
+- **Cost:** a citation left at the old version is a known gap until its port lands; `rg 4e7f9751` lists them.
+- **Revisit when:** Coraza publishes a version the oracle should follow, or a milestone's branch drifts as D118's revisit says.
+
+## D118: The oracle moves to v3.9.0 on an integration branch; the bump parks the parity tests each area un-parks (amends D97; amended by D117)
 
 - **Decision:** M2.4 moves the Go oracle from `4e7f9751` to Coraza v3.9.0 (`c2d25b48`) on the branch `chore/coraza-v3.9.0`, not on `main`.
   - **The bump** is the branch's first commit: `oracle/go.mod` and `oracle/go.sum` at v3.9.0 (libinjection-go stays v0.3.7); the oracle's Go self-tests, which check the oracle against Coraza, expect v3.9.0's behaviour (`uppercase` changes ASCII letters only, a dropped JSON argument sets `REQBODY_ERROR` so rule 200002 denies before 200005, an XML document cut short is an error); and every Rust test v3.9.0 fails is parked with `#[ignore = "M2.4 area N: <cause>"]`. No behaviour is ported in it, and no citation moves.
