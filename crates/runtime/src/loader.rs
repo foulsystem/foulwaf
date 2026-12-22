@@ -4,11 +4,12 @@ use std::cell::RefCell;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use foulwaf_engine::{CompileError, Program, Resolver, Source};
 use sha2::{Digest, Sha256};
 
-use crate::config::{ConfigError, ConfigFile};
+use crate::config::{ConfigError, ConfigFile, OnTimeout};
 use crate::disk::read_regular;
 use crate::embedded;
 
@@ -163,11 +164,13 @@ fn listing_digest(names: &[String]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// One compiled application.
+/// One compiled application, with the evaluation budget of its config entry (D85).
 #[derive(Debug)]
 pub(crate) struct LoadedApplication {
     pub(crate) name: Arc<str>,
     pub(crate) program: Arc<Program>,
+    pub(crate) evaluation_timeout: Duration,
+    pub(crate) on_timeout: OnTimeout,
 }
 
 /// Every program of a config, and the hash that identifies them.
@@ -244,6 +247,8 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
         applications.push(LoadedApplication {
             name: Arc::from(app.name.as_str()),
             program: Arc::new(program),
+            evaluation_timeout: app.evaluation_timeout,
+            on_timeout: app.on_timeout,
         });
     }
     let inputs = resolver.into_inputs();

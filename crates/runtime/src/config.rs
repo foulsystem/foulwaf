@@ -243,14 +243,6 @@ impl Config {
     pub fn ignored_keys(&self) -> &[String] {
         &self.ignored
     }
-
-    /// The application named `name`, else the default one, else none.
-    #[must_use]
-    pub fn select(&self, name: Option<&str>) -> Option<&Application> {
-        let find = |wanted: &str| self.applications.iter().find(|app| app.name == wanted);
-        name.and_then(find)
-            .or_else(|| self.default_application.as_deref().and_then(find))
-    }
 }
 
 /// A config file read from disk: its path, its bytes (which the hash covers, D31) and what they say.
@@ -1210,24 +1202,7 @@ mod tests {
             &[("/etc/foulwaf/api.yaml", APPLICATION_FILE)],
         )
         .unwrap();
-        assert_eq!(
-            config.select(None).map(|app| app.name.as_str()),
-            Some("api")
-        );
-    }
-
-    #[test]
-    fn select_falls_back_to_the_default() {
-        let config = parse(
-            "bind: 127.0.0.1:1\ndefault_application: b\napplications:\n  - name: a\n  - name: b\n",
-        )
-        .unwrap();
-        let name = |wanted| config.select(wanted).map(|app| app.name.as_str());
-        assert_eq!(name(Some("a")), Some("a"));
-        assert_eq!(name(Some("zzz")), Some("b"));
-        assert_eq!(name(None), Some("b"));
-        let no_default = parse("bind: 127.0.0.1:1\napplications:\n  - name: a\n").unwrap();
-        assert_eq!(no_default.select(Some("zzz")), None);
+        assert!(config.applications.iter().any(|app| app.name == "api"));
     }
 
     #[test]

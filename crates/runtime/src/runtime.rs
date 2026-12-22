@@ -291,17 +291,19 @@ impl Runtime {
     pub fn submit(&self, request: Request) -> Reply {
         let active = self.state.active.load();
         let config = active.file.config();
-        let selected = config
-            .select(request.application.as_deref())
-            .and_then(|app| {
-                active
-                    .loaded
-                    .applications
-                    .iter()
-                    .find(|loaded| *loaded.name == *app.name)
-                    .map(|loaded| (app, loaded))
-            });
-        let Some((app, application)) = selected else {
+        let find = |wanted: &str| {
+            active
+                .loaded
+                .applications
+                .iter()
+                .find(|app| &*app.name == wanted)
+        };
+        let selected = request
+            .application
+            .as_deref()
+            .and_then(find)
+            .or_else(|| config.default_application.as_deref().and_then(find));
+        let Some(application) = selected else {
             let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
             self.state.counters.failure(&failure);
             return pool::failed(failure);
@@ -311,8 +313,8 @@ impl Runtime {
             application: Arc::clone(&application.name),
             program: Arc::clone(&application.program),
             sha256: Arc::clone(&active.loaded.hex),
-            evaluation_timeout: app.evaluation_timeout,
-            on_timeout: app.on_timeout,
+            evaluation_timeout: application.evaluation_timeout,
+            on_timeout: application.on_timeout,
         };
         self.pool.submit(selected, request, config.queue_timeout)
     }
