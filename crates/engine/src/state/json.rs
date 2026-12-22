@@ -98,9 +98,9 @@ pub(crate) fn flatten<'a>(
     body: &'a [u8],
     limits: Limits,
     deadline: &mut Deadline,
-    mut emit: impl FnMut(&[u8], Cow<'a, [u8]>),
+    emit: impl FnMut(&[u8], Cow<'a, [u8]>),
 ) -> Outcome {
-    let walked = Walk::new(body.len(), limits, &mut emit).run(body, deadline);
+    let walked = Walk::new(body.len(), limits, emit).run(body, deadline);
     if walked.error.is_some() || deadline.passed() {
         return walked;
     }
@@ -131,8 +131,8 @@ struct Frame {
     has_member: bool,
 }
 
-struct Walk<'e, 'a, F> {
-    emit: &'e mut F,
+struct Walk<F> {
+    emit: F,
     limits: Limits,
     body_len: usize,
     budget: usize,
@@ -143,11 +143,10 @@ struct Walk<'e, 'a, F> {
     /// The entries emitted, the length entries not counted.
     arguments: usize,
     lengths: usize,
-    _body: std::marker::PhantomData<&'a [u8]>,
 }
 
-impl<'e, 'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<'e, 'a, F> {
-    fn new(body_len: usize, limits: Limits, emit: &'e mut F) -> Self {
+impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
+    fn new(body_len: usize, limits: Limits, emit: F) -> Self {
         let cap = limits
             .arguments
             .get()
@@ -166,7 +165,6 @@ impl<'e, 'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<'e, 'a, F> {
             used: 0,
             arguments: 0,
             lengths: 0,
-            _body: std::marker::PhantomData,
         }
     }
 
