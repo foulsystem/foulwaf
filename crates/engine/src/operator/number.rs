@@ -1,9 +1,12 @@
-//! Go's `strconv.Atoi`, and the numeric operators built on it.
+//! The numeric operators, and Go's `strconv.Atoi` that `setvar` arithmetic reads with.
 //!
-//! `@eq`, `@ge`, `@gt` and `@lt` read both sides with `Atoi` and throw its error away
-//! (`coraza 4e7f9751:internal/operators/eq.go:49-53`, `ge.go:49-53`, `gt.go:49-53`, `lt.go:49-53`). What the value
-//! is after an error is therefore part of the behaviour: text that is not a number reads as 0, and a number out of
-//! the `i64` range reads as the nearest bound. [`atoi`] reproduces both, checked against go1.26.1.
+//! `@eq`, `@ge`, `@gt` and `@lt` read the integer each side starts with, as C's `atoi` does, and order two sides
+//! beyond the `i64` range by their digits (`coraza v3.9.0:internal/operators/eq.go:48-51`, `ge.go:48-51`,
+//! `gt.go:48-51`, `lt.go:48-51`). `setvar`'s `=+` and `=-` read with `Atoi` and throw its error away
+//! (`coraza v3.9.0:internal/actions/setvar.go:225-279`): text that is not a number reads as 0, and a number out of
+//! the `i64` range as the nearest bound. [`atoi`] reproduces both, checked against go1.26.1.
+
+use std::cmp::Ordering;
 
 use crate::compile::ir::NumericOperator;
 
@@ -59,7 +62,7 @@ pub(crate) fn atoi(text: &[u8]) -> Result<i64, AtoiError> {
     value.ok_or(AtoiError::Range(bound))
 }
 
-/// `Atoi` with its error thrown away, as the numeric operators read their operands.
+/// `Atoi` with its error thrown away, as `setvar` reads its operand.
 pub(crate) fn atoi_lenient(text: &[u8]) -> i64 {
     atoi(text).unwrap_or_else(AtoiError::value)
 }
@@ -84,13 +87,63 @@ pub(crate) fn relative_change(current: &[u8], operand: &[u8], subtracts: bool) -
 
 /// Whether `value op operand` holds. The value is the left side: `@gt 5` matches values above 5.
 pub(crate) fn compare(operator: NumericOperator, value: &[u8], operand: &[u8]) -> bool {
-    let (value, operand) = (atoi_lenient(value), atoi_lenient(operand));
+    let order = order(value, operand);
     match operator {
-        NumericOperator::Eq => value == operand,
-        NumericOperator::Ge => value >= operand,
-        NumericOperator::Gt => value > operand,
-        NumericOperator::Lt => value < operand,
+        NumericOperator::Eq => order.is_eq(),
+        NumericOperator::Ge => order.is_ge(),
+        NumericOperator::Gt => order.is_gt(),
+        NumericOperator::Lt => order.is_lt(),
     }
+}
+
+/// How the integer `left` starts with compares to the one `right` starts with (`compareIntegers`, `coraza
+/// v3.9.0:internal/operators/compare_integers.go:17-38`). Two sides saturated at the same bound are ordered by their
+/// digits; any other two with the same value have the same digits.
+fn order(left: &[u8], right: &[u8]) -> Ordering {
+    let (left, left_digits) = leading_integer(left);
+    let (right, right_digits) = leading_integer(right);
+    left.cmp(&right).then_with(|| {
+        let by_digits = left_digits
+            .len()
+            .cmp(&right_digits.len())
+            .then_with(|| left_digits.cmp(right_digits));
+        if left.is_negative() {
+            by_digits.reverse()
+        } else {
+            by_digits
+        }
+    })
+}
+
+/// The integer C's `atoi` reads at the start of `text`, saturated at the `i64` bound on the side of its sign, and its
+/// digits without leading zeros (`atoi` and `integerDigits`, `coraza v3.9.0:internal/operators/atoi.go:11-36`,
+/// `compare_integers.go:42-57`): blanks (space, `\t` to `\r`) skipped, one sign, then digits up to the first other
+/// byte; no digit reads 0.
+fn leading_integer(text: &[u8]) -> (i64, &[u8]) {
+    let start = text
+        .iter()
+        .position(|&byte| byte != b' ' && !(b'\t'..=b'\r').contains(&byte))
+        .unwrap_or(text.len());
+    let text = text.get(start..).unwrap_or_default();
+    let (negative, text) = match text.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        Some((b'+', rest)) => (false, rest),
+        _ => (false, text),
+    };
+    let zeros = text.iter().take_while(|&&byte| byte == b'0').count();
+    let text = text.get(zeros..).unwrap_or_default();
+    let length = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let digits = text.get(..length).unwrap_or_default();
+    let value = digits.iter().try_fold(0_i64, |n, &digit| {
+        let digit = i64::from(char::from(digit).to_digit(10)?);
+        if negative {
+            n.checked_mul(10)?.checked_sub(digit)
+        } else {
+            n.checked_mul(10)?.checked_add(digit)
+        }
+    });
+    let bound = if negative { i64::MIN } else { i64::MAX };
+    (value.unwrap_or(bound), digits)
 }
 
 #[cfg(test)]
@@ -244,7 +297,7 @@ mod tests {
         }
     }
 
-    /// `coraza 4e7f9751:internal/operators/eq_test.go:12-53`: operand `a` equals 0, so `a`, `b` and `0` match it.
+    /// `coraza v3.9.0:internal/operators/eq_test.go:12-53`: operand `a` equals 0, so `a`, `b` and `0` match it.
     #[test]
     fn eq_coraza_cases() {
         let eq = |operand: &str, value: &str| {
@@ -256,7 +309,135 @@ mod tests {
         assert!(!eq("a", "1"));
         assert!(eq("1", "1"));
         assert!(eq("1", "01"));
-        assert!(!eq("1", "1.0"));
+        assert!(eq("1", "1.0"));
+    }
+
+    /// `coraza v3.9.0:internal/operators/numeric_prefix_test.go:12-55`, its `@le` rows left out: (operator, operand,
+    /// value, expected).
+    #[test]
+    fn the_leading_number_counts() {
+        let rows = [
+            (NumericOperator::Gt, "100", "5000", true),
+            (NumericOperator::Gt, "100", "5000abc", true),
+            (NumericOperator::Gt, "100", " 5000", true),
+            (NumericOperator::Gt, "100", "\t5000", true),
+            (NumericOperator::Gt, "100", "5000 ", true),
+            (NumericOperator::Gt, "100", "5000.0", true),
+            (NumericOperator::Gt, "100", "5000\0", true),
+            (NumericOperator::Gt, "100", "+5000", true),
+            (NumericOperator::Gt, "100", "-5000", false),
+            (NumericOperator::Gt, "100", "abc5000", false),
+            (NumericOperator::Gt, "100", "", false),
+            (NumericOperator::Gt, "100", "99999999999999999999999", true),
+            (NumericOperator::Ge, "100", "100x", true),
+            (NumericOperator::Ge, "100", "99x", false),
+            (NumericOperator::Lt, "100", "5000abc", false),
+            (NumericOperator::Lt, "100", "50abc", true),
+            (NumericOperator::Eq, "5000", "5000abc", true),
+            (NumericOperator::Eq, "5000", " 5000", true),
+            (NumericOperator::Eq, "5000", "5000.0", true),
+            (NumericOperator::Eq, "5000", "5001abc", false),
+            (NumericOperator::Eq, "0", "abc", true),
+            (NumericOperator::Eq, "1", "1.0", true),
+            // `\v` is a blank to C's `isspace`, as `\t` to `\r` are; Rust's `trim_ascii_start` leaves it.
+            (NumericOperator::Eq, "7", "\x0b\r\n 7", true),
+            (NumericOperator::Eq, "7", "\x0e7", false),
+            (NumericOperator::Eq, "7", "\x087", false),
+        ];
+        for (operator, operand, value, want) in rows {
+            assert_eq!(
+                compare(operator, value.as_bytes(), operand.as_bytes()),
+                want,
+                "{operator:?} {operand:?} {value:?}"
+            );
+        }
+    }
+
+    /// `coraza v3.9.0:internal/operators/compare_integers_test.go:8-42`: two sides beyond the `i64` range are
+    /// ordered by their digits. (left, right, order).
+    #[test]
+    fn order_matches_coraza_compare_integers() {
+        let rows = [
+            ("1", "2", Ordering::Less),
+            ("2", "1", Ordering::Greater),
+            ("5", "5", Ordering::Equal),
+            ("abc", "0", Ordering::Equal),
+            ("-3", "2", Ordering::Less),
+            (
+                "9223372036854775807",
+                "9223372036854775807",
+                Ordering::Equal,
+            ),
+            (
+                "9223372036854775808",
+                "9223372036854775807",
+                Ordering::Greater,
+            ),
+            ("9223372036854775807", "9223372036854775808", Ordering::Less),
+            (
+                "20000000000000000000",
+                "10000000000000000000",
+                Ordering::Greater,
+            ),
+            (
+                "10000000000000000000",
+                "20000000000000000000",
+                Ordering::Less,
+            ),
+            (
+                "10000000000000000000",
+                "10000000000000000000",
+                Ordering::Equal,
+            ),
+            (
+                "010000000000000000000",
+                "10000000000000000000",
+                Ordering::Equal,
+            ),
+            (
+                "+20000000000000000000",
+                "10000000000000000000",
+                Ordering::Greater,
+            ),
+            (
+                "1000000000000000000000000",
+                "99999999999999999999",
+                Ordering::Greater,
+            ),
+            (
+                "-9223372036854775808",
+                "-9223372036854775808",
+                Ordering::Equal,
+            ),
+            (
+                "-9223372036854775809",
+                "-9223372036854775808",
+                Ordering::Less,
+            ),
+            (
+                "-20000000000000000000",
+                "-10000000000000000000",
+                Ordering::Less,
+            ),
+            (
+                "-10000000000000000000",
+                "-20000000000000000000",
+                Ordering::Greater,
+            ),
+            ("-20000000000000000000", "5", Ordering::Less),
+            (
+                "99999999999999999999x",
+                "9223372036854775807",
+                Ordering::Greater,
+            ),
+        ];
+        for (left, right, want) in rows {
+            assert_eq!(
+                order(left.as_bytes(), right.as_bytes()),
+                want,
+                "{left:?} {right:?}"
+            );
+        }
     }
 
     /// The value is the left side (`coraza v3.9.0:internal/operators/ge.go:48-51`, `gt.go:48-51`, `lt.go:48-51`).
@@ -284,7 +465,7 @@ mod tests {
         assert!(!run(NumericOperator::Gt, "abc", "0"));
         assert!(run(NumericOperator::Ge, "", "0"));
         assert!(run(NumericOperator::Gt, "1", "abc"));
-        assert!(run(
+        assert!(!run(
             NumericOperator::Eq,
             "99999999999999999999",
             "9223372036854775807"
