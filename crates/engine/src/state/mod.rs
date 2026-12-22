@@ -114,6 +114,9 @@ pub(crate) struct Collections<'a> {
     filename_charsets: Entries<'a>,
     body: Body,
     headers: Entries<'a>,
+    /// For each header name sent on more than one line, its values joined: what `REQUEST_HEADERS` also gives
+    /// ([`Collections::join_repeated_headers`]).
+    headers_joined: Entries<'a>,
     cookies: Entries<'a>,
     /// `MATCHED_VARS`: the entries are copies, because a matched value may be a transformed one.
     matched_vars: Entries<'a>,
@@ -139,6 +142,7 @@ impl<'a> Collections<'a> {
             filename_charsets: Entries::default(),
             body: Body::new(BodyConfig::default()),
             headers: Entries::default(),
+            headers_joined: Entries::default(),
             cookies: Entries::default(),
             matched_vars: Entries::default(),
             tx,

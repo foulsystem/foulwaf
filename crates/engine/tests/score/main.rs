@@ -400,7 +400,6 @@ fn mix(parts: &[u64]) -> u64 {
 }
 
 #[test]
-#[ignore = "M2.4 area 8: the two Content-Type headers of 920620-1 (D118)"]
 fn regression_requests_score_as_coraza_scores_them() {
     let Some(stages) = stages() else { return };
     if !ready() {

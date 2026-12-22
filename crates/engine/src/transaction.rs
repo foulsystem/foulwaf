@@ -350,6 +350,9 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
         if self.flow.rule_engine() == RuleEngine::Off {
             return Ok(self.flow.outcome());
         }
+        if phase == PhaseSlot::RequestHeaders {
+            self.state.collections.join_repeated_headers();
+        }
         if phase == PhaseSlot::RequestBody && self.flow.interruption().is_none() {
             // The clock is read before the parse, which can take as long as a phase of rules: the deadline may have
             // passed in the last operation of phase 1, or before phase 2 began.
