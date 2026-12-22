@@ -19,7 +19,7 @@ use regex::bytes::Regex;
 use super::entries::{Entries, Entry};
 use super::{Collections, Variable};
 use crate::compile::ir::{Selector, Target};
-use crate::transform::{Transformation, ValueId};
+use crate::transform::{ValueId, fold_key};
 
 /// One value a target selected.
 ///
@@ -218,7 +218,7 @@ impl<'a> Collections<'a> {
         let key = key.unwrap_or_default();
         match home(variable) {
             Home::Entries { source, .. } => {
-                let key = Transformation::Lowercase.apply(key).value;
+                let key = fold_key(key);
                 self.entries(source, false)
                     .find(|entry| entry.folded() == &*key)
                     .map(|entry| Cow::Borrowed(&*entry.value))

@@ -33,7 +33,7 @@ use super::lower::Placed;
 use super::tables::Tables;
 use crate::operator::atoi;
 use crate::seclang::{Ctl, Macro, RulePhase, Segment, Template, Variable};
-use crate::transform::Transformation;
+use crate::transform::to_lower;
 
 /// The `TX` collection as the setup rules leave it: lowercase key to value.
 pub(crate) type Snapshot = BTreeMap<String, String>;
@@ -233,10 +233,9 @@ fn number(text: &str) -> Option<i64> {
     }
 }
 
-/// A `TX` key as the collections store it: lowercased the way Go does (`internal/collections/map.go:47-62`), which is
-/// not `str::to_lowercase`.
+/// A `TX` key as the collections store it: folded as [`crate::transform::fold_key`] folds a valid UTF-8 key.
 fn fold(key: &str) -> String {
-    String::from_utf8_lossy(&Transformation::Lowercase.apply(key.as_bytes()).value).into_owned()
+    to_lower(key).into_owned()
 }
 
 /// Expands a template that holds literals and `TX` macros only.
