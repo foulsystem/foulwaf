@@ -36,10 +36,11 @@ const (
 	// Ported from Coraza `coraza.conf-recommended` at v3.8.1+50 (`4e7f9751`),
 	// with the body-intake hunks of v3.9.0 (D123): the Content-Type patterns
 	// of `1c07e42f` and `ba122386`, and rules 200004 and 200005 moved above
-	// 200002 by `0ffce83f`; and the multipart hunks (D128): SecUploadFileLimit
+	// 200002 by `0ffce83f`; the multipart hunks (D128): SecUploadFileLimit
 	// (`e73e9f88`), rule 200003's logdata, rules 200007 (`04591be4`) and 200016
-	// (`bef516e3`). Copyright 2022 Juan Pablo Tosso and the OWASP
-	// Coraza contributors, Apache-2.0 (D24).
+	// (`bef516e3`); and the message of 200005 that `97009b7e` gives (D126).
+	// Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors,
+	// Apache-2.0 (D24).
 	corazaConf = `
 SecRuleEngine On
 SecRxPreFilter Off
@@ -62,7 +63,7 @@ SecRule URI_PARSE_ERROR "@eq 1" \
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200004',phase:1,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (GET/PATH args)'"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
+    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (request body)'"
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \

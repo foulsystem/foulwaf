@@ -1043,9 +1043,48 @@ mod properties {
             out.push_str(&self.after);
         }
 
-        fn content(&self, out: &mut Vec<Vec<u8>>) {
+        /// The run trimmed, then, when a line break leads it, the run with its leading white space (ffcf51a1).
+        fn content(&self, own: &mut Own, out: &mut Vec<Vec<u8>>) {
             if !self.core.is_empty() {
                 out.push(self.core.clone().into_bytes());
+                if self.before.contains('\n') {
+                    out.push(format!("{}{}", self.before, self.core).into_bytes());
+                }
+            }
+            own.add(self);
+        }
+    }
+
+    /// The text directly inside one element, given joined when markup cut it where no white space parts the
+    /// pieces (7270216e).
+    #[derive(Default)]
+    struct Own {
+        text: String,
+        pieces: usize,
+        tight: bool,
+        ends_space: Option<bool>,
+    }
+
+    impl Own {
+        fn add(&mut self, run: &Run) {
+            let text = [run.before.as_str(), &run.core, &run.after].concat();
+            let (Some(first), Some(last)) = (text.chars().next(), text.chars().last()) else {
+                return;
+            };
+            if self.ends_space == Some(false) && !first.is_whitespace() {
+                self.tight = true;
+            }
+            self.ends_space = Some(last.is_whitespace());
+            self.text.push_str(&text);
+            if !run.core.is_empty() {
+                self.pieces += 1;
+            }
+        }
+
+        fn finish(self, out: &mut Vec<Vec<u8>>) {
+            let joined = self.text.trim().as_bytes();
+            if self.pieces > 1 && self.tight && out.last().map(Vec::as_slice) != Some(joined) {
+                out.push(joined.to_vec());
             }
         }
     }
@@ -1071,22 +1110,24 @@ mod properties {
         }
 
         /// `XML://@*` and `XML:/*` as `xml.rs` documents them: every attribute value, then every run of text
-        /// trimmed, unless nothing is left, both in document order.
+        /// trimmed, unless nothing is left, with the second values D126 adds, both in document order.
         fn read(&self, attributes: &mut Vec<Vec<u8>>, content: &mut Vec<Vec<u8>>) {
             attributes.extend(
                 self.attributes
                     .iter()
                     .map(|(_, value)| value.clone().into_bytes()),
             );
+            let mut own = Own::default();
             for (run, child) in &self.children {
                 if let Some(run) = run {
-                    run.content(content);
+                    run.content(&mut own, content);
                 }
                 child.read(attributes, content);
             }
             if let Some(run) = &self.tail {
-                run.content(content);
+                run.content(&mut own, content);
             }
+            own.finish(content);
         }
     }
 

@@ -34,9 +34,11 @@ const BOUND: Duration = Duration::from_secs(5);
 
 /// Rule 1 matches in phase 1, rule 2 in phase 2, rule 5 in phase 5; rule 3 denies in phase 1 when the request asks,
 /// rules 6 and 8 pick the JSON and XML processors as CRS's 200001 does, and rule 7 reads every text of an XML body.
+/// The argument limit is raised so that the XML read, which stops at it (D126), runs into the deadline first.
 const RULES: &str = "SecRuleEngine On\n\
 SecRequestBodyAccess On\n\
 SecRequestBodyLimit 67108864\n\
+SecArgumentsLimit 8000000\n\
 SecRule REQUEST_METHOD \"@streq POST\" \"id:1,phase:1,pass,log\"\n\
 SecRule REQUEST_HEADERS:X-Deny \"@streq yes\" \"id:3,phase:1,deny,status:403,log\"\n\
 SecRule REQUEST_HEADERS:Content-Type \"@streq application/json\" \"id:6,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n\
