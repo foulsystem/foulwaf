@@ -12,7 +12,7 @@ The scaffold, the oracles, the conformance runner, the engine (parser, compiler,
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
 - request inspection only, phases 1–2, plus phase 5 for logging (D4);
 - allow and block lists of addresses, from files, URLs and CrowdSec, checked by routes before CRS (D41, D81);
-- HAProxy 3.2 and later (D16), first deployed through n42-gateway with an external HAProxy (D19);
+- HAProxy 3.2 and later (D16), first deployed as a sidecar on n42-gateway v0.16.4, in detect mode (D139);
 - Linux on x86_64 and aarch64, as static musl binaries (D49);
 - other integrations later, on the same engine and runtime (D29);
 - paranoia levels 1–4, deployments at PL1–2 (D6).
@@ -45,9 +45,9 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
 | *request* | The engine's normalised input: connection, request line, headers, body and, for a truncated body, the size the client sent. Every integration decodes into it. |
 | *verdict* | The engine's output (interruption, matched rules, anomaly scores), summarised by the runtime as action (`deny` or none; the wire contract's `redirect` and `drop` are never produced), status, rule ids, score and error, which each integration encodes; over SPOE as `txn.coraza.*` variables (D15, D29). |
-| *detect mode* | An application whose `SecRuleEngine` is `DetectionOnly`: the agent logs the verdict and never answers `deny` (D30, D77); behind n42-gateway, `waf-mode: detect` makes HAProxy ignore it (D19). |
+| *detect mode* | An application whose `SecRuleEngine` is `DetectionOnly`: the agent logs the verdict and never answers `deny` (D30, D77); in the first rollout, HAProxy also ignores it (D139). |
 | *deny mode* | An application whose `SecRuleEngine` is `On`: the agent answers `deny`, and HAProxy always enforces it with its own `deny` rules (D18, D38, D108). |
-| *fail open / fail closed* | What HAProxy does when the agent errors or times out: pass the request, or reject it. Our config fails closed for every application (D37, D108); n42-gateway's detect mode fails open (D19). |
+| *fail open / fail closed* | What HAProxy does when the agent errors or times out: pass the request, or reject it. Our config fails closed for every application (D37, D108); the first rollout fails open (D139). |
 | *truncated body* | A body HAProxy did not fully send, because it exceeds HAProxy's buffer (D18, D108). |
 | *oracle* | An existing implementation the code is compared against: Coraza, C libinjection, the CRS regression suite (D21, D22). |
 

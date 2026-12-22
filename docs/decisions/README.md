@@ -27,8 +27,8 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D16 [integration](integration.md): HAProxy 3.2 and later only
 - D17 [integration](integration.md) (amended by D98, D103, D106): the SPOE agent on tokio and `spop`, evaluation through the runtime's pool
 - D18 [integration](integration.md) (amended by D100, D108): HAProxy-side rules: buffered body sent whole, truncation signals, one deny per status
-- D19 [integration](integration.md): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
-- D20 [integration](integration.md): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
+- D19 [integration](integration.md) (superseded by D139): first rollout through n42-gateway v0.17 with an external HAProxy 3.2, in detect mode, A/B against coraza-spoa
+- D20 [integration](integration.md) (amended by D139): upstream n42-gateway template fixes: per-path `waf-mode` in Coraza mode, the `modsecurity-on-error` key built on it, no bare `master-worker` (rejected by 3.5)
 - D21 [conformance](conformance.md) (amended by D52, D88, D109): CRS regression suite at PL4 and the newest CRS v4 tag gates CI, in-process and over HTTP
 - D22 [conformance](conformance.md) (amended by D42, D62, D87, D97): Coraza and C libinjection differentials, and fuzzing, before the code
 - D23 [conformance](conformance.md) (amended by D42, D49, D109): e2e on HAProxy 3.2 and the newest release, including n42-gateway's rendered templates
@@ -144,3 +144,4 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D135 [engine](engine.md) (amends D59, D92): under `SecRuleEngine DetectionOnly`, with the transaction still in it, the limit action is `ProcessPartial`: the body is inspected up to the limit and nothing is refused or recorded as 413; a `ctl:ruleEngine` switch keeps the action written
 - D136 [engine](engine.md) (amends D57, D66, D129): three Coraza v3.9.0 differences stay deviations: an exclusion naming no rule refuses the load, the directive forms v3.9.0 added that CRS never writes stay refused, `TX` keys stay sorted and lowercased
 - D137 [engine](engine.md) (amends D55): `urlDecode` and `replaceNulls` stay out of the parser'"'"'s profile; their ports stay for the differential tests
+- D139 [integration](integration.md) (supersedes D19; amends D20): detect-mode rollout on production's n42-gateway v0.16.4 with HAProxy 3.2: foulwaf as a sidecar through our own SPOE file, before CrowdSec, no `deny`, `timeout processing 100ms`, plain CRS, compared with CrowdSec AppSec; D20 waited on by nothing
