@@ -5,7 +5,7 @@
 //! gives the values it names, as Coraza's `GetField` does (`coraza v3.9.0:internal/corazawaf/transaction.go:741-824`):
 //!
 //! 1. no selector: every value; a key: the values stored under it; a regex: the values whose key it matches;
-//! 2. every value whose key an exception matches goes;
+//! 2. every value whose key an exception matches goes, but for a count over no key or a regex;
 //! 3. `&`: what is left is replaced by its number, as one value.
 //!
 //! Keys are compared lowercased (D7: the compiler lowercased the selectors, [`Entry::folded`] is the key, D120:
@@ -130,17 +130,26 @@ impl Filter<'_> {
 
     /// Whether the selector takes the key `folded` gives and no exception drops it. `folded` runs only when a
     /// selector or an exception compares it, at most once.
+    ///
+    /// A count over a whole collection or a regex selector ignores the key and regex exceptions: they do not lower it
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:783-799`, `6d10bfef`). An exception of the whole target
+    /// is not one of these: the overlay removes the target.
     fn keeps<K: AsRef<[u8]>>(&self, folded: impl FnOnce() -> K) -> bool {
+        let Target {
+            selector,
+            exceptions,
+            count,
+            ..
+        } = self.target;
         let folded = LazyCell::new(folded);
-        self.target
-            .selector
+        let counts_many_keys = *count && !matches!(selector, Some(Selector::Key(_)));
+        selector
             .as_ref()
             .is_none_or(|selector| self.matches(selector, (*folded).as_ref()))
-            && !self
-                .target
-                .exceptions
-                .iter()
-                .any(|exception| self.matches(exception, (*folded).as_ref()))
+            && (counts_many_keys
+                || !exceptions
+                    .iter()
+                    .any(|exception| self.matches(exception, (*folded).as_ref())))
     }
 }
 
@@ -270,20 +279,19 @@ impl<'a> Collections<'a> {
 
     /// The first value of `variable`, or of its entry `key`: what a macro `%{variable.key}` reads.
     ///
-    /// It follows `expandToken` (`coraza 4e7f9751:experimental/plugins/macro/macro.go:72-85`), which dispatches on
-    /// the kind of collection:
+    /// It follows `lookupToken` (`coraza v3.9.0:experimental/plugins/macro/macro.go:85-128`), which dispatches on the
+    /// kind of collection:
     ///
-    /// - a keyed one (`ARGS`, `REQUEST_HEADERS`, `TX`, `MATCHED_VARS`, ...) is `Get(key)`, its first value, with the
-    ///   key lowercased as the collections do (`internal/collections/map.go:71-87`, `concat.go:59`). No key is the
-    ///   empty key, which finds only an entry stored under an empty name: `%{ARGS}` is not "the first argument".
-    ///   `Get` does not see the PHP aliases (D124; `coraza v3.9.0:internal/collections/map.go:31-33`). A `*_NAMES`
-    ///   variable is keyed too and its `Get` is the plain collection's
-    ///   (`coraza 4e7f9751:internal/collections/named.go:151-153`), so `%{ARGS_NAMES:foo}` is the value of `foo`, not
-    ///   its name;
+    /// - a keyed one (`ARGS`, `REQUEST_HEADERS`, `TX`, `MATCHED_VARS`, ...) is `GetFirst(key)`, the first value under
+    ///   the key, lowercased as the collections do (`internal/collections/map.go:89-102`, `concat.go:66-82`). With no
+    ///   key and no entry stored under an empty name, it is the first member, in insertion order (`First`,
+    ///   `map.go:104-112`): `%{ARGS}` is the first argument. Neither sees the PHP aliases (D124; `map.go:31-33`). A
+    ///   `*_NAMES` variable gives the name as received, not the value (`internal/collections/named.go:167-193`). `TX`
+    ///   is a sorted map here, so a keyless `%{TX}` stays the empty key: CRS never writes it;
     /// - a single one (`REQUEST_METHOD`, `MATCHED_VAR`, ...) ignores the key and gives its value, `""` when nothing set
     ///   it;
-    /// - any other (`ARGS_COMBINED_SIZE`) gives its first match, ignoring the key (`macro.go:81-84`);
-    /// - a variable no collection backs yet gives nothing (`macro.go:87-89`: the empty string).
+    /// - any other (`ARGS_COMBINED_SIZE`) gives its first match, ignoring the key (`macro.go:111-114`);
+    /// - a variable no collection backs yet gives nothing (`macro.go:108-109`: the empty string).
     pub(crate) fn first_value(
         &self,
         variable: Variable,
@@ -291,18 +299,32 @@ impl<'a> Collections<'a> {
     ) -> Option<Cow<'_, [u8]>> {
         let key = key.unwrap_or_default();
         match home(variable) {
-            Home::Entries { source, .. } => {
-                let key = fold_key(key);
-                self.entries(source, false)
-                    .find(|entry| entry.folded() == &*key)
-                    .map(|entry| Cow::Borrowed(&*entry.value))
+            Home::Entries { source, names } => {
+                let folded = fold_key(key);
+                let entry = self
+                    .entries(source, false)
+                    .find(|entry| entry.folded() == &*folded)
+                    .or_else(|| {
+                        key.is_empty()
+                            .then(|| self.entries(source, false).next())
+                            .flatten()
+                    })?;
+                Some(Cow::Borrowed(if names {
+                    &*entry.name
+                } else {
+                    &*entry.value
+                }))
             }
+            // No match is named by an empty key, so a keyless macro gives the first match.
             Home::MatchedVars => {
-                let key = fold_key(key);
-                self.matched_vars
-                    .iter()
-                    .find(|matched| matched.folded() == key)
-                    .map(|matched| Cow::Borrowed(&*matched.value))
+                let folded = fold_key(key);
+                let mut all = self.matched_vars.iter();
+                let matched = if key.is_empty() {
+                    all.next()
+                } else {
+                    all.find(|matched| matched.folded() == folded)
+                }?;
+                Some(Cow::Borrowed(&*matched.value))
             }
             Home::LastMatch { name } => Some(Cow::Borrowed(self.matched_vars.last().map_or(
                 &b""[..],
