@@ -14,8 +14,8 @@
 //! - every macro it expands is a `TX` macro;
 //! - what it does when it matches is `setvar`: no `capture`, `ctl`, `initcol`, `skipAfter`, `deny` or `log` (a
 //!   rule that logs is an observation, not a setting);
-//! - every number it parses is one (an operand or `TX` value that is not a number ends the prefix, as the cases where
-//!   Coraza's `Atoi` would hide the error do).
+//! - every number it parses is one (an operand or `TX` value that is not a number ends the prefix, as do the cases
+//!   where Coraza reads a number from text that is not one: blanks before it, a tail after it).
 //!
 //! The idea is that of zentinel-modsec's per-site initial transaction
 //! (`zentinel-modsec v0.19.0:src/engine/transaction/initial.rs`), lifted without its code (D1); the criteria above
@@ -221,7 +221,7 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
 }
 
 /// A side of a numeric operator: an empty text is 0; text that is not a number (`strconv.Atoi` fails, or is out of
-/// range) is not evaluated here. It reads with the same `atoi` as the numeric operators.
+/// range) is not evaluated here. Where `Atoi` takes the text, the numeric operators read the same number from it.
 fn number(text: &str) -> Option<i64> {
     if text.is_empty() {
         Some(0)
