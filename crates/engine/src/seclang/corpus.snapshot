@@ -10,7 +10,7 @@
 #              SecMarker counts
 # Totals over rules/*.conf at the pin: 706 SecRule, 77 chain, 7 SecAction, 31 SecMarker and 56 other (55
 # SecRuleUpdateTargetById, 1 SecComponentSignature). crs-setup.conf.example adds 1 SecAction, hence 8 SecAction in
-# this file; coraza.conf-recommended holds 10 SecRule.
+# this file; coraza.conf-recommended holds 16 SecRule, 2 of them chained.
 # docs/research/crs-inventory.md: its headline 707 SecRule and 79 chained links are from CRS 5623d6e4c (4.32.0-dev), not
 # from the pin; its script run at the pin gives these totals (D113).
 REQUEST-901-INITIALIZATION.conf 42 3 1 1 1
@@ -41,4 +41,4 @@ RESPONSE-956-DATA-LEAKAGES-RUBY.conf 10 0 0 1 0
 RESPONSE-959-BLOCKING-EVALUATION.conf 27 1 2 3 0
 RESPONSE-980-CORRELATION.conf 19 0 2 3 0
 crs-setup.conf.example 0 0 1 0 5
-coraza.conf-recommended 10 0 0 0 20
+coraza.conf-recommended 16 2 0 0 20

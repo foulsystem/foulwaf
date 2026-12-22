@@ -602,6 +602,80 @@ fn a_body_argument_past_the_limit_is_denied_by_rule_200005_before_200002() {
     }
 }
 
+/// `coraza v3.9.0:testing/recommended_charset_test.go:14-90` (`TestRecommendedContentTypeCharset`): the recommended
+/// rules deny a charset outside their list (200010), a charset declared twice (200011) and a second `Content-Type`
+/// header (200013), each with 400.
+#[test]
+fn the_recommended_rules_deny_a_foreign_charset_and_a_second_content_type() {
+    let program = recommended("");
+    for (content_type, want) in [
+        ("application/x-www-form-urlencoded", None),
+        ("application/x-www-form-urlencoded; charset=utf-8", None),
+        ("application/x-www-form-urlencoded; charset=UTF-8", None),
+        ("application/json; charset=utf8", None),
+        ("text/plain; charset=us-ascii", None),
+        (
+            "application/x-www-form-urlencoded; charset=ISO-8859-1",
+            None,
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=\"windows-1252\"",
+            None,
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=utf-8; foo=bar",
+            None,
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=ibm037",
+            Some(200_010),
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=\"ibm037\"",
+            Some(200_010),
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=cp1026",
+            Some(200_010),
+        ),
+        ("application/json; charset=utf-7", Some(200_010)),
+        (
+            "application/x-www-form-urlencoded; charset*=utf-8''ibm037",
+            Some(200_010),
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=utf-8x",
+            Some(200_010),
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=UTF-8; charset=ibm037",
+            Some(200_011),
+        ),
+        ("application/x-www-form-urlencoded\ntext/xml", Some(200_013)),
+    ] {
+        let mut transaction = program.transaction(connection(), None);
+        transaction.request_line(b"POST", b"/search", b"HTTP/1.1");
+        transaction.request_header(b"Host", b"www.example.com");
+        for value in content_type.split('\n') {
+            transaction.request_header(b"Content-Type", value.as_bytes());
+        }
+        let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+        let body: &[u8] = if content_type.contains("json") {
+            b"{}"
+        } else {
+            b"q=1"
+        };
+        let _ = transaction.request_body_chunk(body); // refused after an interruption, which the Verdict holds
+        let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
+        let verdict = transaction.process_logging().expect("phase 5");
+        assert_eq!(
+            verdict.interruption.map(|i| (i.rule_id, i.status)),
+            want.map(|id| (id, 400)),
+            "{content_type:?}"
+        );
+    }
+}
+
 /// The message rule 200002 logs for an XML body the recommended rules deny, `None` when it does not deny one.
 fn xml_body_error(rules: &str, body: &[u8]) -> Option<String> {
     let (_, verdict) = run(&recommended(rules), Some("application/xml"), &[body], false);

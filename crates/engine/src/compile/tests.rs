@@ -128,15 +128,17 @@ fn the_warning_lists_the_phase_3_and_4_rules() {
     let warnings = program.warnings();
     let stats = &program.compiled().stats;
     assert_eq!(warnings.len(), stats.ops[2] + stats.ops[3]);
-    assert_eq!(warnings.len(), 148);
+    assert_eq!(warnings.len(), 149);
     assert!(
         warnings
             .iter()
             .all(|w: &Warning| w.phase == 3 || w.phase == 4)
     );
     assert!(
-        warnings.iter().all(|w| w.file.contains("RESPONSE-")),
-        "only the response files have such rules"
+        warnings
+            .iter()
+            .all(|w| w.file.contains("RESPONSE-") || w.rule_id == 200_012),
+        "only the response files and rule 200012 of coraza.conf-recommended have such rules"
     );
 }
 
@@ -150,13 +152,13 @@ fn the_crs_at_pl4_has_the_golden_counts() {
     assert_eq!(
         *stats,
         Stats {
-            ops: [154, 299, 43, 105, 13],
+            ops: [155, 301, 43, 106, 13],
             pre_evaluated: 34,
-            rx_operators: 340,
-            rx_patterns: 308,
+            rx_operators: 343,
+            rx_patterns: 311,
             selector_patterns: 20,
             chains: 38,
-            templates: 490,
+            templates: 494,
         }
     );
 }
