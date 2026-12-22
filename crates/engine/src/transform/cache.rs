@@ -1,32 +1,27 @@
-//! The per-transaction cache of transformed values (D51): a seam M0.6 to M0.8 fill in.
+//! The per-transaction cache of transformed values (D10).
 //!
 //! The CRS applies the same `t:` chain to the same value in many rules; the cache keeps the first result so that
 //! each (chain, value) pair is transformed once per transaction. It is lazy: a pair is stored when a rule first asks
 //! for it. A rule with `t:none` has an empty chain and does not go through the cache.
 //!
-//! The chain is M0.5's [`TransformationChainId`]. The value is M0.6's [`ValueId`]: the transaction state
+//! The chain is a [`TransformationChainId`]. The value is a [`ValueId`]: the transaction state
 //! (`crate::state`) gives every value it stores a new one, and a write to `TX` a new one for the key.
 //!
 //! # Two steps, so a rule can hold several values
 //!
-//! A rule with several targets (`ARGS|REQUEST_HEADERS`, M0.8) transforms each value and then matches them all. A
+//! A rule with several targets (`ARGS|REQUEST_HEADERS`) transforms each value and then matches them all. A
 //! single `get_or_transform(&mut self, ..) -> &[u8]` would keep the cache mutably borrowed for as long as its result
 //! lives, so only one transformed value could be held at a time. Instead [`TransformCache::ensure`] takes `&mut self`
 //! and returns a [`CacheIdx`], which borrows nothing, and [`TransformCache::changed`] takes `&self`: any number of
 //! results can be alive at once, and read in any order. The store only grows, so an index stays valid until the
 //! cache is dropped.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "M0.8 is the first user of the cache")
-)]
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::compile::ir::TransformationChainId;
 
-/// Names one value of the transaction (a variable's value, as the transaction stores it): the state of M0.6 hands
+/// Names one value of the transaction (a variable's value, as the transaction stores it): the state hands
 /// out a new one for every value it stores, so two values never share one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ValueId(pub(crate) u32);
