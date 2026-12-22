@@ -205,12 +205,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Ubuntu's apt mirror is HTTP: apt checks the signatures. Valgrind's image is on ghcr.io.
+      # The runner's apt mirror, azure.archive.ubuntu.com, is HTTP: apt checks the signatures. Some runners have another
+      # regional mirror: apt falls back to archive.ubuntu.com, which the mirror list has next. Valgrind's image is on
+      # ghcr.io.
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
             api.github.com:443
+            archive.ubuntu.com:443
             azure.archive.ubuntu.com:80
             ghcr.io:443
             github.com:443
