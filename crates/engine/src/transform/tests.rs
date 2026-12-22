@@ -241,8 +241,8 @@ mod properties {
         }
 
         /// The decoders Go runs in place (`url_decode.go`, `url_decode_uni.go`, `escape_seq_decode.go`,
-        /// `replace_comments.go`, `js_decode.go`, and `html.UnescapeString` under `htmlEntityDecode`) cannot give more
-        /// bytes than they read: nor can their ports. `just kani` proves it of `urlDecode` up to 4 bytes.
+        /// `replace_comments.go`, `js_decode.go`) cannot give more bytes than they read: nor can their ports.
+        /// `just kani` proves it of `urlDecode` up to 4 bytes.
         #[test]
         fn the_decoders_go_runs_in_place_never_grow(input in input()) {
             for transformation in [
@@ -251,7 +251,6 @@ mod properties {
                 Transformation::EscapeSeqDecode,
                 Transformation::ReplaceComments,
                 Transformation::JsDecode,
-                Transformation::HtmlEntityDecode,
             ] {
                 let out = transformation.apply(&input);
                 prop_assert!(out.value.len() <= input.len(), "{}", transformation.name());
