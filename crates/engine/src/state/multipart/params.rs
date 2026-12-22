@@ -6,6 +6,7 @@
 //! `unquotedBoundaryNeedsQuoting` `:1177-1206`, `substringBoundary` `:1210-1240`.
 
 use std::borrow::Cow;
+use std::iter::Take;
 
 use crate::state::gostr::trim_unicode;
 
@@ -20,7 +21,8 @@ pub(super) struct Segments<'a> {
 }
 
 impl<'a> Segments<'a> {
-    pub(super) const fn new(text: &'a [u8]) -> Self {
+    /// The segments of `text`: one per `;` and the last one, so at most one more than its bytes.
+    pub(super) fn new(text: &'a [u8]) -> Take<Self> {
         Self {
             text,
             start: 0,
@@ -28,6 +30,7 @@ impl<'a> Segments<'a> {
             in_quotes: false,
             done: false,
         }
+        .take(text.len().saturating_add(1))
     }
 }
 
