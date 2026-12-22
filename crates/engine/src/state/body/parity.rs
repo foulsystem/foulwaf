@@ -755,9 +755,10 @@ const JSON_CONTENT_TYPES: &[&[u8]] = &[
     b"text/plain+json",
 ];
 
-/// JSON documents, one per branch of the flattening (D43): nesting, arrays with and without elements, names used
-/// twice, dotted names and names that differ in case, escapes and the ways they are cut short, numbers, tokens, a
-/// root that is no container, text before and after the root, and bytes that are not UTF-8.
+/// JSON documents, one per branch of the flattening (D43, D127): nesting, arrays with and without elements, members
+/// holding an empty container, names used twice, dotted names, names that differ in case and names that fold, escapes
+/// and the ways they are cut short, numbers, tokens, a root that is no container, text before and after the root, and
+/// bytes that are not UTF-8.
 const JSON_DOCUMENTS: &[&[u8]] = &[
     br#"{"data":{"name":"John","age":30,"tags":["a","b"]},"ok":true}"#,
     br#"[{"a":[1,{"b":null}]},[],{}]"#,
@@ -812,6 +813,8 @@ const JSON_DOCUMENTS: &[&[u8]] = &[
     br#"{"a":"(","b":")"}"#,
     br#"["]","[","}","{"]"#,
     br#"{"a":{"b":{"c":{"d":1}}},"e":[[[[2]]]]}"#,
+    br#"{"a":{},"b":[],"c":{"$nin":[]},"d":[{},[]],"e":{"f":{}}}"#,
+    "{\"i\u{17f}\":[1,{\"to\u{212a}en\":2}],\"\\u017f\\u212a\":{},\"\u{3c2}\":3}".as_bytes(),
 ];
 
 /// Each of `documents`, cut at every byte, as the body of a request with `content_type`.
@@ -889,6 +892,36 @@ fn deep_documents() -> Vec<Case> {
     cases
 }
 
+/// Flattened forms past the byte budget and under it (`coraza v3.9.0:internal/bodyprocessors/json.go:144-149`): a long
+/// name repeated per element, per nesting level and per leaf, and a list of short values over eight times its body
+/// (`json_test.go:663-680`, `:750-756`), under the arguments limit that caps the budget and not.
+fn budget_documents() -> Vec<Case> {
+    let long = "a".repeat(1000);
+    let leaves: Vec<String> = (0..200).map(|i| format!(r#""{i}":1"#)).collect();
+    let ids: Vec<String> = (1..=250).map(|id| id.to_string()).collect();
+    let bodies = [
+        format!(r#"{{"{long}":[{}0]}}"#, "0,".repeat(99)),
+        format!(r#"{{"{long}":{}{}}}"#, "[".repeat(200), "]".repeat(200)),
+        format!(
+            "{}{{{}}}{}",
+            format!(r#"{{"{}":"#, "k".repeat(40)).repeat(50),
+            leaves.join(","),
+            "}".repeat(50)
+        ),
+        format!(r#"{{"selected_product_ids":[{}]}}"#, ids.join(",")),
+    ];
+    let mut cases = Vec::new();
+    for body in bodies {
+        for arguments_limit in [None, Some(10), Some(100)] {
+            cases.push(Case {
+                arguments_limit,
+                ..Case::json(b"application/json", body.as_bytes())
+            });
+        }
+    }
+    cases
+}
+
 /// What the random JSON text is made of: the syntax, the tokens, the escapes, and what is neither.
 const JSON_TOKENS: &[&[u8]] = &[
     b"{",
@@ -914,6 +947,8 @@ const JSON_TOKENS: &[&[u8]] = &[
     b"\"\\ud800\"",
     b"\"\\q\"",
     b"\"\\u12\"",
+    "\"\u{17f}\"".as_bytes(),
+    b"\"\\u212a\"",
     b"\"(\"",
     b"\"]\"",
     b"\"",
@@ -1384,7 +1419,7 @@ fn a_truncated_body_is_refused_as_coraza_refuses_the_whole_one() {
 fn json_documents_cut_anywhere_parse_as_coraza_parses_them() {
     let count = compare(
         truncated_documents(JSON_DOCUMENTS, b"application/json"),
-        parked::json,
+        parked::none,
     );
     eprintln!("compared {count} cut JSON documents");
 }
@@ -1393,25 +1428,31 @@ fn json_documents_cut_anywhere_parse_as_coraza_parses_them() {
 fn json_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
     let count = compare(
         split_documents(JSON_DOCUMENTS, b"application/json"),
-        parked::json,
+        parked::none,
     );
     eprintln!("compared {count} split JSON documents");
 }
 
 #[test]
 fn json_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_documents(), parked::json);
+    let count = compare(limited_documents(), parked::none);
     eprintln!("compared {count} limited JSON documents");
 }
 
 #[test]
 fn json_nested_around_the_depth_limit_parses_as_coraza_parses_it() {
-    let count = compare(deep_documents(), parked::json);
+    let count = compare(deep_documents(), parked::none);
     eprintln!("compared {count} deeply nested JSON documents");
 }
 
 #[test]
+fn json_flattened_around_its_byte_budget_parses_as_coraza_parses_it() {
+    let count = compare(budget_documents(), parked::none);
+    eprintln!("compared {count} JSON documents around the byte budget");
+}
+
+#[test]
 fn random_json_parses_as_coraza_parses_it() {
-    let count = compare(random_json_cases(), parked::json);
+    let count = compare(random_json_cases(), parked::none);
     eprintln!("compared {count} random JSON requests");
 }
