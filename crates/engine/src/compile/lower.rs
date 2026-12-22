@@ -59,10 +59,10 @@ impl Lowering<'_> {
             defaults,
             links,
         } = draft;
-        let mut disposition = defaults.map_or(Disposition::Pass, |d| d.disposition);
-        let mut status = defaults.and_then(|d| d.status);
-        let mut log = defaults.is_some_and(|d| d.log);
-        let mut audit_log = defaults.is_some_and(|d| d.audit_log);
+        let mut disposition = defaults.disposition;
+        let mut status = defaults.status;
+        let mut log = defaults.log;
+        let mut audit_log = defaults.audit_log;
         let mut severity = None;
         let mut msg = None;
         let mut log_data = None;
