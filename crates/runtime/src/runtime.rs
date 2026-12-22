@@ -116,6 +116,12 @@ impl State {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let current = self.active.load_full();
+        // D31: an unchanged reload compiles nothing.
+        if loader::current_hash(current.file.path(), &current.loaded.inputs)
+            == Some(current.loaded.hash)
+        {
+            return Ok(self.unchanged(&current));
+        }
         let built = ConfigFile::read(current.file.path())
             .map_err(LoadError::from)
             .and_then(|file| loader::load(&file).map(|loaded| (file, loaded)));
@@ -127,16 +133,11 @@ impl State {
             }
         };
         let sha256 = loaded.hash;
-        let restart_required = self.startup.differences(&Startup::of(file.config()));
+        // The check above could not read an input, or the inputs changed and changed back before the load.
         if sha256 == current.loaded.hash {
-            self.counters.reload(ReloadResult::Unchanged);
-            tracing::info!(%sha256, "reload: nothing changed");
-            return Ok(ReloadOutcome {
-                sha256,
-                changed: false,
-                restart_required,
-            });
+            return Ok(self.unchanged(&current));
         }
+        let restart_required = self.startup.differences(&Startup::of(file.config()));
         for application in &current.loaded.applications {
             telemetry::ruleset_info(&application.name, &current.loaded.hex, false);
         }
@@ -160,6 +161,25 @@ impl State {
         })
     }
 
+    /// The settings of the active config that differ from the ones the process started with. They need a restart and
+    /// keep their old values, so every reload that changes nothing reports them again.
+    fn restart_required(&self, current: &Active) -> Vec<&'static str> {
+        self.startup
+            .differences(&Startup::of(current.file.config()))
+    }
+
+    /// The outcome of a reload that finds the active config and inputs as they are.
+    fn unchanged(&self, current: &Active) -> ReloadOutcome {
+        let sha256 = current.loaded.hash;
+        self.counters.reload(ReloadResult::Unchanged);
+        tracing::info!(%sha256, "reload: nothing changed");
+        ReloadOutcome {
+            sha256,
+            changed: false,
+            restart_required: self.restart_required(current),
+        }
+    }
+
     fn poll(&self) -> Result<ReloadOutcome, LoadError> {
         let current = self.active.load_full();
         let unchanged = loader::current_hash(current.file.path(), &current.loaded.inputs)
@@ -168,7 +188,7 @@ impl State {
             return Ok(ReloadOutcome {
                 sha256: current.loaded.hash,
                 changed: false,
-                restart_required: Vec::new(),
+                restart_required: self.restart_required(&current),
             });
         }
         self.reload()
@@ -319,9 +339,9 @@ impl Runtime {
         self.pool.submit(selected, request, config.queue_timeout)
     }
 
-    /// Recompiles everything from the config file and the files it includes, and swaps the new programs in if
-    /// their content hash differs from the active one (D31). Requests already queued or running finish on the
-    /// program they were assigned. Meant for the app's SIGHUP handler.
+    /// Recomputes the content hash from disk; when it differs from the active one, recompiles everything from the
+    /// config file and the files it includes and swaps the new programs in (D31). Requests already queued or running
+    /// finish on the program they were assigned. Meant for the app's SIGHUP handler.
     ///
     /// On failure the old programs stay active; the failure is counted (`foulwaf_reload_total{result="error"}`)
     /// and returned for the caller to log.
