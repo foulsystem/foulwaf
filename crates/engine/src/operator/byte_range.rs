@@ -1,6 +1,6 @@
 //! `@validateByteRange`: a table of the bytes a value may hold, built at load from `9,10,13,32-126`.
 //!
-//! The operand grammar and the evaluation follow `coraza 4e7f9751:internal/operators/validate_byte_range.go:42-105`
+//! The operand grammar and the evaluation follow `coraza v3.9.0:internal/operators/validate_byte_range.go:42-105`
 //! (behaviour only, D24). The operator *matches* when the value breaks the rule: it holds a byte outside the table.
 
 use super::number::{AtoiError, atoi};
@@ -80,10 +80,11 @@ mod tests {
         ByteRange::parse(operand).expect("a valid operand")
     }
 
-    /// `coraza 4e7f9751:internal/operators/validate_byte_range_test.go:13-40`: `\u00d0\u0090` is the bytes d0 90.
+    /// `coraza v3.9.0:internal/operators/validate_byte_range_test.go:13-26`: the Go string `"\u00d0\u0090"` is
+    /// U+00D0 U+0090, the bytes c3 90 c2 90.
     #[test]
     fn coraza_full_range_accepts_everything() {
-        assert!(!range("0-255").matches(&[0xd0, 0x90]));
+        assert!(!range("0-255").matches("\u{d0}\u{90}".as_bytes()));
     }
 
     /// Same file: the operand CRS 920270 and friends use; U+FFFD is `ef bf bd`, inside `128-255`.
@@ -93,7 +94,7 @@ mod tests {
         assert!(!range("9,10,13,32-126,128-255").matches(value.as_bytes()));
     }
 
-    /// The `SpiderLabs` rows of `coraza 4e7f9751:internal/operators/testdata/validateByteRange.json`, minus the empty
+    /// The `SpiderLabs` rows of `coraza v3.9.0:internal/operators/testdata/validateByteRange.json`, minus the empty
     /// operand, which is `@unconditionalMatch` and never reaches [`ByteRange`].
     #[test]
     fn coraza_testdata() {
