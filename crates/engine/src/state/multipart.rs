@@ -330,9 +330,8 @@ fn read_part(
     cut: Cut,
 ) -> Result<bool, Vec<u8>> {
     let disposition = part.header.get(b"Content-Disposition").unwrap_or_default();
-    let name = disposition::form_name(disposition);
+    let (name, origin) = disposition::read(disposition);
     let header_strict = read_headers(parsed, &name, &part.header)?;
-    let origin = disposition::origin(disposition);
     parsed.duplicate_part_header |= origin.duplicate_param;
     parsed.invalid_quoting |= origin.invalid_quoting;
     if let Some(charset) = &origin.charset {
