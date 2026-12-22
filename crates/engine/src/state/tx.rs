@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use super::entries::Ids;
 use crate::compile::Snapshot;
 use crate::operator::atoi;
-use crate::transform::{Transformation, ValueId};
+use crate::transform::{ValueId, fold_key};
 
 /// `setvar` found a value that is not a number, so it changed nothing.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -68,7 +68,7 @@ pub(crate) struct Tx<'a>(BTreeMap<Cow<'a, [u8]>, Slot<'a>>);
 
 /// The key as the map holds it. The one allocation is a key with upper-case letters (D7).
 fn folded(key: &[u8]) -> Cow<'_, [u8]> {
-    Transformation::Lowercase.apply(key).value
+    fold_key(key)
 }
 
 impl<'a> Tx<'a> {

@@ -15,6 +15,8 @@
 //!
 //! The semantics and the test rows are ported from Coraza's `internal/operators/`; see `NOTICE` (D24).
 
+use std::borrow::Cow;
+
 use aho_corasick::{AhoCorasick, BuildError, MatchKind};
 
 use super::captures::Captures;
@@ -71,11 +73,9 @@ impl PhraseSet {
             patterns.push(phrase.to_vec());
             if let Ok(text) = std::str::from_utf8(phrase)
                 && !text.is_ascii()
+                && let Cow::Owned(lower) = to_lower(text)
             {
-                let lower = to_lower(text);
-                if lower != text {
-                    patterns.push(lower.into_bytes());
-                }
+                patterns.push(lower.into_bytes());
             }
         }
         AhoCorasick::builder()

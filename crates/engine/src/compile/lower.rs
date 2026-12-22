@@ -20,6 +20,7 @@ use crate::seclang::{
     Action, Ctl, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, Variable,
     VariableRef,
 };
+use crate::transform::to_lower;
 
 /// A rule in source order, or the marker a `skipAfter` may name.
 #[derive(Debug)]
@@ -372,7 +373,7 @@ fn selector_of(
 ) -> Result<TargetSelector, CompileError> {
     let lowered = variable != Variable::Xml;
     Ok(match selector {
-        Selector::Key(key) if lowered => TargetSelector::Key(key.to_lowercase().into()),
+        Selector::Key(key) if lowered => TargetSelector::Key(to_lower(key).into()),
         Selector::Key(key) => TargetSelector::Key(key.as_str().into()),
         Selector::Regex(pattern) => TargetSelector::Regex(tables.regexes.intern(
             pattern,

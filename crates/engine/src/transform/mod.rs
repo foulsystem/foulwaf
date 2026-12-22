@@ -55,7 +55,7 @@ mod utf8_to_unicode;
 use std::borrow::Cow;
 
 pub(crate) use cache::{CacheIdx, TransformCache, ValueId};
-pub(crate) use go::to_lower;
+pub(crate) use go::{fold_key, to_lower};
 
 /// What one transformation gives back.
 #[derive(Clone, Debug, PartialEq, Eq)]
