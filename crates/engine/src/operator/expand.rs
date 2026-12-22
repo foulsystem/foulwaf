@@ -4,7 +4,7 @@ use crate::seclang::{Segment, Template, Variable};
 
 /// What a macro reads: the transaction, behind the narrowest interface the operators need.
 ///
-/// The evaluator (M0.8) implements it over the collections, as a thin wrapper of `Collections::first_value`; the tests
+/// The evaluator implements it over the collections, as a thin wrapper of `Collections::first_value`; the tests
 /// of this module implement it over a map.
 ///
 /// Coraza's `expandToken` and `lookupToken` (`coraza v3.9.0:experimental/plugins/macro/macro.go:74-128`) dispatch on

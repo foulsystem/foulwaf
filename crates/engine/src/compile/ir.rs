@@ -73,7 +73,7 @@ pub(crate) struct Link {
     pub(crate) matcher: Matcher,
     pub(crate) transformations: TransformationChainId,
     pub(crate) multi_match: bool,
-    /// The link writes the operator's capture groups to `TX:0`..`TX:8` ([`Captures`](crate::operator::Captures)).
+    /// The link writes the operator's capture groups to `TX` ([`Captures`](crate::operator::Captures)).
     pub(crate) capture: bool,
     /// The link's non-disruptive actions, in source order; each runs once per matched value (D10).
     pub(crate) effects: Box<[Effect]>,
