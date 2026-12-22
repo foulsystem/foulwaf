@@ -46,11 +46,15 @@ pub(super) fn html_entity_decode(input: &[u8]) -> Transformed<'_> {
             src = src.saturating_add(1);
             continue;
         };
-        let mut encoded = String::with_capacity(8);
-        encoded.push(reference.first);
-        encoded.extend(reference.second);
         let end = src.saturating_add(reference.len);
-        rewrite.replace(src, end, encoded.as_bytes());
+        rewrite.replace(
+            src,
+            end,
+            reference.first.encode_utf8(&mut [0; 4]).as_bytes(),
+        );
+        if let Some(second) = reference.second {
+            rewrite.replace(end, end, second.encode_utf8(&mut [0; 4]).as_bytes());
+        }
         src = end;
     }
     let value = rewrite.finish();
