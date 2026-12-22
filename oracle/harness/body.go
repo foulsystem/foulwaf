@@ -43,6 +43,10 @@ func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	if req.JSONDepthLimit > 0 {
 		directives += fmt.Sprintf("SecRequestBodyJsonDepthLimit %d\n", req.JSONDepthLimit)
 	}
+	if req.DetectionOnly {
+		// The WAF's mode makes both limit actions ProcessPartial (`waf.go:120-133`).
+		directives += "SecRuleEngine DetectionOnly\n"
+	}
 	waf, err := coraza.NewWAF(coraza.NewWAFConfig().
 		WithErrorCallback(func(mr types.MatchedRule) { logged = append(logged, mr.Rule().ID()) }).
 		WithDirectives(directives))
