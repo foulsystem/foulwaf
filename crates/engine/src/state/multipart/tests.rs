@@ -408,3 +408,29 @@ fn a_filename_star_without_its_quotes_leaves_the_plain_file_name() {
         }
     );
 }
+
+/// `multipart.go:738-753`: beside a continuation the raw `filename` is the file name and the stdlib's reading of the
+/// continuation the other one; when that reading is empty Go reads a field.
+#[test]
+fn a_filename_continuation_is_the_other_reading_of_the_file_name() {
+    assert_eq!(
+        disposition::origin(b"form-data; name=\"f\"; filename=\"a.txt\"; filename*0=\"b.txt\""),
+        disposition::Origin {
+            filename: b"a.txt".to_vec(),
+            alt_filename: b"b.txt".to_vec(),
+            malformed: true,
+            ..disposition::Origin::default()
+        }
+    );
+    assert_eq!(
+        disposition::origin(
+            b"form-data; name=\"f\"; filename=\"a.txt\"; filename*0*=iso-8859-1''b.txt"
+        ),
+        disposition::Origin {
+            filename: b"a.txt".to_vec(),
+            malformed: true,
+            also_field: true,
+            ..disposition::Origin::default()
+        }
+    );
+}
