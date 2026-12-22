@@ -172,8 +172,10 @@ pub(super) fn mixed_line_ends(body: &[u8], delimiter: &[u8]) -> bool {
 pub(super) fn folded_header(body: &[u8], delimiter: &[u8]) -> bool {
     let mut in_header = false;
     for line in terminated_lines(body) {
-        let overflow = line.len() > MAX_PART_HEADER_LINE;
-        let kept = line.get(..MAX_PART_HEADER_LINE).unwrap_or(line);
+        // The scanner keeps the first 4096 bytes of a line; one with more overflows.
+        let (kept, overflow) = line
+            .split_at_checked(MAX_PART_HEADER_LINE)
+            .map_or((line, false), |(kept, rest)| (kept, !rest.is_empty()));
         let kept = kept.strip_suffix(b"\r").unwrap_or(kept);
         if in_header {
             if kept.is_empty() && !overflow {
