@@ -473,6 +473,13 @@ struct Fields {
     ignored: Vec<&'static str>,
 }
 
+/// The names among `keys` whose flag says the file sets them.
+fn set_keys(
+    keys: impl IntoIterator<Item = (&'static str, bool)>,
+) -> impl Iterator<Item = &'static str> {
+    keys.into_iter().filter(|(_, set)| *set).map(|(key, _)| key)
+}
+
 impl RawApplication {
     /// The keys that give the application its meaning.
     fn own_keys(&self) -> [(&'static str, bool); 4] {
@@ -505,13 +512,8 @@ impl TryFrom<RawApplication> for Entry {
             return Fields::inline(raw).map(Entry::Inline);
         };
         let file = file.0.ok_or(Invalid::EmptyFile)?;
-        let others: Vec<&str> = raw
-            .own_keys()
-            .into_iter()
-            .chain(raw.ignored_keys())
-            .filter(|(_, set)| *set)
-            .map(|(key, _)| key)
-            .collect();
+        let others: Vec<&str> =
+            set_keys(raw.own_keys().into_iter().chain(raw.ignored_keys())).collect();
         if others.is_empty() {
             Ok(Entry::File(file))
         } else {
@@ -523,12 +525,7 @@ impl TryFrom<RawApplication> for Entry {
 impl Fields {
     /// The application that an inline entry holds.
     fn inline(raw: RawApplication) -> Result<Self, Invalid> {
-        let ignored = raw
-            .ignored_keys()
-            .into_iter()
-            .filter(|(_, set)| *set)
-            .map(|(key, _)| key)
-            .collect();
+        let ignored = set_keys(raw.ignored_keys()).collect();
         Ok(Self {
             name: raw.name.ok_or(Invalid::MissingApplicationName)?.0,
             directives: raw.directives.unwrap_or_default(),
@@ -541,12 +538,7 @@ impl Fields {
 
 impl From<RawApplicationFile> for Fields {
     fn from(raw: RawApplicationFile) -> Self {
-        let ignored = raw
-            .ignored_keys()
-            .into_iter()
-            .filter(|(_, set)| *set)
-            .map(|(key, _)| key)
-            .collect();
+        let ignored = set_keys(raw.ignored_keys()).collect();
         Self {
             name: raw.name.0,
             directives: raw.directives.unwrap_or_default(),
