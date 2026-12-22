@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::transform::{Transformation, ValueId};
+use crate::transform::{ValueId, fold_key};
 
 /// Hands out [`ValueId`]s: a new one for every value the transaction stores, so that the transform cache never
 /// confuses two values (D51).
@@ -120,10 +120,10 @@ impl<'a> Entries<'a> {
 
 impl<'a> Entry<'a> {
     fn new(name: Cow<'a, [u8]>, value: Cow<'a, [u8]>, value_id: ValueId, ids: &mut Ids) -> Self {
-        let lowered = Transformation::Lowercase.apply(&name);
-        let folded = lowered
-            .changed
-            .then(|| lowered.value.into_owned().into_boxed_slice());
+        let folded = match fold_key(&name) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(folded) => Some(folded.into_boxed_slice()),
+        };
         Self {
             name,
             folded,

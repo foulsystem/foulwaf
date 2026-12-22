@@ -1478,6 +1478,24 @@ SecRule ARGS:d \" !@within GET POST\" \"id:852,phase:2,pass,log\"\n";
     }
 }
 
+/// A valid UTF-8 key folds by Unicode, in the request, in `TX` and in a selector (`coraza
+/// v3.9.0:internal/strings/strings.go:145-159`; `d7a2a1da`): `É` and `é` are one key, and an `İ` selector is `i`.
+#[test]
+fn a_key_folds_beyond_ascii() {
+    let rules = r#"
+SecAction "id:7,phase:1,pass,nolog,setvar:tx.Ü=7"
+SecRule TX:ü "@streq 7" "id:8,phase:1,pass,log"
+SecRule ARGS:é "@streq 1" "id:1,phase:1,pass,log"
+SecRule ARGS|!ARGS:É "@streq 2" "id:2,phase:1,pass,log"
+SecRule ARGS:İd "@streq 3" "id:3,phase:1,pass,log"
+SecAction "id:4,phase:1,pass,nolog,setvar:tx.Ñ=5"
+SecRule TX:ñ "@streq 5" "id:5,phase:1,pass,log"
+"#;
+    assert_eq!(ids(&run(rules, "/?%C3%89=1")), [8, 1, 5]);
+    assert_eq!(ids(&run(rules, "/?%C3%A9=2")), [8, 5]);
+    assert_eq!(ids(&run(rules, "/?id=3")), [8, 3, 5]);
+}
+
 /// `coraza v3.9.0:testing/engine/variable_key_slash.go` and `variable_key_quoted.go`: a slash inside a key is
 /// literal, and the quotes of `ARGS:'key'` are not part of the key (`5e7aec69`).
 #[test]

@@ -135,9 +135,26 @@ impl<'a> Rewriter<'a> {
 }
 
 /// `strings.ToLower` (go1.26.1 `strings/strings.go:727`) of a valid UTF-8 string: each rune takes its simple
-/// lowercase mapping. `@pm` folds its phrases with it; `t:lowercase` is ASCII-only since Coraza v3.9.0 (D121).
-pub(crate) fn to_lower(text: &str) -> String {
-    text.chars().map(simple_lowercase).collect()
+/// lowercase mapping; the text itself when no rune changes. `@pm` folds its phrases with it, and [`fold_key`] the keys
+/// of collections; `t:lowercase` is ASCII-only since Coraza v3.9.0 (D121).
+pub(crate) fn to_lower(text: &str) -> Cow<'_, str> {
+    if text.chars().all(|rune| simple_lowercase(rune) == rune) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().map(simple_lowercase).collect())
+    }
+}
+
+/// A collection key as Coraza folds it (`coraza v3.9.0:internal/strings/strings.go:145-159`, `ToLower`; `d7a2a1da`):
+/// [`to_lower`] when it is valid UTF-8, its ASCII letters only otherwise, so different undecodable bytes stay apart.
+pub(crate) fn fold_key(key: &[u8]) -> Cow<'_, [u8]> {
+    match std::str::from_utf8(key) {
+        Ok(text) => match to_lower(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(key),
+            Cow::Owned(lower) => Cow::Owned(lower.into_bytes()),
+        },
+        Err(_) => super::Transformation::Lowercase.apply(key).value,
+    }
 }
 
 /// `unicode.ToLower` (go1.26.1 `unicode/letter.go:279-287`): the simple case mapping, one rune to one rune, from Go's
@@ -232,6 +249,31 @@ mod tests {
     #[test]
     fn to_lower_takes_the_simple_mapping() {
         assert_eq!(to_lower("AbC-\u{c9}\u{130}\u{3a3}"), "abc-\u{e9}i\u{3c3}");
+        assert!(matches!(to_lower("abc-\u{e9}"), Cow::Borrowed(_)));
+    }
+
+    /// `coraza v3.9.0:internal/strings/tolower_test.go` (`TestToLower`).
+    #[test]
+    fn a_key_folds_by_unicode_when_valid_and_by_ascii_otherwise() {
+        let rows: [(&[u8], &[u8]); 6] = [
+            (b"ARGS", b"args"),
+            (b"\xc9\xe9", b"\xc9\xe9"),
+            (b"\xeb\xee\xe3\xe8\xed", b"\xeb\xee\xe3\xe8\xed"),
+            (b"Caf\xe9", b"caf\xe9"),
+            ("\u{c9}".as_bytes(), "\u{e9}".as_bytes()),
+            (b"", b""),
+        ];
+        for (key, want) in rows {
+            assert_eq!(&*fold_key(key), want, "{key:?}");
+        }
+        assert_ne!(
+            fold_key(b"\xeb\xee\xe3\xe8\xed"),
+            fold_key(b"\xf2\xe5\xea\xf1\xf2")
+        );
+        assert!(matches!(
+            fold_key("args-\u{e9}".as_bytes()),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
