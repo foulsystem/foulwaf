@@ -45,11 +45,25 @@ enum Entry {
 pub(crate) struct CacheIdx(Entry);
 
 /// One transaction's transformed values. Dropped with the transaction.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TransformCache {
     entries: HashMap<(TransformationChainId, ValueId), Entry>,
     /// The results that differ from their input, in the order they were made.
     stored: Vec<Box<[u8]>>,
+}
+
+/// The (chain, value) pairs the cache holds before its map grows: the most a table of 128 buckets takes, 7/8 of them.
+/// In gungraun's benchmarks (D112) a CRS request reaches 33 pairs clean at PL1, 47 at PL4, 86 for the attack at PL1
+/// and 117 at PL4: all but the last fit, in one allocation where growing from empty took five or six (D120).
+const PAIRS: usize = 112;
+
+impl Default for TransformCache {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::with_capacity(PAIRS),
+            stored: Vec::new(),
+        }
+    }
 }
 
 impl TransformCache {
@@ -109,6 +123,11 @@ mod tests {
 
     fn run(bytes: &[u8]) -> Cow<'_, [u8]> {
         apply_chain(&CHAIN, bytes)
+    }
+
+    #[test]
+    fn a_cache_starts_with_room_for_a_requests_pairs() {
+        assert!(TransformCache::default().entries.capacity() >= PAIRS);
     }
 
     #[test]
