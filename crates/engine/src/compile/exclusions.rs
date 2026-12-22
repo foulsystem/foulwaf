@@ -16,10 +16,10 @@
 
 use std::mem::discriminant;
 
-use super::draft::{Draft, Exclusion, Item, invalid};
+use super::draft::{Draft, Item, invalid};
 use super::ir::Site;
 use crate::program::CompileError;
-use crate::seclang::{Action, IdRange, RuleId, VariableRef};
+use crate::seclang::{Action, Exclusion, IdRange, RuleId, VariableRef};
 
 /// Applies `exclusion`, written at `site`, to the rules in `items`, which are the ones loaded before it.
 ///
