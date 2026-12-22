@@ -171,18 +171,11 @@ impl Bound<'_> {
             return false;
         }
         let captures = self.link.capture.then_some(captures);
-        negate(
-            self.link
-                .matcher
-                .run(value, self.tables, self.operand, captures),
-            self.link.negated,
-        )
+        self.link
+            .matcher
+            .run(value, self.tables, self.operand, captures)
+            != self.link.negated
     }
-}
-
-/// `!` applied: a negated operator matches when the operator does not.
-pub(crate) const fn negate(matched: bool, negated: bool) -> bool {
-    matched != negated
 }
 
 #[cfg(test)]
