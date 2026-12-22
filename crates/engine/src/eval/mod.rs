@@ -288,8 +288,9 @@ fn eval_op<'a>(
             return Ok(None);
         }
     }
-    if !single && op.log {
-        // `rule.go:433-442`: a chain's message is expanded once, after its last link, from what that link matched.
+    if op.log {
+        // `rule.go:433-442`: a chain's message is expanded once, after its last link, from what that link matched. A
+        // single link picked its message as it matched (`link::replay`), from the state it is still in.
         pick_message(compiled, op, state, flow, &mut picked)?;
     }
     if op.disposition == Disposition::Deny {
