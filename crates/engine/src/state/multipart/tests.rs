@@ -522,3 +522,33 @@ fn a_parameter_list_splits_at_each_semicolon_outside_quotes() {
     assert_eq!(segments(br"a=x\;b"), [r"a=x\", "b"]);
     assert_eq!(segments(b"a;"), ["a", ""]);
 }
+
+/// `multipart.go:875-890`: `unquoteIfQuoted` unescapes `\"` and `\\` inside double quotes and keeps any other
+/// backslash.
+#[test]
+fn unquoting_unescapes_only_a_quote_or_a_backslash() {
+    let unquoted = |value: &[u8]| {
+        let (value, quoted) = params::unquote_if_quoted(value);
+        (text(&value), quoted)
+    };
+    assert_eq!(unquoted(br#""a\"b\\c\d""#), (r#"a"b\c\d"#.to_owned(), true));
+    assert_eq!(unquoted(br#""a\""#), (r"a\".to_owned(), true));
+    assert_eq!(unquoted(br#"a\"b"#), (r#"a\"b"#.to_owned(), false));
+    assert_eq!(unquoted(b"\""), ("\"".to_owned(), false));
+}
+
+/// `multipart.go:38-39`, `:992-1006`: a quoted parameter of the `Content-Type` closed right after an escaped
+/// backslash sets `MULTIPART_INVALID_QUOTING`; an escaped quote inside one does not.
+#[test]
+fn a_backslash_before_a_closing_quote_is_invalid_quoting() {
+    let body = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--B--\r\n";
+    for (content_type, invalid) in [
+        (&br#"multipart/form-data; boundary=B; x="a\\""#[..], true),
+        (br#"multipart/form-data; boundary=B; x="a\"b""#, false),
+    ] {
+        let parsed = read(body, content_type, NOT_CUT);
+        assert_eq!(error(&parsed), "", "{}", text(content_type));
+        assert_eq!(parsed.invalid_quoting, invalid, "{}", text(content_type));
+        assert_eq!(parsed.strict_error, invalid, "{}", text(content_type));
+    }
+}
