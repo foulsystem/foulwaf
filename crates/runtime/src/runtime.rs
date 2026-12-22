@@ -11,7 +11,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 
 use crate::audit::{self, AuditWriter};
-use crate::config::{AuditTarget, Bind, Config, ConfigError, ConfigFile};
+use crate::config::{AuditTarget, Bind, Config, ConfigFile};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::request::{self, Failure, Request};
@@ -412,12 +412,6 @@ fn open_audit(target: Option<&AuditTarget>) -> Result<Option<Box<dyn Write + Sen
                 })?,
         )),
     })
-}
-
-impl From<ConfigError> for StartError {
-    fn from(error: ConfigError) -> Self {
-        Self::Load(LoadError::Config(error))
-    }
 }
 
 #[cfg(test)]
