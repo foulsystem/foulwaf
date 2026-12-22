@@ -508,3 +508,17 @@ fn a_delimiter_line_behind_white_space_is_flagged() {
         assert_eq!(parsed.strict_error, strict, "{line:?}");
     }
 }
+
+/// `multipart.go:1099-1116`: `forEachParam` splits at each `;` outside quotes, and a backslash skips the next byte
+/// only inside them.
+#[test]
+fn a_parameter_list_splits_at_each_semicolon_outside_quotes() {
+    let segments = |text: &[u8]| {
+        params::Segments::new(text)
+            .map(self::text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(segments(br#"a="x\";y";b"#), [r#"a="x\";y""#, "b"]);
+    assert_eq!(segments(br"a=x\;b"), [r"a=x\", "b"]);
+    assert_eq!(segments(b"a;"), ["a", ""]);
+}
