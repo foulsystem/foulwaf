@@ -3,7 +3,9 @@ name: lint-workflows
 # actionlint, zizmor and poutine on the workflows and actions when a pull request or a push to main changes them;
 # configured by .github/actionlint.yaml and .github/zizmor.yml; poutine finds nothing to accept here (a `.poutine.yml`
 # would, main's on a pull request). Its findings also go to code scanning (tool `poutine`), hence
-# `security-events: write`; the pushes to main upload the analysis code scanning compares a pull request's with.
+# `security-events: write`; the pushes to main upload the analysis code scanning compares a pull request's with. Weekly
+# too, on main: a new advisory for an action already pinned (zizmor's GitHub advisory lookup, poutine's built-in data)
+# fails the run without a workflow edit, and `alert.yml` opens an issue (D94).
 on:
   push:
     branches:
@@ -13,6 +15,8 @@ on:
   pull_request:
     paths:
       - ".github/**"
+  schedule:
+    - cron: "45 6 * * 1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
