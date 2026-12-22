@@ -748,20 +748,57 @@ SecRule TX:kept "@eq 1" "id:3,phase:1,pass,msg:'the next setvar ran'"
     assert_eq!(ids(&verdict), [2, 3]);
 }
 
-/// `=+` on a current value that is not a number leaves it alone (`:184-193`: `Atoi` of the current value fails,
-/// the error is logged and the action returns).
+/// `coraza v3.9.0:internal/actions/setvar_nonint_current_test.go`: `=+` and `=-` on a current value that is not an
+/// integer count it as 0.
 #[test]
-fn setvar_add_to_a_non_numeric_value_leaves_it() {
+fn setvar_add_to_a_non_numeric_value_counts_it_as_zero() {
     let verdict = run(
         r#"
 SecRuleEngine On
-SecAction "id:1,phase:1,pass,nolog,setvar:tx.a=abc,setvar:tx.a=+1,setvar:tx.b=abc,setvar:tx.b=-1"
-SecRule TX:a "@streq abc" "id:2,phase:1,pass,msg:'a kept'"
-SecRule TX:b "@streq abc" "id:3,phase:1,pass,msg:'b kept'"
+SecAction "id:1,phase:1,pass,nolog,setvar:tx.a=abc,setvar:tx.a=+2,setvar:tx.b=0.1,setvar:tx.b=-5"
+SecRule TX:a "@streq 2" "id:2,phase:1,pass,msg:'a'"
+SecRule TX:b "@streq -5" "id:3,phase:1,pass,msg:'b'"
 "#,
         "/",
     );
     assert_eq!(ids(&verdict), [2, 3]);
+}
+
+/// `coraza v3.9.0:testing/engine/setvar_relative.go`: the rule text decides whether a `setvar` is arithmetic; a
+/// non-integer operand adds 0, a signed value assigned plainly is stored, an out-of-range operand is its bound and the
+/// sum saturates. Here the rules run at setup (the snapshot) and on a request.
+#[test]
+fn setvar_relative_change_is_decided_by_the_rule_text() {
+    let rules = r#"
+SecAction "id:9100,phase:1,nolog,setvar:tx.risk=5"
+SecRule ARGS:bot_score "@ge 0" "id:9101,phase:1,nolog,setvar:tx.risk=+%{ARGS.bot_score}"
+SecRule TX:risk "@streq 5" "id:9103,phase:1,log"
+
+SecAction "id:9104,phase:1,nolog,setvar:tx.a=10"
+SecRule ARGS:val "@rx ." "id:9105,phase:1,nolog,setvar:tx.a=%{ARGS.val}"
+SecRule TX:a "@streq -3" "id:9106,phase:1,log"
+
+SecAction "id:9107,phase:1,nolog,setvar:tx.s=5"
+SecRule ARGS:big "@rx ." "id:9108,phase:1,nolog,setvar:tx.s=+%{ARGS.big}"
+SecRule TX:s "@streq 9223372036854775807" "id:9109,phase:1,log"
+SecRule ARGS:huge "@rx ." "id:9110,phase:1,nolog,setvar:tx.h=5,setvar:tx.h=+%{ARGS.huge}"
+SecRule TX:h "@streq 9223372036854775807" "id:9111,phase:1,log"
+SecRule ARGS:neg "@rx ." "id:9112,phase:1,nolog,setvar:tx.g=5,setvar:tx.g=-%{ARGS.neg}"
+SecRule TX:g "@streq 9223372036854775807" "id:9113,phase:1,log"
+
+SecAction "id:9114,phase:1,nolog,setvar:tx.t=+abc,setvar:tx.n=tx.x,setvar:tx.u=z,setvar:tx.u=+%{tx.n}"
+SecRule TX:t "@streq +abc" "id:9115,phase:1,log"
+SecRule TX:u "@streq z" "id:9116,phase:1,log"
+"#;
+    assert_eq!(ids(&run(rules, "/login?bot_score=x")), [9103, 9115, 9116]);
+    assert_eq!(ids(&run(rules, "/login?val=-3")), [9103, 9106, 9115, 9116]);
+    assert_eq!(
+        ids(&run(
+            rules,
+            "/login?big=9223372036854775807&huge=99999999999999999999&neg=-99999999999999999999"
+        )),
+        [9103, 9109, 9111, 9113, 9115, 9116]
+    );
 }
 
 /// A key that expands to nothing sets nothing (`:115-120`: logged and skipped); no entry with an empty key appears.

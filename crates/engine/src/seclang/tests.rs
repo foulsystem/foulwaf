@@ -465,6 +465,40 @@ fn macros_become_segments_in_messages_and_setvar() {
     assert!(matches!(set_var.operation, SetVarOperation::Add(_)));
 }
 
+/// `coraza v3.9.0:internal/actions/setvar.go:132-143` (`isRelativeChange`): the text decides whether a `setvar` is
+/// arithmetic: a sign followed by nothing, a macro, or an integer before any macro.
+#[test]
+fn a_setvar_is_arithmetic_when_its_text_says_so() {
+    let rows = [
+        ("+5", Some(false)),
+        ("-5", Some(true)),
+        ("+", Some(false)),
+        ("+%{tx.a}", Some(false)),
+        ("-5%{tx.a}", Some(true)),
+        ("--5", Some(true)),
+        ("+abc", None),
+        ("-5x%{tx.a}", None),
+        ("+ 5", None),
+        ("+99999999999999999999", None),
+        ("%{tx.a}", None),
+    ];
+    for (value, want) in rows {
+        let rule = only_rule(&format!(
+            "SecRule ARGS \"@rx x\" \"id:1,setvar:tx.a={value}\""
+        ));
+        let [_, Action::SetVar(set_var)] = rule.actions.as_slice() else {
+            panic!("{:?}", rule.actions)
+        };
+        let got = match &set_var.operation {
+            SetVarOperation::Add(_) => Some(false),
+            SetVarOperation::Subtract(_) => Some(true),
+            SetVarOperation::Set(_) => None,
+            SetVarOperation::Delete => panic!("{value}"),
+        };
+        assert_eq!(got, want, "{value}");
+    }
+}
+
 #[test]
 fn a_continuation_may_end_inside_a_quoted_value() {
     let rule = only_rule("SecRule ARGS \"@eq 1\" \"id:1,logdata:'A=%{tx.a}, \\\n    B=%{tx.b}'\"");
