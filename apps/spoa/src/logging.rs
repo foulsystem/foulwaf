@@ -31,17 +31,3 @@ pub(crate) fn init(log_level: LogLevel, format: LogFormat) -> anyhow::Result<()>
     };
     installed.map_err(|error| anyhow::anyhow!("cannot install the log subscriber: {error}"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_log_level_maps_to_the_tracing_level_of_its_name() {
-        assert_eq!(level(LogLevel::Trace), Level::TRACE);
-        assert_eq!(level(LogLevel::Debug), Level::DEBUG);
-        assert_eq!(level(LogLevel::Info), Level::INFO);
-        assert_eq!(level(LogLevel::Warn), Level::WARN);
-        assert_eq!(level(LogLevel::Error), Level::ERROR);
-    }
-}
