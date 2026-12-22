@@ -1,17 +1,21 @@
 //! `@detectSQLi` and `@detectXSS`, on `barbacane-libinjection` behind a two-function seam (D11).
 //!
-//! Both operators hand the value to libinjection as it is, with no operand. Coraza's twins:
+//! Both operators take no operand. Coraza's twins:
 //!
-//! - `@detectSQLi` (`coraza 4e7f9751:internal/operators/detect_sqli.go:40-47`): `libinjection.IsSQLi(value)`; on a
-//!   match it also does `tx.CaptureField(0, fingerprint)`, which writes `TX:0` when the rule has `capture`
-//!   (`coraza v3.9.0:internal/corazawaf/transaction.go:538-548`). [`detect_sqli`] returns the fingerprint for that.
-//! - `@detectXSS` (`detect_xss.go:40-42`): `libinjection.IsXSS(value)`, a verdict only, with no capture.
+//! - `@detectSQLi` (`coraza v3.9.0:internal/operators/detect_sqli.go:64-70`): `libinjection.IsSQLi` of the value with
+//!   its costliest words cut ([`cut_costly_words`]); on a match it also does `tx.CaptureField(0, fingerprint)`, which
+//!   writes `TX:0` when the rule has `capture` (`internal/corazawaf/transaction.go:538-548`). [`detect_sqli`] returns
+//!   the fingerprint for that.
+//! - `@detectXSS` (`detect_xss.go:40-47`): `libinjection.IsXSS(value)`; on a match it captures the value to `TX:0`.
 //!
 //! Coraza calls `corazawaf/libinjection-go` v0.3.7, a Go port of libinjection; the Rust crate ports the C library
 //! v4.0.3. Both ports are checked against that C library (`crates/engine/tests/libinjection.rs`, D22).
 //!
 //! The crate does not allocate for the verdict of `@detectXSS`; `@detectSQLi` allocates inside the crate for its
 //! token state, which D11 records as the cost of using it (D51).
+
+use std::borrow::Cow;
+use std::cmp::Reverse;
 
 use libinjectionrs::{detect_sqli as crate_sqli, detect_xss as crate_xss};
 
@@ -46,6 +50,93 @@ pub fn detect_sqli(input: &[u8]) -> Option<Fingerprint> {
         .map(Fingerprint)
 }
 
+/// The cost of a value's bare words past which [`cut_costly_words`] cuts them (`sqliMaxValueCost`).
+const MAX_VALUE_COST: usize = 1 << 20;
+/// The cost of a bare word past which it may be cut (`sqliMaxWordCost`).
+const MAX_WORD_COST: usize = 4096;
+/// The bytes a cut word keeps (`sqliKeptWord`).
+const KEPT_WORD: usize = 64;
+
+/// Whether `byte` ends a bare word in libinjection (`sqliWordEnd`).
+fn ends_word(byte: u8) -> bool {
+    b" []{}<>:\\?=@!#~+-*/&|^%(),';\t\n\x0b\x0c\r\"\xa0\0".contains(&byte)
+}
+
+/// A bare word whose cost passes [`MAX_WORD_COST`].
+struct CostlyWord {
+    start: usize,
+    end: usize,
+    cost: usize,
+    /// The cost of the word once cut to [`KEPT_WORD`] bytes.
+    kept_cost: usize,
+    cut: bool,
+}
+
+/// The value `@detectSQLi` hands to libinjection, as `coraza v3.9.0:internal/operators/detect_sqli.go:72-138`
+/// (`cutCostlyWords`; `f1058316`) builds it.
+///
+/// libinjection rescans the rest of a bare word after every keyword in it that ends in `.` or a backquote, so its time
+/// grows with the length of the word times the number of those delimiters: 256 KiB of `DIV.` takes minutes, in the C
+/// library as in Go's port. A word's cost is that product. A value whose words cost [`MAX_VALUE_COST`] in all is
+/// inspected as written, borrowed. Past that, the words that cost more than [`MAX_WORD_COST`] are cut to their first
+/// [`KEPT_WORD`] bytes, costliest first, until the value fits; a cut word that leaves an odd number of backquotes
+/// where the whole word had an even one, or the reverse, gets one more, so libinjection is in the same quoting state
+/// after it.
+pub(crate) fn cut_costly_words(value: &[u8]) -> Cow<'_, [u8]> {
+    let mut costly = Vec::new();
+    let mut total: usize = 0;
+    let mut start: usize = 0;
+    for word in value.split(|&byte| ends_word(byte)) {
+        let end = start.saturating_add(word.len());
+        let is_delimiter = |byte: &&u8| matches!(byte, b'.' | b'`');
+        let cost = word
+            .iter()
+            .filter(is_delimiter)
+            .count()
+            .saturating_mul(word.len());
+        total = total.saturating_add(cost);
+        if cost > MAX_WORD_COST {
+            let kept = word.iter().take(KEPT_WORD).filter(is_delimiter).count();
+            costly.push(CostlyWord {
+                start,
+                end,
+                cost,
+                kept_cost: kept.saturating_mul(KEPT_WORD),
+                cut: false,
+            });
+        }
+        start = end.saturating_add(1);
+    }
+    if total <= MAX_VALUE_COST {
+        return Cow::Borrowed(value);
+    }
+    let mut by_cost: Vec<&mut CostlyWord> = costly.iter_mut().collect();
+    by_cost.sort_by_key(|word| Reverse(word.cost));
+    for word in by_cost {
+        if total <= MAX_VALUE_COST {
+            break;
+        }
+        word.cut = true;
+        total = total.saturating_sub(word.cost.saturating_sub(word.kept_cost));
+    }
+    let mut out = Vec::with_capacity(value.len());
+    let mut last = 0;
+    for word in costly.iter().filter(|word| word.cut) {
+        let kept_end = word.start.saturating_add(KEPT_WORD);
+        out.extend_from_slice(value.get(last..kept_end).unwrap_or_default());
+        let odd_backquotes =
+            |part: &[u8]| part.iter().fold(false, |odd, &byte| odd ^ (byte == b'`'));
+        let kept = value.get(word.start..kept_end).unwrap_or_default();
+        let whole = value.get(word.start..word.end).unwrap_or_default();
+        if odd_backquotes(kept) != odd_backquotes(whole) {
+            out.push(b'`');
+        }
+        last = word.end;
+    }
+    out.extend_from_slice(value.get(last..).unwrap_or_default());
+    Cow::Owned(out)
+}
+
 /// Whether libinjection takes `input` for cross-site scripting.
 #[must_use]
 pub fn detect_xss(input: &[u8]) -> bool {
@@ -74,6 +165,76 @@ mod tests {
             assert_eq!(detect_sqli(input), None, "{input:?}");
             assert!(!detect_xss(input), "{input:?}");
         }
+    }
+
+    /// `coraza v3.9.0:internal/operators/detect_sqli_test.go:35-69` (`TestSQLiLongValues`): long values are inspected
+    /// whole, and a costly word no longer takes minutes.
+    #[test]
+    fn sqli_long_values_follow_coraza() {
+        let rows = [
+            ("' or 1=1-- ".to_owned() + &"a ".repeat(100_000), true),
+            (
+                "a ".repeat(50_000) + "' or 1=1-- " + &"a ".repeat(50_000),
+                true,
+            ),
+            ("a ".repeat(100_000) + "' or 1=1-- ", true),
+            ("1' OR ".to_owned() + &" ".repeat(20_000) + "'1'='1", true),
+            ("hello world ".repeat(100_000), false),
+            ("DIV.".repeat(256 * 1024), false),
+            ("int``.".repeat(170 * 1024), false),
+            (
+                "`".to_owned() + &"a.".repeat(1000) + "`#1 union select 1,2--",
+                true,
+            ),
+            (SHORT_COSTLY.to_owned(), true),
+            (SHORT_COSTLY.to_owned() + &"a.".repeat(730), true),
+        ];
+        for (value, want) in rows {
+            let found = detect_sqli(&cut_costly_words(value.as_bytes())).is_some();
+            assert_eq!(found, want, "{:?}", value.get(..80));
+        }
+    }
+
+    /// A value with a word dense in delimiters, short enough to be inspected as written (`detect_sqli_test.go:52`).
+    const SHORT_COSTLY: &str = "1 and from`.1..from..1..1..1..1..1..1..1..1..1..1..1..1..1...1..1..tables.if.into.1..1..1..true`from.as`1..1..1..1..1..1..1..1..1..1..1..1..1..1..1..1e1`.1..1..utf8 ";
+
+    /// A word of 1,024 dots costs 1,024 times its length, the budget exactly: kept whole. One more dot and it is cut to
+    /// 64 bytes.
+    #[test]
+    fn a_value_at_the_budget_is_kept_whole() {
+        let at_budget = ".".repeat(1024);
+        assert!(matches!(
+            cut_costly_words(at_budget.as_bytes()),
+            Cow::Borrowed(_)
+        ));
+        let over = ".".repeat(1025);
+        assert_eq!(
+            *cut_costly_words(over.as_bytes()),
+            *".".repeat(64).as_bytes()
+        );
+    }
+
+    /// The costliest word is cut first, and the cutting stops once the value is within budget, which may be exactly at
+    /// it; the words around keep their place.
+    #[test]
+    fn cutting_stops_at_the_budget() {
+        let costliest = "a".repeat(64) + &".".repeat(1984);
+        let at_budget = ".".repeat(1024);
+        let value = format!("x {costliest} {at_budget} y");
+        let want = format!("x {} {at_budget} y", "a".repeat(64));
+        assert_eq!(*cut_costly_words(value.as_bytes()), *want.as_bytes());
+    }
+
+    /// A cut word keeps the parity of its backquotes, so libinjection reads what follows in the same quoting state;
+    /// one that keeps it gets no extra backquote.
+    #[test]
+    fn a_cut_word_keeps_its_backquote_parity() {
+        let odd = "`".to_owned() + &"a.".repeat(1000) + "`";
+        let want = "`".to_owned() + &"a.".repeat(31) + "a`";
+        assert_eq!(*cut_costly_words(odd.as_bytes()), *want.as_bytes());
+        let even = "``".to_owned() + &"a.".repeat(1000);
+        let want = "``".to_owned() + &"a.".repeat(31);
+        assert_eq!(*cut_costly_words(even.as_bytes()), *want.as_bytes());
     }
 
     #[test]
