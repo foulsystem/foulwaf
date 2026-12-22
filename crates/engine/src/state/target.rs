@@ -6,7 +6,7 @@
 //! scheme and authority leave the text, and `REQUEST_URI` and `REQUEST_FILENAME` are percent-decoded once
 //! (`coraza v3.9.0:docs/adr/0075-request-uri-percent-decoded.md`). Go's `url.ParseRequestURI` still decides whether
 //! the target parses; Go 1.26.1 is the reference (`net/url/url.go`: `parse` with `viaRequest`, `getScheme`,
-//! `parseAuthority`, `parseHost`, `validUserinfo`, `validOptionalPort`, `unescape`, `splitHostPort`), with the
+//! `parseAuthority`, `parseHost`, `validUserinfo`, `validOptionalPort`, `unescape`, and `Hostname` as `ConnectTarget` reads it), with the
 //! `urlstrictcolons` default of a `go 1.26` module, the oracle's.
 //!
 //! # What is not ported
@@ -59,8 +59,11 @@ impl<'a> RequestTarget<'a> {
                 .flatten();
             return Self::read(sent, origin, parsed);
         }
+        // `u.Hostname() == ""` (`coraza v3.9.0:internal/corazawaf/transaction.go:1029`): empty only when the host
+        // before its port is, since `parse_host` already refused a port that is not digits and an empty IP literal.
         let named = !has_ctl(sent.head)
-            && parse_authority(b"http", sent.head).is_some_and(|host| !hostname(host).is_empty());
+            && parse_authority(b"http", sent.head)
+                .is_some_and(|host| host.first().is_some_and(|&byte| byte != b':'));
         Self {
             request_uri: percent_decode(Cow::Borrowed(sent.head)),
             path: Cow::Borrowed(b""),
@@ -345,19 +348,6 @@ fn valid_optional_port(port: &[u8]) -> bool {
         Some((b':', digits)) => digits.iter().all(u8::is_ascii_digit),
         Some(_) => false,
     }
-}
-
-/// `splitHostPort` and `Hostname`: the host without a valid port and without the brackets of an IP literal.
-fn hostname(host: &[u8]) -> &[u8] {
-    let host = match host.iter().rposition(|&byte| byte == b':') {
-        Some(colon) if host.get(colon..).is_some_and(valid_optional_port) => {
-            host.get(..colon).unwrap_or_default()
-        }
-        _ => host,
-    };
-    host.strip_prefix(b"[")
-        .and_then(|literal| literal.strip_suffix(b"]"))
-        .unwrap_or(host)
 }
 
 /// `stringContainsCTLByte`.
@@ -740,6 +730,12 @@ mod tests {
         assert!(connect_or_get("CONNECT", "a b:443/x").parse_error);
         assert!(!connect_or_get("CONNECT", "[::1]:443").parse_error);
         assert!(connect_or_get("CONNECT", "h:port").parse_error);
+        // Go's `Hostname`: empty before a port, never for an IP literal, whose brackets and port it drops.
+        assert!(connect_or_get("CONNECT", ":443").parse_error);
+        assert!(connect_or_get("CONNECT", "user@:443").parse_error);
+        assert!(!connect_or_get("CONNECT", "h:").parse_error);
+        assert!(!connect_or_get("CONNECT", "[::1]").parse_error);
+        assert!(!connect_or_get("CONNECT", "user@[::1]:").parse_error);
     }
 
     /// `coraza v3.9.0:internal/url/url_test.go:143-162` `TestPercentDecode`, through the target.
