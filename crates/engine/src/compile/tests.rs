@@ -412,7 +412,7 @@ fn remove_by_id_drops_the_rules_loaded_before_it() {
     assert_eq!(ids(&program, 2), [100, 102]);
 }
 
-/// Coraza: "Placing it before has no effect because those rules do not yet exist" (`directives.go:465-466,519-521`).
+/// Coraza: "Placing it before has no effect because those rules do not yet exist" (`directives.go:502-503,556-558`).
 #[test]
 fn a_removal_before_its_rules_has_no_effect() {
     let program = build(&format!(
@@ -422,7 +422,8 @@ fn a_removal_before_its_rules_has_no_effect() {
     assert_eq!(ids(&program, 2), [100, 101, 102]);
 }
 
-/// Coraza refuses an update of a rule it does not have, loaded yet or not (`directives.go:1536-1538,1651-1654`).
+/// Coraza refuses an update of a rule it does not have, loaded yet or not
+/// (`coraza 4e7f9751:internal/seclang/directives.go:1536-1538,1651-1654`).
 #[test]
 fn an_update_before_its_rule_is_an_error() {
     let (reason, line) = invalid(&format!(
@@ -445,7 +446,7 @@ fn an_update_of_a_removed_rule_is_an_error() {
 }
 
 /// An update by tag or by range that matches nothing, removed rules included, is not an error
-/// (`directives.go:1508-1523,1701-1722`).
+/// (`directives.go:1589-1619,1988-2009`).
 #[test]
 fn an_update_by_tag_or_range_of_removed_rules_is_not_an_error() {
     let program = build(&format!(
@@ -456,7 +457,7 @@ fn an_update_by_tag_or_range_of_removed_rules_is_not_an_error() {
     assert_eq!(ids(&program, 2), [100]);
 }
 
-/// Coraza checks an id against the rules still loaded (`rulegroup.go:26-47`).
+/// Coraza checks an id against the rules still loaded (`rulegroup.go:27-48`).
 #[test]
 fn a_removed_rule_frees_its_id() {
     let program = build(&format!(
@@ -530,7 +531,7 @@ fn starter_targets(program: &Program, phase: usize, index: usize) -> &[super::ir
         .targets
 }
 
-/// Coraza parses the argument with `ParseVariables` on the rule, which appends (`directives.go:1524,1547`): a plain
+/// Coraza parses the argument with `ParseVariables` on the rule, which appends (`directives.go:1609,1702`): a plain
 /// target joins the list, and a `!` one becomes an exception to the targets of its variable.
 #[test]
 fn update_target_by_id_appends_a_plain_target_and_an_exception() {
@@ -551,7 +552,7 @@ fn update_target_by_id_appends_a_plain_target_and_an_exception() {
 }
 
 /// CRS: "Coraza is the exception: it expands ranges correctly everywhere"
-/// (`REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example:75-84`; `directives.go:1511-1527`).
+/// (`REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example:75-84`; `directives.go:1589-1612`).
 #[test]
 fn update_target_by_id_takes_a_range() {
     let program = build(&format!(
@@ -569,8 +570,8 @@ fn update_target_by_id_takes_a_range() {
 }
 
 /// Coraza returns after the first single id of the list, so `SecRuleUpdateTargetById 100 101 ...` updates 100 only
-/// (`directives.go:1486-1490`). That reads as a slip: `ModSecurity` takes one id and the CRS documentation says
-/// nothing of a list. Here every id is updated, and every single id must exist (D54).
+/// (`coraza 4e7f9751:internal/seclang/directives.go:1486-1490`). That reads as a slip: `ModSecurity` takes one id and
+/// the CRS documentation says nothing of a list. Here every id is updated, and every single id must exist (D54).
 #[test]
 fn update_target_by_id_with_several_ids_updates_each() {
     let program = build(&format!(
@@ -591,7 +592,7 @@ fn update_target_by_id_with_several_ids_updates_each() {
     assert!(reason.contains("999"), "{reason}");
 }
 
-/// Coraza changes the rule's own variables, never a chained rule's (`directives.go:1524`, rule `Chain` is another
+/// Coraza changes the rule's own variables, never a chained rule's (`directives.go:1609`, rule `Chain` is another
 /// `Rule`).
 #[test]
 fn update_target_reaches_the_starter_of_a_chain_only() {
@@ -638,9 +639,9 @@ fn update_action_by_id_replaces_the_disruptive_action_and_adds_the_rest() {
     assert!(!rule.log);
 }
 
-/// A new disruptive action replaces the old one, and only then (`directives.go:1622-1632,1668-1675`): `nolog` and
+/// A new disruptive action replaces the old one, and only then (`directives.go:1816-1838,1950-1957`): `nolog` and
 /// `severity` leave `deny` as it is. A new `severity` or `status` replaces the old, and a `tag` is added
-/// (`rule_parser.go:289-330`: the metadata actions `Init` on the rule, the others append).
+/// (`rule_parser.go:354-405`: the metadata actions `Init` on the rule, the others append).
 #[test]
 fn update_action_by_id_replaces_what_appears_once_and_adds_what_may_repeat() {
     let program = build(
@@ -656,8 +657,8 @@ fn update_action_by_id_replaces_what_appears_once_and_adds_what_may_repeat() {
     assert_eq!(&*rule.tags, ["x".into(), "y".into()]);
 }
 
-/// The range form of Coraza clears the disruptive action only when the update has one (`directives.go:1631-1633`),
-/// like the single-id form (`:1673-1675`); a range of one id is the single-id form (`:1605-1607`).
+/// The range form of Coraza clears the disruptive action only when the update has one (`directives.go:1837-1839`),
+/// like the single-id form (`:1955-1957`); a range of one id is the single-id form (`:1796-1801`).
 #[test]
 fn update_action_by_id_takes_ranges_and_a_range_of_one_id() {
     let program = build(&format!(
@@ -682,9 +683,9 @@ fn update_action_by_id_takes_ranges_and_a_range_of_one_id() {
     assert!(reason.contains("999"), "{reason}");
 }
 
-/// `SecRuleUpdateActionById` "cannot be used to change the ID or phase of a rule" (`directives.go:1562-1572`).
-/// Coraza does not enforce it (`id` and `phase` are metadata actions that `Init` on the rule); here it is an error, so
-/// that no update moves a rule, renumbers it or chains it.
+/// `SecRuleUpdateActionById` "cannot be used to change the ID or phase of a rule" (`directives.go:1716-1727`).
+/// Coraza refuses `id` (`:1761-1771`) but not `phase`, a metadata action that `Init`s on the rule; here both are
+/// errors, so that no update moves a rule, renumbers it or chains it.
 #[test]
 fn update_action_by_id_refuses_id_phase_and_chain() {
     for action in ["id:5", "phase:1", "chain"] {
@@ -696,7 +697,7 @@ fn update_action_by_id_refuses_id_phase_and_chain() {
     }
 }
 
-/// A tag matches as a whole string (`utils.InSlice`, `directives.go:1711`; `DeleteByTag` at `:475-483`).
+/// A tag matches as a whole string (`utils.InSlice`, `directives.go:1998`; `DeleteByTag` at `:512-520`).
 #[test]
 fn a_tag_exclusion_matches_the_whole_tag() {
     let program = build(&format!(
@@ -920,7 +921,7 @@ fn validate_byte_range_compiles_its_operand_to_a_table() {
     assert!(matches!(first_matcher(&program), Matcher::ByteRange(_)));
 }
 
-/// `coraza 4e7f9751:internal/operators/validate_byte_range.go:45-47`: no operand is `@unconditionalMatch`.
+/// `coraza v3.9.0:internal/operators/validate_byte_range.go:45-47`: no operand is `@unconditionalMatch`.
 #[test]
 fn validate_byte_range_without_an_operand_always_matches() {
     let program =

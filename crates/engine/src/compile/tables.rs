@@ -36,7 +36,8 @@ impl Tables {
     }
 
     /// Returns the id of `template`, its macro keys lowercased: the parser keeps their case as written, and
-    /// `%{TX.Score}` and `%{tx.score}` name one variable (`coraza 4e7f9751:experimental/plugins/macro/macro.go:139`).
+    /// `%{TX.Score}` and `%{tx.score}` name one variable (`coraza v3.9.0:experimental/plugins/macro/macro.go:184-193`
+    /// keeps the key's case; the `TX` map folds it, `internal/collections/map.go:94-96`).
     pub(crate) fn template(&mut self, template: &Template) -> TemplateId {
         let normalised = Template {
             segments: template

@@ -657,7 +657,7 @@ fn directive_keywords_ignore_case_and_the_exclusion_directives_parse() {
 }
 
 /// Coraza: an id is a number or `start-end`; `-5` is "invalid negative id" and `9-5` "invalid range"
-/// (`directives.go:528-572`, `:1472-1532`, `:1573-1649`).
+/// (`directives.go:565-601`, `:1543-1623`, `:1732-1861`).
 #[test]
 fn exclusion_ids_are_numbers_or_ascending_ranges() {
     let found = directives("SecRuleRemoveById 7 100-200 5-5\n");
@@ -682,7 +682,7 @@ fn exclusion_ids_are_numbers_or_ascending_ranges() {
 }
 
 /// Coraza needs exactly a tag and targets for `SecRuleUpdateTargetByTag`, and ids and an argument for the `ById`
-/// forms (`directives.go:1701-1722`, `:1472-1532`, `:1573-1649`).
+/// forms (`directives.go:1988-2013`, `:1543-1623`, `:1732-1861`).
 #[test]
 fn an_exclusion_with_a_missing_argument_is_a_syntax_error() {
     for text in [
@@ -805,7 +805,7 @@ fn an_include_nobody_can_satisfy_is_reported() {
     );
 }
 
-/// Coraza logs "empty glob result" and goes on (`parser.go:43-53`), so a deployment with no plugin loads.
+/// Coraza logs "empty glob result" and goes on (`parser.go:46-71`), so a deployment with no plugin loads.
 #[test]
 fn a_glob_that_matches_nothing_loads_nothing() {
     let nodes = load_with(

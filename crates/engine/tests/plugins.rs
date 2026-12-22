@@ -3,7 +3,7 @@
 //! CRS loads a plugin's files around its rules (`third_party/coreruleset/INSTALL.md:103-106`):
 //! `plugins/*-config.conf`, `plugins/*-before.conf`, the rules, `plugins/*-after.conf`. The tests write that
 //! include list as a source, resolve the globs the way Coraza's `fs.Glob` does (lexical order,
-//! `coraza 4e7f9751:internal/seclang/parser.go:43-53`), and keep the plugin files in memory.
+//! `coraza v3.9.0:internal/seclang/parser.go:47-70`), and keep the plugin files in memory.
 //! `REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example:58-73` says where each kind of exclusion goes: `ctl` in a
 //! file before the rules, `SecRuleRemove*` and `SecRuleUpdate*` in one after them.
 
@@ -182,15 +182,15 @@ fn plugin_files_load_around_the_rules_in_glob_order() {
 }
 
 /// `Include plugins/*-before.conf` with no plugin installed is how a plain CRS deployment reads (Coraza only logs
-/// "empty glob result", `parser.go:43-53`).
+/// "empty glob result", `parser.go:47-70`).
 #[test]
 fn a_deployment_with_no_plugin_loads_and_runs_the_rules() {
     let program = program(Vec::new());
     assert_eq!(watched(matched(&program, XSS, IP_HOST)), [920_350, 941_110]);
 }
 
-/// A plugin's `-after` file removes a CRS rule and narrows another's targets (`directives.go:528-572`,
-/// `:1472-1532`), and a `-before` file's `ctl:ruleRemoveById` takes a rule out of one request (D64): the two compose
+/// A plugin's `-after` file removes a CRS rule and narrows another's targets (`directives.go:565-601`,
+/// `:1543-1623`), and a `-before` file's `ctl:ruleRemoveById` takes a rule out of one request (D64): the two compose
 /// in one program, the removal for every request and the `ctl` for the one that asks.
 #[test]
 fn config_time_exclusions_and_ctl_compose_over_the_real_rules() {
@@ -222,7 +222,7 @@ fn config_time_exclusions_and_ctl_compose_over_the_real_rules() {
 }
 
 /// A `ctl:ruleRemoveById` in the phase of the rule it names takes that rule out from that point on (D64,
-/// `rulegroup.go:206-218`): a rule that already ran in the phase stays run, one after it does not.
+/// `rulegroup.go:303-318`): a rule that already ran in the phase stays run, one after it does not.
 #[test]
 fn a_ctl_in_the_phase_of_its_target_removes_the_rules_after_it() {
     let program = program(vec![
@@ -282,7 +282,7 @@ fn a_ctl_target_exclusion_adds_to_the_config_time_one() {
     );
 }
 
-/// An exclusion placed before the rules it names finds nothing to remove (`directives.go:465-466,519-521`), which is
+/// An exclusion placed before the rules it names finds nothing to remove (`directives.go:502-503,556-558`), which is
 /// why CRS puts it in the file after them (`REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example:58-73`).
 #[test]
 fn a_removal_in_a_before_file_does_nothing() {

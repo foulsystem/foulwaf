@@ -41,7 +41,7 @@ pub(crate) use value::{IdRange, LimitAction, RuleId};
 pub(crate) use variable::{Mode, Selector, Variable, VariableRef};
 
 /// `Include` directives allowed in one load, counted across all sources and nesting levels, as in Coraza
-/// (`coraza 4e7f9751:internal/seclang/parser.go:21,186-189`): it also stops cycles.
+/// (`coraza v3.9.0:internal/seclang/parser.go:23,264-267`): it also stops cycles.
 const MAX_INCLUDES: u32 = 100;
 
 /// A directive and where it was written.
@@ -140,9 +140,8 @@ impl Loader<'_> {
     /// Expands `Include pattern` through the resolver, which owns globbing and relative paths.
     ///
     /// A pattern with a `*` that matches nothing loads nothing, as in Coraza, which only logs "empty glob result"
-    /// (`coraza 4e7f9751:internal/seclang/parser.go:43-53`; the doc comment at `:36-38` says error, the code does
-    /// not). CRS loads its plugins with `Include plugins/*-before.conf`, and a deployment with none has none. A path
-    /// without `*` that the resolver cannot supply is an error.
+    /// (`coraza v3.9.0:internal/seclang/parser.go:47-70`). CRS loads its plugins with `Include plugins/*-before.conf`,
+    /// and a deployment with none has none. A path without `*` that the resolver cannot supply is an error.
     fn include(&mut self, from: &str, args: &str, line: u32) -> Result<(), CompileError> {
         let pattern = value::unquote(args);
         if pattern.is_empty() {
