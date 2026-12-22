@@ -213,7 +213,7 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
         | Matcher::Pm(_)
         | Matcher::DetectSqli
         | Matcher::DetectXss
-        | Matcher::Deferred(_) => {
+        | Matcher::Deferred => {
             return None;
         }
     };
