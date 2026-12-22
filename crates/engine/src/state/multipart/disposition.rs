@@ -284,11 +284,11 @@ pub(super) fn origin(content_disposition: &[u8]) -> Origin {
             found.malformed = true;
             found.not_file = !has_plain;
             if let Some(raw_plain) = raw_plain {
-                if !plain.is_empty() && plain != &*raw_plain {
+                if plain != &*raw_plain {
                     found.alt_filename = plain.to_vec();
                 }
-                // Go read the continuation's empty value: a field.
-                found.also_field = !raw_plain.is_empty() && plain.is_empty();
+                // Go read the continuation's empty value: a field. A part with no plain value is no file to begin with.
+                found.also_field = plain.is_empty();
                 found.filename = raw_plain.into_owned();
             }
         }
