@@ -95,6 +95,8 @@ pub struct BodyRequest {
     pub arguments_limit: Option<usize>,
     /// `SecRequestBodyJsonDepthLimit`; `None` keeps the 1024 of Coraza's default.
     pub json_depth_limit: Option<usize>,
+    /// `SecRuleEngine DetectionOnly`, which makes both limit actions `ProcessPartial`; `false` keeps `On`.
+    pub detection_only: bool,
 }
 
 impl BodyRequest {
@@ -123,6 +125,9 @@ impl BodyRequest {
         }
         if let Some(limit) = self.json_depth_limit {
             line["json_depth_limit"] = json!(limit);
+        }
+        if self.detection_only {
+            line["detection_only"] = json!(true);
         }
         line
     }
@@ -419,6 +424,12 @@ mod tests {
         };
         assert_eq!(counted.to_value()["arguments_limit"], json!(3));
         assert_eq!(counted.to_value()["json_depth_limit"], json!(2));
+        assert!(counted.to_value().get("detection_only").is_none());
+        let detection_only = BodyRequest {
+            detection_only: true,
+            ..counted
+        };
+        assert_eq!(detection_only.to_value()["detection_only"], json!(true));
     }
 
     #[test]

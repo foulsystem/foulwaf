@@ -167,6 +167,7 @@ and no CRS. A fresh WAF answers each request: the limit and the action are part 
 | `split` | int, optional | the body goes in two `WriteRequestBody` calls, the first of `split` bytes; omitted, or not inside the body, one call; the run stops at the first interruption a write returns |
 | `arguments_limit` | int, optional | `SecArgumentsLimit`; omitted keeps 1000 |
 | `json_depth_limit` | int, optional | `SecRequestBodyJsonDepthLimit`; omitted keeps 1024 |
+| `detection_only` | bool, optional | `SecRuleEngine DetectionOnly`, which makes both limit actions `ProcessPartial` (`waf.go:120-133`); omitted keeps `On` |
 
 Response fields: `processor` (`REQBODY_PROCESSOR`), `args_post` (`[[name, value], ...]`, base64: Coraza groups the
 values by lower-cased name, the names in the order they were first added and the values of one name in the order added,

@@ -79,6 +79,25 @@ func TestBodyLimit(t *testing.T) {
 	if got, want := pairs(resp), []string{"a=1", "b="}; !slices.Equal(got, want) || !resp.InboundDataError || resp.Interruption != nil {
 		t.Errorf("ProcessPartial: %q, %+v", got, resp)
 	}
+	// DetectionOnly makes Reject ProcessPartial (`waf.go:120-133`).
+	line, err := json.Marshal(protocol.BodyRequest{
+		Op:            protocol.OpBody,
+		Headers:       []protocol.Header{protocol.NewHeader("Content-Type", "application/x-www-form-urlencoded")},
+		Body:          []byte("a=1&b=2"),
+		Limit:         5,
+		Action:        protocol.ActionReject,
+		DetectionOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, ok = h.Handle(line).(protocol.BodyResponse)
+	if !ok {
+		t.Fatal("not a BodyResponse")
+	}
+	if got, want := pairs(resp), []string{"a=1", "b="}; !slices.Equal(got, want) || !resp.InboundDataError || resp.Interruption != nil {
+		t.Errorf("DetectionOnly under Reject: %q, %+v", got, resp)
+	}
 }
 
 func TestBodyBadRequests(t *testing.T) {

@@ -133,6 +133,9 @@ type BodyRequest struct {
 	// JSONDepthLimit is SecRequestBodyJsonDepthLimit; absent keeps the
 	// recommended 1024.
 	JSONDepthLimit int `json:"json_depth_limit,omitempty"`
+	// DetectionOnly writes SecRuleEngine DetectionOnly after the recommended
+	// On; absent keeps On.
+	DetectionOnly bool `json:"detection_only,omitempty"`
 }
 
 // Validate reports the first required field that is missing or null, and a
