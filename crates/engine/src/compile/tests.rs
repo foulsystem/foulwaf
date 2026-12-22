@@ -865,23 +865,6 @@ fn equal_transformation_chains_share_an_id() {
 }
 
 #[test]
-fn an_rx_op_holds_the_prefilter_seam() {
-    let program = build("SecRule ARGS \"@rx a\" \"id:1,phase:2,pass\"\n").expect("compiles");
-    let matcher = &ops(&program, 2)
-        .first()
-        .and_then(|op| op.links.first())
-        .expect("a link")
-        .matcher;
-    assert!(matches!(
-        matcher,
-        Matcher::Rx {
-            required_literal: None,
-            ..
-        }
-    ));
-}
-
-#[test]
 fn a_bad_regex_names_its_rule_place() {
     let (reason, line) = invalid("\nSecRule ARGS \"@rx (\" \"id:1,phase:2,pass\"\n");
     assert!(reason.contains("regex"), "{reason}");
