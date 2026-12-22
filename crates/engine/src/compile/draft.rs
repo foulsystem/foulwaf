@@ -245,6 +245,15 @@ fn check_link(link: &LinkDraft) -> Result<(), CompileError> {
         Action::Deny => Some("deny"),
         Action::Status(_) => Some("status"),
         Action::SkipAfter(_) => Some("skipAfter"),
+        Action::Msg(_) => Some("msg"),
+        Action::LogData(_) => Some("logdata"),
+        Action::Tag(_) => Some("tag"),
+        Action::Severity(_) => Some("severity"),
+        Action::Ver(_) => Some("ver"),
+        Action::Log => Some("log"),
+        Action::NoLog => Some("nolog"),
+        Action::AuditLog => Some("auditlog"),
+        Action::NoAuditLog => Some("noauditlog"),
         _ => None,
     });
     match starter_only {

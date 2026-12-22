@@ -195,7 +195,7 @@ impl Lowering<'_> {
                 }
                 Action::Ctl(ctl) => effects.extend(self.ctl(ctl, &site)?),
                 Action::InitCol(_) => effects.push(Effect::InitCol),
-                // The starter's, lowered into the op by `rule`.
+                // The starter's, lowered into the op by `rule`; `check_link` refused them on any other link.
                 Action::Id(_)
                 | Action::Phase(_)
                 | Action::Msg(_)
