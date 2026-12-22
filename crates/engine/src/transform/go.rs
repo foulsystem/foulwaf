@@ -141,7 +141,10 @@ pub(crate) fn to_lower(text: &str) -> Cow<'_, str> {
     if text.chars().all(|rune| simple_lowercase(rune) == rune) {
         Cow::Borrowed(text)
     } else {
-        Cow::Owned(text.chars().map(simple_lowercase).collect())
+        // Most runes keep their length when lowered, so the text's length holds the copy without reallocating.
+        let mut lower = String::with_capacity(text.len());
+        lower.extend(text.chars().map(simple_lowercase));
+        Cow::Owned(lower)
     }
 }
 
