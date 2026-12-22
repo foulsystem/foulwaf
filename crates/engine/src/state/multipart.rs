@@ -233,7 +233,8 @@ fn read_parts(
 ) -> Result<(), Vec<u8>> {
     let too_long = lines::header_line_too_long(body, delimiter);
     let mut reader = Reader::new(body, boundary);
-    loop {
+    // Each part takes in at least its delimiter line, so the reader ends the loop before this bound does.
+    for _ in 0..=body.len() {
         let next = reader.next_part();
         // The line check has seen what the reader took in, every header line of the part included.
         if too_long.is_some_and(|at| at < reader.pulled()) {
@@ -269,6 +270,7 @@ fn read_parts(
             return Ok(());
         }
     }
+    Ok(())
 }
 
 /// What the loop counts across parts.
