@@ -62,7 +62,6 @@ impl Lowering<'_> {
         let mut disposition = defaults.disposition;
         let mut status = defaults.status;
         let mut log = defaults.log;
-        let mut audit_log = defaults.audit_log;
         let mut severity = None;
         let mut msg = None;
         let mut log_data = None;
@@ -80,8 +79,6 @@ impl Lowering<'_> {
                     Action::Status(code) => status = Some(*code),
                     Action::Log => log = true,
                     Action::NoLog => log = false,
-                    Action::AuditLog => audit_log = true,
-                    Action::NoAuditLog => audit_log = false,
                     Action::Severity(value) => severity = Some(*value),
                     Action::Msg(template) => msg = Some(self.tables.template(template)),
                     Action::LogData(template) => log_data = Some(self.tables.template(template)),
@@ -89,6 +86,8 @@ impl Lowering<'_> {
                     Action::Ver(text) => ver = Some(text.as_str().into()),
                     Action::SkipAfter(name) => skip_after = Some(name.as_str().into()),
                     Action::Block
+                    | Action::AuditLog
+                    | Action::NoAuditLog
                     | Action::Id(_)
                     | Action::Phase(_)
                     | Action::Transform(_)
@@ -115,7 +114,6 @@ impl Lowering<'_> {
                 status,
                 skip: None,
                 log,
-                audit_log,
                 severity,
                 msg,
                 log_data,
