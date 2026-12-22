@@ -88,13 +88,12 @@ impl PhraseSet {
     /// Whether any phrase occurs in `value`.
     ///
     /// With `captures`, a match also sets `TX:0` to the first match as it is written in the value, not the phrase,
-    /// and leaves `TX:1` to `TX:9` as they were (`pmEvaluate`, `pm.go:105-113`; `549b16dd`). No match clears them.
+    /// and leaves `TX:1` to `TX:9` as they were (`pmEvaluate`, `pm.go:105-113`; `549b16dd`).
     pub(crate) fn matches<'v>(&self, value: &'v [u8], captures: Option<&mut Captures<'v>>) -> bool {
         let Some(captures) = captures else {
             return self.0.is_match(value);
         };
         let Some(found) = self.0.find(value) else {
-            captures.clear();
             return false;
         };
         captures.fill(value, 1, |index| {
@@ -306,15 +305,5 @@ mod tests {
         assert_eq!(found(&pm("ab b"), "ABAB"), ["AB"]);
         assert_eq!(found(&pm("ab bcd"), "abcd"), ["ab"]);
         assert_eq!(found(&pm("zzz"), "abc"), Vec::<String>::new());
-    }
-
-    #[test]
-    fn no_match_clears_the_captures() {
-        let set = pm("abc");
-        let mut captures = Captures::default();
-        assert!(set.matches(b"xabc", Some(&mut captures)));
-        assert!(!captures.is_empty());
-        assert!(!set.matches(b"xyz", Some(&mut captures)));
-        assert!(captures.is_empty());
     }
 }

@@ -36,7 +36,6 @@ pub(crate) fn matches<'v>(
         })
         .flatten();
     let Some(locations) = found else {
-        captures.clear();
         return false;
     };
     captures.fill(value, locations.len(), |index| locations.get(index));
@@ -198,16 +197,6 @@ mod tests {
             groups(r"(\d)", b"a1b2"),
             Some(vec![b"1".to_vec(), b"1".to_vec()])
         );
-    }
-
-    #[test]
-    fn a_failed_match_clears_the_captures() {
-        let regex = rx("(a)");
-        let mut captures = Captures::default();
-        assert!(matches(&regex, b"a", Some(&mut captures)));
-        assert_eq!(captures.len(), 2);
-        assert!(!matches(&regex, b"b", Some(&mut captures)));
-        assert!(captures.is_empty());
     }
 
     #[test]

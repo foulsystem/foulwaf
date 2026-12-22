@@ -23,7 +23,7 @@ pub(crate) const CAPACITY: usize = 10;
 /// group of a matched capturing rule, and nothing on the rules that do not match (D51).
 ///
 /// Coraza writes them whenever the regex matches, before `!` is applied, and so does [`Bound::matches`]. After a
-/// `false` the value is empty. The same `Captures` is reused from one evaluation to the next.
+/// `false` the captures are unspecified: the evaluator reads them only after a `true`.
 ///
 /// # Lifetimes
 ///
@@ -109,11 +109,6 @@ impl Captures<'_> {
         self.iter().map(<[u8]>::to_vec).collect()
     }
 
-    /// Forgets the last match.
-    pub(crate) fn clear(&mut self) {
-        self.len = 0;
-    }
-
     /// Takes the one capture of a `@detectSQLi` match: `TX:0` is the fingerprint.
     pub(crate) fn fill_fingerprint(&mut self, fingerprint: Fingerprint) {
         self.groups = Groups::Fingerprint(fingerprint);
@@ -172,14 +167,5 @@ mod tests {
         assert_eq!(captures.get(1), None);
         captures.fill(b"x", 1, |_| Some((0, 1)));
         assert_eq!(captures.get(0), Some(&b"x"[..]));
-    }
-
-    #[test]
-    fn clear_forgets() {
-        let mut captures = Captures::default();
-        captures.fill(b"x", 1, |_| Some((0, 1)));
-        captures.clear();
-        assert!(captures.is_empty());
-        assert_eq!(captures.iter().count(), 0);
     }
 }

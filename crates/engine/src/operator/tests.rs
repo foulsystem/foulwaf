@@ -451,9 +451,9 @@ fn a_literal_pattern_still_captures() {
     assert_eq!(captures.owned(), [b"abc".to_vec()]);
 }
 
-/// One `Captures` serves a whole rule: the next value's match replaces the last one's.
+/// A new match replaces the groups of the previous one.
 #[test]
-fn captures_are_reused_across_values() {
+fn a_new_match_replaces_the_previous_groups() {
     let tables = tables(vec![], &["(\\d)"]);
     let none = Stub::default();
     let env = Env {
@@ -475,10 +475,4 @@ fn captures_are_reused_across_values() {
             .matches(b"b2", &mut captures)
     );
     assert_eq!(captures.get(1), Some(&b"2"[..]));
-    assert!(
-        !capturing
-            .bind(&env, &mut scratch)
-            .matches(b"none", &mut captures)
-    );
-    assert!(captures.is_empty());
 }
