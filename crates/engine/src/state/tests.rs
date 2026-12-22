@@ -658,8 +658,10 @@ fn an_exception_removes_its_key() {
     );
 }
 
+/// A count of one key is taken after the exceptions; a count of a whole collection or a regex ignores them
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:783-799`).
 #[test]
-fn a_count_is_taken_after_the_exceptions() {
+fn a_count_of_a_key_is_taken_after_the_exceptions() {
     let (snap, regexes) = id_arguments();
     let mut c = Collections::new(&snap, &connection(), limit(1000));
     c.request_line(b"GET", b"/?a=1&a=2&b=3&id_c=4", b"HTTP/1.1");
@@ -681,7 +683,15 @@ fn a_count_is_taken_after_the_exceptions() {
     );
     assert_eq!(
         select(&c, &counted(without(target(Variable::Args), "a")), &regexes),
-        [pair("", "2")]
+        [pair("", "4")]
+    );
+    assert_eq!(
+        select(
+            &c,
+            &counted(without(keyed(Variable::Args, "a"), "a")),
+            &regexes
+        ),
+        [pair("a", "0")]
     );
     // A count has no stored value to name.
     let mut out = Vec::new();
@@ -839,8 +849,8 @@ fn captures_land_in_tx_0_to_9() {
     assert_eq!(values(&c, &keyed(Variable::Tx, "2")), Vec::<String>::new());
 }
 
-/// The macro read, `coraza 4e7f9751:experimental/plugins/macro/macro.go:72-85`: keyed collections give `Get(key)`,
-/// singles ignore the key, the rest give their first match.
+/// The macro read, `coraza v3.9.0:experimental/plugins/macro/macro.go:85-128`: keyed collections give `GetFirst(key)`
+/// or, with no key, their first member; singles ignore the key; the rest give their first match.
 #[test]
 fn first_value_follows_the_macro_expansion() {
     let mut snap = Snapshot::new();
@@ -867,13 +877,22 @@ fn first_value_follows_the_macro_expansion() {
         read(Variable::MatchedVars, Some(b"args:foo")),
         Some("1".into())
     );
-    // `*_NAMES` is keyed, and its `Get` is the plain collection's
-    // (`coraza 4e7f9751:internal/collections/named.go:151-153`): the value, not the name.
-    assert_eq!(read(Variable::ArgsNames, Some(b"body")), Some("3".into()));
-    // No key is the empty key: not the first value. Only an entry stored under an empty name answers.
-    assert_eq!(read(Variable::RequestHeaders, None), None);
+    // `*_NAMES` gives the name as received, not the value
+    // (`coraza v3.9.0:internal/collections/named.go:183-193`).
+    assert_eq!(
+        read(Variable::ArgsNames, Some(b"body")),
+        Some("Body".into())
+    );
+    assert_eq!(read(Variable::ArgsNames, None), Some(String::new()));
+    assert_eq!(read(Variable::ArgsGetNames, None), Some("Foo".into()));
+    // No key is the empty key first, then the first member (`macro.go:91-96`).
+    assert_eq!(
+        read(Variable::RequestHeaders, None),
+        Some("example.com".into())
+    );
     assert_eq!(read(Variable::Args, None), Some("nameless".into()));
-    assert_eq!(read(Variable::ArgsGet, None), None);
+    assert_eq!(read(Variable::ArgsGet, None), Some("1".into()));
+    assert_eq!(read(Variable::RequestCookies, None), None);
     // Single: the key is ignored, and a scalar nothing set is empty.
     assert_eq!(
         read(Variable::RequestMethod, Some(b"x")),
