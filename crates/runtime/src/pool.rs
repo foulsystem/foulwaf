@@ -316,10 +316,8 @@ mod schedules {
             id,
             connection: Connection {
                 client_addr: localhost,
-                client_port: 40_000,
-                server_addr: localhost,
-                server_port: 80,
             },
+            client_port: 40_000,
             method: b"GET".to_vec(),
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),
@@ -534,10 +532,8 @@ mod properties {
             id: index.to_string(),
             connection: Connection {
                 client_addr: localhost,
-                client_port: 40_000,
-                server_addr: localhost,
-                server_port: 80,
             },
+            client_port: 40_000,
             method: b"GET".to_vec(),
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),

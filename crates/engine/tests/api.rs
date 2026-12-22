@@ -29,9 +29,6 @@ fn a_request_runs_through_every_step_and_matches_nothing() {
     let mut transaction = program.transaction(
         Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            client_port: 40_000,
-            server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            server_port: 80,
         },
         None,
     );

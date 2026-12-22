@@ -17,8 +17,10 @@ pub struct Request {
     pub application: Option<String>,
     /// The integration's request id (HAProxy's `unique-id` over SPOE), written to the audit line.
     pub id: String,
-    /// The two ends of the client's connection.
+    /// The client's address.
     pub connection: Connection,
+    /// The client's port: the engine does not read it (D142); the audit line records it.
+    pub client_port: u16,
     /// The method, as sent.
     pub method: Vec<u8>,
     /// The request target, as sent.
@@ -382,10 +384,8 @@ mod tests {
             id: "t".to_owned(),
             connection: Connection {
                 client_addr: std::net::Ipv4Addr::LOCALHOST.into(),
-                client_port: 1,
-                server_addr: std::net::Ipv4Addr::LOCALHOST.into(),
-                server_port: 80,
             },
+            client_port: 1,
             method: b"GET".to_vec(),
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),

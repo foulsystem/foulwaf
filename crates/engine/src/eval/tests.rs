@@ -33,9 +33,6 @@ fn transaction(program: &Program) -> Transaction<'_, '_> {
     program.transaction(
         Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            client_port: 40_000,
-            server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            server_port: 80,
         },
         None,
     )
@@ -1322,9 +1319,6 @@ mod deadline {
         let compiled = program.compiled();
         let connection = Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            client_port: 40_000,
-            server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            server_port: 80,
         };
         let names: Vec<Vec<u8>> = (0..headers).map(|i| format!("h{i}").into_bytes()).collect();
         let mut state = State::new(
