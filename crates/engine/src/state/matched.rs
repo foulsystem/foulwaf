@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 
 use super::entries::Ids;
 use crate::seclang::Variable;
-use crate::transform::{Transformation, ValueId};
+use crate::transform::{ValueId, fold_key};
 
 /// One match: what matched (`ARGS` at `Foo`) and the value the operator saw, with their identities.
 ///
@@ -42,9 +42,9 @@ impl Match<'_> {
         })
     }
 
-    /// The name as lookups compare it: lowercase, a copy only when lowercasing changes it.
+    /// The name as lookups compare it: folded as every key is ([`fold_key`]), a copy only when folding changes it.
     pub(crate) fn folded(&self) -> Cow<'_, [u8]> {
-        Transformation::Lowercase.apply(self.name()).value
+        fold_key(self.name())
     }
 }
 
