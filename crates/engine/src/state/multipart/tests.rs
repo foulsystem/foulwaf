@@ -316,3 +316,95 @@ fn an_encoded_word_makes_a_disposition_malformed() {
         );
     }
 }
+
+/// `multipart.go:692-695`, `:1064-1078`: next to a file name, a parameter written other than as `; name=value` makes
+/// a disposition malformed.
+#[test]
+fn loose_parameter_spacing_beside_a_file_name_makes_a_disposition_malformed() {
+    for (disposition, loose) in [
+        (&b"form-data; name=\"f\"; filename=\"a\""[..], false),
+        (b"form-data;  name=\"f\"", false),
+        (b"form-data; name=\"f\";  filename=\"a\"", true),
+        (b"form-data; name=\"f\"; filename =\"a\"", true),
+        (b"form-data; name=\"f\"; filename= \"a\"", true),
+        (b"form-data; name=\"f\";filename=\"a\"", true),
+    ] {
+        assert_eq!(
+            disposition::origin(disposition).malformed,
+            loose,
+            "{}",
+            text(disposition)
+        );
+    }
+}
+
+/// `multipart.go:698-700`, `:1082-1095`: white space right after the `=` of `name` makes a disposition malformed.
+#[test]
+fn a_space_after_name_equals_makes_a_disposition_malformed() {
+    assert!(disposition::origin(b"form-data; name= \"a\"").malformed);
+    assert!(!disposition::origin(b"form-data; name=\"a\"").malformed);
+}
+
+/// `multipart.go:830-839`, `:846-862`: a `%` that is no escape, or a decoded byte the charset does not allow, makes
+/// a disposition malformed.
+#[test]
+fn a_filename_star_outside_its_charset_makes_a_disposition_malformed() {
+    for (value, outside) in [
+        (&b"utf-8''%e9"[..], false),
+        (b"utf-8''%zz", true),
+        (b"us-ascii''a", false),
+        (b"us-ascii''%e9", true),
+        (b"US-ASCII''%7f%80", true),
+        (b"iso-8859-1''%e9", false),
+        (b"iso-8859-1''%85", true),
+    ] {
+        let mut disposition = b"form-data; name=\"f\"; filename=\"b\"; filename*=".to_vec();
+        disposition.extend_from_slice(value);
+        assert_eq!(
+            disposition::origin(&disposition).malformed,
+            outside,
+            "{}",
+            text(value)
+        );
+    }
+}
+
+/// `multipart.go:812-823`: an empty `filename*` beside a plain `filename` is malformed; Go reads the part as a field
+/// only when it decodes the charset (`:1255-1261`).
+#[test]
+fn an_empty_filename_star_is_a_field_too_in_a_charset_go_decodes() {
+    for (charset, also_field) in [
+        (&b"utf-8"[..], true),
+        (b"US-ASCII", true),
+        (b"iso-8859-1", false),
+    ] {
+        let mut disposition = b"form-data; name=\"f\"; filename=\"a.txt\"; filename*=".to_vec();
+        disposition.extend_from_slice(charset);
+        disposition.extend_from_slice(b"''");
+        let origin = disposition::origin(&disposition);
+        assert_eq!(origin.also_field, also_field, "{}", text(charset));
+        assert!(origin.malformed);
+    }
+}
+
+/// `multipart.go:780-784`: a `filename*` that is not `charset'language'value` is malformed, and the part is a file
+/// only with a plain `filename`.
+#[test]
+fn a_filename_star_without_its_quotes_leaves_the_plain_file_name() {
+    assert_eq!(
+        disposition::origin(b"form-data; name=\"f\"; filename=\"a.txt\"; filename*=a.txt"),
+        disposition::Origin {
+            filename: b"a.txt".to_vec(),
+            malformed: true,
+            ..disposition::Origin::default()
+        }
+    );
+    assert_eq!(
+        disposition::origin(b"form-data; name=\"f\"; filename*=a.txt"),
+        disposition::Origin {
+            malformed: true,
+            not_file: true,
+            ..disposition::Origin::default()
+        }
+    );
+}
