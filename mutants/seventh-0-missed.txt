@@ -1,34 +1,21 @@
-conformance/src/check.rs:167:9: delete field server_port from struct Connection expression in observe
 conformance/src/main.rs:102:8: delete ! in run
 conformance/src/main.rs:108:15: replace == with != in run
-conformance/src/main.rs:35:5: replace main -> ExitCode with Default::default()
-conformance/src/main.rs:41:47: replace == with != in main
-conformance/src/main.rs:54:5: replace parse_args -> Result<Options> with Ok(Default::default())
 conformance/src/main.rs:73:5: replace root -> PathBuf with Default::default()
-conformance/src/main.rs:79:5: replace run -> Result<ExitCode> with Ok(Default::default())
-conformance/src/profile.rs:144:28: replace || with && in <impl Resolver for RulesDir>::resolve
-conformance/src/profile.rs:144:58: replace || with && in <impl Resolver for RulesDir>::resolve
-conformance/src/report.rs:165:32: replace += with *= in Report::run
-conformance/src/report.rs:170:30: replace += with *= in Report::run
-conformance/src/report.rs:180:36: replace += with *= in Report::run
-conformance/src/report.rs:184:35: replace += with *= in Report::run
-conformance/src/report.rs:197:45: replace + with * in Report::run
-conformance/src/report.rs:197:45: replace + with - in Report::run
-conformance/src/report.rs:247:9: replace Report::summary -> String with "xyzzy".into()
-conformance/src/report.rs:247:9: replace Report::summary -> String with String::new()
-conformance/src/report.rs:55:21: replace += with *= in Counts::add
-conformance/src/report.rs:55:21: replace += with -= in Counts::add
-conformance/src/report.rs:55:9: replace Counts::add with ()
-conformance/src/report.rs:56:24: replace += with *= in Counts::add
-conformance/src/report.rs:56:24: replace += with -= in Counts::add
-conformance/src/report.rs:57:22: replace += with *= in Counts::add
-conformance/src/report.rs:57:22: replace += with -= in Counts::add
-conformance/src/report.rs:58:21: replace += with *= in Counts::add
-conformance/src/report.rs:58:21: replace += with -= in Counts::add
-conformance/src/report.rs:59:22: replace += with *= in Counts::add
-conformance/src/report.rs:59:22: replace += with -= in Counts::add
-conformance/src/report.rs:60:22: replace += with *= in Counts::add
-conformance/src/report.rs:60:22: replace += with -= in Counts::add
+conformance/src/profile.rs:167:28: replace || with && in <impl Resolver for RulesDir>::resolve
+conformance/src/profile.rs:167:58: replace || with && in <impl Resolver for RulesDir>::resolve
+conformance/src/report.rs:190:32: replace += with *= in Report::run
+conformance/src/report.rs:195:30: replace += with *= in Report::run
+conformance/src/report.rs:205:36: replace += with *= in Report::run
+conformance/src/report.rs:209:35: replace += with *= in Report::run
+conformance/src/report.rs:222:45: replace + with * in Report::run
+conformance/src/report.rs:222:45: replace + with - in Report::run
+conformance/src/report.rs:60:21: replace += with *= in Counts::add
+conformance/src/report.rs:60:9: replace Counts::add with ()
+conformance/src/report.rs:61:24: replace += with *= in Counts::add
+conformance/src/report.rs:62:22: replace += with *= in Counts::add
+conformance/src/report.rs:63:21: replace += with *= in Counts::add
+conformance/src/report.rs:64:22: replace += with *= in Counts::add
+conformance/src/report.rs:65:22: replace += with *= in Counts::add
 conformance/src/request.rs:143:9: replace || with && in method_has_body
 conformance/src/request.rs:144:9: replace || with && in method_has_body
 conformance/src/request.rs:160:5: replace header_contains -> bool with true
@@ -38,7 +25,6 @@ conformance/src/request.rs:237:40: replace > with >= in expand_template
 conformance/src/request.rs:269:13: delete match arm b'+' in base64_decode
 conformance/src/request.rs:277:20: replace > with < in base64_decode
 conformance/src/request.rs:280:26: replace | with ^ in base64_decode
-conformance/src/skip.rs:115:9: replace SkipList::is_empty -> bool with false
 crates/engine/src/compile/draft.rs:275:5: replace check_link -> Result<(), CompileError> with Ok(())
 crates/engine/src/compile/draft.rs:276:9: delete match arm Action::Id(_) in check_link
 crates/engine/src/compile/draft.rs:277:9: delete match arm Action::Phase(_) in check_link
@@ -47,8 +33,10 @@ crates/engine/src/compile/draft.rs:279:9: delete match arm Action::Pass in check
 crates/engine/src/compile/draft.rs:280:9: delete match arm Action::Deny in check_link
 crates/engine/src/compile/draft.rs:281:9: delete match arm Action::Status(_) in check_link
 crates/engine/src/compile/draft.rs:282:9: delete match arm Action::SkipAfter(_) in check_link
-crates/engine/src/eval/mod.rs:282:21: replace > with >= in eval_op
-crates/engine/src/eval/mod.rs:290:16: replace && with || in eval_op
+crates/engine/src/compile/draft.rs:312:13: delete match arm Action::NoLog in default_action
+crates/engine/src/compile/draft.rs:314:13: delete match arm Action::NoAuditLog in default_action
+crates/engine/src/eval/mod.rs:285:21: replace > with >= in eval_op
+crates/engine/src/eval/mod.rs:293:16: replace && with || in eval_op
 crates/engine/src/program.rs:110:9: replace <impl std::fmt::Display for Warning>::fmt -> std::fmt::Result with Ok(Default::default())
 crates/engine/src/transaction.rs:303:36: replace match guard score > 0 with true in Transaction<'p, 'r>::process_logging
 crates/engine/src/transaction.rs:303:42: replace > with >= in Transaction<'p, 'r>::process_logging
