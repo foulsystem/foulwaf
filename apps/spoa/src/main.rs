@@ -10,6 +10,10 @@ use crate::cli::Command;
 mod app;
 mod cli;
 mod logging;
+// The library's log capture, compiled again: the library's own is private to it.
+#[cfg(test)]
+#[path = "testlog.rs"]
+mod testlog;
 
 /// The allocator of the musl release build (D47); other targets keep the system one.
 #[cfg(target_env = "musl")]
