@@ -108,11 +108,13 @@ pub(crate) struct Collections<'a> {
     args_post: Entries<'a>,
     /// `XML:/*` and `XML://@*`, filled by the `xml` body processor ([`xml`]); the keys are those two selectors.
     xml: Entries<'a>,
-    /// `FILES`, `FILES_NAMES` and `MULTIPART_PART_HEADERS`, filled by the `multipart` body processor
-    /// ([`multipart`]). The keys of the first two are empty; those of the third are the part's form name.
+    /// `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS` and `MULTIPART_FILENAME_CHARSET`, filled by the `multipart`
+    /// body processor ([`multipart`]). The keys of the first two are empty; those of the others are the part's form
+    /// name.
     files: Entries<'a>,
     files_names: Entries<'a>,
     part_headers: Entries<'a>,
+    filename_charsets: Entries<'a>,
     body: Body,
     headers: Entries<'a>,
     cookies: Entries<'a>,
@@ -141,6 +143,7 @@ impl<'a> Collections<'a> {
             files: Entries::default(),
             files_names: Entries::default(),
             part_headers: Entries::default(),
+            filename_charsets: Entries::default(),
             body: Body::new(BodyConfig::default()),
             headers: Entries::default(),
             cookies: Entries::default(),
@@ -157,6 +160,7 @@ impl<'a> Collections<'a> {
             Variable::ArgumentsLimitReached,
             Variable::FilesCombinedSize,
             Variable::MultipartDuplicatePartHeader,
+            Variable::MultipartFileLimitExceeded,
             Variable::MultipartInvalidQuoting,
             Variable::ReqbodyError,
             Variable::RequestBodyLength,

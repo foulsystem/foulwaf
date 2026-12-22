@@ -27,8 +27,8 @@ import (
 // coraza-spoa embeds it.
 const (
 	// corazaConf is a subset of `coraza.conf-recommended` (Coraza root), copied
-	// for the request side: body access, limits and rules 200000-200006 and
-	// 200009, in the file's order. The response, audit and data-dir directives
+	// for the request side: body access, limits and rules 200000-200007,
+	// 200009 and 200016, in the file's order. The response, audit and data-dir directives
 	// are left out, since they cannot change a request's score, and
 	// `SecRuleEngine On` stands where the file says `DetectionOnly`, as
 	// coraza-spoa has it after its Include (`example/coraza-spoa.yaml:24`).
@@ -36,7 +36,9 @@ const (
 	// Ported from Coraza `coraza.conf-recommended` at v3.8.1+50 (`4e7f9751`),
 	// with the body-intake hunks of v3.9.0 (D123): the Content-Type patterns
 	// of `1c07e42f` and `ba122386`, and rules 200004 and 200005 moved above
-	// 200002 by `0ffce83f`. Copyright 2022 Juan Pablo Tosso and the OWASP
+	// 200002 by `0ffce83f`; and the multipart hunks (D128): SecUploadFileLimit
+	// (`e73e9f88`), rule 200003's logdata, rules 200007 (`04591be4`) and 200016
+	// (`bef516e3`). Copyright 2022 Juan Pablo Tosso and the OWASP
 	// Coraza contributors, Apache-2.0 (D24).
 	corazaConf = `
 SecRuleEngine On
@@ -44,6 +46,7 @@ SecRxPreFilter Off
 SecRequestBodyAccess On
 SecRequestBodyJsonDepthLimit 1024
 SecArgumentsLimit 1000
+SecUploadFileLimit 100
 SecRequestBodyLimit 13107200
 SecRequestBodyInMemoryLimit 131072
 SecRequestBodyLimitAction Reject
@@ -65,7 +68,15 @@ SecRule REQBODY_ERROR "!@eq 0" \
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.', \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
-    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
+    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}, \
+    MULTIPART_FILE_LIMIT_EXCEEDED=%{MULTIPART_FILE_LIMIT_EXCEEDED}'"
+SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
+    "id:'200007',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Multipart filename* declares a charset outside the allowlist.', \
+    logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
+SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" \
+    "id:'200016',phase:2,t:none,log,deny,status:400, \
+    msg:'Multipart: filename parameter inside a quoted part name'"
 `
 
 	// crsTestOverrides is rule 900005 of CRS's regression-suite README with
