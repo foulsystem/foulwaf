@@ -267,3 +267,27 @@ fn a_boundary_prefix_in_the_content_is_content() {
         parse(b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--BB\r\n--B--\r\n");
     assert_eq!(fields(&parsed), [("a".to_owned(), "x\r\n--BB".to_owned())]);
 }
+
+/// `multipart.go:99-105`: the long line check (`multipart_line_check.go:33-55`) is read after each `NextRawPart`, on
+/// what the reader took in. The header block ends on the 4096th byte, so the window then takes in the next 4096, and
+/// the content is a `--B` line whose 4096th byte is the one after them. On a body cut by the limit the content runs
+/// to the end and the loop ends (`:323-335`) before the check is read again.
+#[test]
+fn a_long_line_is_not_flagged_before_the_reader_takes_in_its_last_byte() {
+    let mut body = b"--B\nContent-Disposition: form-data; name=\"a\"\nX-A: ".to_vec();
+    body.resize(4095, b'x');
+    body.extend_from_slice(b"\n\n--B");
+    body.resize(8300, b'z');
+    let parsed = read(
+        &body,
+        FORM,
+        Cut {
+            flagged: true,
+            by_integration: false,
+        },
+    );
+    assert_eq!(lines::header_line_too_long(&body, b"--B"), Some(8192));
+    assert_eq!(fields(&parsed).len(), 1);
+    assert_eq!(parsed.error, None);
+    assert!(!parsed.strict_error);
+}
