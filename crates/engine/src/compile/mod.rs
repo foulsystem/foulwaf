@@ -134,14 +134,16 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// The reason, when a body limit is one Coraza refuses to load: 0, or above 1 GiB (`waf.go:467-473`).
+    /// The reason, when a limit is one Coraza refuses to load: a body limit of 0 or above 1 GiB (`waf.go:467-473`), an
+    /// arguments limit of 0 (`directives.go:2164-2166`).
     fn apply(&mut self, setting: &Setting) -> Result<(), &'static str> {
         match *setting {
             Setting::RuleEngine(mode) => self.rule_engine = mode,
             Setting::ArgumentsLimit(limit) => {
-                if let Some(limit) = usize::try_from(limit).ok().and_then(NonZeroUsize::new) {
-                    self.argument_limit = limit;
-                }
+                self.argument_limit = usize::try_from(limit)
+                    .ok()
+                    .and_then(NonZeroUsize::new)
+                    .ok_or("argument limit should be bigger than 0")?;
             }
             Setting::RequestBodyAccess(on) => self.body.access = on,
             Setting::RequestBodyLimit(limit) => {
