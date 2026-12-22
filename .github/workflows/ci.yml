@@ -37,7 +37,9 @@ jobs:
       # The report of `just conformance` (D21): the pass counts per test file, and every failure with its reason.
       check-artifact-path: target/conformance-report.json
       check-artifact-name: conformance-report
-      # No `allowed-endpoints` yet: the recipe jobs' egress is audited until their runs list it, then blocked (D94).
+      # Set, it blocks the recipe jobs' egress to rust-ci.yml's own endpoints and these (D94): Alpine's packages, which
+      # the musl build adds, and the audits that cargo-vet imports (supply-chain/config.toml).
+      allowed-endpoints: dl-cdn.alpinelinux.org:443 raw.githubusercontent.com:443
 
   # The ruleset requires this job's status (`required`, from GitHub Actions). A skipped required check counts as
   # passed, so `always()`, and anything but success fails: a cancelled run included.
