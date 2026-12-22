@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use super::entries::{Ids, SharedName};
+use super::entries::{Ids, SharedName, grouped_order};
 use super::select::Text;
 use crate::seclang::Variable;
 use crate::transform::{ValueId, fold_key};
@@ -97,7 +97,13 @@ impl<'a> Match<'a> {
     }
 }
 
-/// The matches of the current rule, in the order its links made them, and the last match of the rules before.
+/// The matches of the current rule, in the order they were made. Also the last one, which `MATCHED_VAR` and
+/// `MATCHED_VAR_NAME` read, and the last match of the rules before.
+///
+/// A rule lists `MATCHED_VARS` grouped by name as every keyed collection is (D141), but a match is only appended: a
+/// rule that matches many values (CRS 922150 matches one line per multipart part) would pay a scan per match. The
+/// list is grouped by [`MatchedVars::grouped`] where order is observable, when a link selects it; the first match
+/// and the first match of a name, which the macros read, are the same grouped or not.
 #[derive(Debug, Default)]
 pub(crate) struct MatchedVars<'a> {
     matches: Vec<Match<'a>>,
@@ -131,9 +137,18 @@ impl<'a> MatchedVars<'a> {
         self.matches.clear();
     }
 
-    /// `MATCHED_VARS`.
+    /// `MATCHED_VARS` in the order the matches were made.
     pub(crate) fn iter(&self) -> std::slice::Iter<'_, Match<'a>> {
         self.matches.iter()
+    }
+
+    /// `MATCHED_VARS` as a rule lists it: grouped by name (D141), by [`grouped_order`]. O(n log n).
+    pub(crate) fn grouped(&self) -> Vec<&Match<'a>> {
+        let keys: Vec<_> = self.matches.iter().map(Match::folded).collect();
+        grouped_order(&keys)
+            .into_iter()
+            .filter_map(|at| self.matches.get(at))
+            .collect()
     }
 
     /// The match `MATCHED_VAR` and `MATCHED_VAR_NAME` read: the last one, of this rule or of an earlier one.
@@ -144,6 +159,7 @@ impl<'a> MatchedVars<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::entries::assert_grows_in_proportion;
     use super::*;
 
     #[test]
@@ -160,6 +176,45 @@ mod tests {
             .map(|m| (m.name(), m.folded().into_owned()))
             .collect();
         assert_eq!(all, [(&b"ARGS:Foo"[..], b"args:foo".to_vec())]);
+    }
+
+    #[test]
+    fn grouped_lists_a_names_matches_together_at_its_first_match() {
+        let mut matched = MatchedVars::default();
+        let mut ids = Ids::default();
+        for (key, value) in [("a", "1"), ("b", "2"), ("A", "3"), ("c", "4"), ("b", "5")] {
+            matched.push(
+                &mut ids,
+                Variable::Args,
+                Some(Cow::Borrowed(key.as_bytes()).into()),
+                Cow::Borrowed(value.as_bytes()),
+            );
+        }
+        let grouped: Vec<_> = matched.grouped().iter().map(|m| &*m.value).collect();
+        assert_eq!(grouped, [&b"1"[..], b"3", b"2", b"5", b"4"]);
+        let made: Vec<_> = matched.iter().map(|m| &*m.value).collect();
+        assert_eq!(made, [&b"1"[..], b"2", b"3", b"4", b"5"]);
+        assert_eq!(matched.last().map(|m| &*m.value), Some(&b"5"[..]));
+    }
+
+    /// CRS 922150 matches one `MULTIPART_PART_HEADERS` line per part, so a body of 128k parts makes 128k matches of
+    /// distinct names: a scan per match took 26 seconds. Grouping them costs O(n log n)
+    /// ([`assert_grows_in_proportion`]).
+    #[test]
+    fn matching_and_grouping_take_time_in_proportion_to_the_matches() {
+        assert_grows_in_proportion(|names| {
+            let mut matched = MatchedVars::default();
+            let mut ids = Ids::default();
+            for name in names {
+                matched.push(
+                    &mut ids,
+                    Variable::MultipartPartHeaders,
+                    Some(Cow::Borrowed(name.as_slice()).into()),
+                    Cow::Borrowed(b"v"),
+                );
+            }
+            assert_eq!(matched.grouped().len(), names.len());
+        });
     }
 
     /// `transaction.go:633-636`: `NAME:key`, or `NAME` without a key; built on the first read, not at the match.

@@ -383,7 +383,9 @@ impl<'a> Collections<'a> {
                     push_entries(self.headers_joined.iter(), false, &filter, out);
                 }
             }
-            Home::MatchedVars => push_matched(self.matched_vars.iter(), &filter, out),
+            Home::MatchedVars => {
+                push_matched(self.matched_vars.grouped().into_iter(), &filter, out);
+            }
             Home::LastMatch { name } => out.push(match self.matched_vars.last() {
                 Some(last) if name => Selected {
                     key: Text::Lasting(b""),

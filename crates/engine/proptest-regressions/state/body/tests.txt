@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc fa99330f4e5cafdf701f3d66655c021f6716d545746bce340592bb426794b9c8 # shrinks to document = Object([(Text([]), String(Text([])))]), spaces = [""], cuts = []
+cc 15ed699f72a88185331d085802c19790314fc9c087efa750993764f644574360 # shrinks to pairs = [([], []), ([0], []), ([], [])], choices = [false], cuts = []
+cc ceb29a6025fea312f9bd0b6190fb952c88ce25084b1b5c8677ab7207be0032c1 # shrinks to document = Object([(Text([]), Object([(Text([]), String(Text([]))), (Text([('¡', false)]), String(Text([]))), (Text([]), String(Text([])))]))]), spaces = [""], cuts = []

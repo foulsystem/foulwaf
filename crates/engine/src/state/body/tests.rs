@@ -8,6 +8,7 @@ use crate::compile::Snapshot;
 use crate::deadline::STEPS;
 use crate::state::entries::Entries;
 use crate::transaction::Connection;
+use crate::transform::fold_key;
 
 fn collections(snapshot: &Snapshot, config: BodyConfig) -> Collections<'_> {
     let connection = Connection {
@@ -66,19 +67,19 @@ fn form<'s>(snapshot: &'s Snapshot, body: &[u8]) -> Collections<'s> {
 
 // --- the parse ---
 
-/// `+` is a space, `%41` is `A`, a piece with no `=` is a key with an empty value, duplicates stay in order
-/// (`internal/url/url.go:36-63`, `:115-147`).
+/// `+` is a space, `%41` is `A`, a piece with no `=` is a key with an empty value, duplicates stay, grouped under the
+/// key's first arrival (`internal/url/url.go:36-63`, `:115-147`; D141).
 #[test]
-fn a_form_body_fills_args_post_in_order() {
+fn a_form_body_fills_args_post_grouped_by_key() {
     let snap = Snapshot::new();
     let c = form(&snap, b"a=1&b&c=%41+d&a=2&&=x");
     assert_eq!(
         post(&c),
         [
             pair("a", "1"),
+            pair("a", "2"),
             pair("b", ""),
             pair("c", "A d"),
-            pair("a", "2"),
             pair("", "x"),
         ]
     );
@@ -789,6 +790,26 @@ mod properties {
         entries.iter().map(|entry| entry.value.to_vec()).collect()
     }
 
+    /// `pairs` as a collection lists them (D141): the keys in the order of their first arrival, folded as every key
+    /// is, and under each its values in the order they came.
+    fn grouped<V: Clone>(pairs: &[(Vec<u8>, V)]) -> Vec<(Vec<u8>, V)> {
+        let mut keys: Vec<Vec<u8>> = Vec::new();
+        for (key, _) in pairs {
+            let folded = fold_key(key).into_owned();
+            if !keys.contains(&folded) {
+                keys.push(folded);
+            }
+        }
+        keys.iter()
+            .flat_map(|folded| {
+                pairs
+                    .iter()
+                    .filter(move |(key, _)| fold_key(key).as_ref() == folded.as_slice())
+                    .cloned()
+            })
+            .collect()
+    }
+
     // --- urlencoded ---
 
     /// `name=value` pairs joined by `&`, each byte other than `A-Za-z0-9-._~` percent-encoded in either case, a
@@ -1226,7 +1247,7 @@ mod properties {
             let body = form_encoded(&pairs, &choices);
             let snap = Snapshot::new();
             let c = processed(&snap, Some(b"application/x-www-form-urlencoded"), "", &body, &cuts);
-            prop_assert_eq!(post_bytes(&c), pairs);
+            prop_assert_eq!(post_bytes(&c), grouped(&pairs));
             prop_assert_eq!(c.scalar(Variable::RequestBody).map(|stored| stored.value.to_vec()), Some(body));
             prop_assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
         }
@@ -1252,25 +1273,34 @@ mod properties {
                 .filter(|part| part.file.is_none())
                 .map(|part| (part.name.clone().into_bytes(), part.content.clone()))
                 .collect();
-            prop_assert_eq!(post_bytes(&c), fields);
-            let files: Vec<Vec<u8>> = parts.iter().filter_map(|part| part.file.clone()).map(String::into_bytes).collect();
-            prop_assert_eq!(values(&c.files), files);
-            let files_names: Vec<Vec<u8>> = parts
-                .iter()
-                .filter(|part| part.file.is_some())
-                .map(|part| part.name.clone().into_bytes())
-                .collect();
-            prop_assert_eq!(values(&c.files_names), files_names);
-            let headers: Vec<Vec<u8>> = parts
+            prop_assert_eq!(post_bytes(&c), grouped(&fields));
+            let by_name = |value: &dyn Fn(&Part) -> Option<Vec<u8>>| -> Vec<Vec<u8>> {
+                let pairs: Vec<(Vec<u8>, Vec<u8>)> = parts
+                    .iter()
+                    .filter_map(|part| Some((part.name.clone().into_bytes(), value(part)?)))
+                    .collect();
+                grouped(&pairs).into_iter().map(|(_, value)| value).collect()
+            };
+            prop_assert_eq!(
+                values(&c.files),
+                by_name(&|part| part.file.clone().map(String::into_bytes))
+            );
+            prop_assert_eq!(
+                values(&c.files_names),
+                by_name(&|part| part.file.is_some().then(|| part.name.clone().into_bytes()))
+            );
+            let headers: Vec<(Vec<u8>, Vec<u8>)> = parts
                 .iter()
                 .flat_map(|part| {
-                    let mut headers = vec![part.disposition().into_bytes()];
+                    let name = part.name.clone().into_bytes();
+                    let mut headers = vec![(name.clone(), part.disposition().into_bytes())];
                     if part.content_type {
-                        headers.push(b"Content-Type: application/octet-stream".to_vec());
+                        headers.push((name, b"Content-Type: application/octet-stream".to_vec()));
                     }
                     headers
                 })
                 .collect();
+            let headers: Vec<Vec<u8>> = grouped(&headers).into_iter().map(|(_, line)| line).collect();
             prop_assert_eq!(values(&c.part_headers), headers);
             let size: usize = parts.iter().map(|part| part.content.len()).sum();
             prop_assert_eq!(scalar(&c, Variable::FilesCombinedSize), size.to_string());
@@ -1290,7 +1320,7 @@ mod properties {
             let snap = Snapshot::new();
             let c = processed(&snap, None, "JSON", text.as_bytes(), &cuts);
             prop_assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
-            prop_assert_eq!(post_bytes(&c), expected);
+            prop_assert_eq!(post_bytes(&c), grouped(&expected));
         }
 
         /// `xml` gives back every attribute value and every run of text of any document, in order.

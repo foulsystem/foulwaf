@@ -62,6 +62,22 @@ fn ids(verdict: &Verdict) -> Vec<u32> {
     verdict.matched_rules.iter().map(|rule| rule.id).collect()
 }
 
+/// D141: `ARGS` lists the values of `a` together, so the last capture is of `b`'s value `y=y`, whose groups are
+/// equal, and the chain of CRS 942130 (`TX:1` is `TX:2`) matches, as it does in Coraza
+/// (`coraza v3.9.0:internal/collections/map.go:192-215`); in arrival order the last one is `u=v`, and it would not.
+#[test]
+fn the_last_capture_is_of_the_last_value_in_a_keys_grouping() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule ARGS "@rx ^(\w+)=(\w+)$" "id:1,phase:1,pass,log,capture,chain"
+    SecRule TX:1 "@streq %{TX.2}"
+"#,
+        "/?a=x=z&b=y=y&a=u=v",
+    );
+    assert_eq!(ids(&verdict), [1]);
+}
+
 /// The parapet regression (`docs/research/prior-art.md`): actions run once per matched value, not once per rule
 /// (`coraza v3.9.0:internal/corazawaf/rule.go:332-355`, `matchVariable` is called for every match).
 #[test]

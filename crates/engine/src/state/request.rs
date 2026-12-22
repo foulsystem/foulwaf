@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 
-use super::entries::Entry;
 use super::gostr::trim_unicode_start;
 use super::target::{QueryPairs, RequestTarget};
 use super::{Collections, Variable};
@@ -41,6 +40,7 @@ impl<'a> Collections<'a> {
         for (name, value) in found.pairs {
             self.args_get.push_argument(&mut self.ids, name, value);
         }
+        self.args_get.group();
         if found.truncated {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
         }
@@ -60,8 +60,9 @@ impl<'a> Collections<'a> {
     /// value loses the spaces and tabs at its ends (RFC 9110, section 5.5); the first `Content-Type` selects
     /// `REQBODY_PROCESSOR`; a `Cookie` header adds to `REQUEST_COOKIES`.
     ///
-    /// Several `Cookie` headers all count, in the order they came. Coraza parses each header into a Go map, so the
-    /// order of cookies with different names is random there; no CRS rule depends on it.
+    /// Several `Cookie` headers all count; once the headers are done ([`Self::end_headers`]) the cookies of one name
+    /// sit together, in the order they came (D141). Coraza parses each header into a Go map, so the order of cookies
+    /// with different names within a header is random there; no CRS rule depends on it.
     pub(crate) fn add_header(&mut self, name: &'a [u8], value: &'a [u8]) {
         if name.is_empty() {
             return;
@@ -90,32 +91,41 @@ impl<'a> Collections<'a> {
         }
     }
 
+    /// The end of the headers: groups `REQUEST_HEADERS` and `REQUEST_COOKIES` (D141), then joins the repeated ones.
+    /// Called once, before phase 1.
+    pub(crate) fn end_headers(&mut self) {
+        self.headers.group();
+        self.cookies.group();
+        self.join_repeated_headers();
+    }
+
     /// `REQUEST_HEADERS` also gives, for each name sent on more than one line, the values joined with `", "` under the
     /// name as first sent, as a backend may join them (`coraza v3.9.0:internal/corazawaf/transaction.go:1154-1157`,
     /// `EachRepeated`, `internal/collections/map.go:266-279`; `0e2e7af0`). `ProcessRequestHeaders` joins them before
     /// phase 1. Coraza walks a Go map, so its order among names is random; here it is the order the names were first
-    /// sent.
-    pub(crate) fn join_repeated_headers(&mut self) {
-        let mut lines: Vec<(usize, &Entry<'a>)> = self.headers.iter().enumerate().collect();
-        // Stable: the lines of a name stay in the order they were sent.
-        lines.sort_by(|(_, a), (_, b)| a.folded().cmp(b.folded()));
+    /// sent, which the grouped list keeps its lines in (D141): the lines of a name are together.
+    fn join_repeated_headers(&mut self) {
         let mut joined = Vec::new();
-        for name in lines.chunk_by(|(_, a), (_, b)| a.folded() == b.folded()) {
-            let [(first, entry), rest @ ..] = name else {
+        for name in self
+            .headers
+            .iter()
+            .as_slice()
+            .chunk_by(|a, b| a.folded() == b.folded())
+        {
+            let [entry, rest @ ..] = name else {
                 continue;
             };
             if rest.is_empty() {
                 continue;
             }
             let mut value = entry.value.to_vec();
-            for (_, line) in rest {
+            for line in rest {
                 value.extend_from_slice(b", ");
                 value.extend_from_slice(&line.value);
             }
-            joined.push((*first, entry.name.cow(), value));
+            joined.push((entry.name.cow(), value));
         }
-        joined.sort_by_key(|(first, ..)| *first);
-        for (_, name, value) in joined {
+        for (name, value) in joined {
             self.headers_joined
                 .push(&mut self.ids, name, Cow::Owned(value));
         }
