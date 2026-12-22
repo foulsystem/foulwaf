@@ -137,8 +137,11 @@ impl BodyRequest {
 pub struct BodyOutcome {
     /// `REQBODY_PROCESSOR`; empty when none was chosen.
     pub processor: Vec<u8>,
-    /// `ARGS_POST` as `(name, value)`. Coraza iterates the names in map order: compare after a stable sort on the
-    /// lower-cased name, which keeps the order of the values of one name.
+    /// `ARGS_POST` as `(name, value)`. Coraza groups the values by lower-cased name, the names in the order they were
+    /// first added and the values of one name in the order added (`internal/collections/map.go:34-35`, `:192-215`,
+    /// `:234-251`); the `json` processor adds them in Go's map order, which is random
+    /// (`internal/bodyprocessors/json.go:45-49`). Compare after a stable sort on the lower-cased name, which keeps the
+    /// order of the values of one name.
     pub args_post: Vec<(Vec<u8>, Vec<u8>)>,
     /// The values of `XML://@*`, in order.
     pub xml_attributes: Vec<Vec<u8>>,
