@@ -47,7 +47,6 @@ use foulwaf_oracle_client::{
 };
 
 mod multipart;
-mod parked;
 
 use super::*;
 use crate::compile::DEFAULT_BODY_LIMIT;
@@ -178,7 +177,7 @@ SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
 SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
     "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (POST args)'"
+    "id:'200005',phase:2,t:none,log,deny,status:400,msg:'Argument limit reached; request rejected (request body)'"
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002',phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
@@ -600,21 +599,13 @@ fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
     found
 }
 
-/// Runs every case through this engine, and each one `parked` does not set aside through the oracle too; returns how
-/// many it compared and fails on the first one that differs. Prints how many cases each cause set aside.
-fn compare(cases: impl IntoIterator<Item = Case>, parked: parked::Parked) -> usize {
+/// Runs every case through the oracle and returns how many it compared; fails on the first one that differs.
+fn compare(cases: impl IntoIterator<Item = Case>) -> usize {
     let Some(mut oracle) = shared() else {
         return 0;
     };
     let mut count = 0;
-    let mut set_aside = BTreeMap::<&str, usize>::new();
     for case in cases {
-        if let Some(cause) = parked(&case) {
-            // Still processed, so the case keeps running the parsers; only Coraza's answer is not compared.
-            ours(&case);
-            *set_aside.entry(cause).or_default() += 1;
-            continue;
-        }
         let theirs = match oracle.body(&case.to_request()) {
             Ok(theirs) => theirs,
             Err(Error::Oracle { message, .. }) => {
@@ -635,9 +626,6 @@ fn compare(cases: impl IntoIterator<Item = Case>, parked: parked::Parked) -> usi
             found.join("\n")
         );
         count += 1;
-    }
-    for (cause, cases) in set_aside {
-        eprintln!("parked {cases} cases: {cause}");
     }
     count
 }
@@ -1355,40 +1343,31 @@ fn random_xml_cases() -> Vec<Case> {
 
 #[test]
 fn xml_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(
-        truncated_documents(XML_DOCUMENTS, b"application/xml"),
-        parked::xml,
-    );
+    let count = compare(truncated_documents(XML_DOCUMENTS, b"application/xml"));
     eprintln!("compared {count} cut XML documents");
 }
 
 #[test]
 fn xml_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(
-        split_documents(XML_DOCUMENTS, b"application/xml"),
-        parked::xml,
-    );
+    let count = compare(split_documents(XML_DOCUMENTS, b"application/xml"));
     eprintln!("compared {count} split XML documents");
 }
 
 #[test]
 fn xml_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_xml_documents(), parked::xml);
+    let count = compare(limited_xml_documents());
     eprintln!("compared {count} limited XML documents");
 }
 
 #[test]
 fn xml_blowup_and_deep_nesting_parse_as_coraza_parses_them() {
-    let count = compare(
-        blowup_documents().into_iter().chain(deep_xml_documents()),
-        parked::xml,
-    );
+    let count = compare(blowup_documents().into_iter().chain(deep_xml_documents()));
     eprintln!("compared {count} blowup and deep XML documents");
 }
 
 #[test]
 fn random_xml_parses_as_coraza_parses_it() {
-    let count = compare(random_xml_cases(), parked::xml);
+    let count = compare(random_xml_cases());
     eprintln!("compared {count} random XML requests");
 }
 
@@ -1398,61 +1377,55 @@ fn the_regression_suite_bodies_parse_as_coraza_parses_them() {
         return;
     }
     if let Some(cases) = regression_cases() {
-        let count = compare(cases, parked::any);
+        let count = compare(cases);
         eprintln!("compared {count} regression requests");
     }
 }
 
 #[test]
 fn random_bodies_parse_as_coraza_parses_them() {
-    let count = compare(random_cases(), parked::any);
+    let count = compare(random_cases());
     eprintln!("compared {count} random requests");
 }
 
 #[test]
 fn a_truncated_body_is_refused_as_coraza_refuses_the_whole_one() {
-    let count = compare(truncated_random_cases(), parked::none);
+    let count = compare(truncated_random_cases());
     eprintln!("compared {count} truncated random requests");
 }
 
 #[test]
 fn json_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(
-        truncated_documents(JSON_DOCUMENTS, b"application/json"),
-        parked::none,
-    );
+    let count = compare(truncated_documents(JSON_DOCUMENTS, b"application/json"));
     eprintln!("compared {count} cut JSON documents");
 }
 
 #[test]
 fn json_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(
-        split_documents(JSON_DOCUMENTS, b"application/json"),
-        parked::none,
-    );
+    let count = compare(split_documents(JSON_DOCUMENTS, b"application/json"));
     eprintln!("compared {count} split JSON documents");
 }
 
 #[test]
 fn json_documents_under_every_content_type_and_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_documents(), parked::none);
+    let count = compare(limited_documents());
     eprintln!("compared {count} limited JSON documents");
 }
 
 #[test]
 fn json_nested_around_the_depth_limit_parses_as_coraza_parses_it() {
-    let count = compare(deep_documents(), parked::none);
+    let count = compare(deep_documents());
     eprintln!("compared {count} deeply nested JSON documents");
 }
 
 #[test]
 fn json_flattened_around_its_byte_budget_parses_as_coraza_parses_it() {
-    let count = compare(budget_documents(), parked::none);
+    let count = compare(budget_documents());
     eprintln!("compared {count} JSON documents around the byte budget");
 }
 
 #[test]
 fn random_json_parses_as_coraza_parses_it() {
-    let count = compare(random_json_cases(), parked::none);
+    let count = compare(random_json_cases());
     eprintln!("compared {count} random JSON requests");
 }

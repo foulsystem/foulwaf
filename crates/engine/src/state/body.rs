@@ -322,34 +322,52 @@ impl Collections<'_> {
             .map(|error| error.to_string().into_bytes())
     }
 
-    /// The `xml` processor (`internal/bodyprocessors/xml.go:18-27`): the attribute values and the text of the body
-    /// go to `XML://@*` and `XML:/*` ([`super::xml`]).
+    /// The `xml` processor (`coraza v3.9.0:internal/bodyprocessors/xml.go:26-43`): the attribute values and the text
+    /// of the body go to `XML://@*` and `XML:/*` ([`super::xml`]), at most `SecArgumentsLimit` of them, and the
+    /// elements nest at most `SecRequestBodyJsonDepthLimit` deep.
     ///
-    /// Nothing is kept of a document that fails, as in Coraza, which sets the two only when the read succeeded; the
-    /// failure is returned, for [`Self::fail_body`], with Go's message. **`ARGS_POST` and `REQUEST_BODY` stay
-    /// unset**: only `urlencoded` and `raw` set them. On a body the integration cut (D35) the failures the cut
-    /// causes are not reported, as for `json`: [`super::xml::read`] ends the read there, and keeps what it read.
-    /// Once `deadline` passed (D85) the read ends and nothing is kept.
+    /// Nothing is kept of a document that fails, as in Coraza, which sets the two only when the read succeeded or
+    /// found no document; the failure is returned, for [`Self::fail_body`], with Go's message. Values dropped for
+    /// the limit set `ARGUMENTS_LIMIT_REACHED`. **`ARGS_POST` and `REQUEST_BODY` stay unset**: only `urlencoded` and
+    /// `raw` set them. A body cut by the limit (`INBOUND_DATA_ERROR`) or by the integration (D35) may end before
+    /// the document does ([`super::xml::Cut`]). Once `deadline` passed (D85) the read ends and nothing is kept.
     fn parse_xml(&mut self, deadline: &mut Deadline) -> Option<Vec<u8>> {
         let body = std::mem::take(&mut self.body.buffer);
-        let read = super::xml::read(&body, self.body.truncated, deadline);
+        let cut = if self.body.truncated {
+            super::xml::Cut::Integration
+        } else if self.flag(Variable::InboundDataError) {
+            super::xml::Cut::Limit
+        } else {
+            super::xml::Cut::Whole
+        };
+        let limits = super::xml::Limits {
+            depth: self.body.config.json_depth_limit,
+            values: self.argument_limit,
+        };
+        let read = super::xml::read(&body, cut, limits, deadline);
         if deadline.passed() {
             return None;
         }
-        match read {
-            Ok(parsed) => {
-                for (name, values) in [
-                    (&b"//@*"[..], parsed.attributes),
-                    (&b"/*"[..], parsed.content),
-                ] {
-                    for value in values {
-                        self.xml
-                            .push(&mut self.ids, Cow::Borrowed(name), Cow::Owned(value));
-                    }
-                }
+        let parsed = match read {
+            Ok(parsed) => parsed,
+            Err(error) => return Some(error.message),
+        };
+        for (name, values) in [
+            (&b"//@*"[..], parsed.attributes),
+            (&b"/*"[..], parsed.content),
+        ] {
+            for value in values {
+                self.xml
+                    .push(&mut self.ids, Cow::Borrowed(name), Cow::Owned(value));
+            }
+        }
+        match parsed.ending {
+            super::xml::Ending::Complete => None,
+            super::xml::Ending::Truncated => {
+                self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
                 None
             }
-            Err(error) => Some(error.message),
+            super::xml::Ending::NotDocument => Some(b"body is not an XML document".to_vec()),
         }
     }
 

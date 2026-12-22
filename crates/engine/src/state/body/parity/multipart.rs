@@ -4,7 +4,7 @@
 //! byte; the documents under every body limit; a base document under every `Content-Type`; and a seeded random
 //! corpus. What is compared is in [`super::differences`].
 
-use super::{Case, LimitAction, Rng, compare, parked};
+use super::{Case, LimitAction, Rng, compare};
 
 /// The `Content-Type` of most documents; its boundary is `B`.
 const FORM: &[u8] = b"multipart/form-data; boundary=B";
@@ -519,37 +519,37 @@ fn random_cases() -> Vec<Case> {
 
 #[test]
 fn multipart_documents_cut_anywhere_parse_as_coraza_parses_them() {
-    let count = compare(cut_cases(), parked::none);
+    let count = compare(cut_cases());
     eprintln!("compared {count} cut multipart documents");
 }
 
 #[test]
 fn multipart_documents_written_in_two_chunks_parse_as_coraza_parses_them() {
-    let count = compare(split_cases(), parked::none);
+    let count = compare(split_cases());
     eprintln!("compared {count} split multipart documents");
 }
 
 #[test]
 fn multipart_documents_under_every_body_limit_parse_as_coraza_parses_them() {
-    let count = compare(limited_cases(), parked::none);
+    let count = compare(limited_cases());
     eprintln!("compared {count} limited multipart documents");
 }
 
 #[test]
 fn multipart_documents_around_the_reader_window_parse_as_coraza_parses_them() {
-    let count = compare(long_cases(), parked::none);
+    let count = compare(long_cases());
     eprintln!("compared {count} long multipart documents");
 }
 
 #[test]
 fn multipart_under_every_content_type_parses_as_coraza_parses_it() {
-    let count = compare(content_type_cases(), parked::none);
+    let count = compare(content_type_cases());
     eprintln!("compared {count} multipart Content-Type values");
 }
 
 #[test]
 fn random_multipart_parses_as_coraza_parses_it() {
-    let count = compare(random_cases(), parked::none);
+    let count = compare(random_cases());
     eprintln!("compared {count} random multipart requests");
 }
 
