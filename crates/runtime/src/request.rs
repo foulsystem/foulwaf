@@ -168,12 +168,13 @@ pub(crate) fn evaluate(
     request: &Request,
     deadline: Option<Instant>,
 ) -> Result<Evaluation, Failure> {
+    // Parsing the request line and the headers is engine time of this phase (D32).
+    let started = Instant::now();
     let mut transaction = program.transaction(request.connection, deadline);
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
         transaction.request_header(name, value);
     }
-    let started = Instant::now();
     let stopped = transaction.process_request_headers()? != Outcome::Continue;
     let request_headers = started.elapsed();
 
