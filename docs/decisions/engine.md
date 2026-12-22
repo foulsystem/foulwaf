@@ -204,7 +204,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Amended by D64:** `ctl:ruleRemove*` act at run time on a per-transaction overlay; the program stays as loaded.
 - **Amended by D66:** a list of ids updates each id, `UpdateActionById` refuses `id`, `phase` and `chain`; the directives are pinned by tests.
 
-## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120, D121)
+## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120, D121, D137)
 
 - **Decision:** `engine/src/transform` ports twenty-one transformations (`internal/transformations/` at `4e7f9751`): the nineteen the CRS uses (`docs/research/crs-inventory.md`), plus `urlDecode` and `replaceNulls`, which no CRS rule names and the parser's profile leaves out (`docs/TODECIDE.md`). The ten of M0.10: `lowercase`, `urlDecodeUni`, `urlDecode`, `removeNulls`, `replaceNulls`, `compressWhitespace`, `removeWhitespace`, `normalizePath`, `normalizePathWin` and `htmlEntityDecode`. The eleven of M1, with the rules that use them: `jsDecode` (37), `utf8toUnicode` (32), `cssDecode` (23), `cmdLine` (13), `replaceComments` (9), `escapeSeqDecode` (7), `hexEncode` (3), `length` (3), `base64Decode` (3), `sha1` (2) and `removeCommentsChar` (1). Nothing else is ported (D2): not `removeComments`, `base64DecodeExt`, `hexDecode`, `trim*`, `md5`, which no CRS rule names. Each is a function from `&[u8]` to `Transformed { value: Cow<[u8]>, changed: bool }`.
   - `value` borrows the input, whole or as a prefix, until a byte changes, and allocates only then (D7, D51).
@@ -694,3 +694,10 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** a mistyped id or exclusion that loads with a warning disables an exclusion silently, and a refusal fails loud at load. CRS, its exclusion examples and `coraza.conf-recommended` write none of the forms (D2: their `skipAfter`s name markers, their updates use double quotes and no `phase`). The `TX` difference changes only the `MATCHED_VAR_NAME`, the last `MATCHED_VAR` and so the message and `logdata` of CRS 921180 (PL3, `TX:paramcounter_args_get:a` for Coraza's `TX:paramcounter_ARGS_GET:a`) and 920450/920451, never which rules match or the score; an ordered `TX` and snapshot (D54) would cost an index over a vector.
 - **Cost:** a deployment that leaves out a CRS rule file, or removes one of the ids `REQUEST-999-COMMON-EXCEPTIONS-AFTER.conf:26-105` updates (932240, 941100, 942…), loads in Coraza and not here, until its exclusions go too. Those three CRS rules log a lowercased `TX` key.
 - **Revisit when:** a deployment drops a CRS rule file and keeps its exclusions; CRS or `coraza.conf-recommended` writes one of the forms; the audit log's messages are compared with Coraza's.
+
+## D137: `urlDecode` and `replaceNulls` stay out of the parser's profile (amends D55)
+
+- **Decision:** `seclang::Transformation` (`crates/engine/src/seclang/action.rs`) keeps neither `urlDecode` nor `replaceNulls`, so a rule that writes `t:urlDecode` or `t:replaceNulls` fails at load as `Unsupported` (D2). Their ports (`crates/engine/src/transform/`, D55) stay, for the differential tests against Coraza.
+- **Because:** D2: CRS v4.31.0, its exclusion examples and `coraza.conf-recommended` write neither (`docs/research/crs-inventory.md` counts `urlDecodeUni` only; no `t:urlDecode` or `t:replaceNulls` under `third_party/`). Coraza has both, so a custom rule that needs one is a parser change away.
+- **Cost:** a custom rule written for Coraza or ModSecurity with `t:urlDecode` does not load; `t:urlDecodeUni`, which CRS uses, decodes the same `%XX` and `+` and also `%uXXXX`.
+- **Revisit when:** a deployment's custom rule needs one of them, or CRS starts writing one.
