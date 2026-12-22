@@ -190,9 +190,26 @@ mod tests {
             (SHORT_COSTLY.to_owned() + &"a.".repeat(730), true),
         ];
         for (value, want) in rows {
-            let found = detect_sqli(&cut_costly_words(value.as_bytes())).is_some();
+            let cut = cut_costly_words(value.as_bytes());
+            // Before libinjection, which takes minutes on a costly value: a broken cut fails here, at once.
+            assert!(rescan_cost(&cut) <= MAX_VALUE_COST, "{:?}", value.get(..80));
+            let found = detect_sqli(&cut).is_some();
             assert_eq!(found, want, "{:?}", value.get(..80));
         }
+    }
+
+    /// What libinjection's rescans of `value` cost, counted apart from [`cut_costly_words`]: its bare words (split at
+    /// `sqliWordEnd`'s bytes, `detect_sqli.go:56-62`), each its length times its `.` and backquotes.
+    fn rescan_cost(value: &[u8]) -> usize {
+        value
+            .split(|byte| b" []{}<>:\\?=@!#~+-*/&|^%(),';\t\n\x0b\x0c\r\"\xa0\0".contains(byte))
+            .map(|word| {
+                word.iter()
+                    .filter(|&&byte| byte == b'.' || byte == b'`')
+                    .count()
+                    .saturating_mul(word.len())
+            })
+            .fold(0, usize::saturating_add)
     }
 
     /// A value with a word dense in delimiters, short enough to be inspected as written (`detect_sqli_test.go:52`).
