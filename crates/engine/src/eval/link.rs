@@ -18,7 +18,8 @@ use crate::transform::{apply_chain, changed_steps};
 #[derive(Debug)]
 pub(super) struct Hit {
     variable: Variable,
-    key: Vec<u8>,
+    /// The key `MATCHED_VAR_NAME` shows after a colon; `None` for a value that has none.
+    key: Option<Vec<u8>>,
     /// The value the operator matched: transformed, if a `t:` changed it.
     value: Vec<u8>,
     /// The groups of `@rx`, when the link captures.
@@ -161,7 +162,7 @@ fn collect(
                 if bound.matches(candidate, &mut captures) {
                     hits.push(Hit {
                         variable: target.variable,
-                        key: value.key.to_vec(),
+                        key: matched_key(target, value.key),
                         value: candidate.to_vec(),
                         captures: if link.capture {
                             captures.owned()
@@ -181,7 +182,7 @@ fn collect(
         if bound.matches(&transformed, &mut captures) {
             hits.push(Hit {
                 variable: target.variable,
-                key: value.key.to_vec(),
+                key: matched_key(target, value.key),
                 value: transformed.to_vec(),
                 captures: if link.capture {
                     captures.owned()
@@ -235,12 +236,18 @@ fn replay(
     }
     state
         .collections
-        .record_match(hit.variable, &hit.key, &hit.value);
+        .record_match(hit.variable, hit.key.as_deref(), &hit.value);
     run_effects(compiled, op, link, state, flow)?;
     if single && op.log {
         pick_message(compiled, op, state, flow, picked)?;
     }
     Ok(())
+}
+
+/// The key of a matched value as `MATCHED_VAR_NAME` shows it: a value of a collection has one, even empty; a count or
+/// a scalar has none unless it carries one (`coraza v3.9.0:internal/corazawaf/transaction.go:633-636`).
+fn matched_key(target: &Target, key: &[u8]) -> Option<Vec<u8>> {
+    (!key.is_empty() || (target.variable.is_collection() && !target.count)).then(|| key.to_vec())
 }
 
 /// The link's non-disruptive actions, in source order.
