@@ -2,22 +2,17 @@
 
 use super::libinjection::Fingerprint;
 
-/// How many captures a match can hand out: `TX:0` to `TX:9`, the most `@pm` writes (`pm.rs`).
+/// How many captures a match can hand out: `TX:0` to `TX:9`, the groups 0 to 9 of an `@rx`. Coraza stops at group 10
+/// (`coraza v3.9.0:internal/operators/rx.go:258-260` and `:302-304`: `if i == 10 { return true }` runs before the
+/// write; `8fae0d03`).
 pub(crate) const CAPACITY: usize = 10;
 
-/// How many groups an `@rx` hands out: 0 to 8.
-///
-/// Coraza stops before group 9 (`coraza 4e7f9751:internal/operators/rx.go:161-163` and `:203-205`: `if i == 9 {
-/// return true }` runs before the write), so `TX:9` is never set by an `@rx`. `ModSecurity` sets it; CRS reads none
-/// above `TX:2`. Ours is Coraza's.
-pub(crate) const MAX_GROUPS: usize = 9;
-
-/// The groups of the last matching `@rx` (or the matches of an `@pm`), borrowed from the value it ran on.
+/// The groups of the last matching `@rx` (or the first match of an `@pm`), borrowed from the value it ran on.
 ///
 /// # The seam with the evaluator (M0.8)
 ///
 /// A link with the `capture` action passes one `Captures` to [`Bound::matches`]; after a `true` it holds what Coraza
-/// writes to the transaction collection (`rx.go:149-172`): for each index `i` in `0..len()`, `TX:i` is set to group
+/// writes to the transaction collection (`rx.go:245-273`): for each index `i` in `0..len()`, `TX:i` is set to group
 /// `i`, or to the empty string when the group did not take part in the match. `TX:i` for `i >= len()` is left as it
 /// was. [`Captures::iter`] yields exactly those values in index order.
 ///
@@ -73,7 +68,7 @@ impl Default for Captures<'_> {
 }
 
 impl Captures<'_> {
-    /// The number of captures to write: the groups of an `@rx` including group 0, the matches of an `@pm`, or 1 for
+    /// The number of captures to write: the groups of an `@rx` including group 0, or 1 for the first match of an `@pm` and
     /// the fingerprint of `@detectSQLi`.
     #[cfg(test)]
     pub(crate) const fn len(&self) -> usize {
