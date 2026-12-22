@@ -288,7 +288,7 @@ impl Collections<'_> {
     fn parse_urlencoded(&mut self, _deadline: &mut Deadline) -> Option<Vec<u8>> {
         // Taken out of `self` first: the pairs borrow the body, and `self` is borrowed mutably while they are added.
         let body = std::mem::take(&mut self.body.buffer);
-        let found = super::target::QueryPairs::parse(&body, self.argument_limit.get());
+        let found = super::target::QueryPairs::parse(&body, self.argument_limit);
         let truncated = found.truncated;
         for (name, value) in found.pairs {
             self.add_post_argument(

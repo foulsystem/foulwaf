@@ -58,11 +58,6 @@ pub(super) struct Slot<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct Tx<'a>(BTreeMap<Cow<'a, [u8]>, Slot<'a>>);
 
-/// The key as the map holds it. The one allocation is a key with upper-case letters (D7).
-fn folded(key: &[u8]) -> Cow<'_, [u8]> {
-    fold_key(key)
-}
-
 impl<'a> Tx<'a> {
     pub(super) fn new(snapshot: &'a Snapshot, ids: &mut Ids) -> Self {
         let mut tx = Self::default();
@@ -80,7 +75,7 @@ impl<'a> Tx<'a> {
 
     /// The value of a key, ignoring the case of the key.
     pub(crate) fn get(&self, key: &[u8]) -> Option<&[u8]> {
-        self.0.get(&*folded(key)).map(|slot| &*slot.value)
+        self.0.get(&*fold_key(key)).map(|slot| &*slot.value)
     }
 
     /// The key `folded`, which is lowercase already, with its value and identity.
@@ -115,7 +110,7 @@ impl<'a> Tx<'a> {
             value,
             id: ids.next(),
         };
-        let key = folded(key);
+        let key = fold_key(key);
         if let Some(old) = self.0.get_mut(&*key) {
             *old = slot;
         } else {
@@ -124,7 +119,7 @@ impl<'a> Tx<'a> {
     }
 
     pub(super) fn remove(&mut self, key: &[u8]) {
-        self.0.remove(&*folded(key));
+        self.0.remove(&*fold_key(key));
     }
 
     /// `setvar:tx.key=+operand` or `=-operand`: [`relative_change`] of the current value, missing or empty being 0,

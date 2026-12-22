@@ -17,6 +17,7 @@
 
 use std::borrow::Cow;
 use std::net::Ipv6Addr;
+use std::num::NonZeroUsize;
 
 /// What a request target gave: the values of five variables.
 #[derive(Debug, PartialEq, Eq)]
@@ -490,13 +491,13 @@ impl<'a> QueryPairs<'a> {
     /// `ParseQueryOrdered(query, '&', limit)`, `coraza v3.9.0:internal/url/url.go:36-63`: an empty piece is skipped
     /// before the limit is checked, so a trailing `&` never reports truncation; a piece splits at its first `=`; both
     /// halves go through form decoding.
-    pub(super) fn parse(query: &'a [u8], limit: usize) -> Self {
+    pub(super) fn parse(query: &'a [u8], limit: NonZeroUsize) -> Self {
         let mut found = Self::default();
         for piece in query
             .split(|&b| b == b'&')
             .filter(|piece| !piece.is_empty())
         {
-            if limit > 0 && found.pairs.len() >= limit {
+            if found.pairs.len() >= limit.get() {
                 found.truncated = true;
                 break;
             }
@@ -610,7 +611,7 @@ mod tests {
         assert_eq!(&*t.request_uri, b"/search?q=ATTACK_HERE_XYZ\0&y=1");
         assert_eq!(&*t.path, b"/search");
         assert_eq!(t.query, b"q=ATTACK_HERE_XYZ\0&y=1");
-        let pairs = QueryPairs::parse(t.query, 1000);
+        let pairs = QueryPairs::parse(t.query, NonZeroUsize::new(1000).expect("a non-zero limit"));
         assert_eq!(
             pairs.pairs.first().map(|(k, v)| (&**k, &**v)),
             Some((&b"q"[..], &b"ATTACK_HERE_XYZ\0"[..]))
@@ -893,7 +894,8 @@ mod tests {
     /// `url_test.go` `TestParseQueryOrdered`, including the limit cases.
     #[test]
     fn query_pairs_follow_coraza() {
-        let pairs = |query: &str, limit| {
+        let pairs = |query: &str, limit: usize| {
+            let limit = NonZeroUsize::new(limit).expect("a non-zero limit");
             let parsed = QueryPairs::parse(query.as_bytes(), limit);
             let list: Vec<String> = parsed
                 .pairs
