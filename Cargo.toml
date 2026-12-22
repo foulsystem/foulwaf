@@ -62,6 +62,9 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # D112: the engine's instruction counts and allocations under Valgrind (`just gungraun`). A dev-dependency: no build
 # ships it, so it is no engine dependency (D12). `gungraun-runner` is installed at the version of Cargo.lock.
 gungraun = "0.20.1"
+# The base64 of the oracle protocol's byte fields (`oracle/README.md`), in `crates/oracle-client`, which only tests
+# use: no build ships it, so it is no engine dependency (D12).
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 
 # Ported from speculaire `Cargo.toml` at 397c06bd (D24), itself from dedens; the `unwrap_used`, `panic` and
 # `allow_attributes_without_reason` levels are D39's.
