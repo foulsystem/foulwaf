@@ -578,3 +578,25 @@ fn a_backslash_before_a_closing_quote_is_invalid_quoting() {
         assert_eq!(parsed.strict_error, invalid, "{}", text(content_type));
     }
 }
+
+/// `multipart.go:338-349`, `:505-548`: `lineEndings` reads a line of any length, and a closing delimiter line of more
+/// than 4096 bytes that ends in `\n` alone beside `\r\n` lines is a strict error, though the delimiter scanner passes
+/// over it (`multipart_delimiter_scanner.go:79-81`). After a bare `\n` the reader (`mime/multipart`) reads it as
+/// content, here up to the end of a body cut by the limit.
+#[test]
+fn a_long_closing_delimiter_line_ending_in_a_bare_line_feed_is_flagged() {
+    let cut = Cut {
+        flagged: true,
+        by_integration: false,
+    };
+    for (start, strict) in [("--B--", true), ("--B---", false)] {
+        let mut line = start.as_bytes().to_vec();
+        line.resize(4097, b' ');
+        let mut body = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n".to_vec();
+        body.extend_from_slice(&line);
+        body.push(b'\n');
+        let parsed = read(&body, FORM, cut);
+        assert_eq!(parsed.error, None, "{start}");
+        assert_eq!(parsed.strict_error, strict, "{start}");
+    }
+}
