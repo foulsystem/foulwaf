@@ -1,7 +1,7 @@
 //! The two checks Coraza runs over the whole body after the walk: the nesting count and `gjson.Valid` (`coraza
-//! 4e7f9751:internal/bodyprocessors/json.go:164-215`).
+//! v3.9.0:internal/bodyprocessors/json.go:183-228`).
 
-/// `jsonNestingExceedsLimit` (`json.go:185-215`): whether the body ever opens more than `limit` containers at once.
+/// `jsonNestingExceedsLimit` (`json.go:198-228`): whether the body ever opens more than `limit` containers at once.
 ///
 /// It is a count and nothing more: `{` and `[` add one, `}` and `]` take one (the count may go negative), and the
 /// bytes of a string, an escape included, are not looked at.

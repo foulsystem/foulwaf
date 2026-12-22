@@ -566,6 +566,22 @@ fn the_recommended_rules_choose_the_processor_after_leading_space_ghsa_7734() {
     }
 }
 
+/// GHSA-vcxm-4mjc-j679: a JSON member whose value is `{}` or `[]` still names an argument, so a rule on `ARGS_NAMES`
+/// sees a payload in its name (`coraza v3.9.0:internal/bodyprocessors/json.go:378-385`).
+#[test]
+fn a_json_member_holding_an_empty_container_reaches_args_names_ghsa_vcxm() {
+    let program =
+        recommended("SecRule ARGS_NAMES \"@rx ^json\\.<script>$\" \"id:1,phase:2,pass,log\"\n");
+    for body in [
+        &b"{\"<script>\":{}}"[..],
+        b"{\"<script>\":[]}",
+        b"{\"<script>\":1}",
+    ] {
+        let (_, verdict) = run(&program, Some("application/json"), &[body], false);
+        assert_eq!(ids(&verdict), [1], "{}", String::from_utf8_lossy(body));
+    }
+}
+
 /// `coraza v3.9.0:internal/corazawaf/transaction.go:1435-1453`: a body argument past `SecArgumentsLimit` sets
 /// `REQBODY_ERROR` too, and rule 200005, above 200002 (`coraza v3.9.0:coraza.conf-recommended:129-146`), denies
 /// first.
