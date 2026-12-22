@@ -57,11 +57,16 @@ pub(crate) struct TransformCache {
 /// and 117 at PL4: all but the last fit, in one allocation where growing from empty took five or six (D120).
 const PAIRS: usize = 112;
 
+/// The results the cache stores before its store grows. In gungraun's benchmarks (D112) a CRS request stores 8 clean
+/// at PL1, 11 at PL4, 18 for the attack at PL1 and 22 at PL4: all fit, in one allocation where growing from empty
+/// took two to four (D133).
+const RESULTS: usize = 24;
+
 impl Default for TransformCache {
     fn default() -> Self {
         Self {
             entries: HashMap::with_capacity(PAIRS),
-            stored: Vec::new(),
+            stored: Vec::with_capacity(RESULTS),
         }
     }
 }
@@ -128,6 +133,11 @@ mod tests {
     #[test]
     fn a_cache_starts_with_room_for_a_requests_pairs() {
         assert!(TransformCache::default().entries.capacity() >= PAIRS);
+    }
+
+    #[test]
+    fn a_cache_starts_with_room_for_a_requests_results() {
+        assert!(TransformCache::default().stored.capacity() >= RESULTS);
     }
 
     #[test]

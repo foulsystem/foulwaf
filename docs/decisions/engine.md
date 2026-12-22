@@ -469,7 +469,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** a value that matches is searched twice. A value matched by many capturing rules would pay more instructions than before; the CRS requests above do not.
 - **Revisit when:** a profile shows the second search, or a cache of slot tables per regex (one per transaction) is worth its state.
 
-## D120: A match records what it matched without copying it (amends D55, D57, D58)
+## D120: A match records what it matched without copying it (amends D55, D57, D58; amended by D133)
 
 - **Decision:** recording a match (`Collections::record_match`, D57's Matches) allocates only for what the request did not already hold:
   - **`MATCHED_VARS` folds on lookup.** `MATCHED_VARS` leaves D57's keyed lists for a list of its own (`state/matched.rs`), whose matches keep their name as recorded and no lowercased copy. A selector, an exception or a macro that looks `MATCHED_VARS` up lowercases the name of each match it compares, when it compares it (`Filter::keeps` takes the key as a closure it calls at most once); a rule that reads every match folds nothing. The other keyed lists still fold once at insert, as D57 says.
@@ -484,3 +484,11 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - the cache's room: `evaluate.clean_pl1` 768 867 to 761 706, 18 100 to 18 200, 219 to 215; `evaluate.attack_pl1` 1 109 226 to 1 087 733, 31 322 to 27 190, 348 to 343; `evaluate.clean_pl4` 1 191 558 to 1 182 922, 21 043 to 21 143, 262 to 258; `evaluate.attack_pl4` 1 911 309 to 1 893 111, 52 372 to 48 240, 659 to 654.
 - **Cost:** a rule that looks `MATCHED_VARS` up by key or regex lowercases each name it compares, each time. A `Selected` carries two lifetimes and says how long its bytes live; a match still copies a key or a value the collections own (a `TX` key or value, a decoded argument), which a later write could change. `Collections` is no longer `Sync` (the `OnceCell`); a transaction runs on one thread (D10). A clean request allocates 100 bytes more for the cache's map than growing it took, and a request that needs more than 112 pairs still grows it.
 - **Revisit when:** a rule set looks `MATCHED_VARS` up by key on a path a profile shows, or a profile of real traffic shows requests that reach far more or far fewer pairs than 112.
+
+## D133: The transform cache starts with room for a request's results (amends D120)
+
+- **Decision:** the store of D55's `TransformCache`, the results a chain changed, starts with room for 24 of them (`transform/cache.rs`, `RESULTS`), as D120 starts its map with room for 112 pairs. It still grows when a request stores more.
+- **Because:** the store started empty and doubled from four: gungraun's requests (D112) store 8 results (clean, PL1), 11 (clean, PL4), 18 (attack, PL1) and 22 (attack, PL4), which took two, three, four and four allocations; 24 holds each in one. A larger growth step would need code of its own around the push and would still allocate more than once for these requests; a starting room is one argument of `Vec::with_capacity`.
+- **Measured:** gungraun, before and after (instructions, bytes, allocations): `evaluate.clean_pl1` 761 589 to 760 920, 18 200 to 18 392, 215 to 214; `evaluate.attack_pl1` 1 087 694 to 1 085 820, 27 190 to 26 614, 343 to 340; `evaluate.clean_pl4` 1 183 402 to 1 182 258, 21 143 to 21 079, 258 to 256; `evaluate.attack_pl4` 1 893 191 to 1 891 867, 48 240 to 47 664, 654 to 651. The compile benchmarks are unchanged.
+- **Cost:** every transaction allocates 384 bytes for the store, even one whose chains change nothing; the clean request at PL1 took 192 growing it, so it allocates 192 bytes more. A request that stores more than 24 results still grows the store.
+- **Revisit when:** a profile of real traffic shows requests that store far more or far fewer results than 24.
