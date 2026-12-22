@@ -375,7 +375,11 @@ impl Collections<'_> {
             flagged: self.flag(Variable::InboundDataError),
             by_integration: self.body.truncated,
         };
-        let parsed = super::multipart::read(&body, &content_type, cut, self.argument_limit);
+        let limits = super::multipart::Limits {
+            arguments: self.argument_limit,
+            files: self.body.config.upload_file_limit,
+        };
+        let parsed = super::multipart::read(&body, &content_type, cut, limits);
         // `addField` files each field under its PHP name too (D124; `coraza v3.9.0:internal/bodyprocessors/
         // multipart.go:373-375`).
         for (name, value) in parsed.fields {
@@ -399,6 +403,10 @@ impl Collections<'_> {
             self.part_headers
                 .push(&mut self.ids, Cow::Owned(name), Cow::Owned(line));
         }
+        for (name, charset) in parsed.filename_charsets {
+            self.filename_charsets
+                .push(&mut self.ids, Cow::Owned(name), Cow::Owned(charset));
+        }
         if let Some(size) = parsed.combined_size {
             self.set_scalar(
                 Variable::FilesCombinedSize,
@@ -416,6 +424,10 @@ impl Collections<'_> {
                 Variable::MultipartDuplicatePartHeader,
             ),
             (parsed.invalid_quoting, Variable::MultipartInvalidQuoting),
+            (
+                parsed.file_limit_exceeded,
+                Variable::MultipartFileLimitExceeded,
+            ),
         ] {
             if flag {
                 self.set_scalar(variable, Cow::Borrowed(b"1"));

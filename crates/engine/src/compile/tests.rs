@@ -150,13 +150,13 @@ fn the_crs_at_pl4_has_the_golden_counts() {
     assert_eq!(
         *stats,
         Stats {
-            ops: [154, 297, 43, 105, 13],
+            ops: [154, 299, 43, 105, 13],
             pre_evaluated: 34,
-            rx_operators: 338,
-            rx_patterns: 306,
+            rx_operators: 340,
+            rx_patterns: 308,
             selector_patterns: 20,
             chains: 38,
-            templates: 488,
+            templates: 490,
         }
     );
 }

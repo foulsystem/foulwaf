@@ -73,6 +73,7 @@ pub(crate) enum Setting {
     RuleEngine(RuleEngine),
     /// Parsed; D46 ignores the value.
     RxPreFilter(bool),
+    UploadFileLimit(u32),
 }
 
 /// Cuts a logical line into the directive's keyword and its arguments.
@@ -154,6 +155,7 @@ fn setting(keyword: &str, lower: &str, arg: &str) -> Result<Setting, Fault> {
         }
         "secruleengine" => Setting::RuleEngine(RuleEngine::parse(arg)?),
         "secrxprefilter" => Setting::RxPreFilter(on_off(arg)?),
+        "secuploadfilelimit" => Setting::UploadFileLimit(number(arg)?),
         _ => return Err(Fault::unsupported("directive", keyword)),
     })
 }

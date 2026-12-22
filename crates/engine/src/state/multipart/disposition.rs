@@ -34,6 +34,9 @@ pub(super) struct Origin {
     /// The quoted plain `filename` read with every backslash an escape, as RFC 9110 reads it; empty when it has no
     /// backslash.
     pub(super) unescaped_filename: Vec<u8>,
+    /// The charset of a `filename*` in `charset'lang'value` form (`hasExtended`), as written: for
+    /// `MULTIPART_FILENAME_CHARSET`, which rule 200007 reads (D128).
+    pub(super) charset: Option<Vec<u8>>,
     /// A disposition that does not parse, or that other parsers read differently: see [`origin`].
     pub(super) malformed: bool,
     pub(super) duplicate_param: bool,
@@ -327,5 +330,6 @@ pub(super) fn origin(content_disposition: &[u8]) -> Origin {
         found.malformed = true;
     }
     found.filename = filename;
+    found.charset = Some(charset.to_vec());
     found
 }

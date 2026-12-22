@@ -24,6 +24,8 @@ pub(crate) enum Variable {
     MatchedVarName,
     MatchedVars,
     MultipartDuplicatePartHeader,
+    MultipartFileLimitExceeded,
+    MultipartFilenameCharset,
     MultipartInvalidQuoting,
     MultipartPartHeaders,
     MultipartStrictError,
@@ -85,6 +87,16 @@ const VARIABLES: &[(&str, Variable, Shape)] = &[
         "MULTIPART_DUPLICATE_PART_HEADER",
         V::MultipartDuplicatePartHeader,
         Scalar,
+    ),
+    (
+        "MULTIPART_FILE_LIMIT_EXCEEDED",
+        V::MultipartFileLimitExceeded,
+        Scalar,
+    ),
+    (
+        "MULTIPART_FILENAME_CHARSET",
+        V::MultipartFilenameCharset,
+        Collection,
     ),
     (
         "MULTIPART_INVALID_QUOTING",

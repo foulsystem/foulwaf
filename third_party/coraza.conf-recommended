@@ -1,7 +1,9 @@
 # Vendored from Coraza (D5, D24): repo https://github.com/corazawaf/coraza, commit 4e7f9751 (v3.8.1-50-g4e7f9751),
 # path `coraza.conf-recommended`, with the body-intake hunks of v3.9.0 (D123): the Content-Type patterns of 1c07e42f
-# and ba122386, and rules 200004 and 200005 moved above 200002 by 0ffce83f. Bump it with the oracle's Coraza pin
-# (`oracle/go.mod`). Everything below this comment is the stock file, byte for byte, but for those hunks.
+# and ba122386, and rules 200004 and 200005 moved above 200002 by 0ffce83f; and the multipart hunks (D128):
+# SecUploadFileLimit (e73e9f88), rule 200003's comment and logdata, rules 200007 (04591be4) and 200016 (bef516e3).
+# Bump it with the oracle's Coraza pin (`oracle/go.mod`). Everything below this comment is the stock file, byte for
+# byte, but for those hunks.
 # -- Rule engine initialization ----------------------------------------------
 
 # Enable Coraza, attaching it to every transaction.
@@ -77,6 +79,13 @@ SecRequestBodyJsonDepthLimit 1024
 # than removing those rules.
 SecArgumentsLimit 1000
 
+# Maximum number of file parts of a multipart request body that Coraza stores.
+# Past it, file parts are listed but not written to disk, and
+# MULTIPART_FILE_LIMIT_EXCEEDED is set, which also sets MULTIPART_STRICT_ERROR,
+# so rule 200003 rejects the request.
+# If legitimate uploads send more files, raise this value; 0 disables it.
+SecUploadFileLimit 100
+
 # Maximum request body size (bytes) Coraza will accept for buffering. When
 # supporting file uploads, this value has to be as large as the largest
 # file that should be accepted.
@@ -131,21 +140,65 @@ SecRule REQBODY_ERROR "!@eq 0" \
 # too strict consider changing it to detection-only.
 # Do NOT remove it, as it will catch many evasion attempts.
 #
-# MULTIPART_DUPLICATE_PART_HEADER and MULTIPART_INVALID_QUOTING are the two
-# contributors to MULTIPART_STRICT_ERROR that Coraza reports separately, so
-# the rule logs both to say why validation failed.
+# MULTIPART_DUPLICATE_PART_HEADER, MULTIPART_INVALID_QUOTING and
+# MULTIPART_FILE_LIMIT_EXCEEDED are the three contributors to
+# MULTIPART_STRICT_ERROR that Coraza reports separately, so the rule logs
+# them to say why validation failed.
 # MULTIPART_DUPLICATE_PART_HEADER is set when a part repeats a header (two
 # Content-Disposition headers), or repeats a parameter inside its
 # Content-Disposition (two "filename" parameters). Backends disagree about
 # which copy wins, so the duplicate itself is the signal.
 # MULTIPART_INVALID_QUOTING is set when a part's "filename*" parameter was
-# wrapped in a quoted-string, which RFC 5987 does not permit.
+# wrapped in a quoted-string, which RFC 5987 does not permit, or when a quoted
+# parameter value is closed right after an escaped backslash (x="\\"), which
+# parsers read differently.
+#
+# MULTIPART_STRICT_ERROR is also set by any text other than white space
+# before the first delimiter line (the preamble) or after the closing one
+# (the epilogue). RFC 2046 allows both and Go's mime/multipart skips them,
+# but other parsers may read them as parts, so this rule denies such bodies
+# even though they are valid. If clients send a preamble or an epilogue,
+# run this rule in detection-only mode instead of removing it.
+#
+# MULTIPART_FILE_LIMIT_EXCEEDED is set when the body has more file parts than
+# SecUploadFileLimit allows.
+#
+# A part that names a file only through "filename*", with no non-empty plain
+# "filename", also sets MULTIPART_STRICT_ERROR: PHP and python-multipart read
+# it as a form field and Go as a file upload. Coraza reads it as a field, so
+# FILES rules do not see it: in front of a backend that stores it as a file,
+# this rule is what stops it. Browsers always send a plain "filename".
 #
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400, \
     msg:'Multipart request body failed strict validation.', \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
-    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
+    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}, \
+    MULTIPART_FILE_LIMIT_EXCEEDED=%{MULTIPART_FILE_LIMIT_EXCEEDED}'"
+
+# Rejects a multipart "filename*" whose declared charset is not one the
+# engine reads as-is. A name in another charset (e.g. ibm037, utf-16be) is
+# unreadable to FILES rules but may be decoded by the backend.
+#
+SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
+    "id:'200007',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Multipart filename* declares a charset outside the allowlist.', \
+    logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
+
+# Rejects a multipart part whose quoted "name" value contains a "filename" or
+# "filename*" parameter, such as name="a; filename=shell.php; ". A quoted name
+# may legally contain ';', so Coraza reads one field named
+# "a; filename=shell.php; ", but parsers that split the header on ';' without
+# honouring quotes (formidable, multiparty) see an upload named "shell.php"
+# that FILES rules never inspected. The quote and backslash are written as
+# \x22 and \x5c so the same rule text loads in ModSecurity v2 and v3, which
+# use the same id. The pattern is not anchored on the header name: that keeps
+# it cheap under PCRE match limits in ModSecurity, and a quoted "name" holding
+# "filename=" is rejected in any part header.
+#
+SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" \
+    "id:'200016',phase:2,t:none,log,deny,status:400, \
+    msg:'Multipart: filename parameter inside a quoted part name'"
 
 
 # -- Response body handling --------------------------------------------------
