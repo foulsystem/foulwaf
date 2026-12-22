@@ -74,7 +74,16 @@ pub(crate) struct BodyConfig {
     /// `SecRequestBodyJsonDepthLimit`: 1024 when no directive says (`waf.go:33-34`, `:361`); a limit below 1 is
     /// refused (`internal/seclang/directives.go:327-352`).
     pub(crate) json_depth_limit: NonZeroUsize,
+    /// `SecUploadFileLimit`: 100 when no directive says (`coraza v3.9.0:internal/corazawaf/waf.go:387`), `None`
+    /// when it is 0 (`internal/bodyprocessors/multipart.go:227`).
+    pub(crate) upload_file_limit: Option<NonZeroUsize>,
 }
+
+/// `SecUploadFileLimit` when no directive says (`coraza v3.9.0:internal/corazawaf/waf.go:387`).
+const DEFAULT_UPLOAD_FILE_LIMIT: NonZeroUsize = match NonZeroUsize::new(100) {
+    Some(limit) => limit,
+    None => NonZeroUsize::MIN,
+};
 
 /// `SecRequestBodyJsonDepthLimit` when no directive says (`waf.go:33-34`).
 const DEFAULT_JSON_DEPTH_LIMIT: NonZeroUsize = match NonZeroUsize::new(1024) {
@@ -111,6 +120,7 @@ impl Default for BodyConfig {
             limit: DEFAULT_BODY_LIMIT,
             action: LimitAction::Reject,
             json_depth_limit: DEFAULT_JSON_DEPTH_LIMIT,
+            upload_file_limit: Some(DEFAULT_UPLOAD_FILE_LIMIT),
         }
     }
 }
@@ -143,6 +153,10 @@ impl Settings {
                     .ok()
                     .and_then(NonZeroUsize::new)
                     .ok_or("limit must be a positive integer")?;
+            }
+            Setting::UploadFileLimit(limit) => {
+                self.body.upload_file_limit =
+                    usize::try_from(limit).ok().and_then(NonZeroUsize::new);
             }
             _ => {}
         }

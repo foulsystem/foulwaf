@@ -13,7 +13,10 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-const NO_LIMIT: NonZeroUsize = NonZeroUsize::MAX;
+const NO_LIMIT: Limits = Limits {
+    arguments: NonZeroUsize::MAX,
+    files: None,
+};
 
 fn read(body: &[u8], content_type: &[u8], cut: Cut) -> Parsed {
     super::read(body, content_type, cut, NO_LIMIT)

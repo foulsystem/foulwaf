@@ -157,6 +157,7 @@ enum Source {
     Files,
     FilesNames,
     PartHeaders,
+    FilenameCharsets,
 }
 
 /// Where a variable's values live: the one place that places every variable, so a new one fails to compile until it
@@ -201,6 +202,7 @@ const fn home(variable: Variable) -> Home {
         V::Files => entries(Source::Files, false),
         V::FilesNames => entries(Source::FilesNames, false),
         V::MultipartPartHeaders => entries(Source::PartHeaders, false),
+        V::MultipartFilenameCharset => entries(Source::FilenameCharsets, false),
         V::Tx => Home::Tx,
         V::ArgsCombinedSize => Home::ArgsCombinedSize,
         V::ResponseHeaders => Home::Absent,
@@ -208,6 +210,7 @@ const fn home(variable: Variable) -> Home {
         | V::FilesCombinedSize
         | V::InboundDataError
         | V::MultipartDuplicatePartHeader
+        | V::MultipartFileLimitExceeded
         | V::MultipartInvalidQuoting
         | V::MultipartStrictError
         | V::QueryString
@@ -245,6 +248,7 @@ impl<'a> Collections<'a> {
             Source::Files => (&self.files, None),
             Source::FilesNames => (&self.files_names, None),
             Source::PartHeaders => (&self.part_headers, None),
+            Source::FilenameCharsets => (&self.filename_charsets, None),
         };
         first.iter_with(aliases).chain(
             second
