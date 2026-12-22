@@ -66,26 +66,15 @@ pub(crate) struct Rule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Setting {
     ArgumentsLimit(u32),
-    AuditEngine(AuditEngine),
-    AuditLogFormat(String),
-    AuditLogParts(String),
-    AuditLogRelevantStatus(String),
-    AuditLogType(String),
-    DataDir(String),
     RequestBodyAccess(bool),
-    RequestBodyInMemoryLimit(u64),
     RequestBodyJsonDepthLimit(u32),
     RequestBodyLimit(u64),
     RequestBodyLimitAction(LimitAction),
-    ResponseBodyAccess(bool),
-    ResponseBodyJsonDepthLimit(u32),
-    ResponseBodyLimit(u64),
-    ResponseBodyLimitAction(LimitAction),
-    ResponseBodyMimeType(Vec<String>),
     RuleEngine(RuleEngine),
-    /// Parsed; D46 ignores the value.
-    RxPreFilter(bool),
     UploadFileLimit(u32),
+    /// A knob the profile accepts and the engine does not read: the audit log's, the response body's, `SecDataDir`,
+    /// `SecRequestBodyInMemoryLimit`, `SecRxPreFilter` (D5, D46). Its value is checked and dropped.
+    Ignored,
 }
 
 /// Cuts a logical line into the directive's keyword and its arguments.
@@ -152,29 +141,30 @@ pub(super) fn parse(keyword: &str, args: &str) -> Result<Directive, Fault> {
 fn setting(keyword: &str, lower: &str, arg: &str) -> Result<Setting, Fault> {
     Ok(match lower {
         "secargumentslimit" => Setting::ArgumentsLimit(number(arg)?),
-        "secauditengine" => Setting::AuditEngine(AuditEngine::parse(arg)?),
-        "secauditlogformat" => Setting::AuditLogFormat(arg.to_owned()),
-        "secauditlogparts" => Setting::AuditLogParts(arg.to_owned()),
-        "secauditlogrelevantstatus" => Setting::AuditLogRelevantStatus(arg.to_owned()),
-        "secauditlogtype" => Setting::AuditLogType(arg.to_owned()),
-        "secdatadir" => Setting::DataDir(arg.to_owned()),
+        "secauditengine" => ignored(AuditEngine::parse(arg))?,
+        "secauditlogformat"
+        | "secauditlogparts"
+        | "secauditlogrelevantstatus"
+        | "secauditlogtype"
+        | "secdatadir"
+        | "secresponsebodymimetype" => Setting::Ignored,
         "secrequestbodyaccess" => Setting::RequestBodyAccess(on_off(arg)?),
-        "secrequestbodyinmemorylimit" => Setting::RequestBodyInMemoryLimit(number(arg)?),
+        "secrequestbodyinmemorylimit" | "secresponsebodylimit" => ignored(number::<u64>(arg))?,
         "secrequestbodyjsondepthlimit" => Setting::RequestBodyJsonDepthLimit(number(arg)?),
         "secrequestbodylimit" => Setting::RequestBodyLimit(number(arg)?),
         "secrequestbodylimitaction" => Setting::RequestBodyLimitAction(LimitAction::parse(arg)?),
-        "secresponsebodyaccess" => Setting::ResponseBodyAccess(on_off(arg)?),
-        "secresponsebodyjsondepthlimit" => Setting::ResponseBodyJsonDepthLimit(number(arg)?),
-        "secresponsebodylimit" => Setting::ResponseBodyLimit(number(arg)?),
-        "secresponsebodylimitaction" => Setting::ResponseBodyLimitAction(LimitAction::parse(arg)?),
-        "secresponsebodymimetype" => {
-            Setting::ResponseBodyMimeType(arg.split_whitespace().map(str::to_owned).collect())
-        }
+        "secresponsebodyaccess" | "secrxprefilter" => ignored(on_off(arg))?,
+        "secresponsebodyjsondepthlimit" => ignored(number::<u32>(arg))?,
+        "secresponsebodylimitaction" => ignored(LimitAction::parse(arg))?,
         "secruleengine" => Setting::RuleEngine(RuleEngine::parse(arg)?),
-        "secrxprefilter" => Setting::RxPreFilter(on_off(arg)?),
         "secuploadfilelimit" => Setting::UploadFileLimit(number(arg)?),
         _ => return Err(Fault::unsupported("directive", keyword)),
     })
+}
+
+/// A setting the engine does not read: its value was checked, and is dropped.
+fn ignored<T>(checked: Result<T, Fault>) -> Result<Setting, Fault> {
+    checked.map(|_| Setting::Ignored)
 }
 
 /// Parses `VARIABLES "OPERATOR" "ACTIONS"`.

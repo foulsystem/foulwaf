@@ -130,7 +130,7 @@ impl Default for BodyConfig {
 }
 
 impl Settings {
-    /// Takes the value of a directive this struct holds; any other setting is not the evaluator's.
+    /// Takes the value of a directive this struct holds; [`Setting::Ignored`] is not the evaluator's.
     ///
     /// # Errors
     ///
@@ -162,7 +162,7 @@ impl Settings {
                 self.body.upload_file_limit =
                     usize::try_from(limit).ok().and_then(NonZeroUsize::new);
             }
-            _ => {}
+            Setting::Ignored => {}
         }
         Ok(())
     }

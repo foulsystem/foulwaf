@@ -714,20 +714,30 @@ fn the_engine_knobs_parse() {
         found[1],
         Directive::Setting(Setting::RequestBodyLimit(13_107_200))
     );
-    assert_eq!(
-        found[2],
-        Directive::Setting(Setting::ResponseBodyMimeType(vec![
-            "text/plain".to_owned(),
-            "text/html".to_owned()
-        ]))
-    );
-    assert_eq!(
-        found[3],
-        Directive::Setting(Setting::AuditLogRelevantStatus(
-            "^(?:(5|4)(0|1)[0-9])$".to_owned()
-        ))
-    );
-    assert_eq!(found[4], Directive::Setting(Setting::RxPreFilter(false)));
+    for ignored in &found[2..] {
+        assert_eq!(*ignored, Directive::Setting(Setting::Ignored));
+    }
+}
+
+/// A setting the engine does not read still fails the load on a value the parser refuses (D5). A negative limit is
+/// stricter than Coraza, which parses it with `strconv.ParseInt` and loads it (`coraza v3.9.0:internal/seclang/
+/// directives.go:703`): refusing it fails closed (D2).
+#[test]
+fn an_ignored_setting_still_checks_its_value() {
+    for text in [
+        "SecAuditEngine maybe",
+        "SecResponseBodyAccess maybe",
+        "SecRxPreFilter maybe",
+        "SecResponseBodyLimit -1",
+        "SecRequestBodyInMemoryLimit abc",
+        "SecResponseBodyLimitAction Maybe",
+    ] {
+        let result = load(&format!("{text}\n"));
+        assert!(
+            matches!(result, Err(CompileError::Syntax { line: 1, .. })),
+            "{text}: {result:?}"
+        );
+    }
 }
 
 // Include.
