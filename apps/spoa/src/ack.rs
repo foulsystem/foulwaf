@@ -145,17 +145,18 @@ pub enum Answer<'a> {
 }
 
 /// A value of the two types coraza-spoa sets: INT64 and STRING.
-enum Value<'a> {
+enum Value {
     Int(i64),
     /// A STRING known at compile time: `spop` does not copy it.
     Static(&'static str),
-    Text(&'a str),
+    /// A STRING owned by the ACK: `spop` copies a `&str` and moves a `String`, so it is not copied twice.
+    Text(String),
 }
 
 /// One `set-var` of scope `txn`.
-struct Var<'a> {
+struct Var {
     name: &'static str,
-    value: Value<'a>,
+    value: Value,
 }
 
 fn len64(length: usize) -> u64 {
@@ -178,7 +179,7 @@ fn text_len(length: usize) -> usize {
         .saturating_add(length)
 }
 
-impl<'a> Var<'a> {
+impl Var {
     fn int(name: &'static str, value: impl Into<i64>) -> Self {
         Self {
             name,
@@ -193,7 +194,7 @@ impl<'a> Var<'a> {
         }
     }
 
-    fn text(name: &'static str, value: &'a str) -> Self {
+    fn text(name: &'static str, value: String) -> Self {
         Self {
             name,
             value: Value::Text(value),
@@ -205,7 +206,8 @@ impl<'a> Var<'a> {
         let value = match &self.value {
             // An INT64 is its type byte and the varint of its 64-bit two's complement.
             Value::Int(value) => 1_usize.saturating_add(varint_len(value.cast_unsigned())),
-            Value::Static(text) | Value::Text(text) => text_len(text.len()),
+            Value::Static(text) => text_len(text.len()),
+            Value::Text(text) => text_len(text.len()),
         };
         set_var_len(self.name, value)
     }
@@ -221,7 +223,7 @@ impl<'a> Var<'a> {
     }
 }
 
-fn total(vars: &[Var<'_>]) -> usize {
+fn total(vars: &[Var]) -> usize {
     vars.iter()
         .fold(0_usize, |sum, var| sum.saturating_add(var.len()))
 }
@@ -290,15 +292,13 @@ pub fn ack(target: Target, answer: Answer<'_>) -> Ack {
         .saturating_sub(total(&vars));
 
     let id = id
-        .map(|id| Var::text("id", id))
+        .map(|id| Var::text("id", id.to_owned()))
         .filter(|var| var.len() <= room);
     if let Some(id) = &id {
         room = room.saturating_sub(id.len());
     }
     let joined = rule_ids.and_then(|ids| fit_rule_ids(ids, room));
-    let rule_ids = joined
-        .as_deref()
-        .map(|joined| Var::text("rule_ids", joined));
+    let rule_ids = joined.map(|joined| Var::text("rule_ids", joined));
 
     let mut ack = Ack::new(target.stream, target.frame);
     for var in id.into_iter().chain(vars).chain(rule_ids) {
