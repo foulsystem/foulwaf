@@ -85,9 +85,6 @@ pub struct FrameSize(u32);
 pub struct FrameSizeTooSmall(pub u32);
 
 impl FrameSize {
-    /// [`MIN_FRAME_SIZE`] itself, the worst case the ACK is bounded for.
-    pub const MIN: Self = Self(MIN_FRAME_SIZE);
-
     /// [`MAX_FRAME_SIZE_LIMIT`], 1 MiB: the largest the agent offers in its AGENT-HELLO.
     pub const MAX: Self = Self(MAX_FRAME_SIZE_LIMIT);
 
@@ -555,7 +552,6 @@ mod tests {
         for size in [256, 257, 16380] {
             assert_eq!(FrameSize::try_from(size).map(FrameSize::get), Ok(size));
         }
-        assert_eq!(FrameSize::MIN.get(), 256);
     }
 
     #[test]
@@ -564,7 +560,7 @@ mod tests {
             let target = Target {
                 stream,
                 frame,
-                max_frame_size: FrameSize::MIN,
+                max_frame_size: frame_size(256),
             };
             let summary = Summary::default();
             let bytes = encode(
@@ -596,7 +592,7 @@ mod tests {
                 Target {
                     stream: u64::MAX,
                     frame: u64::MAX,
-                    max_frame_size: FrameSize::MIN,
+                    max_frame_size: frame_size(256),
                 },
                 Answer::Verdict {
                     id: "",
