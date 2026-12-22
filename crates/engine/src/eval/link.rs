@@ -8,6 +8,7 @@ use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env};
 use crate::seclang::Variable;
+use crate::state::matched::Key;
 use crate::state::select::{Selected, Text};
 use crate::state::{Collections, State};
 use crate::transaction::Error;
@@ -18,10 +19,10 @@ use crate::transform::{TransformCache, Transformation, apply_chain, changed_step
 #[derive(Debug)]
 pub(super) struct Hit<'a> {
     /// The variable that matched and the key it matched at, which `MATCHED_VAR_NAME` joins: a borrow of the request or
-    /// the program when the collections did not own the key ([`Text::kept`]).
+    /// the program when the collections did not own the key, a pointer when many entries share it ([`Text::key`]).
     variable: Variable,
     /// `None` for a value that has no key (a scalar, a count), which `MATCHED_VAR_NAME` shows without a colon.
-    key: Option<Cow<'a, [u8]>>,
+    key: Option<Key<'a>>,
     /// The value the operator matched: transformed, if a `t:` changed it; a borrow of the request or the program when
     /// nothing changed it and the collections did not own it ([`Text::kept`]).
     value: Cow<'a, [u8]>,
@@ -295,9 +296,9 @@ fn replay<'a>(
 
 /// The key of a matched value as `MATCHED_VAR_NAME` shows it: a value of a collection has one, even empty; a count or
 /// a scalar has none unless it carries one (`coraza v3.9.0:internal/corazawaf/transaction.go:633-636`).
-fn matched_key<'a>(target: &Target, key: &Text<'_, 'a>) -> Option<Cow<'a, [u8]>> {
+fn matched_key<'a>(target: &Target, key: &Text<'_, 'a>) -> Option<Key<'a>> {
     (!key.bytes().is_empty() || (target.variable.is_collection() && !target.count))
-        .then(|| key.reborrow().kept())
+        .then(|| key.key())
 }
 
 /// The link's non-disruptive actions, in source order.

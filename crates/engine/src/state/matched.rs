@@ -3,10 +3,35 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::rc::Rc;
 
-use super::entries::Ids;
+use super::entries::{Ids, SharedName};
+use super::select::Text;
 use crate::seclang::Variable;
 use crate::transform::{ValueId, fold_key};
+
+/// The key a match was made at, as the request spelled it (D120): borrowed or copied bytes, or a key that many entries
+/// share, which a match points at (D143).
+#[derive(Debug)]
+pub(crate) enum Key<'a> {
+    Bytes(Cow<'a, [u8]>),
+    Shared(Rc<SharedName>),
+}
+
+impl Key<'_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Shared(shared) => shared.bytes(),
+        }
+    }
+}
+
+impl<'a> From<Cow<'a, [u8]>> for Key<'a> {
+    fn from(bytes: Cow<'a, [u8]>) -> Self {
+        Self::Bytes(bytes)
+    }
+}
 
 /// One match: what matched (`ARGS` at `Foo`) and the value the operator saw, with their identities.
 ///
@@ -21,8 +46,8 @@ use crate::transform::{ValueId, fold_key};
 pub(crate) struct Match<'a> {
     variable: Variable,
     /// As the request spelled it, even empty; `None` for a value with no key (a scalar, a count).
-    key: Option<Cow<'a, [u8]>>,
-    /// `NAME` or `NAME:key`, once read.
+    key: Option<Key<'a>>,
+    /// `NAME` or `NAME:key`, once read; unused for a shared key, whose [`SharedName::joined`] serves every match.
     name: OnceCell<Vec<u8>>,
     pub(crate) value: Cow<'a, [u8]>,
     pub(crate) value_id: ValueId,
@@ -30,21 +55,45 @@ pub(crate) struct Match<'a> {
     pub(crate) name_id: ValueId,
 }
 
-impl Match<'_> {
+impl<'a> Match<'a> {
+    /// The name the key shares with the other matches at it, if it is shared and this variable is the one that named it
+    /// (`transaction.go:645-652`, D143).
+    fn joined(&self) -> Option<&Rc<SharedName>> {
+        match &self.key {
+            Some(Key::Shared(shared)) => shared.joined(self.variable),
+            _ => None,
+        }
+    }
+
     /// `NAME:key` for a value under a key, even an empty one, `NAME` for a value with none (`transaction.go:633-636`).
     pub(crate) fn name(&self) -> &[u8] {
+        if let Some(joined) = self.joined() {
+            return joined.bytes();
+        }
         self.name.get_or_init(|| {
             let prefix = self.variable.name().as_bytes();
             match &self.key {
-                Some(key) => [prefix, b":", key].concat(),
+                Some(key) => [prefix, b":", key.bytes()].concat(),
                 None => prefix.to_vec(),
             }
         })
     }
 
+    /// The name as the key of a selection: a pointer when the matches at the key share it, so that a link on
+    /// `MATCHED_VARS` that matches each of them keeps no copy of it either (D143).
+    pub(crate) fn name_text(&self) -> Text<'_, 'a> {
+        match self.joined() {
+            Some(joined) => Text::Shared(joined),
+            None => Text::Transient(Cow::Borrowed(self.name())),
+        }
+    }
+
     /// The name as lookups compare it: folded as every key is ([`fold_key`]), a copy only when folding changes it.
     pub(crate) fn folded(&self) -> Cow<'_, [u8]> {
-        fold_key(self.name())
+        match self.joined() {
+            Some(joined) => Cow::Borrowed(joined.folded()),
+            None => fold_key(self.name()),
+        }
     }
 }
 
@@ -61,7 +110,7 @@ impl<'a> MatchedVars<'a> {
         &mut self,
         ids: &mut Ids,
         variable: Variable,
-        key: Option<Cow<'a, [u8]>>,
+        key: Option<Key<'a>>,
         value: Cow<'a, [u8]>,
     ) {
         self.matches.push(Match {
@@ -103,7 +152,7 @@ mod tests {
         matched.push(
             &mut Ids::default(),
             Variable::Args,
-            Some(Cow::Borrowed(b"Foo")),
+            Some(Cow::Borrowed(&b"Foo"[..]).into()),
             Cow::Borrowed(b"1"),
         );
         let all: Vec<_> = matched
@@ -121,7 +170,7 @@ mod tests {
         matched.push(
             &mut ids,
             Variable::Args,
-            Some(Cow::Borrowed(b"Foo")),
+            Some(Cow::Borrowed(&b"Foo"[..]).into()),
             Cow::Borrowed(b"1"),
         );
         matched.push(

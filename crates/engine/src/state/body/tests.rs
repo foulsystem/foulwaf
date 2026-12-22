@@ -345,6 +345,35 @@ fn a_multipart_body_fills_its_own_collections_and_not_request_body() {
     assert_eq!(scalar(&c, Variable::RequestBodyLength), "133");
 }
 
+/// A part's form name can be as long as its header block (10 MiB), and its headers 10000: a copy of the name for
+/// each header line is gigabytes from a 160 KB body. The lines share one copy of the name and of its folded form
+/// (D143). The name has a capital, so that it has a folded form.
+#[test]
+fn the_header_lines_of_a_part_share_its_name() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    c.write_body(
+        b"--B\r\nContent-Disposition: form-data; name=\"Aa\"\r\nX-A: 1\r\nX-B: 2\r\n\r\nv\r\n--B--\r\n",
+        Partial::AsWritten,
+    )
+    .expect("under the limit");
+    c.process_body(&mut Deadline::new(None));
+    let lines: Vec<_> = c.part_headers.iter().collect();
+    let [first, rest @ ..] = lines.as_slice() else {
+        panic!("no header line");
+    };
+    assert_eq!(rest.len(), 2);
+    assert_eq!(&*first.name, b"Aa");
+    for line in rest {
+        assert!(std::ptr::eq(first.name.as_ptr(), line.name.as_ptr()));
+        assert!(std::ptr::eq(
+            first.folded().as_ptr(),
+            line.folded().as_ptr()
+        ));
+    }
+}
+
 /// A body that fails sets `REQBODY_ERROR` with the processor's name and keeps what was read
 /// (`transaction.go:2169-2196`).
 #[test]
