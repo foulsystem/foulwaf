@@ -2,6 +2,7 @@
 //! Only an app installs an exporter. The counters of [`Stats`] are bumped beside them, so that a test or an
 //! in-process embedding reads them without one.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -87,9 +88,9 @@ impl Counters {
         }
     }
 
-    pub(crate) fn request(&self, application: &str) {
+    pub(crate) fn request(&self, application: &Arc<str>) {
         bump(&self.requests);
-        counter!("foulwaf_requests_total", "application" => application.to_owned()).increment(1);
+        counter!("foulwaf_requests_total", "application" => Arc::clone(application)).increment(1);
     }
 
     /// A failure that answers a request with `error` set (D40), counted in `errors_total` and its own counter. A
@@ -113,7 +114,12 @@ impl Counters {
     /// A request of `application` that a failure ended before any finished transaction counted it, `took` since it
     /// arrived: the failure, the transaction with the `error` or `expired` outcome, and `handle_spoe_duration_seconds`
     /// with `result="error"`, which coraza-spoa records for every message (`internal/agent.go:68-71`).
-    pub(crate) fn failed_transaction(&self, failure: &Failure, application: &str, took: Duration) {
+    pub(crate) fn failed_transaction(
+        &self,
+        failure: &Failure,
+        application: &Arc<str>,
+        took: Duration,
+    ) {
         self.failure(failure);
         let outcome = match failure {
             Failure::Expired => "expired",
@@ -121,7 +127,7 @@ impl Counters {
         };
         counter!(
             "foulwaf_transactions_total",
-            "application" => application.to_owned(),
+            "application" => Arc::clone(application),
             "mode" => "enforce",
             "outcome" => outcome,
             "suspicious" => "false",
@@ -129,7 +135,7 @@ impl Counters {
         .increment(1);
         histogram!(
             "foulwaf_handle_spoe_duration_seconds",
-            "application" => application.to_owned(),
+            "application" => Arc::clone(application),
             "phase" => "request",
             "result" => "error",
         )
@@ -137,9 +143,9 @@ impl Counters {
     }
 
     /// An evaluation of `application` that passed its deadline (D85).
-    pub(crate) fn timeout(&self, application: &str) {
+    pub(crate) fn timeout(&self, application: &Arc<str>) {
         bump(&self.timeouts);
-        counter!("foulwaf_evaluation_timeout_total", "application" => application.to_owned())
+        counter!("foulwaf_evaluation_timeout_total", "application" => Arc::clone(application))
             .increment(1);
     }
 
@@ -210,7 +216,7 @@ impl ReloadResult {
 /// an allowed request with a positive score the engine would not have denied: the engine does not expose CRS's
 /// threshold.
 pub(crate) fn transaction(
-    application: &str,
+    application: &Arc<str>,
     evaluation: &Evaluation,
     answer: &Result<Summary, Failure>,
     waited: Duration,
@@ -234,7 +240,7 @@ pub(crate) fn transaction(
     };
     counter!(
         "foulwaf_transactions_total",
-        "application" => application.to_owned(),
+        "application" => Arc::clone(application),
         "mode" => mode,
         "outcome" => outcome,
         "suspicious" => if suspicious { "true" } else { "false" },
@@ -243,7 +249,7 @@ pub(crate) fn transaction(
     for rule in &verdict.matched_rules {
         counter!(
             "foulwaf_rule_matches_total",
-            "application" => application.to_owned(),
+            "application" => Arc::clone(application),
             "rule_id" => rule.id.to_string(),
             "severity" => severity(rule),
         )
@@ -252,7 +258,7 @@ pub(crate) fn transaction(
     // Recorded for every transaction, score 0 included. coraza-spoa records it only when `TX` holds a parseable
     // `blocking_inbound_anomaly_score` (`internal/metrics.go:103-107`); the engine's verdict always carries one,
     // so skipping would only hide the zeros.
-    histogram!("foulwaf_inbound_anomaly_score", "application" => application.to_owned())
+    histogram!("foulwaf_inbound_anomaly_score", "application" => Arc::clone(application))
         .record(f64::from(verdict.blocking_anomaly_score));
     for (phase, took) in [
         ("request_headers", evaluation.request_headers),
@@ -261,14 +267,14 @@ pub(crate) fn transaction(
     ] {
         histogram!(
             "foulwaf_evaluation_duration_seconds",
-            "application" => application.to_owned(),
+            "application" => Arc::clone(application),
             "phase" => phase,
         )
         .record(took.as_secs_f64());
     }
     histogram!(
         "foulwaf_handle_spoe_duration_seconds",
-        "application" => application.to_owned(),
+        "application" => Arc::clone(application),
         "phase" => "request",
         "result" => result,
     )
@@ -434,8 +440,9 @@ mod tests {
     #[test]
     fn an_expired_job_is_counted_as_a_transaction_with_the_expired_outcome() {
         let counters = Counters::default();
+        let main: Arc<str> = Arc::from("main");
         assert_eq!(
-            transactions(|| counters.failed_transaction(&Failure::Expired, "main", Duration::ZERO)),
+            transactions(|| counters.failed_transaction(&Failure::Expired, &main, Duration::ZERO)),
             [
                 "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"expired\",suspicious=\"false\"}"
             ]
@@ -443,7 +450,7 @@ mod tests {
         assert_eq!(
             transactions(|| counters.failed_transaction(
                 &Failure::QueueFull,
-                "main",
+                &main,
                 Duration::ZERO
             )),
             [
@@ -456,11 +463,12 @@ mod tests {
     #[test]
     fn a_failed_request_is_timed_as_an_error() {
         let counters = Counters::default();
+        let main: Arc<str> = Arc::from("main");
         assert_eq!(
             registered("foulwaf_handle_spoe_duration_seconds", || counters
                 .failed_transaction(
                     &Failure::Expired,
-                    "main",
+                    &main,
                     Duration::from_millis(5)
                 )),
             [
@@ -472,6 +480,7 @@ mod tests {
     /// Suspicious is an allowed request with a score above 0 that the engine would not have denied.
     #[test]
     fn a_request_is_suspicious_when_allowed_with_a_score_and_no_denial() {
+        let main: Arc<str> = Arc::from("main");
         let suspicious = |score: u32, would_interrupt: Option<Interruption>| {
             let verdict = Verdict {
                 blocking_anomaly_score: score,
@@ -483,7 +492,7 @@ mod tests {
                 verdict,
                 ..Evaluation::default()
             };
-            transactions(|| transaction("main", &evaluation, &answer, Duration::ZERO))
+            transactions(|| transaction(&main, &evaluation, &answer, Duration::ZERO))
                 .iter()
                 .map(|name| name.contains("suspicious=\"true\""))
                 .collect::<Vec<_>>()
