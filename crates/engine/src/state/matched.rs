@@ -1,5 +1,5 @@
 //! `MATCHED_VARS`, `MATCHED_VAR` and `MATCHED_VAR_NAME`: what the links of a rule matched
-//! (`coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`, `matchVariable`), D57 as D120 amends it.
+//! (`coraza v3.9.0:internal/corazawaf/transaction.go:627-659`, `matchVariable`), D57 as D120 and D129 amend it.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -20,8 +20,8 @@ use crate::transform::{Transformation, ValueId};
 #[derive(Debug)]
 pub(crate) struct Match<'a> {
     variable: Variable,
-    /// As the request spelled it; empty for a variable with one value.
-    key: Cow<'a, [u8]>,
+    /// As the request spelled it, even empty; `None` for a value with no key (a scalar, a count).
+    key: Option<Cow<'a, [u8]>>,
     /// `NAME` or `NAME:key`, once read.
     name: OnceCell<Vec<u8>>,
     pub(crate) value: Cow<'a, [u8]>,
@@ -31,14 +31,14 @@ pub(crate) struct Match<'a> {
 }
 
 impl Match<'_> {
-    /// `NAME`, or `NAME:key` for a variable with a key (`transaction.go:553-572`).
+    /// `NAME:key` for a value under a key, even an empty one, `NAME` for a value with none (`transaction.go:633-636`).
     pub(crate) fn name(&self) -> &[u8] {
         self.name.get_or_init(|| {
             let prefix = self.variable.name().as_bytes();
-            if self.key.is_empty() {
-                return prefix.to_vec();
+            match &self.key {
+                Some(key) => [prefix, b":", key].concat(),
+                None => prefix.to_vec(),
             }
-            [prefix, b":", &self.key].concat()
         })
     }
 
@@ -61,7 +61,7 @@ impl<'a> MatchedVars<'a> {
         &mut self,
         ids: &mut Ids,
         variable: Variable,
-        key: Cow<'a, [u8]>,
+        key: Option<Cow<'a, [u8]>>,
         value: Cow<'a, [u8]>,
     ) {
         self.matches.push(Match {
@@ -103,7 +103,7 @@ mod tests {
         matched.push(
             &mut Ids::default(),
             Variable::Args,
-            Cow::Borrowed(b"Foo"),
+            Some(Cow::Borrowed(b"Foo")),
             Cow::Borrowed(b"1"),
         );
         let all: Vec<_> = matched
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(all, [(&b"ARGS:Foo"[..], b"args:foo".to_vec())]);
     }
 
-    /// `transaction.go:553-572`: `NAME:key`, or `NAME` without a key; built on the first read, not at the match.
+    /// `transaction.go:633-636`: `NAME:key`, or `NAME` without a key; built on the first read, not at the match.
     #[test]
     fn a_name_is_built_when_first_read() {
         let mut matched = MatchedVars::default();
@@ -121,13 +121,13 @@ mod tests {
         matched.push(
             &mut ids,
             Variable::Args,
-            Cow::Borrowed(b"Foo"),
+            Some(Cow::Borrowed(b"Foo")),
             Cow::Borrowed(b"1"),
         );
         matched.push(
             &mut ids,
             Variable::RequestMethod,
-            Cow::Borrowed(b""),
+            None,
             Cow::Borrowed(b"GET"),
         );
         assert!(matched.iter().all(|m| m.name.get().is_none()));

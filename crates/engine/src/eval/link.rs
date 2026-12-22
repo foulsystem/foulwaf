@@ -20,7 +20,8 @@ pub(super) struct Hit<'a> {
     /// The variable that matched and the key it matched at, which `MATCHED_VAR_NAME` joins: a borrow of the request or
     /// the program when the collections did not own the key ([`Text::kept`]).
     variable: Variable,
-    key: Cow<'a, [u8]>,
+    /// `None` for a value that has no key (a scalar, a count), which `MATCHED_VAR_NAME` shows without a colon.
+    key: Option<Cow<'a, [u8]>>,
     /// The value the operator matched: transformed, if a `t:` changed it; a borrow of the request or the program when
     /// nothing changed it and the collections did not own it ([`Text::kept`]).
     value: Cow<'a, [u8]>,
@@ -210,7 +211,7 @@ fn inspect<'a>(
                     };
                     hits.push(Hit {
                         variable: target.variable,
-                        key: value.key.reborrow().kept(),
+                        key: matched_key(target, &value.key),
                         value: candidate.kept(),
                         captures,
                     });
@@ -234,7 +235,7 @@ fn inspect<'a>(
             };
             hits.push(Hit {
                 variable: target.variable,
-                key: value.key.reborrow().kept(),
+                key: matched_key(target, &value.key),
                 value: transformed.kept(),
                 captures,
             });
@@ -290,6 +291,13 @@ fn replay<'a>(
         pick_message(compiled, op, state, flow, picked)?;
     }
     Ok(())
+}
+
+/// The key of a matched value as `MATCHED_VAR_NAME` shows it: a value of a collection has one, even empty; a count or
+/// a scalar has none unless it carries one (`coraza v3.9.0:internal/corazawaf/transaction.go:633-636`).
+fn matched_key<'a>(target: &Target, key: &Text<'_, 'a>) -> Option<Cow<'a, [u8]>> {
+    (!key.bytes().is_empty() || (target.variable.is_collection() && !target.count))
+        .then(|| key.reborrow().kept())
 }
 
 /// The link's non-disruptive actions, in source order.

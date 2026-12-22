@@ -1520,6 +1520,21 @@ SecRule &TX:10 "@eq 0" "id:9204,phase:1,log"
     assert_eq!(ids(&verdict), [9200, 9203, 9204]);
 }
 
+/// `coraza v3.9.0:testing/engine/match_empty_key.go`: a value under an empty key is still named `NAME:`; a count is
+/// named `NAME` (`0e2e7af0`).
+#[test]
+fn an_empty_key_keeps_its_colon_in_matched_var_name() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS_GET "@streq 12345" "chain, id:7101, log, phase:1"
+  SecRule MATCHED_VAR_NAME "@streq ARGS_GET:" ""
+SecRule &ARGS_GET "@eq 1" "chain, id:7102, log, phase:1"
+  SecRule MATCHED_VAR_NAME "@streq ARGS_GET" ""
+"#;
+    let verdict = run_request(rules, "GET", "/?=12345", &[]);
+    assert_eq!(ids(&verdict), [7101, 7102]);
+}
+
 /// `8fae0d03`: an `@rx` writes its ninth group to `TX:9`.
 #[test]
 fn rx_captures_group_9() {
