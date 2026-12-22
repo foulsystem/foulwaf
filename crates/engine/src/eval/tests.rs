@@ -1564,6 +1564,37 @@ SecRule &ARGS_GET "@eq 1" "chain, id:7102, log, phase:1"
     assert_eq!(ids(&verdict), [7101, 7102]);
 }
 
+/// `coraza v3.9.0:testing/engine/count_exceptions.go`: a key or regex exception does not lower the count of a whole
+/// collection; an exception of the whole target does, and so does one of the counted key itself (`6d10bfef`).
+#[test]
+fn a_key_exception_does_not_lower_a_collection_count() {
+    let rules = r#"
+SecRuleEngine On
+SecAction "id:9380,phase:1,pass,log,ctl:ruleRemoveTargetById=9381;ARGS:id,ctl:ruleRemoveTargetById=9382;ARGS:/^i/,ctl:ruleRemoveTargetById=9384;ARGS,ctl:ruleRemoveTargetById=9385;ARGS:id"
+SecRule &ARGS "@eq 4" "id:9381,phase:2,pass,log"
+SecRule &ARGS "@eq 4" "id:9382,phase:2,pass,log"
+SecRule &ARGS|!ARGS:id "@eq 4" "id:9383,phase:2,pass,log"
+SecRule &ARGS "@eq 4" "id:9384,phase:2,pass,log"
+SecRule &ARGS:id "@eq 0" "id:9385,phase:2,pass,log"
+"#;
+    let verdict = run_request(rules, "GET", "/api/count?id=1&id=2&id=3&other=4", &[]);
+    assert_eq!(ids(&verdict), [9380, 9381, 9382, 9383, 9385]);
+}
+
+/// `coraza v3.9.0:testing/engine/macroexpansion.go:33-73,103-111`: a `*_NAMES` macro expands to the name, and a
+/// keyless one to the first member (`ec3ec20c`).
+#[test]
+fn a_names_macro_is_the_name_and_a_keyless_one_the_first_member() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS_GET_NAMES "@streq %{ARGS_GET_NAMES.action}" "id:303,phase:1,log,pass"
+SecRule ARGS_GET "@streq %{ARGS_NAMES.action}" "id:304,phase:1,log,pass"
+SecRule ARGS:only "@streq %{ARGS}" "id:401,phase:1,log,pass"
+"#;
+    assert_eq!(ids(&run_request(rules, "GET", "/?action=view", &[])), [303]);
+    assert_eq!(ids(&run_request(rules, "GET", "/?only=value", &[])), [401]);
+}
+
 /// `coraza v3.9.0:testing/engine/operator_trailing_blank.go`: an operator that compares its operand as text keeps the
 /// operand's trailing blank (`5e7aec69`).
 #[test]
