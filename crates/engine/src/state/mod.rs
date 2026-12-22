@@ -5,9 +5,9 @@
 //! made only where a value is not that text (the request line, a decoded path, a decoded argument that held a `%` or
 //! a `+`, a number). It is single-threaded and has no locks (D10).
 //!
-//! M0.6 builds the store and its two ends: [`Collections::request_line`], [`Collections::add_header`] and the
-//! other fill methods write it, [`Collections::select`] reads it by a compiled [`Target`](crate::compile::ir::Target).
-//! The evaluator (M0.8) drives both; nothing here knows a rule.
+//! The store has two ends: [`Collections::request_line`], [`Collections::add_header`] and the other fill methods
+//! write it, [`Collections::select`] reads it by a compiled [`Target`](crate::compile::ir::Target). The evaluator
+//! drives both; nothing here knows a rule.
 //!
 //! # Layout
 //!
@@ -21,10 +21,9 @@
 //!
 //! # Absent collections
 //!
-//! A variable the engine cannot fill yet resolves to no value (a collection) or to one empty value (a scalar), never
-//! to an error: `FILES`, `FILES_NAMES` and `MULTIPART_PART_HEADERS` wait for the body processors (M2);
-//! `RESPONSE_HEADERS`, `RESPONSE_BODY` and `RESPONSE_STATUS` are never filled, because phases 3 and 4 never run
-//! (D4, D53). The tests named `todo_*` in `tests.rs` pin that, and the milestone that fills a variable flips its test.
+//! A variable the engine does not fill resolves to no value (a collection) or to one empty value (a scalar), never
+//! to an error: `RESPONSE_HEADERS`, `RESPONSE_BODY` and `RESPONSE_STATUS` are never filled, because phases 3 and 4
+//! never run (D4, D53), and `UNIQUE_ID` waits on `docs/TODECIDE.md`. The tests named `todo_*` in `tests.rs` pin that.
 
 #![cfg_attr(
     not(test),

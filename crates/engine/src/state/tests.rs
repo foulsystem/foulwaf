@@ -208,7 +208,7 @@ fn arguments_keep_duplicates_in_order_and_decode_values() {
             pair("k", ""),
         ]
     );
-    // ARGS is GET, then POST (empty until M0.11).
+    // ARGS is GET, then POST.
     assert_eq!(
         select(&c, &target(Variable::Args), &[]),
         select(&c, &target(Variable::ArgsGet), &[])
@@ -1013,8 +1013,7 @@ fn the_state_keeps_the_matched_rules_in_order() {
 
 // --- absent collections ---
 //
-// Each `todo_*` test pins a variable nothing fills yet. The milestone named in its comment fills the variable and
-// flips the test; a green `todo_*` test is not a feature.
+// Each `todo_*` test pins a variable nothing fills; a green `todo_*` test is not a feature.
 
 fn empty_collection(variable: Variable) {
     let snap = Snapshot::new();

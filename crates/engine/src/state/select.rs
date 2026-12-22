@@ -184,7 +184,7 @@ enum Home {
     },
     Tx,
     ArgsCombinedSize,
-    /// Nothing fills it yet: no value (D4, D53; M2). A test per variable in `tests.rs` pins it.
+    /// Nothing fills it: no value (D4, D53). A test per variable in `tests.rs` pins it.
     Absent,
     /// One value, stored or not: `""` when nothing set it.
     Scalar,

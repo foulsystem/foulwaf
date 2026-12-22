@@ -6,9 +6,8 @@
 //!
 //! # Status
 //!
-//! This is the public API of ARCHITECTURE.md § Engine API: [`Program::compile`] compiles SecLang (M0.4, M0.5) into a
-//! flat program per phase, and a [`Transaction`] evaluates a request against it (M0.8, D58). The body processors
-//! (M0.11) are not in yet: `request_body_chunk` accepts and ignores the body.
+//! This is the public API of ARCHITECTURE.md § Engine API: [`Program::compile`] compiles SecLang into a
+//! flat program per phase, and a [`Transaction`] evaluates a request against it (D58).
 //!
 //! Every method takes bytes: the request is whatever the client sent, not necessarily UTF-8. A `Transaction<'p, 'r>`
 //! borrows the [`Program`] for `'p` and the request bytes it is given for `'r`: the buffers must outlive the
