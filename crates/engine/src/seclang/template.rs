@@ -1,9 +1,9 @@
 //! `%{...}` macros, split into segments at load (D46) and expanded at run time.
 //!
-//! Syntax and error cases follow `coraza 4e7f9751:experimental/plugins/macro/macro.go:98-168` (`compile`; behaviour
-//! only, D24): the characters a macro may hold are those of `:170-172`; an empty name (`:129`), an unknown variable
-//! (`:134`), a bad character (`:146`) and a missing `}` (`:152`) are errors. Case is kept as written; the compiler
-//! normalises it (Coraza lowercases the key at `:139`).
+//! Syntax and error cases follow `coraza v3.9.0:experimental/plugins/macro/macro.go:150-222` (`compile`; behaviour
+//! only, D24): the characters a macro may hold are those of `:224-226`; an empty name (`:182`), an unknown variable
+//! (`:188`), a bad character (`:200`) and a missing `}` (`:206`) are errors. Case is kept as written; the compiler
+//! normalises it (Coraza lowercases the key at `coraza 4e7f9751:experimental/plugins/macro/macro.go:139`).
 
 use super::Fault;
 use super::variable::Variable;

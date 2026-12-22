@@ -72,7 +72,7 @@ impl Lowering<'_> {
         if let Some(starter) = links.first() {
             // A rule's own actions come after the defaults it inherits, so they win; `block` is the rule asking for
             // the default disruptive action, which `disposition` already holds
-            // (`coraza 4e7f9751:internal/seclang/rule_parser.go:723-760`).
+            // (`coraza v3.9.0:internal/seclang/rule_parser.go:931-962`).
             for action in &starter.actions {
                 match action {
                     Action::Pass => disposition = Disposition::Pass,
@@ -180,7 +180,7 @@ impl Lowering<'_> {
         let mut effects = Vec::new();
         for action in &actions {
             match action {
-                // `t:none` clears what came before, `coraza 4e7f9751:internal/corazawaf/rule.go:722-729`.
+                // `t:none` clears what came before, `coraza v3.9.0:internal/corazawaf/rule.go:859-865`.
                 Action::Transform(Transformation::None) => chain.clear(),
                 Action::Transform(transformation) => chain.push(*transformation),
                 Action::MultiMatch => multi_match = true,
@@ -256,7 +256,7 @@ impl Lowering<'_> {
                     .map_err(|error| invalid(&format!("@pm: {error}"), site))?,
             )),
             Operator::PmFromFile(name) => Matcher::Pm(self.phrases(name, site)?),
-            // `coraza 4e7f9751:internal/operators/validate_byte_range.go:45-47`: no operand, no restriction.
+            // `coraza v3.9.0:internal/operators/validate_byte_range.go:45-47`: no operand, no restriction.
             Operator::ValidateByteRange(operand) if operand.is_empty() => Matcher::Always,
             Operator::ValidateByteRange(operand) => Matcher::ByteRange(
                 ByteRange::parse(operand)
