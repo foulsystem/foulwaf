@@ -180,6 +180,32 @@ fn an_unknown_application_without_default_fails_and_the_runtime_answers_on() {
     assert!(runtime.submit(after).recv_timeout(WAIT).unwrap().is_ok());
 }
 
+#[test]
+fn a_request_for_an_unknown_or_no_application_takes_the_default() {
+    // The applications differ by their number of request ops: `a` has 1, `b` has 2.
+    let two_rules = format!("{RULE}\nSecRule ARGS \"@rx y\" \"id:2,phase:2,pass\"");
+    let text = format!(
+        "bind: 127.0.0.1:9000\ndefault_application: b\napplications:\n  - name: a\n    directives: {RULE:?}\n  - name: b\n    directives: {two_rules:?}\n"
+    );
+    let file = ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        text.into_bytes(),
+    )
+    .unwrap();
+    let (evaluator, ops) = counting();
+    let runtime = start(file, &evaluator);
+
+    let ops_for = |application: Option<&str>| {
+        let mut asked = request("x");
+        asked.application = application.map(str::to_owned);
+        assert!(runtime.submit(asked).recv_timeout(WAIT).unwrap().is_ok());
+        ops.recv_timeout(WAIT).unwrap()
+    };
+    assert_eq!(ops_for(Some("a")), 1);
+    assert_eq!(ops_for(Some("zzz")), 2);
+    assert_eq!(ops_for(None), 2);
+}
+
 fn write_config(path: &std::path::Path, directives: &str) {
     let directives = format!("{directives}\n{RULE}");
     let text = format!(
