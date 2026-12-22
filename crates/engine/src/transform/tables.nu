@@ -158,4 +158,8 @@ def main [coraza: path, xnet: path, goroot: path] {
         "];"
         ""
     ] | str join (char newline) | save --force ($here | path join .. state xml tables.rs)
+
+    # The committed files are `cargo fmt`'s: a rerun shows only what the Go sources changed.
+    let generated = [best_fit.rs html_entities.rs go_case.rs] | each {|file| $here | path join $file }
+    ^rustfmt ...$generated ($here | path join .. state xml tables.rs)
 }
