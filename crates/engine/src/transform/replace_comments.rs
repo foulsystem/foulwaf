@@ -1,6 +1,6 @@
 //! `replaceComments`: C comments become one space each.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/replace_comments.go:6-47`; see `NOTICE` (D24).
+//! Ported from Coraza v3.9.0 `internal/transformations/replace_comments.go:6-47`; see `NOTICE` (D24).
 //!
 //! Go copies the input and compacts it in place; here each comment is one edit of a [`Rewriter`], so the input is
 //! not copied when it holds no `/*`.

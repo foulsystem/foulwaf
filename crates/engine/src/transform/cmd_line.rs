@@ -1,6 +1,6 @@
 //! `cmdLine`: the normalisation `ModSecurity`'s `t:cmdLine` does against command-line evasion.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/cmd_line.go:23-97`; see `NOTICE` (D24).
+//! Ported from Coraza v3.9.0 `internal/transformations/cmd_line.go:23-97`; see `NOTICE` (D24).
 //!
 //! Go copies the input into a new buffer once a byte needs a change. Here the copy starts at the first byte whose
 //! output differs from the input, so that a value that only holds candidate characters (`/etc/passwd` has two `/`) is

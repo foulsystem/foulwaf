@@ -1,6 +1,6 @@
 //! `nulls`: `removeNulls` and `replaceNulls`.
 //!
-//! Ported from Coraza v3.8.1+50 (`4e7f9751`) `internal/transformations/remove_nulls.go:11-14` and
+//! Ported from Coraza v3.9.0 `internal/transformations/remove_nulls.go:11-14` and
 //! `replace_nulls.go:8-11`, which call Go's `strings.ReplaceAll`; see `NOTICE` (D24).
 
 use super::Transformed;
