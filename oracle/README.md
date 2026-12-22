@@ -83,10 +83,9 @@ Response: `{"output":"YWJj"}`, the bytes a rule sees after `t:lowercase`.
   (`none` included). Coraza's list is `internal/transformations/transformations.go:31-64`.
 - Empty `input` is valid.
 - A transformation that fails leaves the value unchanged, as a rule does
-  (`internal/corazawaf/rule.go:772-773`); the oracle reports the unchanged value.
-- Coraza's `lowercase` and `uppercase` replace invalid UTF-8 with U+FFFD
-  (`internal/transformations/lowercase.go:13`, `uppercase.go:13`, Coraza 4e7f9751). Compare on that
-  output, not on a bytewise lowercase.
+  (`internal/corazawaf/rule.go:922-923`); the oracle reports the unchanged value.
+- Coraza's `lowercase` and `uppercase` change ASCII letters only and keep every other byte, invalid UTF-8
+  included (`coraza v3.9.0:internal/transformations/lowercase.go:8-22`, `uppercase.go:8-22`).
 
 ### `score`
 
@@ -163,26 +162,28 @@ and no CRS. A fresh WAF answers each request: the limit and the action are part 
 |---|---|---|
 | `headers` | `[[name, value], ...]`, both base64 | in wire order; `Content-Type` picks the processor |
 | `body` | base64 | the request body, written in one chunk unless `split` says two |
-| `limit` | int, optional | `SecRequestBodyLimit` in bytes, also set as `SecRequestBodyInMemoryLimit`, which may not exceed it (`internal/corazawaf/waf.go:467-475`); omitted keeps 13107200 |
+| `limit` | int, optional | `SecRequestBodyLimit` in bytes, also set as `SecRequestBodyInMemoryLimit`, which may not exceed it (`internal/corazawaf/waf.go:476-484`); omitted keeps 13107200 |
 | `action` | string, optional | `Reject` (default) or `ProcessPartial` |
 | `split` | int, optional | the body goes in two `WriteRequestBody` calls, the first of `split` bytes; omitted, or not inside the body, one call; the run stops at the first interruption a write returns |
 | `arguments_limit` | int, optional | `SecArgumentsLimit`; omitted keeps 1000 |
 | `json_depth_limit` | int, optional | `SecRequestBodyJsonDepthLimit`; omitted keeps 1024 |
 
-Response fields: `processor` (`REQBODY_PROCESSOR`), `args_post` (`[[name, value], ...]`, base64: Coraza's map
-iterates the names in a random order and keeps only one of the names that differ in case, so a client compares
+Response fields: `processor` (`REQBODY_PROCESSOR`), `args_post` (`[[name, value], ...]`, base64: Coraza groups the
+values by lower-cased name, the names in the order they were first added and the values of one name in the order added,
+each value under its name as sent, `internal/collections/map.go:34-35`, `:192-215`, `:234-251`; the `json` processor
+adds them in Go's map order, which is random, `internal/bodyprocessors/json.go:45-49`, so a client compares
 accordingly), `xml_attributes` and `xml_content` (lists of base64: the values of `XML://@*` and `XML:/*` in order, filled by
-the `xml` processor, `internal/bodyprocessors/xml.go:23-30`), `files` (`[["", name], ...]`, base64: `FILES`), `files_names`
+the `xml` processor, `internal/bodyprocessors/xml.go:34-36`), `files` (`[["", name], ...]`, base64: `FILES`), `files_names`
 (list of base64: `FILES_NAMES`), `files_combined_size` (base64: `FILES_COMBINED_SIZE`), `multipart_part_headers`
 (`[[part name, "Key: value"], ...]`, base64: a part's headers in Go's map order, which is random, so a client compares them as a
 set) and `multipart_strict_error`, `multipart_duplicate_part_header` and `multipart_invalid_quoting` (the `MULTIPART_*` flags that are
-`1`), all filled by the `multipart` processor, `internal/bodyprocessors/multipart.go:22-203`, `request_body`, `request_body_length`, `reqbody_error`, `reqbody_error_msg`, `reqbody_processor_error`,
-`reqbody_processor_error_msg` (the two other variables `generateRequestBodyError` sets, `transaction.go:1797-1802`;
+`1`), all filled by the `multipart` processor, `internal/bodyprocessors/multipart.go:27-351`, `request_body`, `request_body_length`, `reqbody_error`, `reqbody_error_msg`, `reqbody_processor_error`,
+`reqbody_processor_error_msg` (the two other variables `generateRequestBodyError` sets, `transaction.go:2169-2173`;
 the message is the bare error, without the processor's name), `urlencoded_error`,
 `arguments_limit_reached`, `inbound_data_error`, `matched_rules` (the logged rule ids, e.g. 200002) and, when the
 transaction was interrupted, `interruption`.
 
-Not reachable here: the `invalid body processor` error (`internal/corazawaf/transaction.go:1153-1156`), because the
+Not reachable here: the `invalid body processor` error (`internal/corazawaf/transaction.go:1424-1428`), because the
 oracle picks processors only through the `Content-Type` rules. There is no `truncated`: Coraza has no notion of a
 body the proxy cut (D35).
 
@@ -245,7 +246,7 @@ connection, URI, headers, body, then phase 2.
 
 | What | Where |
 |---|---|
-| Coraza | `github.com/corazawaf/coraza/v3` at `4e7f9751` (v3.8.1+50, `go.mod`), default build (D36) |
+| Coraza | `github.com/corazawaf/coraza/v3` at v3.9.0 (`c2d25b48`, `go.mod`), default build (D36) |
 | Transformations | run through Coraza's public operator registry (`experimental/plugins/operators.go:13`): the harness compiles a rule `t:<name>` + a capturing operator, so Coraza's own code transforms the bytes. Nothing of `internal/` is copied. The `coraza.conf-recommended` subset and CRS's rule 900005 are, and are credited in `score.go` and `NOTICE` (D24) |
 | CRS | v4.31.0 (D21) |
 

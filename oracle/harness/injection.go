@@ -8,7 +8,7 @@ import (
 	"github.com/foulsystem/foulwaf/oracle/protocol"
 )
 
-// Coraza's operators and C libinjection, side by side. Citations are paths in Coraza v3.8.1+50 (`4e7f9751`).
+// Coraza's operators and C libinjection, side by side. Citations are paths in Coraza v3.9.0 (`c2d25b48`).
 //
 // The harness runs the operators through rules, as `transform` does, so that what is compared is what a rule gets:
 //
@@ -16,9 +16,10 @@ import (
 //	SecRule ARGS_GET:x "@detectSQLi" "id:2,phase:1,pass,nolog,capture,setvar:'tx.sqli=1'"
 //
 // `@detectSQLi` writes the fingerprint to TX:0 only when the rule has `capture`
-// (`internal/operators/detect_sqli.go:40-47`, `internal/corazawaf/transaction.go:465-474`), and TX:0 stays after the
-// rule (`internal/corazawaf/rulegroup.go:296` resets the flag, not the variable). The XSS rule comes first so that
-// nothing runs between the capture and the read. `@detectXSS` is a verdict only (`detect_xss.go:40-42`).
+// (`internal/operators/detect_sqli.go:64-70`, `internal/corazawaf/transaction.go:538-547`), and TX:0 stays after the
+// rule (`internal/corazawaf/rulegroup.go:338` resets the flag, not the variable). The XSS rule comes first so that
+// nothing runs between the capture and the read. `@detectXSS` captures the value under `capture` only
+// (`coraza v3.9.0:internal/operators/detect_xss.go:40-47`), which its rule does not have, so it is a verdict here.
 //
 // Both operators call `corazawaf/libinjection-go` v0.3.7, a Go port. The C side is the reference of D11.
 

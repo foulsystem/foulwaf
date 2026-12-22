@@ -170,12 +170,16 @@ type Pair [2][]byte
 type BodyResponse struct {
 	// Processor is REQBODY_PROCESSOR; empty when none was chosen.
 	Processor []byte `json:"processor"`
-	// ArgsPost is ARGS_POST in the order Coraza iterates it: values of one
-	// name (case-folded) keep their order, the names come in map order.
+	// ArgsPost is ARGS_POST in the order Coraza iterates it: grouped by
+	// case-folded name, the names in the order they were first added, the values
+	// of one name in the order added (`internal/collections/map.go:34-35`,
+	// `:192-215`, `:234-251`). `urlencoded` and `multipart` add in body order
+	// (`internal/bodyprocessors/urlencoded.go:29-36`, `multipart.go:331`), `json`
+	// in Go's map order, which is random (`json.go:45-49`).
 	ArgsPost []Pair `json:"args_post"`
 	// XMLAttributes and XMLContent are the values of XML://@* and XML:/*
 	// (RequestXML) in order: what the `xml` processor stores under those two
-	// keys (`internal/bodyprocessors/xml.go:23-30`).
+	// keys (`internal/bodyprocessors/xml.go:34-36`).
 	XMLAttributes [][]byte `json:"xml_attributes"`
 	XMLContent    [][]byte `json:"xml_content"`
 	// Files, FilesNames and MultipartPartHeaders are the values of FILES,
@@ -183,7 +187,7 @@ type BodyResponse struct {
 	// is the part's form name and `Key: value` per header, a part's headers
 	// in Go's map order, which is random. FilesCombinedSize is
 	// FILES_COMBINED_SIZE ("0" when nothing was read).
-	// `internal/bodyprocessors/multipart.go:22-203`.
+	// `internal/bodyprocessors/multipart.go:27-351`.
 	Files                []Pair   `json:"files"`
 	FilesNames           [][]byte `json:"files_names"`
 	FilesCombinedSize    []byte   `json:"files_combined_size"`
@@ -199,7 +203,7 @@ type BodyResponse struct {
 	ReqbodyErrorMsg   []byte `json:"reqbody_error_msg"`
 	// ReqbodyProcessorError and its message are the two variables
 	// generateRequestBodyError sets besides REQBODY_ERROR
-	// (`transaction.go:1797-1802`).
+	// (`transaction.go:2169-2173`).
 	ReqbodyProcessorError    bool   `json:"reqbody_processor_error"`
 	ReqbodyProcessorErrorMsg []byte `json:"reqbody_processor_error_msg"`
 	UrlencodedError          bool   `json:"urlencoded_error"`
