@@ -11,7 +11,9 @@
 use super::Fault;
 use super::action::{self, Action};
 use super::operator::{self, OperatorCall};
-use super::value::{AuditEngine, IdRange, LimitAction, RuleEngine, number, on_off, unquote};
+use super::value::{
+    AuditEngine, IdRange, LimitAction, RuleEngine, number, on_off, unescape_double_quotes, unquote,
+};
 use super::variable::{self, VariableRef};
 
 /// One directive, as written. `Include` is not here: the loader resolves it (see [`super::parse`]).
@@ -98,7 +100,8 @@ pub(super) fn parse(keyword: &str, args: &str) -> Result<Directive, Fault> {
     Ok(match keyword.to_ascii_lowercase().as_str() {
         "secrule" => Directive::Rule(rule(required()?)?),
         "secaction" => Directive::Action(action::parse_list(unquote(required()?))?),
-        "secmarker" => Directive::Marker(unquote(required()?).to_owned()),
+        // `coraza v3.9.0:internal/seclang/directives.go:120-121`: `skipAfter` resolves `\"`, so the name does too.
+        "secmarker" => Directive::Marker(unescape_double_quotes(unquote(required()?))),
         "secdefaultaction" => Directive::DefaultAction(action::parse_list(unquote(required()?))?),
         "seccomponentsignature" => Directive::ComponentSignature(unquote(required()?).to_owned()),
         "secruleremovebyid" => Directive::RuleRemoveById(id_ranges(&fields(required()?)?)?),
