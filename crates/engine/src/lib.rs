@@ -25,10 +25,6 @@ mod deadline;
 mod eval;
 mod operator;
 mod program;
-#[expect(
-    dead_code,
-    reason = "M0.5, the compiler, is the first reader of the AST"
-)]
 mod seclang;
 mod state;
 mod step;
