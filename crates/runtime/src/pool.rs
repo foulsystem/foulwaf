@@ -123,7 +123,8 @@ impl Pool {
                     TrySendError::Full(_) => Failure::QueueFull,
                     TrySendError::Disconnected(_) => Failure::Stopped,
                 };
-                self.counters.failed_transaction(&failure, &application);
+                self.counters
+                    .failed_transaction(&failure, &application, Duration::ZERO);
                 failed(failure)
             }
         }
@@ -173,7 +174,8 @@ impl Worker {
         let waited = arrived.elapsed();
         let answer = if waited > timeout {
             let failure = Failure::Expired;
-            self.counters.failed_transaction(&failure, application);
+            self.counters
+                .failed_transaction(&failure, application, waited);
             Err(failure)
         } else {
             self.evaluate(&selected, &request, waited)
@@ -189,6 +191,7 @@ impl Worker {
         waited: Duration,
     ) -> Result<Summary, Failure> {
         let application: &str = &selected.application;
+        let started = Instant::now();
         let span = tracing::debug_span!("evaluate", application, id = %request.id);
         let _entered = span.enter();
         // The guard covers the metrics, the audit line and the summary too: a panic anywhere in the job answers
@@ -199,7 +202,11 @@ impl Worker {
             let evaluation = match (self.evaluator)(&selected.program, request, deadline) {
                 Ok(evaluation) => evaluation,
                 Err(failure) => {
-                    self.counters.failed_transaction(&failure, application);
+                    self.counters.failed_transaction(
+                        &failure,
+                        application,
+                        waited + started.elapsed(),
+                    );
                     return Err(failure);
                 }
             };
@@ -236,7 +243,8 @@ impl Worker {
             Ok(answer) => answer,
             Err(payload) => {
                 let failure = Failure::Panicked;
-                self.counters.failed_transaction(&failure, application);
+                self.counters
+                    .failed_transaction(&failure, application, waited + started.elapsed());
                 tracing::error!(
                     application,
                     id = %request.id,
