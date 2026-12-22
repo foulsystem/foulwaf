@@ -37,7 +37,7 @@ an interruption in `internal/agent.go` and `exportWAFMetrics` of `internal/appli
 coraza-spoa carries no copyright line; it is licensed under the Apache License, Version 2.0.
 
 This product includes software ported from gjson (https://github.com/tidwall/gjson) v1.18.0: the reading of `gjson.go`
-(`Parse`, `ForEach`, `parseSquash`, `unescape`, `validpayload` among others) in `crates/engine/src/state/json/lexer.rs`
+(`Parse`, `tostr`, `unescape`, `validpayload` among others) in `crates/engine/src/state/json/lexer.rs`
 and `valid.rs`. Copyright (c) 2016 Josh Baker, licensed under the MIT License.
 
 This product includes software ported from the Go standard library (https://go.dev) 1.26.1: `path.Clean` and

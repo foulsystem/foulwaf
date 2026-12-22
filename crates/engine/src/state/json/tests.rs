@@ -146,9 +146,12 @@ fn text_after_the_root_closes_is_read_as_more_members() {
 }
 
 #[test]
-fn the_byte_after_a_value_is_stepped_over() {
-    // After a string the loop skips the byte that follows the closing quote: here the `"` that opens `b`.
-    assert_eq!(run(r#"{"a":"x""b":1}"#).1.error, Some(Error::Invalid));
+fn a_value_needs_no_comma_before_the_next() {
+    // The walk steps over what starts no name or value: the `"` after `"x"` opens `b`, and the `2` is no name.
+    assert_eq!(
+        run(r#"{"a":"x""b":1 2}"#),
+        invalid(&[("json.a", "x"), ("json.b", "1")])
+    );
 }
 
 #[test]
@@ -264,12 +267,11 @@ fn a_cut_array_has_no_length_and_the_lengths_count_apart() {
     assert!(outcome.truncated);
 }
 
-#[test]
-fn the_flattened_form_has_a_byte_budget() {
-    // Fifty levels of long names, then leaves: each leaf repeats the path, and a few outgrow the 4096-byte floor.
+/// Fifty levels of long names, then leaves: each leaf repeats the path.
+fn long_paths(name_len: usize) -> String {
     let mut body = String::new();
     for _ in 0..50 {
-        write!(body, r#"{{"{}":"#, "k".repeat(20)).unwrap_or_default();
+        write!(body, r#"{{"{}":"#, "k".repeat(name_len)).unwrap_or_default();
     }
     body.push('{');
     for i in 0..200 {
@@ -277,16 +279,129 @@ fn the_flattened_form_has_a_byte_budget() {
     }
     body.push_str(r#""z":1}"#);
     body.push_str(&"}".repeat(50));
+    body
+}
+
+#[test]
+fn the_flattened_form_has_a_byte_budget() {
+    // Eight times the body is under the floor of 64 KiB, which the leaves outgrow.
+    let body = long_paths(20);
     let (entries, outcome) = run_with(body.as_bytes(), 1024, 1000);
     assert!(entries.len() > 1);
-    assert!(matches!(outcome.error, Some(Error::Budget { .. })));
     assert_eq!(
         outcome.error.map(|e| e.to_string()),
         Some(format!(
-            "flattened form exceeds the {} byte budget for a {} byte body",
-            (body.len() * 8).max(4096),
+            "flattened form exceeds the 65536 byte budget for a {} byte body",
             body.len()
         ))
+    );
+}
+
+#[test]
+fn the_budget_is_the_body_and_1_kib_per_argument_at_most() {
+    // `coraza v3.9.0:internal/bodyprocessors/json.go:147-149`: ten arguments allow the body and 10 KiB, under the
+    // floor; seven leaves of 2 KiB paths outgrow it before the argument limit.
+    let body = long_paths(40);
+    let (entries, outcome) = run_with(body.as_bytes(), 1024, 10);
+    assert_eq!(entries.len(), 6);
+    assert_eq!(
+        outcome,
+        Outcome {
+            truncated: false,
+            error: Some(Error::Budget {
+                budget: body.len() + 10 * 1024,
+                body: body.len()
+            })
+        }
+    );
+}
+
+#[test]
+fn a_flattened_form_that_fills_the_budget_exactly_fits() {
+    // One argument allows the body and 1 KiB. `{"k":[1]}` flattens to `json.k.0` = `1` and `json.k` = `1`: a name of
+    // 1018 bytes makes that 2050 bytes, the budget; one byte more outgrows it.
+    for (len, error) in [
+        (1018, None),
+        (
+            1019,
+            Some(Error::Budget {
+                budget: 2051,
+                body: 1027,
+            }),
+        ),
+    ] {
+        let body = format!(r#"{{"{}":[1]}}"#, "k".repeat(len));
+        let (entries, outcome) = run_with(body.as_bytes(), 1024, 1);
+        assert_eq!(outcome.error, error, "{len}");
+        assert_eq!(entries.len(), if error.is_none() { 2 } else { 1 }, "{len}");
+    }
+}
+
+#[test]
+fn a_list_of_short_values_fits_the_budget_floor() {
+    // `TestReadJSONLeavesOrdinaryPayloadsIntact` (`coraza v3.9.0:internal/bodyprocessors/json_test.go:750-756`): a
+    // 918-byte body that flattens to more than eight times its size.
+    let ids: Vec<String> = (1..=250).map(|id| id.to_string()).collect();
+    let body = format!(r#"{{"selected_product_ids":[{}]}}"#, ids.join(","));
+    let (entries, outcome) = run(&body);
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(entries.len(), 251);
+}
+
+#[test]
+fn a_member_holding_an_empty_container_adds_its_name() {
+    // GHSA-vcxm-4mjc-j679: `nested_empty` (`coraza v3.9.0:internal/bodyprocessors/json_test.go:174-180`). An element
+    // of an array has no name of its own, and adds nothing.
+    assert_eq!(
+        run(r#"{"a": {}, "b": [], "c": {"$nin": []}, "d": [{}, []]}"#),
+        valid(&[
+            ("json.a", ""),
+            ("json.b", ""),
+            ("json.c.$nin", ""),
+            ("json.d", "2"),
+        ])
+    );
+    // A body cut inside the member closes it as well.
+    assert_eq!(run(r#"{"a":{"b":"x"#), invalid(&[("json.a", "")]));
+}
+
+#[test]
+fn a_name_with_a_long_s_or_a_kelvin_sign_adds_each_entry_twice() {
+    // `TestReadJSONFoldedKey` (`coraza v3.9.0:internal/bodyprocessors/json_folded_key_test.go:16-23`).
+    assert_eq!(
+        run("{\"i\u{17f}_admin\": true}"),
+        valid(&[("json.i\u{17f}_admin", "true"), ("json.is_admin", "true")])
+    );
+    assert_eq!(
+        run("{\"to\u{212a}en\": 1}"),
+        valid(&[("json.to\u{212a}en", "1"), ("json.token", "1")])
+    );
+    assert_eq!(
+        run("{\"\u{17f}\": [1, 2]}"),
+        valid(&[
+            ("json.\u{17f}.0", "1"),
+            ("json.s.0", "1"),
+            ("json.\u{17f}.1", "2"),
+            ("json.s.1", "2"),
+            ("json.\u{17f}", "2"),
+            ("json.s", "2"),
+        ])
+    );
+    assert_eq!(
+        run("{\"\u{3c2}\\u017f\u{17f}\": 1}"),
+        valid(&[("json.\u{3c2}\u{17f}\u{17f}", "1"), ("json.\u{3c2}ss", "1")])
+    );
+    assert_eq!(run("{\"\u{3c2}\": 1}"), valid(&[("json.\u{3c2}", "1")]));
+    // The copies count toward the argument limit.
+    assert_eq!(
+        run_with("{\"\u{17f}\": 1, \"b\": 2}".as_bytes(), 1024, 2),
+        (
+            pairs(&[("json.\u{17f}", "1"), ("json.s", "1")]),
+            Outcome {
+                truncated: true,
+                error: None
+            }
+        )
     );
 }
 
