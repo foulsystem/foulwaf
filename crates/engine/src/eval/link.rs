@@ -32,7 +32,7 @@ pub(super) struct Hit<'a> {
 /// Evaluates `link`; true when it matched at least one value.
 ///
 /// A link that is the whole of a `SecAction` has no target and matches once, without a value
-/// (`coraza 4e7f9751:internal/corazawaf/rule.go:213-229`: the forced match has empty match data; it leaves
+/// (`coraza v3.9.0:internal/corazawaf/rule.go:247-264`: the forced match has empty match data; it leaves
 /// `MATCHED_VAR` as it was, where Coraza sets it to an unknown variable's empty value, which no CRS rule reads).
 /// Any other link with no value to inspect does not match, negated or not
 /// (`coraza v3.9.0:internal/corazawaf/rule.go:273-395`: the operator runs once per value).

@@ -5,9 +5,9 @@
 //! A removal written before its targets has no effect (`coraza v3.9.0:internal/seclang/directives.go:502-503,
 //! 531-532,556-558`: "Placing it before ... has no effect because those rules do not yet exist"), and a rule removed
 //! earlier is gone for the updates after it. A directive naming one rule id that no rule loaded so far has is an
-//! error, a removed rule included (`coraza 4e7f9751:internal/seclang/directives.go:1536-1538,1651-1654`); a range or
-//! a tag that matches nothing is not (`coraza v3.9.0:internal/seclang/directives.go:1589-1619,1988-2009`), and
-//! neither is a removal. A removed rule's id is free again for a later rule
+//! error, a removed rule included, where Coraza v3.9.0 skips it with a warning (`coraza
+//! v3.9.0:internal/seclang/directives.go:1681-1690,1934-1941`; `docs/TODECIDE.md`); a range or a tag that matches
+//! nothing is not (`:1589-1619,1988-2009`), and neither is a removal. A removed rule's id is free again for a later rule
 //! (`internal/corazawaf/rulegroup.go:27-48`). `ModSecurity` reads the whole configuration first; CRS is unaffected,
 //! because its exclusion files stand where Coraza reads them.
 //!

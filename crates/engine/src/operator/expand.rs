@@ -7,22 +7,12 @@ use crate::seclang::{Segment, Template, Variable};
 /// The evaluator (M0.8) implements it over the collections, as a thin wrapper of `Collections::first_value`; the tests
 /// of this module implement it over a map.
 ///
-/// Coraza's `expandToken` (`coraza 4e7f9751:experimental/plugins/macro/macro.go:68-90`) dispatches on the kind of
-/// collection behind the variable (`:72-85`):
-///
-/// - a keyed one (`ARGS`, `REQUEST_HEADERS`, `TX`, ...) gives `Get(key)`, its first value, and the empty string when
-///   there is none (`:73-76`). `%{ARGS}` has no key, so it finds only an entry stored under an empty name: it is not
-///   "the first argument";
-/// - a single one (`REQUEST_METHOD`, `MATCHED_VAR`, ...) gives its value and ignores the key (`:77-78`);
-/// - a variable the transaction has no collection for gives the empty string (`:79-80`);
-/// - any other gives the first of its matches, ignoring the key (`:81-85`).
-///
-/// A variable Coraza does not know at all is not expanded: the token stays as written, `%{nope.x}` and all
-/// (`:69-71`). That is decided when the template is parsed, not here (a [`Segment::Macro`] always has a known
-/// variable), and it is the parser's concern.
+/// Coraza's `expandToken` and `lookupToken` (`coraza v3.9.0:experimental/plugins/macro/macro.go:74-128`) dispatch on
+/// the kind of collection behind the variable; `Collections::first_value` has the per-kind rules (D132). A variable
+/// Coraza does not know is a load error (`:187-190`), so a [`Segment::Macro`] always has a known variable.
 pub(crate) trait MacroSource {
     /// Appends the value of `variable`, or of its entry `key`, to `out`: nothing when it is unset, because an unset
-    /// variable expands to the empty string (`:87-89`). `Collections::first_value` has the per-kind rules.
+    /// variable expands to the empty string (`:79-81`).
     ///
     /// `key` is lowercase, as the compiler interns it (`compile/tables.rs`).
     fn append(&self, variable: Variable, key: Option<&str>, out: &mut Vec<u8>);

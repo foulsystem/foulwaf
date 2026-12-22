@@ -1,9 +1,10 @@
 //! Variable lists: `ARGS|!ARGS:foo|&TX:/^bar/`.
 //!
-//! The selector syntax follows `coraza 4e7f9751:internal/seclang/rule_parser.go:42-161` (`ParseVariables`;
-//! behaviour only, D24): a `|` ends a variable outside a `/regex/` (`:57`); a `/` after the colon opens a regular
-//! expression (`:131-133`), a `'` a quoted key (`:134-137`); after `XML:` everything up to the next `|` is an `XPath`,
-//! not a regular expression (`:127-130`, `:156-158`). Selector keys keep their case; the compiler normalises them (D7).
+//! The selector syntax follows `coraza v3.9.0:internal/seclang/rule_parser.go:55-200` (`ParseVariables`; behaviour
+//! only, D24): a `|` ends a variable outside a `/regex/` (`:72-73`); a `/` at the start of a key opens a regular
+//! expression (`:162-164`), a `'` a quoted key (`:165-175`); after `XML:` everything up to the next `|` is an `XPath`,
+//! not a regular expression (`:158-161`, `:194-196`). Selector keys keep their case; the compiler normalises them
+//! (D7). One difference no CRS rule meets (D132): v3.9.0 also ends a variable at a `,` (`:72`).
 
 use super::Fault;
 
@@ -302,7 +303,7 @@ fn selector(key: &str) -> Result<Selector, Fault> {
 /// Byte offset of the first char for which `stop` holds, outside a `:/regex/` or `:'quoted'` selector.
 ///
 /// The selector of `XML` is an `XPath` and ends at the next `|` or at `stop`, never at a closing `/`: Coraza does
-/// the same (`coraza 4e7f9751:internal/seclang/rule_parser.go:127-130,156-158`).
+/// the same (`coraza v3.9.0:internal/seclang/rule_parser.go:158-161,194-196`).
 fn boundary(text: &str, stop: impl Fn(char) -> bool) -> Option<usize> {
     let mut skip_to = 0;
     let mut item = 0; // where the current `|`-separated entry starts

@@ -315,7 +315,7 @@ impl Lowering<'_> {
 }
 
 /// The targets of a link: the values and counts in order, with every `!VARIABLE:key` entry attached as an exception
-/// to the targets of that variable (`coraza 4e7f9751:internal/corazawaf/rule.go:656-686`; one that names a variable
+/// to the targets of that variable (`coraza v3.9.0:internal/corazawaf/rule.go:803-825`; one that names a variable
 /// the rule does not read changes nothing).
 fn targets(
     variables: &[VariableRef],

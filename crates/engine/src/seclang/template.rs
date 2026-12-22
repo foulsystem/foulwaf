@@ -2,8 +2,9 @@
 //!
 //! Syntax and error cases follow `coraza v3.9.0:experimental/plugins/macro/macro.go:150-222` (`compile`; behaviour
 //! only, D24): the characters a macro may hold are those of `:224-226`; an empty name (`:182`), an unknown variable
-//! (`:188`), a bad character (`:200`) and a missing `}` (`:206`) are errors. Case is kept as written; the compiler
-//! normalises it (Coraza lowercases the key at `coraza 4e7f9751:experimental/plugins/macro/macro.go:139`).
+//! (`:188`), a bad character (`:200`) and a missing `}` (`:206`) are errors. Case is kept as written, as Coraza
+//! keeps it (`:184`); the compiler lowercases the key, which is the same, as every collection folds it on lookup
+//! (`internal/collections/map.go:94-96`; D7).
 
 use super::Fault;
 use super::variable::Variable;
