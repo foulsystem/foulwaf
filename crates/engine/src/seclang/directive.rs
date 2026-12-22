@@ -3,10 +3,10 @@
 //! The rule line is cut as `coraza 4e7f9751:internal/seclang/rule_parser.go:460-491` does (`parseActionOperator`:
 //! variables up to the first space, `:463`; a double-quoted operator, `:470-479`; optional double-quoted actions,
 //! `:487-490`) with `cutQuotedString` (`:495-523`: a quote ends the operator unless an odd run of backslashes
-//! precedes it). The directive arguments follow `coraza 4e7f9751:internal/seclang/directives.go` (behaviour only,
-//! D24): `SecRuleRemoveById` `:528-572`, `SecRuleUpdateTargetById` `:1472-1532`, `SecRuleUpdateActionById`
-//! `:1573-1649`, `SecRuleUpdateTargetByTag` `:1701-1722`, `SecDefaultAction` `:950-958`, `SecMarker` `:113`, and
-//! `On`/`Off` as `parseBoolean` reads it, `:1845-1855`.
+//! precedes it). The directive arguments follow `coraza v3.9.0:internal/seclang/directives.go` (behaviour only,
+//! D24): `SecRuleRemoveById` `:565-601`, `SecRuleUpdateTargetById` `:1543-1661`, `SecRuleUpdateActionById`
+//! `:1732-1861`, `SecRuleUpdateTargetByTag` `:1988-2013`, `SecDefaultAction` `:999-1007`, `SecMarker` `:113`, and
+//! `On`/`Off` as `parseBoolean` reads it, `:2199-2209`.
 
 use super::Fault;
 use super::action::{self, Action};

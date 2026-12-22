@@ -2,13 +2,14 @@
 //! `SecRuleUpdateTargetByTag` and `SecRuleUpdateActionById`, each applied to the rules loaded before it, in source
 //! order, as Coraza does (D36, D54).
 //!
-//! A removal written before its targets has no effect (`coraza 4e7f9751:internal/seclang/directives.go:465-466,
-//! 494-495,519-521`: "Placing it before ... has no effect because those rules do not yet exist"), and a rule removed
+//! A removal written before its targets has no effect (`coraza v3.9.0:internal/seclang/directives.go:502-503,
+//! 531-532,556-558`: "Placing it before ... has no effect because those rules do not yet exist"), and a rule removed
 //! earlier is gone for the updates after it. A directive naming one rule id that no rule loaded so far has is an
-//! error, a removed rule included (`directives.go:1536-1538`, `:1651-1654`); a range or a tag that matches nothing is
-//! not (`directives.go:1508-1523`, `:1701-1722`), and neither is a removal. A removed rule's id is free again for a
-//! later rule (`internal/corazawaf/rulegroup.go:26-47`). `ModSecurity` reads the whole configuration first; CRS is
-//! unaffected, because its exclusion files stand where Coraza reads them.
+//! error, a removed rule included (`coraza 4e7f9751:internal/seclang/directives.go:1536-1538,1651-1654`); a range or
+//! a tag that matches nothing is not (`coraza v3.9.0:internal/seclang/directives.go:1589-1619,1988-2009`), and
+//! neither is a removal. A removed rule's id is free again for a later rule
+//! (`internal/corazawaf/rulegroup.go:27-48`). `ModSecurity` reads the whole configuration first; CRS is unaffected,
+//! because its exclusion files stand where Coraza reads them.
 //!
 //! The effect is on the draft, before lowering, so it is observable in the compiled program: a removed rule has no
 //! op, an updated one has the new targets and actions.
@@ -97,8 +98,8 @@ fn require_ids(items: &[Item], ids: &[IdRange], site: &Site) -> Result<(), Compi
 }
 
 /// Appends `targets` to the rule's starter: `ModSecurity` and Coraza change the starter's variables only
-/// (`coraza 4e7f9751:internal/seclang/directives.go:1536-1547,1701-1722`). A `!VAR:key` entry becomes an exception when the
-/// link is lowered, whatever its position.
+/// (`coraza v3.9.0:internal/seclang/directives.go:1683-1702,1988-2009`). A `!VAR:key` entry becomes an exception
+/// when the link is lowered, whatever its position.
 fn add_targets(draft: &mut Draft, targets: &[VariableRef]) {
     if let Some(starter) = draft.links.first_mut() {
         starter.variables.extend(targets.iter().cloned());
@@ -106,8 +107,8 @@ fn add_targets(draft: &mut Draft, targets: &[VariableRef]) {
 }
 
 /// Applies `actions` to the starter's: a new disruptive action replaces the old one (`ClearDisruptiveActions`,
-/// `coraza 4e7f9751:internal/corazawaf/rule.go:555-568`, called at `directives.go:1673-1675`), and so does a new `msg`, `severity`, `status`... or the
-/// opposite of a log flag; `tag`, `t:`, `setvar`, `ctl`... are added.
+/// `coraza v3.9.0:internal/corazawaf/rule.go:651-666`, called at `directives.go:1955-1957`), and so does a new
+/// `msg`, `severity`, `status`... or the opposite of a log flag; `tag`, `t:`, `setvar`, `ctl`... are added.
 fn update_actions(draft: &mut Draft, actions: &[Action]) {
     let Some(starter) = draft.links.first_mut() else {
         return;

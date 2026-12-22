@@ -4,8 +4,8 @@
 //!
 //! A draft is still AST: exclusions and the setup pre-evaluation edit it, and only then does [`super::lower`] turn it
 //! into an [`Op`](super::ir::Op). Chains fold as Coraza attaches them
-//! (`coraza 4e7f9751:internal/seclang/rule_parser.go:425-445`): a rule whose actions include `chain` owns the next
-//! `SecRule`, and a link that carries a disruptive action is an error (`:427-432`).
+//! (`coraza v3.9.0:internal/seclang/rule_parser.go:547-571`): a rule whose actions include `chain` owns the next
+//! `SecRule`, and a link that carries a disruptive action is an error (`:549-554`).
 
 use std::num::NonZeroU16;
 
@@ -62,7 +62,7 @@ pub(super) struct LinkDraft {
 }
 
 /// What a `SecDefaultAction` gives the rules of its phase, merged as
-/// `coraza 4e7f9751:internal/seclang/rule_parser.go:723-760` does (`mergeActions`): its non-disruptive actions come
+/// `coraza v3.9.0:internal/seclang/rule_parser.go:931-962` does (`mergeActions`): its non-disruptive actions come
 /// first so the rule's own override them, and its disruptive action stands in when the rule has none or says `block`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Defaults {
@@ -207,7 +207,8 @@ pub(super) fn group(nodes: Vec<Node>) -> Result<(Vec<Item>, Settings), CompileEr
 }
 
 /// Starts a rule from its first link: the id and the phase. The id must be free among the rules still loaded, as in
-/// Coraza, where a removed rule's id can be used again (`coraza 4e7f9751:internal/corazawaf/rulegroup.go:27-47`).
+/// Coraza, where a removed rule's id can be used again: its landing point is a marker, which the duplicate check skips
+/// (`coraza v3.9.0:internal/corazawaf/rulegroup.go:27-48`, `:74-81`, `:136-170`).
 fn start(
     link: LinkDraft,
     defaults: &[Option<Defaults>; PHASES],
@@ -242,7 +243,7 @@ fn start(
             &link.site,
         ));
     }
-    // ModSecurity's default phase is 2; Coraza's `NewRule` too (`coraza 4e7f9751:internal/corazawaf/rule.go:799`).
+    // ModSecurity's default phase is 2; Coraza's `NewRule` too (`coraza v3.9.0:internal/corazawaf/rule.go:949`).
     let phase = link
         .actions
         .iter()
@@ -270,7 +271,7 @@ fn start(
 }
 
 /// A chain link carries no id, phase, disruptive action, status, jump or metadata: those are the starter's
-/// (`coraza 4e7f9751:internal/seclang/rule_parser.go:433-440` for the disruptive ones).
+/// (`coraza v3.9.0:internal/seclang/rule_parser.go:549-554` for the disruptive ones).
 fn check_link(link: &LinkDraft) -> Result<(), CompileError> {
     let starter_only = link.actions.iter().find_map(|action| match action {
         Action::Id(_) => Some("id"),
@@ -291,8 +292,9 @@ fn check_link(link: &LinkDraft) -> Result<(), CompileError> {
     }
 }
 
-/// Reads a `SecDefaultAction`: a phase and a disruptive action are required (`coraza 4e7f9751:internal/seclang/rule_parser.go:218-266`),
-/// and `block`, transformations and metadata are refused as there. `status` and the log flags ride along.
+/// Reads a `SecDefaultAction`: a phase and a disruptive action are required
+/// (`coraza v3.9.0:internal/seclang/rule_parser.go:280-331`), and `block`, transformations and metadata are refused as
+/// there. `status` and the log flags ride along.
 fn default_action(actions: &[Action], site: &Site) -> Result<(RulePhase, Defaults), CompileError> {
     let mut phase = None;
     let mut disposition = None;

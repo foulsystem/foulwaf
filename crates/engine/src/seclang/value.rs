@@ -17,8 +17,8 @@ impl RuleId {
 
 /// A rule id or an inclusive range of them: `942100` or `942100-942199`.
 ///
-/// A start past the end is an error, as in `coraza 4e7f9751:internal/seclang/directives.go:555-557` and
-/// `internal/actions/ctl.go:490-507` (`parseRange`; behaviour only, D24).
+/// A start past the end is an error, as in `coraza v3.9.0:internal/seclang/directives.go:592-594` and
+/// `internal/actions/ctl.go:505-522` (`parseRange`; behaviour only, D24).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct IdRange {
     pub(crate) start: RuleId,
@@ -109,7 +109,7 @@ impl LimitAction {
     }
 }
 
-/// Parses `On` or `Off`, whatever the case, as `coraza 4e7f9751:internal/seclang/directives.go:1845-1855`
+/// Parses `On` or `Off`, whatever the case, as `coraza v3.9.0:internal/seclang/directives.go:2199-2209`
 /// (`parseBoolean`) does.
 pub(super) fn on_off(text: &str) -> Result<bool, Fault> {
     choice(text, "toggle", &[("on", true), ("off", false)])
@@ -132,7 +132,7 @@ fn choice<T: Copy>(text: &str, what: &str, choices: &[(&str, T)]) -> Result<T, F
         .ok_or_else(|| Fault::syntax(format!("invalid {what} `{text}`")))
 }
 
-/// Strips one pair of surrounding `"` or `'`, as `coraza 4e7f9751:internal/strings/strings.go:63` (`MaybeRemoveQuotes`)
+/// Strips one pair of surrounding `"` or `'`, as `coraza v3.9.0:internal/strings/strings.go:64` (`MaybeRemoveQuotes`)
 /// does.
 pub(super) fn unquote(text: &str) -> &str {
     let text = text.trim();

@@ -53,9 +53,9 @@ pub(crate) struct Compiled {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// The mode a transaction starts in; `ctl:ruleEngine` changes it per transaction. `On` when no directive says
-    /// (`coraza 4e7f9751:internal/corazawaf/waf.go:357`).
+    /// (`coraza v3.9.0:internal/corazawaf/waf.go:363`).
     pub(crate) rule_engine: RuleEngine,
-    /// `SecArgumentsLimit`; 1000 when no directive says (`waf.go:377`).
+    /// `SecArgumentsLimit`; 1000 when no directive says (`waf.go:386`).
     pub(crate) argument_limit: NonZeroUsize,
     pub(crate) body: BodyConfig,
 }
@@ -63,16 +63,16 @@ pub(crate) struct Settings {
 /// What body intake reads from the configuration (D59).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BodyConfig {
-    /// `SecRequestBodyAccess`: off when no directive says (`waf.go:358`), and then the body is neither kept nor
+    /// `SecRequestBodyAccess`: off when no directive says (`waf.go:364`), and then the body is neither kept nor
     /// parsed.
     pub(crate) access: bool,
-    /// `SecRequestBodyLimit`: 134217728 bytes when no directive says (`waf.go:359`); at most 1 GiB
-    /// (`waf.go:458-463`).
+    /// `SecRequestBodyLimit`: 134217728 bytes when no directive says (`waf.go:365`); at most 1 GiB
+    /// (`waf.go:468-473`).
     pub(crate) limit: NonZeroUsize,
-    /// `SecRequestBodyLimitAction`: `Reject` when no directive says (`waf.go:360`).
+    /// `SecRequestBodyLimitAction`: `Reject` when no directive says (`waf.go:366`).
     pub(crate) action: LimitAction,
-    /// `SecRequestBodyJsonDepthLimit`: 1024 when no directive says (`waf.go:33-34`, `:361`); a limit below 1 is
-    /// refused (`internal/seclang/directives.go:327-352`).
+    /// `SecRequestBodyJsonDepthLimit`: 1024 when no directive says (`waf.go:33-34`, `:367`); a limit below 1 is
+    /// refused (`internal/seclang/directives.go:339-355`).
     pub(crate) json_depth_limit: NonZeroUsize,
     /// `SecUploadFileLimit`: 100 when no directive says (`coraza v3.9.0:internal/corazawaf/waf.go:387`), `None`
     /// when it is 0 (`internal/bodyprocessors/multipart.go:227`).
@@ -91,13 +91,13 @@ const DEFAULT_JSON_DEPTH_LIMIT: NonZeroUsize = match NonZeroUsize::new(1024) {
     None => NonZeroUsize::MIN,
 };
 
-/// `SecArgumentsLimit` when no directive says (`waf.go:377`).
+/// `SecArgumentsLimit` when no directive says (`waf.go:386`).
 const DEFAULT_ARGUMENT_LIMIT: NonZeroUsize = match NonZeroUsize::new(1000) {
     Some(limit) => limit,
     None => NonZeroUsize::MIN,
 };
 
-/// `SecRequestBodyLimit` when no directive says (`waf.go:359`).
+/// `SecRequestBodyLimit` when no directive says (`waf.go:365`).
 pub(crate) const DEFAULT_BODY_LIMIT: NonZeroUsize = match NonZeroUsize::new(134_217_728) {
     Some(limit) => limit,
     None => NonZeroUsize::MIN,
@@ -130,7 +130,7 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// The reason, when a body limit is one Coraza refuses to load: 0, or above 1 GiB (`waf.go:457-463`).
+    /// The reason, when a body limit is one Coraza refuses to load: 0, or above 1 GiB (`waf.go:467-473`).
     fn apply(&mut self, setting: &Setting) -> Result<(), &'static str> {
         match *setting {
             Setting::RuleEngine(mode) => self.rule_engine = mode,
@@ -164,7 +164,7 @@ impl Settings {
     }
 }
 
-/// 1 GiB, the largest `SecRequestBodyLimit` (`waf.go:462`).
+/// 1 GiB, the largest `SecRequestBodyLimit` (`waf.go:472`).
 const MAX_BODY_LIMIT: usize = 1_073_741_824;
 
 /// What a compile counted, for the startup log and for the tests' golden snapshot.
@@ -250,7 +250,8 @@ struct Skip {
 
 /// Buckets the rules by phase and resolves each `skipAfter` into the number of ops from the rule to the first op
 /// after the first `SecMarker` of that name that follows it, in the rule's own phase (`SecMarker` is a no-op rule of
-/// every phase in Coraza: `coraza 4e7f9751:internal/corazawaf/rulegroup.go`, the `SkipAfter` handling of `Eval`).
+/// every phase in Coraza: `coraza v3.9.0:internal/corazawaf/rulegroup.go:224-240`, the `SkipAfter` handling of
+/// `Eval`, which also stops at a rule whose id is the name; CRS names only markers).
 /// The marker disappears: the jump is a count, and a marker that does not follow the rule gives no count.
 fn split(placed: Vec<Placed>) -> Result<[Box<[Op]>; PHASES], CompileError> {
     let mut ops: [Vec<Op>; PHASES] = Default::default();

@@ -121,7 +121,7 @@ fn run(op: &Op, skips: bool, tx: &mut Snapshot, tables: &Tables) -> Option<()> {
         }
         if matched.is_empty() {
             // The chain fails: no more links, and what the earlier ones did stays (`coraza
-            // 4e7f9751:internal/corazawaf/rule.go:532`: their non-disruptive actions ran when they matched).
+            // v3.9.0:internal/corazawaf/rule.go:615`: their non-disruptive actions ran when they matched).
             return Some(());
         }
         if link.capture {
@@ -178,7 +178,7 @@ fn values(link: &Link, tx: &Snapshot, tables: &Tables) -> Option<Vec<String>> {
         }
     }
     // A target with no value gives the operator nothing to match, negated or not: the link does not match
-    // (`coraza 4e7f9751:internal/corazawaf/rule.go:259-306` runs the operator once per value).
+    // (`coraza v3.9.0:internal/corazawaf/rule.go:295-344` runs the operator once per value).
     Some(values)
 }
 
@@ -201,7 +201,7 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
             let operand = number(&expand(tables.template_of(*operand)?, tx)?)?;
             let value = number(value)?;
             match operator {
-                // `coraza 4e7f9751:internal/operators/{eq,ge,gt,lt}.go`: the value is the left side.
+                // `coraza v3.9.0:internal/operators/{eq,ge,gt,lt}.go`: the value is the left side.
                 NumericOperator::Eq => value == operand,
                 NumericOperator::Ge => value >= operand,
                 NumericOperator::Gt => value > operand,
