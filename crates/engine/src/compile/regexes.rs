@@ -2,9 +2,12 @@
 //!
 //! `@rx` patterns compile as `(?s)` over bytes with Unicode off, as Coraza does (`coraza v3.9.0:internal/operators/rx.go:137-147`
 //! for the flags, `multilineregex_default.go:10` for the default, D122): `^` and `$` match only at the ends of the value.
-//! `\x{HH}` is rewritten to `\xHH` first: the `regex` crate rejects the braced form in byte mode and Go accepts it (`docs/research/regex.md`); `\s` and `\S` become Go's sets, which lack the vertical tab (D67). Selector patterns (`ARGS:/^id_/`) compile without `s` and `m`, as
-//! Coraza compiles them (`coraza 4e7f9751:internal/corazawaf/rule.go:606-640`), and ignore case where the keys they
-//! match are lowercased (D7).
+//! `\x{HH}` is rewritten to `\xHH` first: the `regex` crate rejects the braced form in byte mode and Go accepts it
+//! (`docs/research/regex.md`). An `@rx` `\s` holds the vertical tab, as PCRE's and the `regex` crate's do
+//! (`coraza v3.9.0:internal/operators/rx_space.go:11-14`, D129). Selector patterns (`ARGS:/^id_/`), of a rule or of a
+//! `ctl`, compile as `(?s)` too, keep Go's `\s` and `\S`, which lack the vertical tab, and ignore case where the keys
+//! they match are lowercased and the pattern holds a capital (`coraza v3.9.0:internal/corazawaf/rule.go:695-710`,
+//! `:788-793`, `internal/actions/ctl.go:437-439`, D7, D129).
 //!
 //! Compile-time code: it allocates freely, it is not the request path (D51).
 
@@ -19,9 +22,9 @@ use crate::program::CompileError;
 /// How a pattern is compiled; part of the table's key, because the same text compiles to different automata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Flavor {
-    /// An `@rx` operand: `(?s)`.
+    /// An `@rx` operand: `(?s)`, PCRE's `\s`.
     Operator,
-    /// A selector pattern: plain, and case-insensitive when its collection's keys are lowercased.
+    /// A selector pattern: `(?s)`, Go's `\s`, and case-insensitive when [`folds_case`] says so.
     Selector { case_insensitive: bool },
 }
 
@@ -86,32 +89,35 @@ impl Regexes {
 ///
 /// The `regex` crate's error when it rejects the pattern, or its compiled form exceeds the crate's size limit.
 pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error> {
-    let source = rewrite_escapes(pattern);
+    let selector = matches!(flavor, Flavor::Selector { .. });
+    let source = rewrite_escapes(pattern, selector);
     let mut builder = RegexBuilder::new(&source);
-    builder.unicode(false);
-    match flavor {
-        Flavor::Operator => {
-            builder.dot_matches_new_line(true);
-        }
-        Flavor::Selector { case_insensitive } => {
-            builder.case_insensitive(case_insensitive);
-        }
+    builder.unicode(false).dot_matches_new_line(true);
+    if let Flavor::Selector { case_insensitive } = flavor {
+        builder.case_insensitive(case_insensitive);
     }
     builder.build()
 }
 
-/// What Go's `\s` and `\S` are (`regexp/syntax` `perl_groups.go`: `\s` is `[\t\n\f\r ]`). The `regex` crate's ASCII `\s` also holds
-/// the vertical tab, so a rule that tests `\s` would match `\x0b` here and not in Coraza (D67). A nested class is valid
-/// in a class (`[\s\S]`, `[^\s/]`). The space is `\x20`, not a literal one, which a `(?x)` flag would drop.
+/// Whether a selector pattern on keys that are `lowered` ignores case: only when it holds a capital, as Coraza adds
+/// `(?i)` only then (`coraza v3.9.0:internal/corazawaf/rule.go:695-701`), so `/\x41/` never matches a lowercased key.
+pub(crate) fn folds_case(pattern: &str, lowered: bool) -> bool {
+    lowered && pattern.chars().any(char::is_uppercase)
+}
+
+/// What Go's `\s` and `\S` are (`regexp/syntax` `perl_groups.go`: `\s` is `[\t\n\f\r ]`), which a selector keeps
+/// (D67). The `regex` crate's ASCII `\s` also holds the vertical tab, as an `@rx` one does (D129). A nested class is
+/// valid in a class (`[\s\S]`, `[^\s/]`). The space is `\x20`, not a literal one, which a `(?x)` flag would drop.
 const GO_SPACE: &str = r"[\t\n\f\r\x20]";
 const GO_NOT_SPACE: &str = r"[^\t\n\f\r\x20]";
 
-/// Rewrites `\x{H}` and `\x{HH}` to `\xHH`, and `\s`, `\S` to Go's sets, leaving every other escape, and a braced form of
-/// more digits, alone.
+/// Rewrites `\x{H}` and `\x{HH}` to `\xHH`, and, when `go_space`, `\s`, `\S` to Go's sets, leaving every other escape,
+/// and a braced form of more digits, alone.
 ///
 /// An escaped backslash is read as a pair, so `\\x{41}` stays a backslash followed by the text `x{41}`.
-fn rewrite_escapes(pattern: &str) -> Cow<'_, str> {
-    if !pattern.contains("\\x{") && !pattern.contains("\\s") && !pattern.contains("\\S") {
+fn rewrite_escapes(pattern: &str, go_space: bool) -> Cow<'_, str> {
+    let spaces = go_space && (pattern.contains("\\s") || pattern.contains("\\S"));
+    if !pattern.contains("\\x{") && !spaces {
         return Cow::Borrowed(pattern);
     }
     let mut out = String::with_capacity(pattern.len());
@@ -138,12 +144,12 @@ fn rewrite_escapes(pattern: &str) -> Cow<'_, str> {
             continue;
         }
         // Go's `\s` is `[\t\n\f\r ]`, without the vertical tab the regex crate's ASCII `\s` has (D67).
-        if let Some(tail) = after.strip_prefix('s') {
+        if let Some(tail) = after.strip_prefix('s').filter(|_| go_space) {
             out.push_str(GO_SPACE);
             rest = tail;
             continue;
         }
-        if let Some(tail) = after.strip_prefix('S') {
+        if let Some(tail) = after.strip_prefix('S').filter(|_| go_space) {
             out.push_str(GO_NOT_SPACE);
             rest = tail;
             continue;
@@ -166,46 +172,70 @@ mod tests {
 
     #[test]
     fn braced_hex_is_rewritten_to_byte_form() {
-        assert_eq!(rewrite_escapes(r"[\x{0A}\x{d}]"), r"[\x0A\x0d]");
-        assert_eq!(rewrite_escapes(r"\x{9}x"), r"\x09x");
+        assert_eq!(rewrite_escapes(r"[\x{0A}\x{d}]", false), r"[\x0A\x0d]");
+        assert_eq!(rewrite_escapes(r"\x{9}x", true), r"\x09x");
     }
 
     #[test]
     fn escaped_backslash_before_a_brace_is_not_a_hex_escape() {
-        assert_eq!(rewrite_escapes(r"\\x{41}"), r"\\x{41}");
-        assert_eq!(rewrite_escapes(r"\\\x{41}"), r"\\\x41");
+        assert_eq!(rewrite_escapes(r"\\x{41}", true), r"\\x{41}");
+        assert_eq!(rewrite_escapes(r"\\\x{41}", true), r"\\\x41");
     }
 
+    const PLAIN: Flavor = Flavor::Selector {
+        case_insensitive: false,
+    };
+
+    /// D67: a selector's `\s` is Go's, without the vertical tab.
     #[test]
-    fn perl_space_is_go_space_without_the_vertical_tab() {
+    fn selector_space_is_go_space_without_the_vertical_tab() {
         assert_eq!(
-            rewrite_escapes(r"a\sb\S"),
+            rewrite_escapes(r"a\sb\S", true),
             r"a[\t\n\f\r\x20]b[^\t\n\f\r\x20]"
         );
-        assert_eq!(rewrite_escapes(r"\\s"), r"\\s");
-        let regex = build(r"a\sb", Flavor::Operator).expect("compiles");
+        assert_eq!(rewrite_escapes(r"\\s", true), r"\\s");
+        let regex = build(r"a\sb", PLAIN).expect("compiles");
         assert!(regex.is_match(b"a\tb") && regex.is_match(b"a b") && regex.is_match(b"a\x0cb"));
         assert!(!regex.is_match(b"a\x0bb"), "Go's \\s has no vertical tab");
-        let not_space = build(r"^\S$", Flavor::Operator).expect("compiles");
+        let not_space = build(r"^\S$", PLAIN).expect("compiles");
         assert!(
             not_space.is_match(b"\x0b"),
             "a vertical tab is not a space, so `\\S` matches it"
         );
         assert!(!not_space.is_match(b" ") && !not_space.is_match(b"\t"));
-        let class = build(r"[^\s/]+$", Flavor::Operator).expect("compiles");
+        let class = build(r"[^\s/]+$", PLAIN).expect("compiles");
         assert!(class.is_match(b"\x0b"), "a vertical tab is not a space");
-        let both = build(r"^[\s\S]$", Flavor::Operator).expect("compiles");
+        let both = build(r"^[\s\S]$", PLAIN).expect("compiles");
         assert!(both.is_match(b"\x0b") && both.is_match(b" "));
+    }
+
+    /// D129, `coraza v3.9.0:internal/operators/rx_space.go:11-14`: an `@rx` `\s` is PCRE's, with the vertical tab.
+    #[test]
+    fn operator_space_holds_the_vertical_tab() {
+        assert!(matches!(
+            rewrite_escapes(r"a\sb\S", false),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(rewrite_escapes(r"\s\x{9}", false), r"\s\x09");
+        let regex = build(r"^a\sb$", Flavor::Operator).expect("compiles");
+        assert!(regex.is_match(b"a\x0bb") && regex.is_match(b"a\tb") && regex.is_match(b"a b"));
+        let not_space = build(r"^\S$", Flavor::Operator).expect("compiles");
+        assert!(!not_space.is_match(b"\x0b") && not_space.is_match(b"a"));
+        let class = build(r"^[^\s/]$", Flavor::Operator).expect("compiles");
+        assert!(!class.is_match(b"\x0b") && class.is_match(b"a"));
     }
 
     #[test]
     fn patterns_without_the_braced_form_are_borrowed() {
-        assert!(matches!(rewrite_escapes(r"a\x41\d+"), Cow::Borrowed(_)));
+        assert!(matches!(
+            rewrite_escapes(r"a\x41\d+", true),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
     fn more_than_two_digits_is_left_alone() {
-        assert_eq!(rewrite_escapes(r"\x{100}"), r"\x{100}");
+        assert_eq!(rewrite_escapes(r"\x{100}", true), r"\x{100}");
     }
 
     #[test]
@@ -238,8 +268,9 @@ mod tests {
         );
     }
 
+    /// D129: `coraza v3.9.0:internal/corazawaf/rule.go:788-793` compiles a selector as `(?s)`.
     #[test]
-    fn selector_flavor_has_no_dot_all_and_may_ignore_case() {
+    fn selector_flavor_is_dot_all_and_may_ignore_case() {
         let regex = build(
             "^id.x$",
             Flavor::Selector {
@@ -248,17 +279,17 @@ mod tests {
         )
         .expect("compiles");
         assert!(regex.is_match(b"IDAX"));
-        assert!(!regex.is_match(b"id\nx"));
-        assert!(
-            !build(
-                "^id$",
-                Flavor::Selector {
-                    case_insensitive: false
-                }
-            )
-            .expect("compiles")
-            .is_match(b"ID")
-        );
+        assert!(regex.is_match(b"id\nx"), "dot matches a newline");
+        assert!(!build("^id$", PLAIN).expect("compiles").is_match(b"ID"));
+    }
+
+    /// D129: `coraza v3.9.0:internal/corazawaf/rule.go:695-701` adds `(?i)` only to a pattern with a capital.
+    #[test]
+    fn a_selector_folds_case_when_its_keys_are_lowered_and_it_holds_a_capital() {
+        assert!(folds_case("^ID_", true));
+        assert!(folds_case("^id_É", true));
+        assert!(!folds_case(r"^\x41", true), "an escaped capital is not one");
+        assert!(!folds_case("^ID_", false));
     }
 
     #[test]
