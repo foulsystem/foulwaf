@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::action::{Action, SetVarOperation, Transformation};
 use super::ctl::Ctl;
-use super::directive::{Rule, Setting};
+use super::directive::{Exclusion, Rule, Setting};
 use super::operator::Operator;
 use super::template::{Macro, Segment};
 use super::value::{IdRange, RuleEngine, RuleId};
@@ -639,19 +639,19 @@ fn directive_keywords_ignore_case_and_the_exclusion_directives_parse() {
         "secruleremovebyid 1 5-9 \"11\"\nSecRuleRemoveByTag \"attack-sqli\"\nSecRuleUpdateTargetById 942100 \"!ARGS:foo|!REQUEST_COOKIES:/^c/\"\nSecRuleUpdateTargetByTag attack-xss \"!ARGS:bar\"\nSecRuleUpdateActionById 949110 \"t:none,pass\"\nSecDefaultAction \"phase:1,log,pass\"\n",
     );
     assert_eq!(found.len(), 6);
-    let Directive::RuleRemoveById(ids) = &found[0] else {
+    let Directive::Exclusion(Exclusion::RemoveById(ids)) = &found[0] else {
         panic!("{:?}", found[0])
     };
     assert_eq!(ids.len(), 3);
-    let Directive::RuleUpdateTargetById { ids, targets } = &found[2] else {
+    let Directive::Exclusion(Exclusion::UpdateTargetById { ids, targets }) = &found[2] else {
         panic!("{:?}", found[2])
     };
     assert_eq!((ids.len(), targets.len()), (1, 2));
     assert!(
-        matches!(&found[3], Directive::RuleUpdateTargetByTag { tag, .. } if tag == "attack-xss")
+        matches!(&found[3], Directive::Exclusion(Exclusion::UpdateTargetByTag { tag, .. }) if tag == "attack-xss")
     );
     assert!(
-        matches!(&found[4], Directive::RuleUpdateActionById { actions, .. } if actions.len() == 2)
+        matches!(&found[4], Directive::Exclusion(Exclusion::UpdateActionById { actions, .. }) if actions.len() == 2)
     );
     assert!(matches!(&found[5], Directive::DefaultAction(actions) if actions.len() == 3));
 }
@@ -661,7 +661,7 @@ fn directive_keywords_ignore_case_and_the_exclusion_directives_parse() {
 #[test]
 fn exclusion_ids_are_numbers_or_ascending_ranges() {
     let found = directives("SecRuleRemoveById 7 100-200 5-5\n");
-    let Directive::RuleRemoveById(ids) = &found[0] else {
+    let Directive::Exclusion(Exclusion::RemoveById(ids)) = &found[0] else {
         panic!("{:?}", found[0])
     };
     let spans: Vec<(u32, u32)> = ids.iter().map(|id| (id.start.0, id.end.0)).collect();

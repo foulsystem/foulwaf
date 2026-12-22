@@ -33,7 +33,7 @@ use crate::program::{CompileError, Resolver, Source};
 pub use action::Severity;
 pub(crate) use action::{Action, RulePhase, SetVarOperation, Transformation};
 pub(crate) use ctl::Ctl;
-pub(crate) use directive::{Directive, Setting};
+pub(crate) use directive::{Directive, Exclusion, Setting};
 pub(crate) use operator::{Operator, OperatorCall};
 pub(crate) use template::{Macro, Segment, Template};
 pub use value::RuleEngine;

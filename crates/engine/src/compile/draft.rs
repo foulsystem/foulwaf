@@ -14,7 +14,7 @@ use super::exclusions;
 use super::ir::{Disposition, PHASES, Site, phase_index};
 use crate::program::CompileError;
 use crate::seclang::{
-    Action, Directive, IdRange, Node, Operator, OperatorCall, RuleId, RulePhase, VariableRef,
+    Action, Directive, Node, Operator, OperatorCall, RuleId, RulePhase, VariableRef,
 };
 
 /// A directive of the rule list, in source order.
@@ -79,25 +79,6 @@ const BUILT_IN_DEFAULT: Defaults = Defaults {
     log: true,
 };
 
-/// An exclusion directive, applied to the rules loaded before it (see [`super::exclusions`]).
-#[derive(Debug)]
-pub(super) enum Exclusion {
-    RemoveById(Vec<IdRange>),
-    RemoveByTag(String),
-    UpdateTargetById {
-        ids: Vec<IdRange>,
-        targets: Vec<VariableRef>,
-    },
-    UpdateTargetByTag {
-        tag: String,
-        targets: Vec<VariableRef>,
-    },
-    UpdateActionById {
-        ids: Vec<IdRange>,
-        actions: Vec<Action>,
-    },
-}
-
 /// Folds directives into rules and markers, applying the exclusions on the way, and reads the [`Settings`] the
 /// engine needs at run time.
 ///
@@ -153,23 +134,8 @@ pub(super) fn group(nodes: Vec<Node>) -> Result<(Vec<Item>, Settings), CompileEr
                             ));
                         }
                     }
-                    Directive::RuleRemoveById(ids) => {
-                        exclusions::apply(&mut items, Exclusion::RemoveById(ids), &site)?;
-                    }
-                    Directive::RuleRemoveByTag(tag) => {
-                        exclusions::apply(&mut items, Exclusion::RemoveByTag(tag), &site)?;
-                    }
-                    Directive::RuleUpdateTargetById { ids, targets } => {
-                        let update = Exclusion::UpdateTargetById { ids, targets };
-                        exclusions::apply(&mut items, update, &site)?;
-                    }
-                    Directive::RuleUpdateTargetByTag { tag, targets } => {
-                        let update = Exclusion::UpdateTargetByTag { tag, targets };
-                        exclusions::apply(&mut items, update, &site)?;
-                    }
-                    Directive::RuleUpdateActionById { ids, actions } => {
-                        let update = Exclusion::UpdateActionById { ids, actions };
-                        exclusions::apply(&mut items, update, &site)?;
+                    Directive::Exclusion(exclusion) => {
+                        exclusions::apply(&mut items, exclusion, &site)?;
                     }
                     Directive::Setting(setting) => settings
                         .apply(&setting)

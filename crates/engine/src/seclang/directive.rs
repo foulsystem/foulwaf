@@ -30,21 +30,28 @@ pub(crate) enum Directive {
     /// `SecDefaultAction`: the compiler merges it into the rules of its phase.
     DefaultAction(Vec<Action>),
     ComponentSignature(String),
-    RuleRemoveById(Vec<IdRange>),
-    RuleRemoveByTag(String),
-    RuleUpdateTargetById {
+    /// `SecRuleRemove*` and `SecRuleUpdate*`: applied to the rules loaded before them.
+    Exclusion(Exclusion),
+    Setting(Setting),
+}
+
+/// An exclusion directive (D36, D54).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Exclusion {
+    RemoveById(Vec<IdRange>),
+    RemoveByTag(String),
+    UpdateTargetById {
         ids: Vec<IdRange>,
         targets: Vec<VariableRef>,
     },
-    RuleUpdateTargetByTag {
+    UpdateTargetByTag {
         tag: String,
         targets: Vec<VariableRef>,
     },
-    RuleUpdateActionById {
+    UpdateActionById {
         ids: Vec<IdRange>,
         actions: Vec<Action>,
     },
-    Setting(Setting),
 }
 
 /// `SecRule VARIABLES "OPERATOR" "ACTIONS"`. A rule with `chain` is followed by its links; the compiler folds them.
@@ -107,20 +114,24 @@ pub(super) fn parse(keyword: &str, args: &str) -> Result<Directive, Fault> {
         "secmarker" => Directive::Marker(unescape_double_quotes(unquote(required()?))),
         "secdefaultaction" => Directive::DefaultAction(action::parse_list(unquote(required()?))?),
         "seccomponentsignature" => Directive::ComponentSignature(unquote(required()?).to_owned()),
-        "secruleremovebyid" => Directive::RuleRemoveById(id_ranges(&fields(required()?)?)?),
-        "secruleremovebytag" => Directive::RuleRemoveByTag(unquote(required()?).to_owned()),
+        "secruleremovebyid" => {
+            Directive::Exclusion(Exclusion::RemoveById(id_ranges(&fields(required()?)?)?))
+        }
+        "secruleremovebytag" => {
+            Directive::Exclusion(Exclusion::RemoveByTag(unquote(required()?).to_owned()))
+        }
         "secruleupdatetargetbyid" => {
             let (ids, targets) = ids_and_last(required()?)?;
-            Directive::RuleUpdateTargetById {
+            Directive::Exclusion(Exclusion::UpdateTargetById {
                 ids,
                 targets: variable::parse_list(&targets)?,
-            }
+            })
         }
         "secruleupdatetargetbytag" => match fields(required()?)?.as_slice() {
-            [tag, targets] => Directive::RuleUpdateTargetByTag {
+            [tag, targets] => Directive::Exclusion(Exclusion::UpdateTargetByTag {
                 tag: tag.clone(),
                 targets: variable::parse_list(targets)?,
-            },
+            }),
             _ => {
                 return Err(Fault::syntax(format!(
                     "directive {keyword} needs a tag and targets"
@@ -129,10 +140,10 @@ pub(super) fn parse(keyword: &str, args: &str) -> Result<Directive, Fault> {
         },
         "secruleupdateactionbyid" => {
             let (ids, actions) = ids_and_last(required()?)?;
-            Directive::RuleUpdateActionById {
+            Directive::Exclusion(Exclusion::UpdateActionById {
                 ids,
                 actions: action::parse_list(&actions)?,
-            }
+            })
         }
         lower => Directive::Setting(setting(keyword, lower, unquote(args))?),
     })
