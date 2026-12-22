@@ -35,7 +35,7 @@ pub(super) struct Draft {
     pub(super) site: Site,
     pub(super) phase: RulePhase,
     /// The `SecDefaultAction` in force for the phase where the rule was written, or the built-in one.
-    pub(super) defaults: Option<Defaults>,
+    pub(super) defaults: Defaults,
     /// At least one: the starter, which carries the rule's metadata and disruptive action.
     pub(super) links: Vec<LinkDraft>,
 }
@@ -72,9 +72,9 @@ pub(super) struct Defaults {
     pub(super) audit_log: bool,
 }
 
-/// The default of phase 2 when no `SecDefaultAction` names it: `phase:2,log,auditlog,pass`
-/// (`coraza 4e7f9751:internal/seclang/rule_parser.go:21,381-387`). Other phases have none.
-const PHASE_2_DEFAULT: Defaults = Defaults {
+/// The default of a phase no `SecDefaultAction` names: `log,auditlog,pass`, in every phase
+/// (`coraza v3.9.0:internal/seclang/rule_parser.go:498-506`; phase 2 only before `2d68021a`).
+const BUILT_IN_DEFAULT: Defaults = Defaults {
     disposition: Disposition::Pass,
     status: None,
     log: true,
@@ -259,7 +259,7 @@ fn start(
         .get(phase_index(phase))
         .copied()
         .flatten()
-        .or((phase == RulePhase::RequestBody).then_some(PHASE_2_DEFAULT));
+        .unwrap_or(BUILT_IN_DEFAULT);
     Ok(Draft {
         id,
         site: link.site.clone(),
