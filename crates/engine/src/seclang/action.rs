@@ -1,10 +1,14 @@
 //! Action lists: `id:942100,phase:2,t:none,setvar:'tx.score=+5',chain`.
 //!
-//! The list is split as `coraza 4e7f9751:internal/seclang/rule_parser.go:573-625` does in `splitActions` (behaviour
-//! only, D24): a `'` toggles quotes (`:586`), a `:` outside them ends the key (`:594`), a `,` outside them ends the
-//! action (`:600`). Two differences, both in D53: a backslash escapes the next character through a flag where Coraza
-//! tests the previous byte (`:581`), and an unclosed quote is an error here and a warning there (`:557-561`). The
-//! parser keeps every action in order and merges nothing: the last disruptive action wins, `SecDefaultAction` merges and `chain` folds in the compiler (D9).
+//! The list is split as `coraza v3.9.0:internal/seclang/rule_parser.go:736-825` does in `splitActions` (behaviour
+//! only, D24): a `'` opens quotes and the next unescaped one closes them (`:757-787`), a backslash escapes the next
+//! character (`:749-755`, `:776-779`), a `:` outside quotes ends the key (`:794-799`), a `,` outside them ends the
+//! action (`:800-813`). Four differences, none of which a CRS rule meets (D53, D132): a `'` inside a value opens
+//! quotes here, where v3.9.0 takes it as text (`:784-787`, `tag:O'Reilly`); an unclosed quote is an error here and a
+//! warning there (`:689-694`); an action that follows a closing quote with no comma is not split off (`:762-772`);
+//! and `\,` outside quotes does not end the action here, where it does there (`:776`). The parser keeps every action in
+//! order and merges nothing: the last disruptive action wins, `SecDefaultAction` merges and `chain` folds in the
+//! compiler (D9).
 
 use std::num::NonZeroU16;
 

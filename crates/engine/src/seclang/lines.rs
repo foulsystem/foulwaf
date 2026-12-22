@@ -1,11 +1,14 @@
 //! Physical lines to logical lines: comments, blank lines and `\` continuations.
 //!
-//! Follows `coraza 4e7f9751:internal/seclang/parser.go:119-163` (`parseString`; behaviour only, D24): every physical
-//! line is trimmed (`:125`), so a continuation line loses its indentation; a `#` line or a blank line inside a
-//! continuation is skipped without ending it (`:127-133`); a trailing `\` joins the next line (`:149-151`).
+//! Follows `coraza v3.9.0:internal/seclang/parser.go:136-212` (`parseString`; behaviour only, D24): every physical
+//! line is trimmed (`:145`), so a continuation line loses its indentation; a `#` line is skipped (`:161-165`); a
+//! trailing `\` joins the next line (`:189-191`); a continuation open at the end of the source still yields its
+//! logical line (`:207-210`).
 //!
-//! Two differences, both in D53: the line number kept is the first physical line (Coraza keeps the last, `:200`),
-//! and a `\` on the last line of a source still yields its logical line (Coraza drops the unflushed buffer, `:161-163`).
+//! The line number kept is the first physical line (Coraza keeps the last; D53). Three v3.9.0 rules differ here, and
+//! none changes a CRS file or `coraza.conf-recommended` (D132): a blank line ends a pending continuation there
+//! (`:151-159`) and is skipped here; a `#` line that continues a quoted `SecRule` operator is text there (`:163`);
+//! an indented continuation line after a word gets one blank there (`:167-173`), none here.
 
 /// A directive's text and the 1-based number of the physical line it starts on.
 #[derive(Debug, PartialEq, Eq)]

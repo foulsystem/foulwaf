@@ -934,7 +934,7 @@ fn first_value_follows_the_macro_expansion() {
 
 // --- matched variables ---
 
-/// `matchVariable`, `coraza 4e7f9751:internal/corazawaf/transaction.go:555-573`: `NAME` or `NAME:key`, the key as
+/// `matchVariable`, `coraza v3.9.0:internal/corazawaf/transaction.go:628-660`: `NAME` or `NAME:key`, the key as
 /// the request spelled it.
 #[test]
 fn a_match_sets_matched_var_and_its_name() {

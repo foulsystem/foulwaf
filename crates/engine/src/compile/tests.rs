@@ -424,8 +424,8 @@ fn a_removal_before_its_rules_has_no_effect() {
     assert_eq!(ids(&program, 2), [100, 101, 102]);
 }
 
-/// Coraza refuses an update of a rule it does not have, loaded yet or not
-/// (`coraza 4e7f9751:internal/seclang/directives.go:1536-1538,1651-1654`).
+/// An update of a rule not loaded yet is refused; Coraza v3.9.0 skips it with a warning
+/// (`coraza v3.9.0:internal/seclang/directives.go:1934-1941`; `docs/TODECIDE.md`).
 #[test]
 fn an_update_before_its_rule_is_an_error() {
     let (reason, line) = invalid(&format!(
@@ -571,9 +571,8 @@ fn update_target_by_id_takes_a_range() {
     assert_eq!(excepted, [0, 1, 1]);
 }
 
-/// Coraza returns after the first single id of the list, so `SecRuleUpdateTargetById 100 101 ...` updates 100 only
-/// (`coraza 4e7f9751:internal/seclang/directives.go:1486-1490`). That reads as a slip: `ModSecurity` takes one id and
-/// the CRS documentation says nothing of a list. Here every id is updated, and every single id must exist (D54).
+/// Every id of the list is updated once, as in Coraza v3.9.0 (`coraza v3.9.0:internal/seclang/directives.go:1555-1565`,
+/// `2b9c6a40`); here every single id must exist (D54; v3.9.0 skips a missing one, `docs/TODECIDE.md`).
 #[test]
 fn update_target_by_id_with_several_ids_updates_each() {
     let program = build(&format!(
