@@ -305,13 +305,32 @@ fn block_takes_the_default_action_of_its_phase() {
 }
 
 #[test]
-fn the_phase_2_default_applies_without_a_directive() {
+fn the_built_in_default_applies_without_a_directive() {
     let program = build("SecRule ARGS \"@rx a\" \"id:1,block\"\n").expect("compiles");
     let [op] = ops(&program, 2) else {
         panic!("one op")
     };
     assert_eq!(op.disposition, Disposition::Pass);
     assert!(op.log && op.audit_log);
+}
+
+/// `coraza v3.9.0:internal/seclang/rule_parser_test.go:212-233` (`TestDefaultActionsForPhase2`): every phase has the
+/// built-in `log,auditlog,pass`, and only a `SecDefaultAction` of the same phase replaces it (`2d68021a`).
+#[test]
+fn every_phase_has_the_built_in_default() {
+    let program = build(
+        "SecDefaultAction \"phase:3,nolog,noauditlog,pass\"\n\
+         SecAction \"id:1,phase:1\"\nSecAction \"id:2,phase:2\"\nSecAction \"id:3,phase:3\"\n\
+         SecAction \"id:4,phase:4\"\nSecAction \"id:5,phase:5\"\n",
+    )
+    .expect("compiles");
+    for phase in 1..=5 {
+        let [op] = ops(&program, phase) else {
+            panic!("one op in phase {phase}")
+        };
+        let want = op.id.0 != 3;
+        assert_eq!((op.log, op.audit_log), (want, want), "rule {}", op.id.0);
+    }
 }
 
 // skipAfter.

@@ -41,13 +41,6 @@ fn transaction(program: &Program) -> Transaction<'_, '_> {
     )
 }
 
-/// What CRS's `crs-setup.conf` does for the phases that have no built-in default (`coraza
-/// 4e7f9751:internal/seclang/rule_parser.go:21`: only phase 2 logs by default).
-const DEFAULTS: &str = r#"
-SecDefaultAction "phase:1,log,auditlog,pass"
-SecDefaultAction "phase:5,log,auditlog,pass"
-"#;
-
 /// A GET of `uri` with a `Host` header, through every phase.
 fn run(rules: &str, uri: &str) -> Verdict {
     run_request(rules, "GET", uri, &[])
@@ -55,7 +48,7 @@ fn run(rules: &str, uri: &str) -> Verdict {
 
 /// A request with a `Host` header and `headers`, through every phase.
 fn run_request(rules: &str, method: &str, uri: &str, headers: &[(&str, &str)]) -> Verdict {
-    let program = program(&format!("{DEFAULTS}{rules}"));
+    let program = program(rules);
     let mut transaction = transaction(&program);
     transaction.request_line(method.as_bytes(), uri.as_bytes(), b"HTTP/1.1");
     transaction.request_header(b"Host", b"example.test");
@@ -1023,15 +1016,14 @@ SecRule &ARGS "@eq 0" "id:2,phase:2,pass,msg:'no arguments'"
 /// The overlay is the transaction's: the program is shared and a later transaction does not see a removal (D54).
 #[test]
 fn a_removal_does_not_outlive_its_transaction() {
-    let program = program(&format!(
-        "{DEFAULTS}{}",
+    let program = program(
         r#"
 SecRuleEngine On
 SecRule REQUEST_URI "@contains x" "id:1,phase:1,pass,nolog,ctl:ruleRemoveById=2,ctl:ruleRemoveTargetById=3;ARGS"
 SecRule REQUEST_URI "@rx ." "id:2,phase:2,pass,msg:'removable'"
 SecRule ARGS "@contains evil" "id:3,phase:2,pass,msg:'argument'"
-"#
-    ));
+"#,
+    );
     let verdict_of = |uri: &[u8]| {
         let mut transaction = transaction(&program);
         transaction.request_line(b"GET", uri, b"HTTP/1.1");
@@ -1091,7 +1083,7 @@ SecRule ARGS|!ARGS:/^a.b$/ "@contains evil" "id:2,phase:2,pass,msg:'exception'"
 fn a_removed_rule_leaves_matched_vars_untouched() {
     let after_phase_1 = |remove: &str| {
         let program = program(&format!(
-            "{DEFAULTS}SecRuleEngine On\nSecRule REQUEST_URI \"@contains x\" \"id:1,phase:1,pass,nolog{remove}\"\nSecRule REQUEST_URI \"@contains zzz\" \"id:2,phase:1,pass,nolog\"\n"
+            "SecRuleEngine On\nSecRule REQUEST_URI \"@contains x\" \"id:1,phase:1,pass,nolog{remove}\"\nSecRule REQUEST_URI \"@contains zzz\" \"id:2,phase:1,pass,nolog\"\n"
         ));
         let mut transaction = transaction(&program);
         transaction.request_line(b"GET", b"/x", b"HTTP/1.1");
