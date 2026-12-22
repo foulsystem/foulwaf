@@ -146,6 +146,9 @@ mod tests {
     fn score_of_a_sqli_request_with_raw_header_bytes() {
         let Some(mut oracle) = shared() else { return };
         if !oracle.has_crs() {
+            if in_ci() {
+                fail("no CRS directory: set FOULWAF_CRS_DIR or add third_party/coreruleset");
+            }
             eprintln!("skipped: no CRS directory");
             return;
         }
@@ -159,7 +162,10 @@ mod tests {
             body: Vec::new(),
             truncated: false,
         };
-        let score = oracle.score(&request).ok();
-        assert!(score.is_some_and(|s| s.inbound_score > 0));
+        let score = match oracle.score(&request) {
+            Ok(score) => score,
+            Err(error) => fail(&format!("oracle score of {request:?}: {error}")),
+        };
+        assert!(score.inbound_score > 0, "{score:?}");
     }
 }
