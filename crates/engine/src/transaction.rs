@@ -53,7 +53,7 @@ pub enum Outcome {
     DeadlineExceeded,
 }
 
-/// The status of a deny that names none (D38, `coraza 4e7f9751:internal/actions/deny.go:36-42`).
+/// The status of a deny that names none (D38, `coraza v3.9.0:internal/actions/deny.go:36-42`).
 pub const DEFAULT_DENY_STATUS: u16 = 403;
 
 /// A rule's order to stop processing the request.
@@ -81,7 +81,7 @@ pub struct MatchedRule {
     /// because a macro may hold request bytes.
     pub msg: Vec<u8>,
     /// The rule's `logdata`, expanded as `msg` is; empty when `msg` is, because Coraza keeps the data of the match
-    /// that gave the message (`coraza 4e7f9751:internal/corazawaf/transaction.go:621-628`).
+    /// that gave the message (`coraza v3.9.0:internal/corazawaf/transaction.go:709-716`).
     pub log_data: Vec<u8>,
 }
 
@@ -92,7 +92,7 @@ pub struct Verdict {
     /// `None` under `DetectionOnly`.
     pub interruption: Option<Interruption>,
     /// Under `DetectionOnly`, the first interruption a rule or the body limit asked for and the engine did not enforce
-    /// (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-352`, D92 for the body limit); `None` when the engine
+    /// (`coraza v3.9.0:internal/corazawaf/transaction.go:375-387`, D92 for the body limit); `None` when the engine
     /// is `On`.
     pub would_interrupt: Option<Interruption>,
     /// The rules that matched and are logged, in the order they matched: a `nolog` rule is not here, and a chain is
@@ -255,7 +255,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     /// truncated body is no body error. `sent` is exact from a `Content-Length` and a lower bound for a chunked body.
     ///
     /// It does nothing when `SecRuleEngine` is `Off` or without `SecRequestBodyAccess On`: Coraza's own flag is set
-    /// past the checks of those two (`coraza 4e7f9751:internal/corazawaf/transaction.go:961-967`, `:993`), so a body
+    /// past the checks of those two (`coraza v3.9.0:internal/corazawaf/transaction.go:1210-1216`, `:1242`), so a body
     /// nobody reads is no body error either (D59). It does nothing either once phase 2 ran: the body was judged, and
     /// a late call would replace the interruption of a rule (D92).
     ///
@@ -318,10 +318,10 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     }
 
     /// Runs a phase, unless a rule turned the engine off: each of Coraza's `Process*` returns before it evaluates
-    /// when `IsRuleEngineOff` (`coraza 4e7f9751:internal/corazawaf/transaction.go:929`, `:1105`, `:1435`).
+    /// when `IsRuleEngineOff` (`coraza v3.9.0:internal/corazawaf/transaction.go:1139`, `:1356`, `:1733`).
     ///
-    /// A call out of order is an error (D58). Coraza skips it silently on `lastPhase` (`transaction.go:933-937` for
-    /// phase 1, `:1113-1127` for phase 2, set at `rulegroup.go:170`); an integration that calls twice or too early
+    /// A call out of order is an error (D58). Coraza skips it silently on `lastPhase` (`transaction.go:1143-1147` for
+    /// phase 1, `:1364-1376` for phase 2, set at `rulegroup.go:194`); an integration that calls twice or too early
     /// has a bug, and the engine surfaces it instead of masking it.
     fn run(&mut self, phase: PhaseSlot) -> Result<Outcome, Error> {
         let called = phase.phase();

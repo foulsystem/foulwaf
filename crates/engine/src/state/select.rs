@@ -32,7 +32,7 @@ use crate::transform::{ValueId, fold_key};
 /// So the evaluator runs the operator on each borrowed value, and **only on a match** copies what the writes need
 /// (the matched value, the key, the capture groups) into owned buffers; when the loop over the selection ends, the
 /// borrow ends, and it writes from the copies. That is Coraza's `GetField`, which hands back a copy
-/// (`coraza 4e7f9751:internal/corazawaf/transaction.go:653-719`) where this one copies only what matched, a rare
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:741-824`) where this one copies only what matched, a rare
 /// event (D51). The `Env` that lends the collections to the operators (`MacroSource`) is a shared borrow of the
 /// same data, so it too is built per link and dropped before the writes.
 #[derive(Debug, PartialEq, Eq)]
@@ -201,11 +201,12 @@ impl<'a> Collections<'a> {
     /// the kind of collection:
     ///
     /// - a keyed one (`ARGS`, `REQUEST_HEADERS`, `TX`, `MATCHED_VARS`, ...) is `Get(key)`, its first value, with the
-    ///   key lowercased as the collections do (`internal/collections/map.go:47-62`, `concat.go:60`). No key is the
+    ///   key lowercased as the collections do (`internal/collections/map.go:71-87`, `concat.go:59`). No key is the
     ///   empty key, which finds only an entry stored under an empty name: `%{ARGS}` is not "the first argument".
     ///   `Get` does not see the PHP aliases (D124; `coraza v3.9.0:internal/collections/map.go:31-33`). A `*_NAMES`
-    ///   variable is keyed too and its `Get` is the plain collection's (`named.go:151-153`), so `%{ARGS_NAMES:foo}`
-    ///   is the value of `foo`, not its name;
+    ///   variable is keyed too and its `Get` is the plain collection's
+    ///   (`coraza 4e7f9751:internal/collections/named.go:151-153`), so `%{ARGS_NAMES:foo}` is the value of `foo`, not
+    ///   its name;
     /// - a single one (`REQUEST_METHOD`, `MATCHED_VAR`, ...) ignores the key and gives its value, `""` when nothing set
     ///   it;
     /// - any other (`ARGS_COMBINED_SIZE`) gives its first match, ignoring the key (`macro.go:81-84`);

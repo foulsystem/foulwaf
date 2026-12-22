@@ -65,7 +65,7 @@ fn ids(verdict: &Verdict) -> Vec<u32> {
 }
 
 /// The parapet regression (`docs/research/prior-art.md`): actions run once per matched value, not once per rule
-/// (`coraza 4e7f9751:internal/corazawaf/rule.go:296-317`, `matchVariable` is called for every match).
+/// (`coraza v3.9.0:internal/corazawaf/rule.go:332-355`, `matchVariable` is called for every match).
 #[test]
 fn each_matched_value_runs_the_actions() {
     let verdict = run(
@@ -115,7 +115,7 @@ SecRule REQUEST_URI "@contains evil" "id:10,phase:1,deny,status:406,msg:'evil'"
     assert_eq!(ids(&verdict), [10]);
 }
 
-/// `deny` without `status` is 403 (`coraza 4e7f9751:internal/actions/deny.go:36-42`).
+/// `deny` without `status` is 403 (`coraza v3.9.0:internal/actions/deny.go:36-42`).
 #[test]
 fn deny_defaults_to_403() {
     let verdict = run(
@@ -131,7 +131,7 @@ SecRule REQUEST_URI "@contains evil" "id:10,phase:2,deny"
     );
 }
 
-/// An interrupted request skips the rest of its phase and the next phase (`rulegroup.go:188`), but phase 5 runs
+/// An interrupted request skips the rest of its phase and the next phase (`rulegroup.go:217`), but phase 5 runs
 /// (D4).
 #[test]
 fn an_interruption_in_phase_1_skips_phase_2_and_logging_still_runs() {
@@ -178,7 +178,7 @@ SecMarker END
     assert_eq!(ids(&verdict), [2]);
 }
 
-/// A chain fires its disruptive action only when every link matched (`rule.go:363-388`, `:401-422`); the actions of
+/// A chain fires its disruptive action only when every link matched (`rule.go:406-431`, `:444-466`); the actions of
 /// the links before the failing one have already run, as in Coraza.
 #[test]
 fn a_chain_that_matches_in_part_fires_nothing() {
@@ -216,7 +216,7 @@ SecRule REQUEST_URI "@contains a" "id:1,phase:1,deny,status:418,msg:'chain',chai
 }
 
 /// `MATCHED_VAR_NAME` and `MATCHED_VAR` are the last link's, and the chain's message is expanded after it
-/// (`rule.go:390-399`).
+/// (`rule.go:433-442`).
 #[test]
 fn a_chains_message_reads_what_the_last_link_matched() {
     let verdict = run(
@@ -237,7 +237,7 @@ SecRule REQUEST_URI "@contains a" "id:1,phase:1,pass,msg:'%{matched_var_name}=%{
 }
 
 /// Under `DetectionOnly` every rule runs, the first interruption is recorded and nothing is interrupted
-/// (`coraza 4e7f9751:internal/corazawaf/transaction.go:340-352`); the rule is still a matched rule.
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:375-387`); the rule is still a matched rule.
 #[test]
 fn detection_only_records_the_first_interruption_and_goes_on() {
     let verdict = run(
@@ -262,7 +262,7 @@ SecRule REQUEST_URI "@contains evil" "id:3,phase:2,pass,msg:'next phase'"
 }
 
 /// `ctl:ruleEngine=Off` stops the rules after it, in its phase and in the later ones
-/// (`rulegroup.go:305-311`, `transaction.go:928`).
+/// (`rulegroup.go:347-353`, `transaction.go:1138`).
 #[test]
 fn ctl_rule_engine_off_stops_the_evaluation() {
     let verdict = run(
@@ -341,7 +341,7 @@ SecRule REQUEST_URI "@contains y" "id:1,phase:1,pass,msg:'no'"
 }
 
 /// `severity`, `tag`, `msg`, `logdata` reach the verdict, macros expanded: `%{TX.0}` is the capture, and
-/// `%{MATCHED_VAR_NAME}` is spelled as the request spelled the key (`transaction.go:555-573`).
+/// `%{MATCHED_VAR_NAME}` is spelled as the request spelled the key (`transaction.go:628-660`).
 #[test]
 fn the_verdict_carries_severity_tags_message_and_expanded_logdata() {
     let verdict = run(
@@ -359,7 +359,7 @@ SecRule ARGS "@rx ^(a+)(b+)$" "id:7,phase:2,pass,capture,severity:CRITICAL,tag:'
     assert_eq!(rule.log_data, b"ARGS:Name=aabbb aabbb bbb");
 }
 
-/// A transformation runs before the operator, and `MATCHED_VAR` is what the operator saw (`transaction.go:555-573`).
+/// A transformation runs before the operator, and `MATCHED_VAR` is what the operator saw (`transaction.go:628-660`).
 #[test]
 fn the_operator_sees_the_transformed_value() {
     let verdict = run(
@@ -375,7 +375,7 @@ SecRule ARGS "@streq abc" "id:1,phase:1,pass,t:lowercase,t:urlDecodeUni,msg:'%{m
     );
 }
 
-/// `setvar` reads macros, adds, subtracts and deletes (`setvar.go:114-203`).
+/// `setvar` reads macros, adds, subtracts and deletes (`setvar.go:156-283`).
 #[test]
 fn setvar_sets_adds_subtracts_and_deletes() {
     let verdict = run(
@@ -442,7 +442,7 @@ SecRule REQUEST_URI "@contains x" "id:5,phase:1,pass,initcol:ip=%{remote_addr}"
     assert!(matches!(error, Error::InitCol { rule_id: 5 }));
 }
 
-/// `SecAction` has no target and matches once; `MATCHED_VARS` is emptied before each rule (`rulegroup.go:281-283`).
+/// `SecAction` has no target and matches once; `MATCHED_VARS` is emptied before each rule (`rulegroup.go:323-325`).
 #[test]
 fn matched_vars_is_emptied_before_each_rule() {
     let verdict = run(
@@ -456,7 +456,7 @@ SecRule &MATCHED_VARS "@eq 0" "id:2,phase:1,pass,msg:'emptied'"
     assert_eq!(ids(&verdict), [2]);
 }
 
-/// A rule with no value to inspect does not match, negated or not (`rule.go:238-354`: the operator runs once per
+/// A rule with no value to inspect does not match, negated or not (`rule.go:273-395`: the operator runs once per
 /// value).
 #[test]
 fn a_negated_operator_on_no_value_does_not_match() {
@@ -471,8 +471,8 @@ SecRule ARGS:a "!@rx x" "id:2,phase:1,pass,msg:'value'"
     assert_eq!(ids(&verdict), [2]);
 }
 
-// The phase guard (D58). Coraza skips a call out of order silently on `lastPhase` (`transaction.go:933-937`,
-// `:1113-1127`); the engine returns `Error::PhaseOrder`.
+// The phase guard (D58). Coraza skips a call out of order silently on `lastPhase` (`transaction.go:1143-1147`,
+// `:1364-1376`); the engine returns `Error::PhaseOrder`.
 
 fn is_out_of_order(
     result: &Result<Outcome, Error>,
@@ -563,8 +563,8 @@ fn logging_runs_after_any_phase_or_none() {
     headers_only.process_logging().expect("after phase 1");
 }
 
-// What a chain does around `ctl:ruleEngine=Off` (`rule.go:363-388`: `IsRuleEngineOff` is checked before every link
-// after the first; `rulegroup.go:305-311`: the loop stops after the rule).
+// What a chain does around `ctl:ruleEngine=Off` (`rule.go:406-431`: `IsRuleEngineOff` is checked before every link
+// after the first; `rulegroup.go:347-353`: the loop stops after the rule).
 
 /// Off from the first link: the next link never runs, so the chain does not match: no message, no interruption, and
 /// none of the rules after it.
@@ -605,7 +605,7 @@ SecRule REQUEST_URI "@contains x" "id:2,phase:1,pass,msg:'after'"
 // `skipAfter`: a marker that is absent, or that follows no rule of the phase, is a compile error (pinned in
 // `compile/tests.rs`: `skip_after_an_unknown_marker_names_the_rule`).
 
-/// A jump to a marker with no op after it ends the phase (`rulegroup.go:184-312`: the loop ends with the rules).
+/// A jump to a marker with no op after it ends the phase (`rulegroup.go:213-354`: the loop ends with the rules).
 #[test]
 fn skip_after_to_a_marker_at_the_end_ends_the_phase() {
     let verdict = run(
@@ -638,7 +638,7 @@ SecRule &TX:second "@eq 0" "id:3,phase:1,pass,msg:'second did not run'"
     assert_eq!(verdict.interruption, None);
 }
 
-/// A link after the first runs its actions once per matched value, as the first does (`rule.go:296-317`).
+/// A link after the first runs its actions once per matched value, as the first does (`rule.go:332-355`).
 #[test]
 fn a_later_link_matching_several_values_runs_its_actions_for_each() {
     let verdict = run(
@@ -654,7 +654,7 @@ SecRule TX:hits "@eq 3" "id:2,phase:1,pass,msg:'three'"
 }
 
 /// `MATCHED_VARS` is emptied per rule, not per link: a later link sees what the earlier ones matched
-/// (`rulegroup.go:281-283` empties it before the rule, `rule.go:363-388` runs the links inside it).
+/// (`rulegroup.go:323-325` empties it before the rule, `rule.go:406-431` runs the links inside it).
 #[test]
 fn matched_vars_accumulates_across_the_links_of_a_chain() {
     let verdict = run(
@@ -731,9 +731,9 @@ SecRule REQUEST_URI "@contains x" "id:1,phase:5,deny,msg:'logging'"
     );
 }
 
-// `setvar` edge cases (`setvar.go:114-203`).
+// `setvar` edge cases (`setvar.go:156-283`).
 
-/// Deleting a key that is not there does nothing (`:150-152`, `Remove` of a missing key).
+/// Deleting a key that is not there does nothing (`:220-222`, `Remove` of a missing key).
 #[test]
 fn setvar_delete_of_a_missing_key_does_nothing() {
     let verdict = run(
@@ -816,8 +816,8 @@ SecRule TX:after "@eq 1" "id:3,phase:1,pass,msg:'the next setvar ran'"
     assert_eq!(ids(&verdict), [2, 3]);
 }
 
-// The message of a matched rule (`transaction.go:621-628`: the first match whose message is not empty gives the
-// message and its data; `rule.go:390-399`: a chain's is expanded once, from the starter, after the last link).
+// The message of a matched rule (`transaction.go:709-716`: the first match whose message is not empty gives the
+// message and its data; `rule.go:433-442`: a chain's is expanded once, from the starter, after the last link).
 
 /// The last link of a chain has no `msg` (CRS never gives one to a link): the chain's message is still the
 /// starter's.
@@ -872,7 +872,7 @@ SecRule ARGS "@rx ^x?$" "id:1,phase:1,pass,msg:'%{matched_var}',logdata:'at %{ma
     );
 }
 
-/// `ctl:ruleRemoveById` removes the rules after it in its phase (`rulegroup.go:206-218`, the check is per rule,
+/// `ctl:ruleRemoveById` removes the rules after it in its phase (`rulegroup.go:303-318`, the check is per rule,
 /// when its turn comes) and the rules of the later phases; the ones before it have run.
 #[test]
 fn ctl_rule_remove_by_id_acts_on_the_rules_not_run_yet() {
@@ -904,7 +904,7 @@ SecRule REQUEST_URI "@contains x" "id:2,phase:2,pass,nolog,ctl:ruleRemoveById=1"
     assert_eq!(ids(&verdict), [1]);
 }
 
-/// A range removes both of its ends (`ctl.go:279-302`, `parseRange`; the check at `rulegroup.go:213-218`).
+/// A range removes both of its ends (`ctl.go:281-304`, `parseRange`; the check at `rulegroup.go:310-317`).
 #[test]
 fn ctl_rule_remove_by_id_takes_a_range() {
     let verdict = run(
@@ -939,7 +939,7 @@ SecRule REQUEST_URI "@contains x" "id:4,phase:1,pass,msg:'after the marker'"
     assert_eq!(ids(&verdict), [3, 4]);
 }
 
-/// `ctl:ruleRemoveByTag` compares the whole tag (`ctl.go:310-316`, `utils.InSlice`): a tag that merely contains
+/// `ctl:ruleRemoveByTag` compares the whole tag (`ctl.go:312-318`, `utils.InSlice`): a tag that merely contains
 /// the argument is not removed.
 #[test]
 fn ctl_rule_remove_by_tag_takes_the_whole_tag() {
@@ -956,7 +956,7 @@ SecRule REQUEST_URI "@contains x" "id:4,phase:2,pass,msg:'no tag'"
     assert_eq!(ids(&verdict), [3, 4]);
 }
 
-/// The `ctl` of 920539: a JSON body turns 920540 off (`ctl.go:279`). The rule that holds it runs in phase 2.
+/// The `ctl` of 920539: a JSON body turns 920540 off (`ctl.go:281`). The rule that holds it runs in phase 2.
 #[test]
 fn ctl_rule_remove_by_id_from_a_later_phase_removes_the_rest_of_that_phase() {
     let verdict = run(
@@ -970,8 +970,8 @@ SecRule REQUEST_URI "@contains x" "id:920540,phase:2,pass,msg:'unicode'"
     assert_eq!(ids(&verdict), Vec::<u32>::new());
 }
 
-/// A key narrows `ctl:ruleRemoveTargetById` to that one target (`ctl.go:160-173`; the exception matches the key
-/// case-insensitively, `transaction.go:690`).
+/// A key narrows `ctl:ruleRemoveTargetById` to that one target (`ctl.go:162-175`; the exception matches the key
+/// case-insensitively, `transaction.go:781,801`).
 #[test]
 fn ctl_rule_remove_target_by_id_with_a_key_removes_that_target_only() {
     let rules = r#"
@@ -995,7 +995,7 @@ SecRule ARGS "@contains evil" "id:2,phase:2,pass,msg:'evil argument'"
     assert_eq!(ids(&run(rules, "/?jsonx=evil")), [2]);
 }
 
-/// The id of `ctl:ruleRemoveTargetById` may be a range (`ctl.go:160-173`).
+/// The id of `ctl:ruleRemoveTargetById` may be a range (`ctl.go:162-175`).
 #[test]
 fn ctl_rule_remove_target_by_id_takes_a_range() {
     let verdict = run(
@@ -1011,7 +1011,7 @@ SecRule ARGS "@contains evil" "id:12,phase:2,pass,msg:'out of range'"
     assert_eq!(ids(&verdict), [12]);
 }
 
-/// The 941010 pattern: a variable removed by tag (`ctl.go:174-180`, exact tag), the other variables of the rule
+/// The 941010 pattern: a variable removed by tag (`ctl.go:176-182`, exact tag), the other variables of the rule
 /// kept.
 #[test]
 fn ctl_rule_remove_target_by_tag_removes_the_variable_whole() {
@@ -1027,7 +1027,7 @@ SecRule REQUEST_FILENAME|ARGS "@contains evil" "id:3,phase:2,pass,msg:'other tag
     assert_eq!(ids(&run(rules, "/evil")), [2, 3]);
 }
 
-/// The exception applies to every link of a chain, under the id of the starter (`rule.go:230-248`, `:235`).
+/// The exception applies to every link of a chain, under the id of the starter (`rule.go:266-286`, `:270`).
 #[test]
 fn ctl_rule_remove_target_applies_to_the_links_of_a_chain() {
     let rules = r#"
@@ -1039,7 +1039,7 @@ SecRule REQUEST_URI "@contains /" "id:2,phase:2,chain,pass,msg:'chained'"
     assert_eq!(ids(&run(rules, "/?a=evil")), Vec::<u32>::new());
 }
 
-/// `&ARGS` of a variable a `ctl` removed counts zero (`transaction.go:702-710`).
+/// `&ARGS` of a variable a `ctl` removed counts zero (`transaction.go:813-821`).
 #[test]
 fn a_removed_variable_counts_zero() {
     let rules = r#"
@@ -1150,8 +1150,8 @@ SecRule REQUEST_URI "@contains /" "id:3,phase:2,chain,pass,msg:'other chain',tag
     assert_eq!(ids(&run(rules, "/?a=evil")), [3]);
 }
 
-/// `ctl:ruleRemoveTargetByTag` stores the exception under the id of the starter (`ctl.go:174-187`), which the links
-/// of the chain read (`rule.go:230-248`).
+/// `ctl:ruleRemoveTargetByTag` stores the exception under the id of the starter (`ctl.go:176-182`), which the links
+/// of the chain read (`rule.go:266-286`).
 #[test]
 fn ctl_rule_remove_target_by_tag_applies_to_the_links_of_a_chain() {
     let rules = r#"
@@ -1163,8 +1163,8 @@ SecRule REQUEST_URI "@contains /" "id:2,phase:2,chain,pass,msg:'chain',tag:'chai
     assert_eq!(ids(&run(rules, "/?a=evil")), Vec::<u32>::new());
 }
 
-/// A non-disruptive action runs when its link matches, not when the chain does (`rule.go:296-317`, `matchVariable`
-/// before the loop over the links at `:360-380`): a `ctl` in the first link acts although a later one fails.
+/// A non-disruptive action runs when its link matches, not when the chain does (`rule.go:332-355`, `matchVariable`
+/// before the loop over the links at `:406-431`): a `ctl` in the first link acts although a later one fails.
 #[test]
 fn a_ctl_in_the_first_link_of_a_chain_fires_though_the_chain_fails() {
     let verdict = run(
@@ -1333,7 +1333,7 @@ mod deadline {
     }
 }
 
-/// Which links go through the transform cache (D51, `rule.go:427-431`): a link with a chain, and not `multiMatch`.
+/// Which links go through the transform cache (D51, `rule.go:471-475`): a link with a chain, and not `multiMatch`.
 /// The cache is invisible in a verdict, so these read how many pairs it holds after one operation over one header.
 mod cache {
     use super::deadline::run_op;

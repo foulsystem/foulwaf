@@ -31,8 +31,8 @@ pub(super) struct Hit {
 /// A link that is the whole of a `SecAction` has no target and matches once, without a value
 /// (`coraza 4e7f9751:internal/corazawaf/rule.go:213-229`: the forced match has empty match data; it leaves
 /// `MATCHED_VAR` as it was, where Coraza sets it to an unknown variable's empty value, which no CRS rule reads).
-/// Any other link with no value to inspect does not match, negated or not (`rule.go:238-354`: the operator runs
-/// once per value).
+/// Any other link with no value to inspect does not match, negated or not
+/// (`coraza v3.9.0:internal/corazawaf/rule.go:273-395`: the operator runs once per value).
 ///
 /// Each selected value and each hit is a step of the deadline (D85): one operation over a collection of millions of
 /// values stops at the deadline, not at its end. A link that matched before the deadline ends as matched: each hit
@@ -107,7 +107,7 @@ fn collect(
     // a `Vec<Selected<'_>>` cannot outlive that borrow to be reused by the next link without `unsafe` or a panicking
     // re-collect. It allocates once per target that selects a value.
     let mut selected = Vec::new();
-    // What `ctl:ruleRemoveTarget*` left of the target: `rule.go:237-248`, applied at each link as it is evaluated.
+    // What `ctl:ruleRemoveTarget*` left of the target: `rule.go:272-286`, applied at each link as it is evaluated.
     let narrowed;
     match flow.overlay.view(op, target) {
         View::Unchanged(read) => collections.select(read, &tables.regexes, &mut selected),
@@ -132,7 +132,7 @@ fn collect(
             return Err(Stop::DeadlineExceeded);
         }
         cached.push(match value.id {
-            // `multiMatch` does not use the cache (`rule.go:427-431`).
+            // `multiMatch` does not use the cache (`rule.go:471-475`).
             Some(id) if !chain.is_empty() && !link.multi_match => Some(cache.ensure(
                 link.transformations,
                 id,
@@ -154,8 +154,8 @@ fn collect(
         }
         let input: &[u8] = &value.value;
         if link.multi_match {
-            // The value as it is, then each value a step of the chain changed (`rule.go:748-765`), each tried on its
-            // own: a rule that matches several of them runs its actions for each (`rule.go:287-303`).
+            // The value as it is, then each value a step of the chain changed (`rule.go:898-915`), each tried on its
+            // own: a rule that matches several of them runs its actions for each (`rule.go:323-341`).
             let steps = changed_steps(chain, input);
             for candidate in std::iter::once(input).chain(steps.iter().map(Vec::as_slice)) {
                 let mut captures = Captures::default();
@@ -196,7 +196,7 @@ fn collect(
 }
 
 /// The selection of a target a `ctl` removed whole: no value, except that `&VARIABLE` still counts, and counts zero
-/// (`coraza 4e7f9751:internal/corazawaf/transaction.go:702-710`).
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:813-821`).
 fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t>>) {
     out.clear();
     if target.count {
@@ -212,7 +212,7 @@ fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t>>) {
     }
 }
 
-/// What one matched value makes the transaction do, in Coraza's order (`rule.go:296-318`, `:512-538`): the captures
+/// What one matched value makes the transaction do, in Coraza's order (`rule.go:332-356`, `:591-621`): the captures
 /// the operator wrote, `MATCHED_VAR*`, the non-disruptive actions in source order, then the message.
 #[expect(
     clippy::too_many_arguments,
@@ -268,7 +268,7 @@ fn run_effects(
                 &mut flow.buffers,
             )?,
             // `ctl:ruleEngine` changes the mode for the rest of the transaction (`coraza
-            // 4e7f9751:internal/actions/ctl.go`, `ctlRuleEngine`). The body forms act on the body (D59); the forms
+            // v3.9.0:internal/actions/ctl.go`, `ctlRuleEngine`). The body forms act on the body (D59); the forms
             // that remove rules act on the overlay (D64). The rest, `auditEngine`, has no effect here (D58).
             Effect::Ctl(Ctl::RuleEngine(mode)) => flow.rule_engine = *mode,
             Effect::RemoveRules(rules) => flow.overlay.remove_rules(rules),
@@ -279,13 +279,13 @@ fn run_effects(
             } => flow
                 .overlay
                 .remove_target(rules, *variable, selector.as_ref()),
-            // `ctl.go:260-267`: only while the request headers are the last phase that ran.
+            // `ctl.go:262-269`: only while the request headers are the last phase that ran.
             Effect::Ctl(Ctl::RequestBodyProcessor(name)) => {
                 if flow.phase == PhaseSlot::RequestHeaders {
                     state.collections.set_body_processor(name);
                 }
             }
-            // `ctl.go:210-222`: no phase guard.
+            // `ctl.go:212-224`: no phase guard.
             Effect::Ctl(Ctl::ForceRequestBodyVariable(on)) => {
                 state.collections.force_body_variable(*on);
             }

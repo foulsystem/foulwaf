@@ -4,7 +4,7 @@
 //! `bufio: buffer full`, and so is a boundary that is cut at the window's edge. So the window is ported with its
 //! state (`go1.26.1 src/bufio/bufio.go`: `fill` `:99-127`, `Peek` `:143-175`, `ReadByte` `:267-283`, `ReadSlice`
 //! `:348-394`, `ReadLine` `:405-440`) over the source Coraza gives it, a reader of the body buffer in memory
-//! (`coraza 4e7f9751:internal/corazawaf/body_buffer.go:102-127`), which hands out what is asked for and ends with a
+//! (`coraza v3.9.0:internal/corazawaf/body_buffer.go:104-132`), which hands out what is asked for and ends with a
 //! read of zero bytes.
 //!
 //! The window is never a copy: the bytes it holds are `data[start..end]`, so every slice it returns borrows the body.
