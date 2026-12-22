@@ -155,3 +155,17 @@ async fn a_reload_requested_while_one_runs_is_owed_once_whatever_the_number_of_r
         "the burst made one more run, not three"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_reload_that_panics_is_logged_and_the_next_can_start() {
+    let (log, _guard) = crate::testlog::capture();
+    let mut reloads = Reloads::new();
+    assert!(reloads.request(|| panic!("the reload panicked")));
+    assert_eq!(reloads.next_done().await, Some(()));
+    assert!(
+        log.text().contains("a reload task failed"),
+        "{}",
+        log.text()
+    );
+    assert!(reloads.request(|| {}), "the panic left no reload running");
+}

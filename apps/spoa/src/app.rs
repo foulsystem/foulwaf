@@ -148,6 +148,16 @@ impl Reloads {
         }
     }
 
+    /// Joins the next reload to end, `None` when none runs. A reload that panicked is logged: the default panic hook
+    /// writes plain text to stderr, whatever `log_format` says.
+    async fn next_done(&mut self) -> Option<()> {
+        let ended = self.running.join_next().await?;
+        if let Err(error) = ended {
+            tracing::error!(%error, "a reload task failed");
+        }
+        Some(())
+    }
+
     /// Says whether a reload is owed, and clears the debt: the caller pays it by asking for a reload.
     fn take_owed(&mut self) -> bool {
         std::mem::take(&mut self.owed)
@@ -215,7 +225,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr) -> anyhow::Result<()> {
                 agent_done = true;
                 break Err(agent_failure(ended));
             }
-            Some(_) = reloads.running.join_next() => {
+            Some(()) = reloads.next_done() => {
                 if reloads.take_owed() {
                     reload(&runtime, &mut reloads);
                 }
@@ -261,7 +271,7 @@ async fn wind_down(
     } else {
         agent.await.context("the accept loop failed")
     };
-    while reloads.running.join_next().await.is_some() {}
+    while reloads.next_done().await.is_some() {}
     // The runtime's drop joins its threads: not on this one.
     let dropped = tokio::task::spawn_blocking(move || drop(runtime)).await;
     if let Some(ops) = ops {
