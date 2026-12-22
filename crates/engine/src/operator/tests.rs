@@ -373,9 +373,9 @@ fn a_negated_pm_matches_the_values_without_a_phrase() {
     }
 }
 
-/// `coraza 4e7f9751:internal/operators/pm.go:87-110`: `@pm` captures like `@rx`, before `!`.
+/// `coraza v3.9.0:internal/operators/pm.go:105-113`: `@pm` captures its first match, before `!`.
 #[test]
-fn pm_captures_the_matches_as_written_in_the_value() {
+fn pm_captures_the_first_match_as_written_in_the_value() {
     let tables = tables(vec![], &[]);
     let none = Stub::default();
     let env = Env {
@@ -389,7 +389,7 @@ fn pm_captures_the_matches_as_written_in_the_value() {
             .bind(&env, &mut Scratch::default())
             .matches(b"1 UNION SELECT 2", &mut captures)
     );
-    assert_eq!(captures.owned(), [b"UNION".to_vec(), b"SELECT".to_vec()]);
+    assert_eq!(captures.owned(), [b"UNION".to_vec()]);
     let negated = link(pm("select union"), true, true);
     assert!(
         !negated

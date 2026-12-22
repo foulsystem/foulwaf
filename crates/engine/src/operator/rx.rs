@@ -2,17 +2,17 @@
 //!
 //! The regex is `regex::bytes`, compiled once at load with `(?s)` and `\x{HH}` rewritten (`compile/regexes.rs`, D122);
 //! case-insensitivity comes only from a `(?i)` in the pattern. This module only runs it. Coraza's `@rx`
-//! (`coraza 4e7f9751:internal/operators/rx.go:131-176`) matches, and, when the rule captures, hands the groups to the
+//! (`coraza v3.9.0:internal/operators/rx.go:209-273`) matches, and, when the rule captures, hands the groups to the
 //! transaction.
 //!
-//! Not ported: Coraza's exact-match bypass. With `SecRxPreFilter On` only (`rx.go:101-114`; off by default,
-//! `rxprefilter_default.go:11`, and set `Off` by `coraza.conf-recommended:18`), a pattern that is a bare `^literal$`
-//! is compared as a string and returns before the capture branch (`rx.go:139-147`, before `:149`), so such a rule
-//! never writes `TX:0`. The profile is `Off` and D46 ignores the directive, so ours always captures there; D56.
+//! Not ported: Coraza's exact-match bypass. With `SecRxPreFilter On` only (`rx.go:171-181`; off by default,
+//! `internal/corazawaf/rxprefilter_default.go:11`, and set `Off` by `coraza.conf-recommended:22`), a pattern that is
+//! a bare `^literal$` is compared as a string (`rx.go:216-232`); it writes `TX:0` as the regex would, so only the
+//! work differs. D46 ignores the directive; D56.
 
 use regex::bytes::Regex;
 
-use super::captures::{Captures, MAX_GROUPS};
+use super::captures::Captures;
 
 /// Whether `regex` matches `value`. With `captures`, a match also fills them; no match clears them.
 ///
@@ -31,9 +31,7 @@ pub(crate) fn matches<'v>(
         captures.clear();
         return false;
     }
-    captures.fill(value, locations.len().min(MAX_GROUPS), |index| {
-        locations.get(index)
-    });
+    captures.fill(value, locations.len(), |index| locations.get(index));
     true
 }
 
@@ -169,13 +167,13 @@ mod tests {
         );
     }
 
-    /// `rx.go:160-163`: group 9 and above are not handed out; 0 to 8 are.
+    /// `rx.go:258-260`, `8fae0d03`: groups 0 to 9 are handed out, 10 and above are not.
     #[test]
-    fn at_most_nine_groups_are_handed_out() {
+    fn at_most_ten_groups_are_handed_out() {
         let found = groups("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)", b"abcdefghij").expect("a match");
-        assert_eq!(found.len(), 9);
+        assert_eq!(found.len(), 10);
         assert_eq!(found.first().map(Vec::as_slice), Some(&b"abcdefghij"[..]));
-        assert_eq!(found.last().map(Vec::as_slice), Some(&b"h"[..]));
+        assert_eq!(found.last().map(Vec::as_slice), Some(&b"i"[..]));
     }
 
     #[test]
