@@ -7,6 +7,7 @@ use regex::bytes::Regex;
 
 use super::*;
 use crate::compile::ir::{RegexId, Selector, Target};
+use matched::Key;
 use select::Text;
 
 fn limit(n: usize) -> NonZeroUsize {
@@ -189,8 +190,10 @@ fn a_clean_target_is_not_copied() {
 
 // --- arguments ---
 
+/// D141: the values of a key sit together, at the key's first arrival, as `Map.FindAll` lists them
+/// (`coraza v3.9.0:internal/collections/map.go:192-215`).
 #[test]
-fn arguments_keep_duplicates_in_order_and_decode_values() {
+fn arguments_group_a_keys_values_at_its_first_arrival_and_decode_values() {
     let snap = Snapshot::new();
     let mut c = Collections::new(&snap, &connection(), limit(1000));
     c.request_line(b"GET", b"/?a=1&b=%41+c&a=2&A=3&=4&k", b"HTTP/1.1");
@@ -198,9 +201,9 @@ fn arguments_keep_duplicates_in_order_and_decode_values() {
         select(&c, &target(Variable::ArgsGet), &[]),
         [
             pair("a", "1"),
-            pair("b", "A c"),
             pair("a", "2"),
             pair("A", "3"),
+            pair("b", "A c"),
             pair("", "4"),
             pair("k", ""),
         ]
@@ -477,7 +480,8 @@ fn header_values_are_trimmed_of_spaces_and_tabs() {
 
 /// `coraza v3.9.0:internal/corazawaf/transaction_repeated_headers_test.go`: a name sent on several lines is also
 /// given joined, after the lines, under its first spelling, by key, by regex and whole; not in the count nor the
-/// names, and an exception removes it too. Names come in the order they were first sent.
+/// names, and an exception removes it too. Names come in the order they were first sent, the lines of a name together
+/// (D141).
 #[test]
 fn repeated_header_lines_are_also_given_joined() {
     let snap = Snapshot::new();
@@ -488,7 +492,7 @@ fn repeated_header_lines_are_also_given_joined() {
     c.add_header(b"x-a", b"*/ a");
     c.add_header(b"x-b", b"*/ b");
     c.add_header(b"X-A", b"c");
-    c.join_repeated_headers();
+    c.end_headers();
     assert_eq!(
         select(&c, &keyed(Variable::RequestHeaders, "x-a"), &[]),
         [
@@ -525,7 +529,7 @@ fn repeated_header_lines_are_also_given_joined() {
     );
     assert_eq!(
         values(&c, &without(target(Variable::RequestHeaders), "x-a")),
-        ["b /*", "h", "*/ b", "b /*, */ b"]
+        ["b /*", "*/ b", "h", "b /*, */ b"]
     );
 }
 
@@ -536,12 +540,13 @@ fn a_header_sent_once_is_given_once() {
     let mut c = Collections::new(&snap, &connection(), limit(1000));
     c.add_header(b"X-A", b"a");
     c.add_header(b"X-B", b"b");
-    c.join_repeated_headers();
+    c.end_headers();
     assert_eq!(values(&c, &target(Variable::RequestHeaders)), ["a", "b"]);
 }
 
 /// `coraza v3.9.0:internal/cookies/cookies.go:16-68`: trimming, an empty name kept, `=` alone skipped, a pair
-/// without `=` under the empty name too, a leading space kept in a second reading, no URL decoding, several headers.
+/// without `=` under the empty name too, a leading space kept in a second reading, no URL decoding, several headers;
+/// the values of a name together, at its first arrival (D141).
 #[test]
 fn cookies_are_parsed_as_coraza_does() {
     let snap = Snapshot::new();
@@ -551,18 +556,19 @@ fn cookies_are_parsed_as_coraza_does() {
         b" a=1;  B = %41 ;=payload; \x01=x;=;novalue;;c=d=e ",
     );
     c.add_header(b"cookie", b"a=2");
+    c.end_headers();
     assert_eq!(
         select(&c, &target(Variable::RequestCookies), &[]),
         [
             pair("a", "1"),
+            pair("a", "2"),
             pair("B", "%41"),
             pair("B", " %41"),
             pair("", "payload"),
             pair("", "x"),
-            pair("novalue", ""),
             pair("", "novalue"),
+            pair("novalue", ""),
             pair("c", "d=e"),
-            pair("a", "2"),
         ]
     );
     assert_eq!(
@@ -932,6 +938,35 @@ fn first_value_follows_the_macro_expansion() {
 }
 
 // --- matched variables ---
+
+/// D141: `MATCHED_VARS` groups the matches of a name as every keyed collection does, while `MATCHED_VAR` and
+/// `MATCHED_VAR_NAME` stay the last match made (`coraza v3.9.0:internal/corazawaf/transaction.go:655-657`).
+#[test]
+fn matched_vars_group_a_names_matches_and_matched_var_is_the_last_made() {
+    let snap = Snapshot::new();
+    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    for (key, value) in [("a", "1"), ("b", "2"), ("A", "3")] {
+        c.record_match(
+            Variable::Args,
+            Some(Key::Bytes(Cow::Owned(key.as_bytes().to_vec()))),
+            Cow::Owned(value.as_bytes().to_vec()),
+        );
+    }
+    assert_eq!(
+        select(&c, &target(Variable::MatchedVars), &[]),
+        [
+            pair("ARGS:a", "1"),
+            pair("ARGS:A", "3"),
+            pair("ARGS:b", "2")
+        ]
+    );
+    assert_eq!(one(&c, Variable::MatchedVar), "3");
+    assert_eq!(one(&c, Variable::MatchedVarName), "ARGS:A");
+    // The reset keeps that last match for the next rule.
+    c.reset_matched_vars();
+    assert_eq!(one(&c, Variable::MatchedVar), "3");
+    assert_eq!(select(&c, &target(Variable::MatchedVars), &[]), NONE);
+}
 
 /// `matchVariable`, `coraza v3.9.0:internal/corazawaf/transaction.go:628-660`: `NAME` or `NAME:key`, the key as
 /// the request spelled it.

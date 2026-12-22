@@ -208,7 +208,8 @@ impl Collections<'_> {
     /// error too, `SecArgumentsLimit exceeded` (`:1435-1453`): the flag is cleared around the processor, so that one
     /// the query or the path set earlier is told apart from the body's, and put back when the body dropped nothing.
     ///
-    /// The JSON and XML walks stop once `deadline` passed (D85), and no rule runs on what they gave.
+    /// The JSON and XML walks stop once `deadline` passed (D85), and no rule runs on what they gave. What the
+    /// processor filled is grouped by key once, when it is done (D141).
     pub(crate) fn process_body(&mut self, deadline: &mut Deadline) {
         if !self.body.config.access || self.body.buffer.is_empty() {
             return;
@@ -239,6 +240,16 @@ impl Collections<'_> {
         let limit_reached_before = self.flag(Variable::ArgumentsLimitReached);
         self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"0"));
         let failure = parse(self);
+        for filled in [
+            &mut self.args_post,
+            &mut self.xml,
+            &mut self.files,
+            &mut self.files_names,
+            &mut self.part_headers,
+            &mut self.filename_charsets,
+        ] {
+            filled.group();
+        }
         if self.flag(Variable::ArgumentsLimitReached) {
             self.fail_body(b"SecArgumentsLimit exceeded");
         } else if limit_reached_before {

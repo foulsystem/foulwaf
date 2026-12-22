@@ -164,8 +164,11 @@ impl Entry<'_> {
     }
 }
 
-/// An ordered list of keyed values. Duplicate keys stay, in insertion order (D7); lookups are linear scans, because
-/// a request has few values and a hash map would cost an allocation per collection.
+/// An ordered list of keyed values. Duplicate keys stay. A list is filled by appending, in arrival order, and
+/// [`Entries::group`] then lists it as Coraza's `Map` does: the keys in the order of their first arrival, and under
+/// each key its values in the order they came (D141, `coraza v3.9.0:internal/collections/map.go:192-215`). Each intake
+/// step groups the lists it filled once, when it is done, so a list is grouped before any rule reads it. Lookups are
+/// linear scans, because a request has few values and a hash map would cost an allocation per collection.
 ///
 /// An argument list also holds aliases: the entries again under the name PHP gives them, where it differs (D124).
 /// They are apart from the entries, as Coraza keeps them (`coraza v3.9.0:internal/collections/map.go:31-33`): a
@@ -177,7 +180,21 @@ pub(crate) struct Entries<'a> {
     aliases: Vec<Entry<'a>>,
 }
 
+/// The indices of `keys` in the order D141 lists values: the keys in the order of their first arrival, and under each
+/// its values in the order they came. Two stable sorts, O(n log n) however many values there are: the indices by key,
+/// which leaves each key's values in arrival order and its first arrival at the front of its run, then the runs by that
+/// first arrival.
+pub(super) fn grouped_order<K: Ord>(keys: &[K]) -> Vec<usize> {
+    let key = |at: usize| keys.get(at);
+    let mut by_key: Vec<usize> = (0..keys.len()).collect();
+    by_key.sort_by(|&a, &b| key(a).cmp(&key(b)));
+    let mut runs: Vec<&[usize]> = by_key.chunk_by(|&a, &b| key(a) == key(b)).collect();
+    runs.sort_by_key(|run| run.first().copied());
+    runs.into_iter().flatten().copied().collect()
+}
+
 impl<'a> Entries<'a> {
+    /// Appends an entry. The list is not grouped until [`Self::group`].
     pub(super) fn push(&mut self, ids: &mut Ids, name: Cow<'a, [u8]>, value: Cow<'a, [u8]>) {
         self.entries
             .push(Entry::new(Name::own(name), value, ids.next(), ids));
@@ -192,6 +209,21 @@ impl<'a> Entries<'a> {
     ) {
         let name = Name::Shared(Rc::clone(name));
         self.entries.push(Entry::new(name, value, ids.next(), ids));
+    }
+
+    /// Puts the values of a key together, at the key's first arrival, and keeps the values of a key in arrival order
+    /// (D141), by [`grouped_order`].
+    pub(super) fn group(&mut self) {
+        let keys: Vec<&[u8]> = self.entries.iter().map(Entry::folded).collect();
+        let order = grouped_order(&keys);
+        let mut slots: Vec<Option<Entry<'a>>> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.entries = order
+            .into_iter()
+            .filter_map(|at| slots.get_mut(at).and_then(Option::take))
+            .collect();
     }
 
     /// [`Self::push`] for an argument, which PHP may file under another name: `Add` then `addPHPAlias`
@@ -249,6 +281,45 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// Fails when `fill`, which takes a list of names, takes more than 24 times as long for eight times the names: linear
+/// work takes about 8 times, a quadratic one 64. The names are all distinct, then two alternating. The time of each size
+/// is the fastest of five runs, which is steady on a loaded machine.
+#[cfg(test)]
+pub(super) fn assert_grows_in_proportion(fill: impl Fn(&[Vec<u8>])) {
+    const SMALL: usize = 8_000;
+    let time = |count: usize, key: &dyn Fn(usize) -> Vec<u8>| {
+        let names: Vec<Vec<u8>> = (0..count).map(key).collect();
+        (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                fill(&names);
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let distinct = |i: usize| format!("k{i}").into_bytes();
+    let alternating = |i: usize| {
+        if i.is_multiple_of(2) {
+            b"a".to_vec()
+        } else {
+            b"b".to_vec()
+        }
+    };
+    for (what, key) in [
+        ("distinct", &distinct as &dyn Fn(usize) -> Vec<u8>),
+        ("alternating", &alternating),
+    ] {
+        let small = time(SMALL, key);
+        let large = time(SMALL * 8, key);
+        assert!(
+            large < small * 24,
+            "{what}: {SMALL} names took {small:?}, {} took {large:?}",
+            SMALL * 8
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +356,37 @@ mod tests {
         seen.sort_by_key(|id| id.0);
         seen.dedup();
         assert_eq!(seen.len(), 4);
+    }
+
+    #[test]
+    fn group_puts_a_keys_values_together_at_its_first_arrival() {
+        let mut ids = Ids::default();
+        let mut entries = Entries::default();
+        for (name, value) in [("a", "1"), ("b", "2"), ("A", "3"), ("c", "4"), ("b", "5")] {
+            entries.push(
+                &mut ids,
+                Cow::Borrowed(name.as_bytes()),
+                Cow::Borrowed(value.as_bytes()),
+            );
+        }
+        entries.group();
+        let listed: Vec<_> = entries.iter().map(|e| &*e.value).collect();
+        assert_eq!(listed, [&b"1"[..], b"3", b"2", b"5", b"4"]);
+    }
+
+    /// Grouping costs O(n log n): see [`assert_grows_in_proportion`]. Scanning for each new key and shifting for each
+    /// repeated one (D141 as first written) took sixty-four times as long for eight times the entries: a multipart
+    /// body of 128k parts took 6 to 10 seconds.
+    #[test]
+    fn grouping_a_list_takes_time_in_proportion_to_its_size() {
+        assert_grows_in_proportion(|names| {
+            let mut ids = Ids::default();
+            let mut entries = Entries::default();
+            for name in names {
+                entries.push(&mut ids, Cow::Borrowed(name), Cow::Borrowed(b"v"));
+            }
+            entries.group();
+        });
     }
 
     #[test]
