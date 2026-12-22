@@ -21,7 +21,8 @@
 //! `ARGS_POST` (the form name and the content of each field, up to `SecArgumentsLimit`, and its decoding too when
 //! it is quoted-printable), `FILES` (each file name, under the form name), `FILES_NAMES` (the form name of each file
 //! part, under itself), `FILES_COMBINED_SIZE`, `MULTIPART_PART_HEADERS` (`Key: value` of every header of every
-//! part, under the part's form name), `ARGUMENTS_LIMIT_REACHED`, `MULTIPART_DUPLICATE_PART_HEADER`,
+//! part, under the part's form name), `MULTIPART_FILENAME_CHARSET` (the charset of each `filename*`, under the form
+//! name), `ARGUMENTS_LIMIT_REACHED`, `MULTIPART_DUPLICATE_PART_HEADER`, `MULTIPART_FILE_LIMIT_EXCEEDED`,
 //! `MULTIPART_INVALID_QUOTING` and `MULTIPART_STRICT_ERROR`. Coraza fills more (`MULTIPART_NAME`,
 //! `MULTIPART_FILENAME`, `FILES_SIZES`, ...); no rule of the profile reads them (D2). **`REQUEST_BODY` stays
 //! unset**, as in Coraza.
@@ -46,9 +47,15 @@ use std::num::NonZeroUsize;
 use self::header::Header;
 use self::reader::{Ending, NextError, Part, Reader};
 
-/// `SecUploadFileLimit` when no directive says (`coraza v3.9.0:internal/corazawaf/waf.go:387`): the file parts
-/// past it are still read, and are a strict error.
-const UPLOAD_FILE_LIMIT: usize = 100;
+/// The limits the configuration sets on a body's parts.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Limits {
+    /// `SecArgumentsLimit`: the fields past it are dropped.
+    pub(super) arguments: NonZeroUsize,
+    /// `SecUploadFileLimit`, `None` when it is 0: the file parts past it are still read, and set
+    /// `MULTIPART_FILE_LIMIT_EXCEEDED` (`coraza v3.9.0:internal/bodyprocessors/multipart.go:227-233`).
+    pub(super) files: Option<NonZeroUsize>,
+}
 
 /// What the processor found, whole or up to the point it failed.
 #[derive(Debug, Default)]
@@ -66,10 +73,14 @@ pub(super) struct Parsed {
     /// `MULTIPART_PART_HEADERS`: the form name of the part and `Key: value`. Go's map gives a part's headers in a
     /// random order; they come here in the order they were read.
     pub(super) part_headers: Vec<(Vec<u8>, Vec<u8>)>,
+    /// `MULTIPART_FILENAME_CHARSET`: the form name of the part and the charset its `filename*` declares.
+    pub(super) filename_charsets: Vec<(Vec<u8>, Vec<u8>)>,
     /// `FILES_COMBINED_SIZE`, once a part was read.
     pub(super) combined_size: Option<u64>,
     /// `ARGUMENTS_LIMIT_REACHED` is `1`: a field past `SecArgumentsLimit` was dropped.
     pub(super) arguments_limit_reached: bool,
+    /// `MULTIPART_FILE_LIMIT_EXCEEDED` is `1`: a file part came past `SecUploadFileLimit`.
+    pub(super) file_limit_exceeded: bool,
     /// `MULTIPART_STRICT_ERROR` is `1`.
     pub(super) strict_error: bool,
     /// `MULTIPART_DUPLICATE_PART_HEADER` is `1`.
@@ -141,12 +152,7 @@ impl Fields {
 }
 
 /// `ProcessRequest`.
-pub(super) fn read(
-    body: &[u8],
-    content_type: &[u8],
-    cut: Cut,
-    argument_limit: NonZeroUsize,
-) -> Parsed {
+pub(super) fn read(body: &[u8], content_type: &[u8], cut: Cut, limits: Limits) -> Parsed {
     let mut parsed = Parsed::default();
     let media = match media::parse(content_type) {
         Ok(media) => media,
@@ -179,10 +185,22 @@ pub(super) fn read(
         parsed.strict_error = true;
     }
     let mut fields = Fields {
-        limit: argument_limit,
+        limit: limits.arguments,
         stored: 0,
     };
-    match read_parts(&mut parsed, &mut fields, body, boundary, &delimiter, cut) {
+    let tally = Tally {
+        file_limit: limits.files,
+        ..Tally::default()
+    };
+    match read_parts(
+        &mut parsed,
+        &mut fields,
+        tally,
+        body,
+        boundary,
+        &delimiter,
+        cut,
+    ) {
         // A framing line ends in `\n` alone next to `\r\n` lines (`multipart.go:338-349`), read once the parts are.
         Ok(()) => {
             if lines::mixed_line_ends(body, &delimiter) {
@@ -207,6 +225,7 @@ const fn flag_unexpected_eof(parsed: &mut Parsed, cut: Cut) {
 fn read_parts(
     parsed: &mut Parsed,
     fields: &mut Fields,
+    mut tally: Tally,
     body: &[u8],
     boundary: &[u8],
     delimiter: &[u8],
@@ -214,7 +233,6 @@ fn read_parts(
 ) -> Result<(), Vec<u8>> {
     let too_long = lines::header_line_too_long(body, delimiter);
     let mut reader = Reader::new(body, boundary);
-    let mut tally = Tally::default();
     loop {
         let next = reader.next_part();
         // The line check has seen what the reader took in, every header line of the part included.
@@ -257,7 +275,9 @@ fn read_parts(
 #[derive(Default)]
 struct Tally {
     parts: usize,
-    /// The file parts within `SecUploadFileLimit`.
+    /// `SecUploadFileLimit`.
+    file_limit: Option<NonZeroUsize>,
+    /// The file parts within it.
     files: usize,
     /// `FILES_COMBINED_SIZE`.
     size: u64,
@@ -302,6 +322,11 @@ fn read_part(
     let origin = disposition::origin(disposition);
     parsed.duplicate_part_header |= origin.duplicate_param;
     parsed.invalid_quoting |= origin.invalid_quoting;
+    if let Some(charset) = &origin.charset {
+        parsed
+            .filename_charsets
+            .push((name.clone(), charset.clone()));
+    }
     // Go decodes a quoted-printable part, and other readers may decode any transfer encoding.
     let transfer_encoding = part.header.get(b"Content-Transfer-Encoding");
     let quoted_printable =
@@ -323,7 +348,11 @@ fn read_part(
     let is_file = !filename.is_empty() && !origin.not_file;
     if is_file {
         // Past `SecUploadFileLimit` a file is still read, and is a strict error.
-        if tally.files >= UPLOAD_FILE_LIMIT {
+        if tally
+            .file_limit
+            .is_some_and(|limit| tally.files >= limit.get())
+        {
+            parsed.file_limit_exceeded = true;
             parsed.strict_error = true;
         } else {
             tally.files = tally.files.saturating_add(1);

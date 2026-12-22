@@ -1,6 +1,6 @@
 //! Multipart request bodies through the public API (D128): one probe per advisory of Coraza v3.9.0 the multipart
 //! processor closes, each as `coraza v3.9.0:internal/bodyprocessors/multipart.go` answers it. A probe either reaches
-//! the field its payload hides in, or trips rule 200003 of `coraza.conf-recommended`.
+//! the field its payload hides in, or trips rule 200003, 200007 or 200016 of `coraza.conf-recommended`.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -14,8 +14,8 @@ impl Resolver for NoFiles {
     }
 }
 
-/// `coraza.conf-recommended`'s body error and strict error rules, logging instead of denying, and a rule for each
-/// place a probe's payload can land.
+/// `coraza.conf-recommended`'s body error, strict error, filename charset and part name rules, logging instead of
+/// denying, and a rule for each place a probe's payload can land.
 const RULES: &str = r#"
 SecRuleEngine On
 SecRequestBodyAccess On
@@ -25,6 +25,10 @@ SecRule MULTIPART_STRICT_ERROR "!@eq 0" "id:200003,phase:2,t:none,pass,log"
 SecRule ARGS:q "@contains select" "id:9001,phase:2,t:none,pass,log"
 SecRule FILES:f "@endsWith .php" "id:9002,phase:2,t:none,pass,log"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:9003,phase:2,t:none,pass,log"
+SecUploadFileLimit 2
+SecRule MULTIPART_FILE_LIMIT_EXCEEDED "@eq 1" "id:9004,phase:2,t:none,pass,log"
+SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" "id:200007,phase:2,t:none,t:lowercase,pass,log"
+SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" "id:200016,phase:2,t:none,pass,log"
 "#;
 
 const STRICT: u32 = 200_003;
@@ -32,6 +36,9 @@ const BODY_ERROR: u32 = 200_002;
 const FIELD_Q: u32 = 9001;
 const PHP_FILE: u32 = 9002;
 const LIMIT: u32 = 9003;
+const FILE_LIMIT: u32 = 9004;
+const CHARSET: u32 = 200_007;
+const NAME_HIDES_FILENAME: u32 = 200_016;
 
 fn program() -> Program {
     let sources = [Source {
@@ -107,11 +114,11 @@ fn ghsa_q5vr_a_part_named_by_filename_star_alone_is_a_field() {
     assert_eq!(matched(FORM, &body), [STRICT, FIELD_Q]);
 }
 
-/// GHSA-gvqj-wf68-gqjj: the same with a charset Go's `net/http` ignores.
+/// GHSA-gvqj-wf68-gqjj: the same with a charset Go's `net/http` ignores, which rule 200007 rejects too.
 #[test]
 fn ghsa_gvqj_a_part_named_by_a_non_utf_8_filename_star_is_a_field() {
     let body = one_part("form-data; name=\"q\"; filename*=ISO-8859-2''a.txt", SQLI);
-    assert_eq!(matched(FORM, &body), [STRICT, FIELD_Q]);
+    assert_eq!(matched(FORM, &body), [STRICT, FIELD_Q, CHARSET]);
 }
 
 /// GHSA-8cw8-7vc3-56pv: single quotes, which PHP pairs, hide a `filename` inside a value: a strict error, and the
@@ -238,4 +245,40 @@ fn ghsa_jgq8_fields_past_the_arguments_limit_are_dropped() {
                 --B\r\nContent-Disposition: form-data; name=\"c\"\r\n\r\n3\r\n\
                 --B\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1 union select\r\n--B--\r\n";
     assert_eq!(matched(FORM, body), [BODY_ERROR, LIMIT]);
+}
+
+/// GHSA-r64r-wccr-rx49: a `filename*` in a charset the engine reads as bytes hides the name from `FILES` rules; rule
+/// 200007 of `coraza v3.9.0:coraza.conf-recommended` rejects it over `MULTIPART_FILENAME_CHARSET`
+/// (`internal/bodyprocessors/multipart.go:202-204`).
+#[test]
+fn ghsa_r64r_a_filename_charset_outside_the_allowlist_is_caught() {
+    let disposition = "form-data; name=\"f\"; filename=\"x.txt\"; filename*=ibm037''%89%A7";
+    assert_eq!(matched(FORM, &one_part(disposition, "x")), [CHARSET]);
+    let disposition = "form-data; name=\"f\"; filename=\"x.txt\"; filename*=UTF-8''x.php";
+    assert_eq!(matched(FORM, &one_part(disposition, "x")), [PHP_FILE]);
+}
+
+/// A `filename` inside a quoted part name: one field for Coraza, an upload for a backend that splits the header on
+/// `;` without honouring quotes. Rule 200016 of `coraza v3.9.0:coraza.conf-recommended` rejects it over
+/// `MULTIPART_PART_HEADERS` (`bef516e3`, after GHSA-7cq8-xvrv-qg93's `5af46c07`).
+#[test]
+fn a_filename_inside_the_quoted_part_name_is_caught() {
+    let disposition = "form-data; name=\"a; filename=shell.php; \"";
+    assert_eq!(
+        matched(FORM, &one_part(disposition, "x")),
+        [NAME_HIDES_FILENAME]
+    );
+}
+
+/// The file parts past `SecUploadFileLimit` are still read, and set `MULTIPART_FILE_LIMIT_EXCEEDED` and
+/// `MULTIPART_STRICT_ERROR` (`coraza v3.9.0:internal/bodyprocessors/multipart.go:227-233`).
+#[test]
+fn file_parts_past_the_upload_file_limit_are_a_strict_error() {
+    let part = |name: &str| {
+        format!(
+            "--B\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}.php\"\r\n\r\nx\r\n"
+        )
+    };
+    let body = format!("{}{}{}--B--\r\n", part("a"), part("b"), part("f"));
+    assert_eq!(matched(FORM, &body), [STRICT, PHP_FILE, FILE_LIMIT]);
 }

@@ -922,12 +922,14 @@ fn files_and_part_headers_resolve_empty_without_a_multipart_body() {
     empty_collection(Variable::Files);
     empty_collection(Variable::FilesNames);
     empty_collection(Variable::MultipartPartHeaders);
+    empty_collection(Variable::MultipartFilenameCharset);
 }
 
 #[test]
 fn multipart_scalars_resolve_to_their_defaults_without_a_multipart_body() {
     empty_scalar(Variable::FilesCombinedSize, "0");
     empty_scalar(Variable::MultipartDuplicatePartHeader, "0");
+    empty_scalar(Variable::MultipartFileLimitExceeded, "0");
     empty_scalar(Variable::MultipartInvalidQuoting, "0");
     empty_scalar(Variable::MultipartStrictError, "");
 }
