@@ -100,11 +100,11 @@ pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error
     builder.build()
 }
 
-/// Whether a selector pattern on keys that are `lowered` ignores case: only when Go's `strings.ToLower` changes it
-/// ([`to_lower`]), as Coraza adds `(?i)` only then (`coraza v3.9.0:internal/corazawaf/rule.go:695-701`), so `/\x41/`
-/// never matches a lowercased key.
-pub(crate) fn folds_case(pattern: &str, lowered: bool) -> bool {
-    lowered && matches!(to_lower(pattern), Cow::Owned(_))
+/// Whether a selector pattern ignores case: only when Go's `strings.ToLower` changes it ([`to_lower`]), as Coraza
+/// adds `(?i)` only then (`coraza v3.9.0:internal/corazawaf/rule.go:695-701`), so `/\x41/` never matches a folded
+/// key. Every key the engine selects by pattern is folded: `XML`, whose keys keep their case, takes no pattern (D2).
+pub(crate) fn folds_case(pattern: &str) -> bool {
+    matches!(to_lower(pattern), Cow::Owned(_))
 }
 
 /// What Go's `\s` and `\S` are (`regexp/syntax` `perl_groups.go`: `\s` is `[\t\n\f\r ]`), which a selector keeps
@@ -287,16 +287,13 @@ mod tests {
 
     /// D129: `coraza v3.9.0:internal/corazawaf/rule.go:695-701` adds `(?i)` only to a pattern with a capital.
     #[test]
-    fn a_selector_folds_case_when_its_keys_are_lowered_and_it_holds_a_capital() {
-        assert!(folds_case("^ID_", true));
-        assert!(folds_case("^id_É", true));
-        assert!(!folds_case(r"^\x41", true), "an escaped capital is not one");
-        assert!(!folds_case("^ID_", false));
-        assert!(folds_case("\u{1c5}", true), "a title-case letter lowers");
-        assert!(
-            !folds_case("\u{1c89}", true),
-            "Go's tables do not lower U+1C89"
-        );
+    fn a_selector_folds_case_when_it_holds_a_capital() {
+        assert!(folds_case("^ID_"));
+        assert!(folds_case("^id_É"));
+        assert!(!folds_case(r"^\x41"), "an escaped capital is not one");
+        assert!(!folds_case("^id_"));
+        assert!(folds_case("\u{1c5}"), "a title-case letter lowers");
+        assert!(!folds_case("\u{1c89}"), "Go's tables do not lower U+1C89");
     }
 
     #[test]
