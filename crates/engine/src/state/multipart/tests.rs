@@ -458,3 +458,30 @@ fn only_a_delimiter_line_ending_in_a_bare_line_feed_is_flagged() {
         assert_eq!(parsed.strict_error, strict, "{}", text(line));
     }
 }
+
+/// `multipart_delimiter_scanner.go:37-107`, `multipart_header_folding.go:27-61`: the delimiter and folding scanners
+/// keep 4096 bytes of a line and pass over a longer one. A delimiter line of 4096 bytes after a bare `\n` is flagged;
+/// one of 4097 is passed over, and opens no header block for the folded line after it. After a bare `\n` the reader
+/// (`mime/multipart`) reads both as content, here up to the end of a body cut by the limit.
+#[test]
+fn the_scanners_pass_over_a_line_longer_than_4096_bytes() {
+    let cut = Cut {
+        flagged: true,
+        by_integration: false,
+    };
+    for (length, strict) in [(4096, true), (4097, false)] {
+        // `length` bytes, `\r` included.
+        let mut line = b"--B".to_vec();
+        line.resize(length - 1, b' ');
+        line.push(b'\r');
+        let mut body = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n".to_vec();
+        body.extend_from_slice(&line);
+        body.push(b'\n');
+        if !strict {
+            body.extend_from_slice(b" folded\r\n");
+        }
+        let parsed = read(&body, FORM, cut);
+        assert_eq!(parsed.error, None, "{length}");
+        assert_eq!(parsed.strict_error, strict, "{length}");
+    }
+}
