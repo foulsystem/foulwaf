@@ -357,6 +357,23 @@ SecRule ARGS "@rx ^(a+)(b+)$" "id:7,phase:2,pass,capture,severity:CRITICAL,tag:'
     assert_eq!(rule.log_data, b"ARGS:Name=aabbb aabbb bbb");
 }
 
+/// A rule whose `msg` reads `TX` expands it when it matches, before a later setup `SecAction` runs: the setup
+/// pre-evaluation (D54) must not move that `SecAction` ahead of it (`coraza v3.9.0:internal/corazawaf/rule.go:346-353`).
+#[test]
+fn a_harmless_rules_msg_reads_tx_before_the_setup_rules() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_METHOD "@rx ." "id:1,phase:1,pass,log,msg:'a=%{tx.a}',logdata:'b=%{tx.a}'"
+SecAction "id:2,phase:1,pass,nolog,setvar:tx.a=5"
+"#,
+        "/",
+    );
+    let rule = verdict.matched_rules.first().expect("matched");
+    assert_eq!(rule.msg, b"a=");
+    assert_eq!(rule.log_data, b"b=");
+}
+
 /// A transformation runs before the operator, and `MATCHED_VAR` is what the operator saw (`transaction.go:628-660`).
 #[test]
 fn the_operator_sees_the_transformed_value() {
