@@ -291,3 +291,28 @@ fn a_long_line_is_not_flagged_before_the_reader_takes_in_its_last_byte() {
     assert_eq!(parsed.error, None);
     assert!(!parsed.strict_error);
 }
+
+/// `multipart.go:687-689`, `:866-869`: `=?` and a later `?=`, backslashes aside, is an encoded word; the `?` of the
+/// first is not the one of the second.
+#[test]
+fn an_encoded_word_makes_a_disposition_malformed() {
+    for (name, encoded) in [
+        (&br"=?a?="[..], true),
+        (br"=\?a?\=", true),
+        (br"=?=?=", true),
+        (br"=?=", false),
+        (br"a?=b=?c", false),
+        (br"=?ab", false),
+        (br"ab?=", false),
+    ] {
+        let mut disposition = b"form-data; name=\"".to_vec();
+        disposition.extend_from_slice(name);
+        disposition.push(b'"');
+        assert_eq!(
+            disposition::origin(&disposition).malformed,
+            encoded,
+            "{}",
+            text(name)
+        );
+    }
+}
