@@ -61,7 +61,8 @@ fn pair(name: &str, value: &str) -> (String, String) {
 fn form<'s>(snapshot: &'s Snapshot, body: &[u8]) -> Collections<'s> {
     let mut c = collections(snapshot, on());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    c.write_body(body).expect("under the limit");
+    c.write_body(body, Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     c
 }
@@ -115,7 +116,8 @@ fn the_argument_limit_cuts_the_body_arguments_and_is_a_body_error() {
     let mut c = collections(&snap, on());
     c.argument_limit = NonZeroUsize::new(2).expect("a non-zero limit");
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    c.write_body(b"a=1&b=2&c=3").expect("under the limit");
+    c.write_body(b"a=1&b=2&c=3", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
     assert_eq!(scalar(&c, Variable::ArgumentsLimitReached), "1");
@@ -134,7 +136,8 @@ fn the_argument_limit_the_query_reached_is_no_body_error() {
     c.argument_limit = NonZeroUsize::new(2).expect("a non-zero limit");
     c.request_line(b"POST", b"/?a=1&b=2&c=3", b"HTTP/1.1");
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    c.write_body(b"p=1").expect("under the limit");
+    c.write_body(b"p=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(post(&c), [pair("p", "1")]);
     assert_eq!(scalar(&c, Variable::ArgumentsLimitReached), "1");
@@ -151,7 +154,8 @@ fn the_content_type_selects_the_processor_whatever_its_case_and_parameters() {
         b"content-type",
         b"  Application/X-WWW-Form-Urlencoded; charset=UTF-8",
     );
-    c.write_body(b"a=1").expect("under the limit");
+    c.write_body(b"a=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "URLENCODED");
     assert_eq!(post(&c), [pair("a", "1")]);
@@ -164,7 +168,8 @@ fn a_body_without_a_processor_is_not_parsed() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"text/plain");
-    c.write_body(b"a=1").expect("under the limit");
+    c.write_body(b"a=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(post(&c), []);
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
@@ -180,7 +185,8 @@ fn forcing_the_body_variable_names_urlencoded_only_when_no_processor_is_named() 
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"text/plain");
     c.force_body_variable(true);
-    c.write_body(b"a=1&b=2").expect("under the limit");
+    c.write_body(b"a=1&b=2", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "URLENCODED");
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
@@ -188,7 +194,8 @@ fn forcing_the_body_variable_names_urlencoded_only_when_no_processor_is_named() 
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=x");
     c.force_body_variable(true);
-    c.write_body(b"a=1").expect("under the limit");
+    c.write_body(b"a=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "MULTIPART");
     assert_eq!(post(&c), []);
@@ -201,7 +208,8 @@ fn the_ctl_form_names_the_processor() {
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"application/json");
     c.set_body_processor("urlencoded");
-    c.write_body(b"a=1").expect("under the limit");
+    c.write_body(b"a=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "URLENCODED");
     assert_eq!(post(&c), [pair("a", "1")]);
@@ -212,7 +220,8 @@ fn the_ctl_form_names_the_processor() {
 fn json<'s>(snapshot: &'s Snapshot, config: BodyConfig, body: &[u8]) -> Collections<'s> {
     let mut c = collections(snapshot, config);
     c.set_body_processor("JSON");
-    c.write_body(body).expect("under the limit");
+    c.write_body(body, Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     c
 }
@@ -265,8 +274,10 @@ fn json_cut_by_the_integration_has_its_prefix_and_no_body_error() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.set_body_processor("JSON");
-    c.write_body(br#"{"a":1,"b":[2"#).expect("under the limit");
-    c.mark_body_truncated(100).expect("under the limit");
+    c.write_body(br#"{"a":1,"b":[2"#, Partial::AsWritten)
+        .expect("under the limit");
+    c.mark_body_truncated(100, Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(
         post(&c),
@@ -291,8 +302,10 @@ fn json_cut_by_the_integration_still_fails_past_the_depth_limit() {
     };
     let mut c = collections(&snap, config);
     c.set_body_processor("JSON");
-    c.write_body(b"[[[").expect("under the limit");
-    c.mark_body_truncated(100).expect("under the limit");
+    c.write_body(b"[[[", Partial::AsWritten)
+        .expect("under the limit");
+    c.mark_body_truncated(100, Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
     assert_eq!(
@@ -310,6 +323,7 @@ fn a_multipart_body_fills_its_own_collections_and_not_request_body() {
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
     c.write_body(
         b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\n\r\nhello\r\n--B--\r\n",
+        Partial::AsWritten,
     )
     .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
@@ -343,6 +357,7 @@ fn a_multipart_body_that_fails_sets_the_error_and_keeps_what_was_read() {
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
     c.write_body(
         b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nbad\r\n\r\n",
+        Partial::AsWritten,
     )
     .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
@@ -370,7 +385,7 @@ fn an_xml_body_fills_the_xml_collection_and_nothing_else() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.set_body_processor("XML");
-    c.write_body(b"<a x=\"1\">hi<b y='2'> there </b></a>")
+    c.write_body(b"<a x=\"1\">hi<b y='2'> there </b></a>", Partial::AsWritten)
         .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(
@@ -396,7 +411,8 @@ fn an_xml_read_past_the_deadline_keeps_nothing() {
     let mut c = collections(&snap, on());
     c.set_body_processor("XML");
     let body = format!("<r>{}</r>", "<a>x</a>".repeat(STEPS * 4));
-    c.write_body(body.as_bytes()).expect("under the limit");
+    c.write_body(body.as_bytes(), Partial::AsWritten)
+        .expect("under the limit");
     let mut deadline = Deadline::new(Some(Instant::now()));
     c.process_body(&mut deadline);
     assert!(deadline.passed());
@@ -412,7 +428,8 @@ fn a_json_walk_past_the_deadline_keeps_nothing() {
     c.argument_limit = NonZeroUsize::new(STEPS * 8).expect("a non-zero limit");
     c.set_body_processor("JSON");
     let body = format!("[{}0]", "0,".repeat(STEPS * 4));
-    c.write_body(body.as_bytes()).expect("under the limit");
+    c.write_body(body.as_bytes(), Partial::AsWritten)
+        .expect("under the limit");
     let mut deadline = Deadline::new(Some(Instant::now()));
     c.process_body(&mut deadline);
     assert!(deadline.passed());
@@ -427,7 +444,7 @@ fn a_malformed_xml_body_is_a_body_error_and_keeps_nothing() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.set_body_processor("XML");
-    c.write_body(b"<a x=\"1\">hi</b></a>")
+    c.write_body(b"<a x=\"1\">hi</b></a>", Partial::AsWritten)
         .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(xml_entries(&c), []);
@@ -446,8 +463,10 @@ fn an_xml_body_cut_by_the_integration_reports_only_what_the_prefix_gets_wrong() 
     let run = |body: &[u8]| {
         let mut c = collections(&snap, on());
         c.set_body_processor("XML");
-        c.write_body(body).expect("under the limit");
-        c.mark_body_truncated(100).expect("under the limit");
+        c.write_body(body, Partial::AsWritten)
+            .expect("under the limit");
+        c.mark_body_truncated(100, Partial::AsWritten)
+            .expect("under the limit");
         c.process_body(&mut Deadline::new(None));
         (xml_entries(&c), scalar(&c, Variable::ReqbodyError))
     };
@@ -463,7 +482,8 @@ fn an_unknown_processor_is_a_body_error_with_coraza_s_message() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.set_body_processor("foo");
-    c.write_body(b"a=1").expect("under the limit");
+    c.write_body(b"a=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
     assert_eq!(
@@ -479,7 +499,7 @@ fn nothing_is_kept_or_parsed_without_request_body_access() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, BodyConfig::default());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    c.write_body(b"a=1").expect("not kept");
+    c.write_body(b"a=1", Partial::AsWritten).expect("not kept");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(post(&c), []);
     assert_eq!(scalar(&c, Variable::RequestBody), "");
@@ -502,11 +522,11 @@ fn an_empty_body_is_not_parsed_and_names_no_processor_under_force() {
 fn reject_refuses_the_chunk_that_reaches_the_limit_and_every_later_one() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(5, LimitAction::Reject));
-    assert_eq!(c.write_body(b"a=1&"), Ok(()));
+    assert_eq!(c.write_body(b"a=1&", Partial::AsWritten), Ok(()));
     assert_eq!(scalar(&c, Variable::InboundDataError), "");
-    assert_eq!(c.write_body(b"b"), Err(OverLimit));
+    assert_eq!(c.write_body(b"b", Partial::AsWritten), Err(OverLimit));
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
-    assert_eq!(c.write_body(b""), Err(OverLimit));
+    assert_eq!(c.write_body(b"", Partial::AsWritten), Err(OverLimit));
     assert_eq!(c.body.buffer, b"a=1&");
 }
 
@@ -515,9 +535,9 @@ fn reject_refuses_the_chunk_that_reaches_the_limit_and_every_later_one() {
 fn a_body_of_exactly_the_limit_is_rejected() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(3, LimitAction::Reject));
-    assert_eq!(c.write_body(b"a=1"), Err(OverLimit));
+    assert_eq!(c.write_body(b"a=1", Partial::AsWritten), Err(OverLimit));
     let mut c = collections(&snap, limited(4, LimitAction::Reject));
-    assert_eq!(c.write_body(b"a=1"), Ok(()));
+    assert_eq!(c.write_body(b"a=1", Partial::AsWritten), Ok(()));
 }
 
 /// `ProcessPartial`: what fits is kept and parsed, the rest dropped, `INBOUND_DATA_ERROR` set, no error raised
@@ -527,8 +547,8 @@ fn process_partial_keeps_what_fits_and_parses_it() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(7, LimitAction::ProcessPartial));
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    assert_eq!(c.write_body(b"a=1&b=2&c=3"), Ok(()));
-    assert_eq!(c.write_body(b"&d=4"), Ok(()));
+    assert_eq!(c.write_body(b"a=1&b=2&c=3", Partial::AsWritten), Ok(()));
+    assert_eq!(c.write_body(b"&d=4", Partial::AsWritten), Ok(()));
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
@@ -543,8 +563,10 @@ fn a_truncated_body_sets_inbound_data_error_and_no_body_error() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    c.write_body(b"a=1&b=%4").expect("under the limit");
-    c.mark_body_truncated(100).expect("under the limit");
+    c.write_body(b"a=1&b=%4", Partial::AsWritten)
+        .expect("under the limit");
+    c.mark_body_truncated(100, Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
@@ -557,7 +579,7 @@ fn a_truncated_body_sets_inbound_data_error_and_no_body_error() {
 fn a_truncated_body_without_request_body_access_sets_no_flag() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, BodyConfig::default());
-    assert_eq!(c.mark_body_truncated(u64::MAX), Ok(()));
+    assert_eq!(c.mark_body_truncated(u64::MAX, Partial::AsWritten), Ok(()));
     assert_eq!(scalar(&c, Variable::InboundDataError), "");
 }
 
@@ -568,11 +590,20 @@ fn a_truncated_body_whose_size_reaches_the_limit_under_reject_is_refused() {
     let snap = Snapshot::new();
     for (sent, refused) in [(9, false), (10, true), (11, true), (u64::MAX, true)] {
         let mut c = collections(&snap, limited(10, LimitAction::Reject));
-        c.write_body(b"abc").expect("under the limit");
+        c.write_body(b"abc", Partial::AsWritten)
+            .expect("under the limit");
         let expected = if refused { Err(OverLimit) } else { Ok(()) };
-        assert_eq!(c.mark_body_truncated(sent), expected, "{sent}");
+        assert_eq!(
+            c.mark_body_truncated(sent, Partial::AsWritten),
+            expected,
+            "{sent}"
+        );
         assert_eq!(scalar(&c, Variable::InboundDataError), "1", "{sent}");
-        assert_eq!(c.write_body(b"d").is_err(), refused, "{sent}");
+        assert_eq!(
+            c.write_body(b"d", Partial::AsWritten).is_err(),
+            refused,
+            "{sent}"
+        );
     }
 }
 
@@ -581,8 +612,11 @@ fn a_truncated_body_whose_size_reaches_the_limit_under_reject_is_refused() {
 fn a_refused_body_stays_refused_when_it_is_reported_truncated() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(10, LimitAction::Reject));
-    assert_eq!(c.write_body(b"0123456789"), Err(OverLimit));
-    assert_eq!(c.mark_body_truncated(1), Err(OverLimit));
+    assert_eq!(
+        c.write_body(b"0123456789", Partial::AsWritten),
+        Err(OverLimit)
+    );
+    assert_eq!(c.mark_body_truncated(1, Partial::AsWritten), Err(OverLimit));
 }
 
 /// `ProcessPartial` keeps what fits and refuses nothing: a size past the limit only sets the flag.
@@ -590,10 +624,11 @@ fn a_refused_body_stays_refused_when_it_is_reported_truncated() {
 fn a_truncated_body_past_the_limit_under_process_partial_only_sets_the_flag() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(10, LimitAction::ProcessPartial));
-    c.write_body(b"abc").expect("under the limit");
-    assert_eq!(c.mark_body_truncated(u64::MAX), Ok(()));
+    c.write_body(b"abc", Partial::AsWritten)
+        .expect("under the limit");
+    assert_eq!(c.mark_body_truncated(u64::MAX, Partial::AsWritten), Ok(()));
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
-    assert_eq!(c.write_body(b"d"), Ok(()));
+    assert_eq!(c.write_body(b"d", Partial::AsWritten), Ok(()));
 }
 
 /// `ProcessPartial` with a body of exactly the limit: `>=` flags it, the whole body fits and is kept, and the next
@@ -603,12 +638,27 @@ fn process_partial_keeps_a_body_of_exactly_the_limit_and_drops_the_next_chunk() 
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(7, LimitAction::ProcessPartial));
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    assert_eq!(c.write_body(b"a=1&b=2"), Ok(()));
+    assert_eq!(c.write_body(b"a=1&b=2", Partial::AsWritten), Ok(()));
     assert_eq!(scalar(&c, Variable::InboundDataError), "1");
-    assert_eq!(c.write_body(b"&c=3"), Ok(()));
+    assert_eq!(c.write_body(b"&c=3", Partial::AsWritten), Ok(()));
     c.process_body(&mut Deadline::new(None));
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
     assert_eq!(scalar(&c, Variable::RequestBody), "a=1&b=2");
+}
+
+/// D135: `DetectionOnly` forces `ProcessPartial` over the `Reject` written: the chunk that reaches the limit is kept up to
+/// it, and neither it nor a size past the limit is refused (`coraza v3.9.0:waf.go:120-133`, `internal/corazawaf/
+/// transaction.go:1248-1255`).
+#[test]
+fn forced_process_partial_keeps_what_fits_under_reject_and_refuses_nothing() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, limited(7, LimitAction::Reject));
+    c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
+    assert_eq!(c.write_body(b"a=1&b=2&c=3", Partial::Forced), Ok(()));
+    assert_eq!(c.mark_body_truncated(u64::MAX, Partial::Forced), Ok(()));
+    assert_eq!(scalar(&c, Variable::InboundDataError), "1");
+    c.process_body(&mut Deadline::new(None));
+    assert_eq!(post(&c), [pair("a", "1"), pair("b", "2")]);
 }
 
 /// Chunks under the limit add up to one body, with no flag.
@@ -617,8 +667,8 @@ fn chunks_under_the_limit_make_one_body() {
     let snap = Snapshot::new();
     let mut c = collections(&snap, limited(100, LimitAction::Reject));
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    assert_eq!(c.write_body(b"a=1&b="), Ok(()));
-    assert_eq!(c.write_body(b"2&c=3"), Ok(()));
+    assert_eq!(c.write_body(b"a=1&b=", Partial::AsWritten), Ok(()));
+    assert_eq!(c.write_body(b"2&c=3", Partial::AsWritten), Ok(()));
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::InboundDataError), "");
     assert_eq!(post(&c), [pair("a", "1"), pair("b", "2"), pair("c", "3")]);
@@ -641,7 +691,8 @@ fn the_first_content_type_header_wins() {
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"text/plain");
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
-    c.write_body(b"a=1").expect("under the limit");
+    c.write_body(b"a=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(scalar(&c, Variable::ReqbodyProcessor), "");
     assert_eq!(post(&c), []);
@@ -649,7 +700,8 @@ fn the_first_content_type_header_wins() {
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.add_header(b"content-type", b"text/plain");
-    c.write_body(b"a=1").expect("under the limit");
+    c.write_body(b"a=1", Partial::AsWritten)
+        .expect("under the limit");
     c.process_body(&mut Deadline::new(None));
     assert_eq!(post(&c), [pair("a", "1")]);
 }
@@ -692,7 +744,8 @@ mod properties {
         at.sort_unstable();
         let mut start = 0;
         for end in at.into_iter().chain([body.len()]) {
-            c.write_body(&body[start..end]).expect("under the limit");
+            c.write_body(&body[start..end], Partial::AsWritten)
+                .expect("under the limit");
             start = end;
         }
         c.process_body(&mut Deadline::new(None));
