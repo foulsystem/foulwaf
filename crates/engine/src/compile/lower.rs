@@ -12,7 +12,7 @@ use super::ir::{
     Disposition, Effect, Link, Matcher, NumericOperator, Op, RuleSelector,
     Selector as TargetSelector, SetVar as SetVarOp, Site, Target, TextOperator,
 };
-use super::regexes::Flavor;
+use super::regexes::{Flavor, folds_case};
 use super::tables::Tables;
 use crate::operator::{ByteRange, PhraseSet};
 use crate::program::{CompileError, Resolver};
@@ -156,7 +156,7 @@ impl Lowering<'_> {
         let selector = target
             .selector
             .as_ref()
-            .map(|selector| selector_of(target.variable, selector, Origin::Ctl, site, self.tables))
+            .map(|selector| selector_of(target.variable, selector, site, self.tables))
             .transpose()?;
         Ok(Effect::RemoveTarget {
             rules,
@@ -327,7 +327,7 @@ fn targets(
         let selector = reference
             .selector
             .as_ref()
-            .map(|selector| selector_of(reference.variable, selector, Origin::Rule, site, tables))
+            .map(|selector| selector_of(reference.variable, selector, site, tables))
             .transpose()?;
         targets.push((
             Target {
@@ -346,7 +346,7 @@ fn targets(
                 site,
             ));
         };
-        let exception = selector_of(reference.variable, selector, Origin::Rule, site, tables)?;
+        let exception = selector_of(reference.variable, selector, site, tables)?;
         for (target, exceptions) in &mut targets {
             if target.variable == reference.variable {
                 exceptions.push(exception.clone());
@@ -362,23 +362,11 @@ fn targets(
         .collect())
 }
 
-/// Where a selector was written.
-#[derive(Clone, Copy)]
-enum Origin {
-    /// A variable of a rule: `ARGS:/^id_/`, `!ARGS:id`.
-    Rule,
-    /// The target of `ctl:ruleRemoveTarget*`. Coraza compiles its pattern as written, with no case folding, and
-    /// runs it on the lowercased key (`ctl.go:425-436`, `transaction.go:684-695`), so `ARGS:/^JSON_/` never
-    /// matches there, and neither does it here (D64).
-    Ctl,
-}
-
-/// A key is lowercased, except `XML` paths (D7); a pattern of a rule compiles case-insensitively where keys are
-/// lowercased, and one of a `ctl` does not.
+/// A key is lowercased, except `XML` paths (D7); a pattern, of a rule or of a `ctl`, ignores case where keys are
+/// lowercased and it holds a capital (D129).
 fn selector_of(
     variable: Variable,
     selector: &Selector,
-    origin: Origin,
     site: &Site,
     tables: &mut Tables,
 ) -> Result<TargetSelector, CompileError> {
@@ -389,7 +377,7 @@ fn selector_of(
         Selector::Regex(pattern) => TargetSelector::Regex(tables.regexes.intern(
             pattern,
             Flavor::Selector {
-                case_insensitive: lowered && matches!(origin, Origin::Rule),
+                case_insensitive: folds_case(pattern, lowered),
             },
             site,
         )?),

@@ -1074,19 +1074,32 @@ SecRule ARGS "@contains evil" "id:3,phase:2,pass,msg:'ARGS'"
     assert_eq!(ids(&run(rules, "/?a=evil")), [2]);
 }
 
-/// A selector of a `ctl` regex is compiled as written, with no case folding, and runs on the lowercased key
-/// (`ctl.go:425-436`, `transaction.go:684-695`): an upper-case pattern never matches a key (D64).
+/// A selector of a `ctl` regex ignores case on a lowercased key when it holds a capital, and its dot matches a
+/// newline, as a rule's does (`coraza v3.9.0:internal/actions/ctl.go:437-439`, D64, D129).
 #[test]
-fn ctl_rule_remove_target_regex_key_is_case_sensitive_on_the_lowercased_key() {
+fn ctl_rule_remove_target_regex_key_folds_case_and_is_dot_all() {
     let rules = r#"
 SecRuleEngine On
 SecRule REQUEST_URI "@contains /" "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=2;ARGS:/^JSON_/"
-SecRule REQUEST_URI "@contains /" "id:3,phase:1,pass,nolog,ctl:ruleRemoveTargetById=4;ARGS:/^json_/"
+SecRule REQUEST_URI "@contains /" "id:3,phase:1,pass,nolog,ctl:ruleRemoveTargetById=4;ARGS:/^a.b$/"
 SecRule ARGS "@contains evil" "id:2,phase:2,pass,msg:'upper-case pattern'"
-SecRule ARGS "@contains evil" "id:4,phase:2,pass,msg:'lower-case pattern'"
+SecRule ARGS "@contains evil" "id:4,phase:2,pass,msg:'dot'"
 "#;
-    assert_eq!(ids(&run(rules, "/?JSON_x=evil")), [2]);
-    assert_eq!(ids(&run(rules, "/?json_x=evil")), [2]);
+    assert_eq!(ids(&run(rules, "/?JSON_x=evil")), [4]);
+    assert_eq!(ids(&run(rules, "/?json_x=evil")), [4]);
+    assert_eq!(ids(&run(rules, "/?a%0Ab=evil")), [2]);
+}
+
+/// A rule's regex selector and exception match a newline with a dot (`coraza v3.9.0:internal/corazawaf/rule.go:788-793`,
+/// D129).
+#[test]
+fn a_rule_regex_selector_is_dot_all() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS:/^a.b$/ "@contains evil" "id:1,phase:2,pass,msg:'selector'"
+SecRule ARGS|!ARGS:/^a.b$/ "@contains evil" "id:2,phase:2,pass,msg:'exception'"
+"#;
+    assert_eq!(ids(&run(rules, "/?a%0Ab=evil")), [1]);
 }
 
 /// A rule that is removed is not run at all, so it does not empty `MATCHED_VARS` (`rulegroup.go:206-218`, before
