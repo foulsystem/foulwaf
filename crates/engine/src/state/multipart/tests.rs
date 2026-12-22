@@ -434,3 +434,27 @@ fn a_filename_continuation_is_the_other_reading_of_the_file_name() {
         }
     );
 }
+
+/// `multipart.go:505-548`: to `lineEndings` a delimiter line has at most two dashes after the boundary and no dash
+/// after a blank, and one ending in `\n` alone beside `\r\n` lines is a strict error (`:338-349`). After a bare `\n`
+/// the reader (`mime/multipart`) reads such a line as content, here up to the end of a body cut by the limit.
+#[test]
+fn only_a_delimiter_line_ending_in_a_bare_line_feed_is_flagged() {
+    let cut = Cut {
+        flagged: true,
+        by_integration: false,
+    };
+    for (line, strict) in [
+        (&b"--B--"[..], true),
+        (b"--B---", false),
+        (b"--Bxx", false),
+        (b"--B --", false),
+    ] {
+        let mut body = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n".to_vec();
+        body.extend_from_slice(line);
+        body.push(b'\n');
+        let parsed = read(&body, FORM, cut);
+        assert_eq!(parsed.error, None, "{}", text(line));
+        assert_eq!(parsed.strict_error, strict, "{}", text(line));
+    }
+}
