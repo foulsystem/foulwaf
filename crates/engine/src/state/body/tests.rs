@@ -12,9 +12,6 @@ use crate::transaction::Connection;
 fn collections(snapshot: &Snapshot, config: BodyConfig) -> Collections<'_> {
     let connection = Connection {
         client_addr: "192.0.2.1".parse().expect("an address"),
-        client_port: 51000,
-        server_addr: "198.51.100.7".parse().expect("an address"),
-        server_port: 80,
     };
     let limit = NonZeroUsize::new(1000).expect("a non-zero limit");
     let mut c = Collections::new(snapshot, &connection, limit);

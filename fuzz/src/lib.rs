@@ -424,9 +424,6 @@ pub fn multipart(data: &[u8]) {
 /// The client of every fuzz transaction.
 const CLIENT: Connection = Connection {
     client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-    client_port: 40_000,
-    server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-    server_port: 80,
 };
 
 /// The program of `rules`, compiled on first use; `None` when it does not compile, which skips every input (the smoke

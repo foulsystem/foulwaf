@@ -51,9 +51,6 @@ fn program() -> Program {
 fn connection() -> Connection {
     Connection {
         client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        client_port: 40_000,
-        server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        server_port: 80,
     }
 }
 

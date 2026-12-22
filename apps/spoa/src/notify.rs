@@ -136,9 +136,7 @@ struct Parts<'a> {
     app: Option<&'a str>,
     id: Option<&'a str>,
     src_ip: Option<IpAddr>,
-    dst_ip: Option<IpAddr>,
     src_port: Option<u16>,
-    dst_port: Option<u16>,
     method: Option<&'a [u8]>,
     url: Option<&'a [u8]>,
     path: Option<&'a [u8]>,
@@ -165,9 +163,10 @@ impl<'a> Parts<'a> {
             "app" => self.app = value.map(|value| string("app", value)).transpose()?,
             "id" => self.id = value.map(|value| string("id", value)).transpose()?,
             "src-ip" => self.src_ip = value.map(|value| address("src-ip", value)).transpose()?,
-            "dst-ip" => self.dst_ip = value.map(|value| address("dst-ip", value)).transpose()?,
+            // Checked as before (D100), then dropped: the engine has no use for the server's end (D142).
+            "dst-ip" => drop(value.map(|value| address("dst-ip", value)).transpose()?),
             "src-port" => self.src_port = value.map(|value| port("src-port", value)).transpose()?,
-            "dst-port" => self.dst_port = value.map(|value| port("dst-port", value)).transpose()?,
+            "dst-port" => drop(value.map(|value| port("dst-port", value)).transpose()?),
             "method" => self.method = value.map(|value| bytes("method", value)).transpose()?,
             "url" => self.url = value.map(|value| bytes("url", value)).transpose()?,
             "path" => self.path = value.map(|value| bytes("path", value)).transpose()?,
@@ -194,10 +193,8 @@ impl<'a> Parts<'a> {
             id: request_id(self.id, ids),
             connection: Connection {
                 client_addr: self.src_ip.unwrap_or(UNSPECIFIED),
-                client_port: self.src_port.unwrap_or_default(),
-                server_addr: self.dst_ip.unwrap_or(UNSPECIFIED),
-                server_port: self.dst_port.unwrap_or_default(),
             },
+            client_port: self.src_port.unwrap_or_default(),
             method: self.method.unwrap_or_default().to_vec(),
             uri: target(self.url, self.path, self.query),
             proto: match self.version {
@@ -390,12 +387,7 @@ mod tests {
             request.connection.client_addr,
             IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
         );
-        assert_eq!(request.connection.client_port, 51234);
-        assert_eq!(
-            request.connection.server_addr,
-            IpAddr::V6(Ipv6Addr::LOCALHOST)
-        );
-        assert_eq!(request.connection.server_port, 443);
+        assert_eq!(request.client_port, 51234);
         assert_eq!(request.method, b"POST");
         assert_eq!(request.uri, b"/a?b=c");
         assert_eq!(request.proto, b"HTTP/1.1");
@@ -463,8 +455,7 @@ mod tests {
         let request = ok(&arguments);
         assert_eq!(request.application.as_deref(), Some("blog"));
         assert_eq!(request.id, "unique-1");
-        assert_eq!(request.connection.client_port, 51234);
-        assert_eq!(request.connection.server_port, 443);
+        assert_eq!(request.client_port, 51234);
         assert_eq!(request.method, b"POST");
         assert_eq!(request.uri, b"/a?b=c");
         assert_eq!(request.proto, b"HTTP/1.1");
@@ -563,10 +554,6 @@ mod tests {
             ("dst-ip", Data::Ipv4(Ipv4Addr::new(10, 0, 0, 2))),
         ]);
         assert_eq!(request.connection.client_addr, IpAddr::V6(v6));
-        assert_eq!(
-            request.connection.server_addr,
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))
-        );
     }
 
     /// HAProxy sends INT64; the specification has four integer types, and a port is any of them.
@@ -579,15 +566,9 @@ mod tests {
             Data::Uint64(8080),
         ] {
             let request = ok(&[("src-port", port), ("dst-port", port)]);
-            assert_eq!(request.connection.client_port, 8080);
-            assert_eq!(request.connection.server_port, 8080);
+            assert_eq!(request.client_port, 8080);
         }
-        assert_eq!(
-            ok(&[("src-port", Data::Int64(65535))])
-                .connection
-                .client_port,
-            65535
-        );
+        assert_eq!(ok(&[("src-port", Data::Int64(65535))]).client_port, 65535);
     }
 
     #[test]
@@ -613,9 +594,7 @@ mod tests {
             ok(&[("src-ip", Data::Null), ("dst-port", Data::Null)]),
         ] {
             assert_eq!(request.connection.client_addr, UNSPECIFIED);
-            assert_eq!(request.connection.server_addr, UNSPECIFIED);
-            assert_eq!(request.connection.client_port, 0);
-            assert_eq!(request.connection.server_port, 0);
+            assert_eq!(request.client_port, 0);
         }
     }
 

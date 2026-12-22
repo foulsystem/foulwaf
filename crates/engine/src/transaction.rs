@@ -12,17 +12,11 @@ use crate::state::{Partial, State};
 
 pub use crate::seclang::{RuleEngine, Severity};
 
-/// The two ends of the connection a request arrived on.
+/// The client a request arrived from.
 #[derive(Clone, Copy, Debug)]
 pub struct Connection {
     /// The client's address (`REMOTE_ADDR`).
     pub client_addr: IpAddr,
-    /// The client's port (`REMOTE_PORT`).
-    pub client_port: u16,
-    /// The address the client connected to (`SERVER_ADDR`).
-    pub server_addr: IpAddr,
-    /// The port the client connected to (`SERVER_PORT`).
-    pub server_port: u16,
 }
 
 /// The phase that produced an [`Interruption`].

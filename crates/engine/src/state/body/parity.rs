@@ -324,9 +324,6 @@ fn ours(case: &Case) -> Ours {
     let mut transaction = program.transaction(
         Connection {
             client_addr: "192.0.2.1".parse().expect("an address"),
-            client_port: 51000,
-            server_addr: "198.51.100.7".parse().expect("an address"),
-            server_port: 80,
         },
         None,
     );

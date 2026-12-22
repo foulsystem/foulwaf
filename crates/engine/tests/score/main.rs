@@ -54,9 +54,6 @@ const SHOWN_ENV: &str = "FOULWAF_SCORE_SHOWN";
 /// The connection the oracle's runs have: the wire carries none (`oracle/harness/score.go`).
 const CLIENT: Connection = Connection {
     client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-    client_port: 40_000,
-    server_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-    server_port: 80,
 };
 
 /// The oracle's profile, in the engine's terms: `oracle/harness/score.go` loads `coraza.conf-recommended`'s request
