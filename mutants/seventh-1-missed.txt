@@ -1,0 +1,25 @@
+crates/engine/src/compile/exclusions.rs:123:5: replace replaces -> bool with false
+crates/engine/src/compile/exclusions.rs:147:5: replace name -> &'static str with ""
+crates/engine/src/compile/exclusions.rs:147:5: replace name -> &'static str with "xyzzy"
+crates/engine/src/compile/exclusions.rs:148:9: delete match arm Action::Id(_) in name
+crates/engine/src/compile/exclusions.rs:149:9: delete match arm Action::Phase(_) in name
+crates/engine/src/compile/lower.rs:387:31: replace match guard lowered with true in selector_of
+crates/engine/src/compile/setup.rs:102:21: delete match arm Matcher::Numeric{operand, ..} | Matcher::Text{operand, ..} in harmless
+crates/engine/src/compile/setup.rs:168:26: replace |= with &= in values
+crates/engine/src/compile/setup.rs:206:46: replace >= with < in matches
+crates/engine/src/compile/setup.rs:207:46: replace > with < in matches
+crates/engine/src/compile/setup.rs:207:46: replace > with == in matches
+crates/engine/src/compile/setup.rs:207:46: replace > with >= in matches
+crates/engine/src/compile/setup.rs:208:46: replace < with <= in matches
+crates/engine/src/compile/setup.rs:208:46: replace < with == in matches
+crates/engine/src/compile/setup.rs:208:46: replace < with > in matches
+crates/engine/src/eval/link.rs:54:19: replace && with || in eval
+crates/engine/src/seclang/action.rs:244:9: delete match arm "0" | "emergency" in severity
+crates/engine/src/seclang/action.rs:245:9: delete match arm "1" | "alert" in severity
+crates/engine/src/seclang/action.rs:250:9: delete match arm "6" | "info" in severity
+crates/engine/src/seclang/action.rs:251:9: delete match arm "7" | "debug" in severity
+crates/engine/src/seclang/action.rs:287:17: delete match arm (_, Some(subtract)) in set_var
+crates/engine/src/seclang/directive.rs:176:56: replace && with || in rule
+crates/engine/src/seclang/template.rs:71:28: replace || with && in Macro::parse
+crates/engine/src/seclang/variable.rs:325:28: replace != with == in selector_len
+crates/engine/src/seclang/variable.rs:334:37: replace == with != in selector_len
