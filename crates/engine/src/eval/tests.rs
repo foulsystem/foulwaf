@@ -1444,6 +1444,76 @@ SecRule &ARGS_GET "@eq 1" "chain, id:7102, log, phase:1"
     assert_eq!(ids(&verdict), [7101, 7102]);
 }
 
+/// `coraza v3.9.0:testing/engine/operator_trailing_blank.go`: an operator that compares its operand as text keeps the
+/// operand's trailing blank (`5e7aec69`).
+#[test]
+fn a_text_operand_keeps_its_trailing_blank() {
+    let rules = "SecRuleEngine On\n\
+SecRule ARGS:v \"@streq foo \" \"id:846,phase:2,pass,log\"\n\
+SecRule ARGS:w \"@within .asa .bak .sql \" \"id:847,phase:2,pass,log\"\n\
+SecRule ARGS:h \"!@beginsWith Bearer \" \"id:848,phase:2,pass,log\"\n";
+    let rows: [(&str, &[u32]); 5] = [
+        ("/?v=foo%20", &[846]),
+        ("/?v=foo", &[]),
+        ("/?w=.sql%20", &[847]),
+        ("/?h=Bearerx", &[848]),
+        ("/?h=Bearer%20x", &[]),
+    ];
+    for (uri, want) in rows {
+        assert_eq!(ids(&run_request(rules, "GET", uri, &[])), want, "{uri}");
+    }
+}
+
+/// `coraza v3.9.0:testing/engine/operator_leading_blank.go`: blanks after an optional `!` and before `@name` are not
+/// a pattern; a blank before `!` leaves a pattern for `@rx` (`6adf2817`).
+#[test]
+fn blanks_before_the_operator_name_are_dropped() {
+    let rules = "SecRuleEngine On\n\
+SecRule ARGS:a \" @streq foo\" \"id:849,phase:2,pass,log\"\n\
+SecRule ARGS:b \"! @beginsWith /admin\" \"id:850,phase:2,pass,log\"\n\
+SecRule ARGS:c \"\t@beginsWith /admin\" \"id:851,phase:2,pass,log\"\n\
+SecRule ARGS:d \" !@within GET POST\" \"id:852,phase:2,pass,log\"\n";
+    let rows: [(&str, &[u32]); 6] = [
+        ("/?a=foo", &[849]),
+        ("/?a=%40streq%20foo", &[]),
+        ("/?b=/other", &[850]),
+        ("/?b=/admin", &[]),
+        ("/?c=/admin/x", &[851]),
+        ("/?d=PUT", &[]),
+    ];
+    for (uri, want) in rows {
+        assert_eq!(ids(&run_request(rules, "GET", uri, &[])), want, "{uri}");
+    }
+}
+
+/// `coraza v3.9.0:testing/engine/variable_key_slash.go` and `variable_key_quoted.go`: a slash inside a key is
+/// literal, and the quotes of `ARGS:'key'` are not part of the key (`5e7aec69`).
+#[test]
+fn a_key_may_hold_a_slash_or_be_quoted() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS:redirect/url "@contains attackA" "id:825,phase:2,log,deny,status:403"
+SecRule ARGS|!ARGS:q/x "@contains attackB" "id:826,phase:2,log,deny,status:403"
+SecRule ARGS_NAMES|ARGS:a/b|REQUEST_COOKIES "@contains attackC" "id:827,phase:2,log,deny,status:403"
+SecRule ARGS:'Password' "@contains attack" "id:835,phase:2,deny,status:403,log"
+SecRule ARGS:'Token'|ARGS:'unused' "@contains attack" "id:836,phase:2,deny,status:403,log"
+"#;
+    let rows: [(&str, &[u32]); 7] = [
+        ("/?redirect/url=attackA", &[825]),
+        ("/?xredirecturx=attackA", &[]),
+        ("/?query=attackB", &[826]),
+        ("/?q/x=attackB", &[]),
+        ("/?Password=attack", &[835]),
+        ("/?Token=attack", &[836]),
+        ("/?other=attack", &[]),
+    ];
+    for (uri, want) in rows {
+        assert_eq!(ids(&run_request(rules, "GET", uri, &[])), want, "{uri}");
+    }
+    let cookie = run_request(rules, "GET", "/?x=1", &[("Cookie", "sid=attackC")]);
+    assert_eq!(ids(&cookie), [827]);
+}
+
 /// `8fae0d03`: an `@rx` writes its ninth group to `TX:9`.
 #[test]
 fn rx_captures_group_9() {
