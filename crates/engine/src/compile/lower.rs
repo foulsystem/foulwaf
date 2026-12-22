@@ -66,7 +66,6 @@ impl Lowering<'_> {
         let mut msg = None;
         let mut log_data = None;
         let mut tags = Vec::new();
-        let mut ver = None;
         let mut skip_after = None;
         if let Some(starter) = links.first() {
             // A rule's own actions come after the defaults it inherits, so they win; `block` is the rule asking for
@@ -83,9 +82,9 @@ impl Lowering<'_> {
                     Action::Msg(template) => msg = Some(self.tables.template(template)),
                     Action::LogData(template) => log_data = Some(self.tables.template(template)),
                     Action::Tag(tag) => tags.push(tag.as_str().into()),
-                    Action::Ver(text) => ver = Some(text.as_str().into()),
                     Action::SkipAfter(name) => skip_after = Some(name.as_str().into()),
                     Action::Block
+                    | Action::Ver(_)
                     | Action::AuditLog
                     | Action::NoAuditLog
                     | Action::Id(_)
@@ -118,7 +117,6 @@ impl Lowering<'_> {
                 msg,
                 log_data,
                 tags: tags.into_boxed_slice(),
-                ver,
             },
             skip_after,
         })
@@ -218,7 +216,6 @@ impl Lowering<'_> {
             }
         }
         Ok(Link {
-            site,
             targets,
             negated: operator.negated,
             matcher,
@@ -264,7 +261,7 @@ impl Lowering<'_> {
             Operator::DetectXss => Matcher::DetectXss,
             Operator::IpMatch(_)
             | Operator::ValidateUtf8Encoding
-            | Operator::ValidateUrlEncoding => Matcher::Deferred(operator.clone()),
+            | Operator::ValidateUrlEncoding => Matcher::Deferred,
         })
     }
 

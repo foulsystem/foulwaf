@@ -84,7 +84,7 @@ impl Matcher {
             | Self::Pm(_)
             | Self::DetectSqli
             | Self::DetectXss
-            | Self::Deferred(_) => None,
+            | Self::Deferred => None,
         }
     }
 
@@ -123,7 +123,7 @@ impl Matcher {
                 }
                 found
             }
-            Self::Deferred(_) => false,
+            Self::Deferred => false,
         }
     }
 }
@@ -167,7 +167,7 @@ impl Bound<'_> {
     /// An operator not implemented yet ([`Matcher::Deferred`]) never matches, `!` or not: a negated one that matched
     /// everything would fire every rule the profile guards with it before the operator exists to say otherwise.
     pub(crate) fn matches<'v>(&self, value: &'v [u8], captures: &mut Captures<'v>) -> bool {
-        if matches!(self.link.matcher, Matcher::Deferred(_)) {
+        if matches!(self.link.matcher, Matcher::Deferred) {
             return false;
         }
         let captures = self.link.capture.then_some(captures);

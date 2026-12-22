@@ -8,10 +8,10 @@ use regex::bytes::Regex;
 use super::expand::stub::{Stub, literal, template, tx};
 use super::*;
 use crate::compile::ir::{
-    NumericOperator, RegexId, Site, TemplateId, TextOperator, TransformationChainId,
+    NumericOperator, RegexId, TemplateId, TextOperator, TransformationChainId,
 };
 use crate::compile::regexes::{Flavor, build};
-use crate::seclang::{Operator, Template};
+use crate::seclang::Template;
 
 fn tables(templates: Vec<Template>, patterns: &[&str]) -> TableParts {
     TableParts {
@@ -27,10 +27,6 @@ fn tables(templates: Vec<Template>, patterns: &[&str]) -> TableParts {
 
 fn link(matcher: Matcher, negated: bool, capture: bool) -> Link {
     Link {
-        site: Site {
-            file: Arc::from("t.conf"),
-            line: 1,
-        },
         targets: Box::default(),
         negated,
         matcher,
@@ -162,12 +158,7 @@ fn always_matches_and_the_deferred_operators_do_not_yet() {
     let tables = tables(vec![], &[]);
     let none = Stub::default();
     assert!(run(&Matcher::Always, b"", &tables, &none));
-    assert!(!run(
-        &Matcher::Deferred(Operator::ValidateUtf8Encoding),
-        b"\xff",
-        &tables,
-        &none
-    ));
+    assert!(!run(&Matcher::Deferred, b"\xff", &tables, &none));
 }
 
 /// `coraza v3.9.0:internal/operators/detect_sqli.go:64-70`: a match writes the fingerprint to `TX:0`; no match leaves

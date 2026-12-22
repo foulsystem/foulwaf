@@ -8,7 +8,7 @@ use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
 use crate::operator::{ByteRange, PhraseSet};
-use crate::seclang::{Ctl, IdRange, Operator, RuleId, RulePhase, Severity, Variable};
+use crate::seclang::{Ctl, IdRange, RuleId, RulePhase, Severity, Variable};
 
 /// Where a rule or one of its chain links was written, for errors and logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +55,6 @@ pub(crate) struct Op {
     pub(crate) msg: Option<TemplateId>,
     pub(crate) log_data: Option<TemplateId>,
     pub(crate) tags: Box<[Box<str>]>,
-    pub(crate) ver: Option<Box<str>>,
 }
 
 /// What a matching rule does to the request: `pass` continues, `deny` interrupts.
@@ -68,7 +67,6 @@ pub(crate) enum Disposition {
 /// One `SecRule` of a chain.
 #[derive(Debug)]
 pub(crate) struct Link {
-    pub(crate) site: Site,
     pub(crate) targets: Box<[Target]>,
     /// The operator is negated (`!@rx`).
     pub(crate) negated: bool,
@@ -109,6 +107,10 @@ pub(crate) enum Matcher {
         regex: RegexId,
         /// A literal every match must contain, for a prefilter to test before the regex runs (D46). Always `None`
         /// until the prefilter lands; the seam exists so an op already knows its requirement.
+        #[expect(
+            dead_code,
+            reason = "D10's prefilter would read it; no profile has asked for one (D33)"
+        )]
         required_literal: Option<Box<[u8]>>,
     },
     /// `@eq`, `@ge`, `@gt`, `@lt`: the value is compared with the expanded operand.
@@ -132,8 +134,8 @@ pub(crate) enum Matcher {
     DetectSqli,
     /// `@detectXSS`: libinjection on the value, a verdict only (D11).
     DetectXss,
-    /// An operator a later milestone evaluates (M1), kept as parsed.
-    Deferred(Operator),
+    /// An operator not built yet (`@ipMatch`, `@validateUtf8Encoding`, `@validateUrlEncoding`): it never matches.
+    Deferred,
 }
 
 /// The numeric operators of the CRS profile. The value is the left side: `@gt 5` matches values above 5.

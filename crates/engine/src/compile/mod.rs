@@ -45,6 +45,10 @@ pub(crate) struct Compiled {
     /// The `TX` collection after the setup rules ran, keys lowercase (D9).
     pub(crate) initial_tx: Snapshot,
     pub(crate) settings: Settings,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the tests' golden counts read it")
+    )]
     pub(crate) stats: Stats,
 }
 
@@ -167,7 +171,7 @@ impl Settings {
 /// 1 GiB, the largest `SecRequestBodyLimit` (`waf.go:472`).
 const MAX_BODY_LIMIT: usize = 1_073_741_824;
 
-/// What a compile counted, for the startup log and for the tests' golden snapshot.
+/// What a compile counted, for the tests' golden counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Stats {
     /// Ops per phase, after the setup rules left the program.
