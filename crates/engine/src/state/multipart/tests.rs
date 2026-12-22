@@ -22,6 +22,10 @@ fn read(body: &[u8], content_type: &[u8], cut: Cut) -> Parsed {
     super::read(body, content_type, cut, NO_LIMIT)
 }
 
+fn origin(content_disposition: &[u8]) -> disposition::Origin {
+    disposition::read(content_disposition).1
+}
+
 fn parse(body: &[u8]) -> Parsed {
     read(body, FORM, NOT_CUT)
 }
@@ -342,12 +346,7 @@ fn an_encoded_word_makes_a_disposition_malformed() {
         let mut disposition = b"form-data; name=\"".to_vec();
         disposition.extend_from_slice(name);
         disposition.push(b'"');
-        assert_eq!(
-            disposition::origin(&disposition).malformed,
-            encoded,
-            "{}",
-            text(name)
-        );
+        assert_eq!(origin(&disposition).malformed, encoded, "{}", text(name));
     }
 }
 
@@ -364,7 +363,7 @@ fn loose_parameter_spacing_beside_a_file_name_makes_a_disposition_malformed() {
         (b"form-data; name=\"f\";filename=\"a\"", true),
     ] {
         assert_eq!(
-            disposition::origin(disposition).malformed,
+            origin(disposition).malformed,
             loose,
             "{}",
             text(disposition)
@@ -375,8 +374,8 @@ fn loose_parameter_spacing_beside_a_file_name_makes_a_disposition_malformed() {
 /// `multipart.go:698-700`, `:1082-1095`: white space right after the `=` of `name` makes a disposition malformed.
 #[test]
 fn a_space_after_name_equals_makes_a_disposition_malformed() {
-    assert!(disposition::origin(b"form-data; name= \"a\"").malformed);
-    assert!(!disposition::origin(b"form-data; name=\"a\"").malformed);
+    assert!(origin(b"form-data; name= \"a\"").malformed);
+    assert!(!origin(b"form-data; name=\"a\"").malformed);
 }
 
 /// `multipart.go:830-839`, `:846-862`: a `%` that is no escape, or a decoded byte the charset does not allow, makes
@@ -394,12 +393,7 @@ fn a_filename_star_outside_its_charset_makes_a_disposition_malformed() {
     ] {
         let mut disposition = b"form-data; name=\"f\"; filename=\"b\"; filename*=".to_vec();
         disposition.extend_from_slice(value);
-        assert_eq!(
-            disposition::origin(&disposition).malformed,
-            outside,
-            "{}",
-            text(value)
-        );
+        assert_eq!(origin(&disposition).malformed, outside, "{}", text(value));
     }
 }
 
@@ -415,7 +409,7 @@ fn an_empty_filename_star_is_a_field_too_in_a_charset_go_decodes() {
         let mut disposition = b"form-data; name=\"f\"; filename=\"a.txt\"; filename*=".to_vec();
         disposition.extend_from_slice(charset);
         disposition.extend_from_slice(b"''");
-        let origin = disposition::origin(&disposition);
+        let origin = origin(&disposition);
         assert_eq!(origin.also_field, also_field, "{}", text(charset));
         assert!(origin.malformed);
     }
@@ -426,7 +420,7 @@ fn an_empty_filename_star_is_a_field_too_in_a_charset_go_decodes() {
 #[test]
 fn a_filename_star_without_its_quotes_leaves_the_plain_file_name() {
     assert_eq!(
-        disposition::origin(b"form-data; name=\"f\"; filename=\"a.txt\"; filename*=a.txt"),
+        origin(b"form-data; name=\"f\"; filename=\"a.txt\"; filename*=a.txt"),
         disposition::Origin {
             filename: b"a.txt".to_vec(),
             malformed: true,
@@ -434,7 +428,7 @@ fn a_filename_star_without_its_quotes_leaves_the_plain_file_name() {
         }
     );
     assert_eq!(
-        disposition::origin(b"form-data; name=\"f\"; filename*=a.txt"),
+        origin(b"form-data; name=\"f\"; filename*=a.txt"),
         disposition::Origin {
             malformed: true,
             not_file: true,
@@ -448,7 +442,7 @@ fn a_filename_star_without_its_quotes_leaves_the_plain_file_name() {
 #[test]
 fn a_filename_continuation_is_the_other_reading_of_the_file_name() {
     assert_eq!(
-        disposition::origin(b"form-data; name=\"f\"; filename=\"a.txt\"; filename*0=\"b.txt\""),
+        origin(b"form-data; name=\"f\"; filename=\"a.txt\"; filename*0=\"b.txt\""),
         disposition::Origin {
             filename: b"a.txt".to_vec(),
             alt_filename: b"b.txt".to_vec(),
@@ -457,9 +451,7 @@ fn a_filename_continuation_is_the_other_reading_of_the_file_name() {
         }
     );
     assert_eq!(
-        disposition::origin(
-            b"form-data; name=\"f\"; filename=\"a.txt\"; filename*0*=iso-8859-1''b.txt"
-        ),
+        origin(b"form-data; name=\"f\"; filename=\"a.txt\"; filename*0*=iso-8859-1''b.txt"),
         disposition::Origin {
             filename: b"a.txt".to_vec(),
             malformed: true,

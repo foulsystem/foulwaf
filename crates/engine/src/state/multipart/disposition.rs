@@ -11,13 +11,17 @@ use super::params::{
 use crate::state::gostr::{trim_unicode, trim_unicode_start};
 use crate::transform::Transformation;
 
-/// `Part.FormName()`: the `name` of a `form-data` disposition, and empty for any other, or for one that does not
+/// `Part.FormName()` and [`origin`], from one parse of the disposition (D143).
+///
+/// The form name is the `name` of a `form-data` disposition, and empty for any other, or for one that does not
 /// parse.
-pub(super) fn form_name(content_disposition: &[u8]) -> Vec<u8> {
-    match media::parse(content_disposition) {
-        Ok(parsed) if parsed.kind == b"form-data" => parsed.param(b"name").to_vec(),
+pub(super) fn read(content_disposition: &[u8]) -> (Vec<u8>, Origin) {
+    let parsed = media::parse(content_disposition);
+    let name = match &parsed {
+        Ok(media) if media.kind == b"form-data" => media.param(b"name").to_vec(),
         _ => Vec::new(),
-    }
+    };
+    (name, origin(content_disposition, parsed))
 }
 
 /// What `originFileName` finds (`filenameFields`, `multipart.go:577-631`). `language` is no variable of the profile
@@ -234,9 +238,9 @@ fn has_bytes_outside_charset(charset: &[u8], value: &[u8]) -> bool {
 }
 
 /// `originFileName`: the file names of a part, with what other parsers may read differently in its disposition.
-pub(super) fn origin(content_disposition: &[u8]) -> Origin {
+fn origin(content_disposition: &[u8], parsed: Result<media::Media, media::Error>) -> Origin {
     let mut found = Origin::default();
-    let Ok(parsed) = media::parse(content_disposition) else {
+    let Ok(parsed) = parsed else {
         // No disposition at all is no file name; one that is there and does not parse is worth a flag.
         if !content_disposition.is_empty() {
             found.malformed = true;
