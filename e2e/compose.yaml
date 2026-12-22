@@ -4,14 +4,14 @@
 name: foulwaf-e2e
 
 services:
-  # The static release binary of `just musl <arch>-unknown-linux-musl build`, alone in an image.
+  # The release image (D138) of the binary of `just musl <arch>-unknown-linux-musl build`, for the machine's platform.
+  # The Containerfile's path is relative to the context.
   agent:
     build:
-      context: ../target/musl/${FOULWAF_MUSL_TARGET:?}
-      dockerfile_inline: |
-        FROM scratch
-        COPY foulwaf-spoa /foulwaf-spoa
-        ENTRYPOINT ["/foulwaf-spoa"]
+      context: ../target/musl
+      dockerfile: ../../apps/spoa/Containerfile
+      args:
+        PREFIX: ""
     command: [--config, /foulwaf/e2e/foulwaf.yaml]
     user: ${E2E_USER:?}
     volumes:

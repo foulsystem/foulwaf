@@ -49,7 +49,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** one source of truth per fact, readable by humans and coding agents.
 - **Revisit when:** the decisions outgrow one file per topic.
 
-## D27: CI grows with the code (amended by D49, D72, D74, D75, D94)
+## D27: CI grows with the code (amended by D49, D72, D74, D75, D94, D138)
 
 - **Decision:** CI is added in this order:
   1. now: the shared workflows of `spnngl/.github` at `@main` (commits, workflow lint, secrets, Renovate config), with the hardening rules of `.github/AGENTS.md`;
@@ -103,7 +103,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured (2026-12-16, `docs/research/linker.md`, aarch64 musl):** a test binary relinks 21–29% faster (about 45 ms); the full test build of 25 binaries does not change beyond its noise. `just musl` passes its release checks with mold on aarch64, and CI's `musl` jobs on both targets.
 - **Revisit when:** a full test build gets slower with mold than lld would be, as on speculaire's 68 binaries (`experiments/linker/bench.sh` measures both), or an Alpine bump breaks mold's aarch64 static-pie.
 
-## D49: Linux on x86_64 and aarch64 only (amends D23, D27, D33)
+## D49: Linux on x86_64 and aarch64 only (amends D23, D27, D33; amended by D138)
 
 - **Decision:** foulwaf targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, nothing else: no glibc build ships. Releases ship static binaries for both (D27, D47), CI builds and tests both targets on runners of each architecture, and `e2e/` and `bench/` (D23, D33) run on both. Code may use Linux-only APIs without a fallback (D47's `prctl`). Other operating systems and architectures are neither tested nor supported.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
@@ -215,7 +215,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the `foulsystem` organisation has one member and the `main` ruleset requires neither an approval nor a code owner's review (D76), so the file enforced nothing. It only made GitHub request the maintainer's review on every pull request someone else opens, Renovate's included. An outside contributor's pull request still notifies the maintainer, who administers and watches the repository.
 - **Revisit when:** a second maintainer, and with it a ruleset that requires a code owner's review.
 
-## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76)
+## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138)
 
 - **Decision:**
   - The shared workflows come from `foulsystem/.github` at `@main`, no longer from `spnngl/.github` (D27's stage 1). `commit-check.yml`, `lint-workflows.yml`, `betterleaks.yml` and `renovate-config.yml` call the reusable workflow of their name; the first, second and fourth were `commit.yml`, `lint.yml` and `renovate.yml`. `.github/zizmor.yml` lets `foulsystem/*` through at a branch ref.
@@ -275,3 +275,20 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the image is the latest upstream release, built from its tag and smoke-tested, the same version on every runner and every machine; Ubuntu's package is whatever the runner's release ships. The image is not run as the job's container: it is `scratch`, with no shell and no `ld.so`, and our test binaries link glibc dynamically. A static client would run there, but Valgrind's preloads load through `ld.so`, so memcheck and DHAT would see none of its heap.
 - **Cost:** the flavor's `default.supp` is made for Debian trixie's glibc, and the runner's is newer: an error inside `ld.so` or libc would need a `--suppressions` file.
 - **Revisit when:** such errors appear (run the job in a `debian:trixie-slim` container instead), or the tests run musl binaries (D49), which take the `-musl` flavor.
+
+## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94)
+
+- **Decision:** `.github/workflows/release.yml` is D27's stage 5, two calls to `foulsystem/.github` at `@main` (D94):
+  - **Trigger:** a pushed `v<version>` tag. The organisation's rulesets (`foulsystem/meta` `rulesets.tf`) let only the maintainer create one and nobody move or delete it. A pull request that changes the workflow, the Containerfile, the justfile or the Cargo files runs both calls without publishing. The first release is `v0.1.0`, the `version` of `[workspace.package]`.
+  - **Binaries:** `release-rust.yml` runs `just musl-build <target>` on a runner of each architecture (D49), with no cross-compiler and no emulator, and publishes the GitHub release: one archive per target with the binary, LICENSE, NOTICE and README, each with an SPDX SBOM read from the binary's `cargo auditable` list, a cosign keyless signature and SLSA build provenance, and `SHA256SUMS`. `just musl` builds with `cargo auditable` and fails unless the binary carries the list.
+  - **Image:** `build-image.yml` builds `ghcr.io/foulsystem/foulwaf:<tag>`, one index for linux/amd64 and linux/arm64, from `apps/spoa/Containerfile` and the binaries `release-rust.yml` built in the same run (its `artifacts` input): `FROM scratch`, the binary alone at `/usr/bin/foulwaf-spoa`, run as `65534:65534`; no shell, no CA certificates. It attests provenance and an SBOM per platform, signs with cosign, and tags only when its scan finds no fixable Critical vulnerability. The tag is the git tag: no `latest`, no `<major>.<minor>`. `e2e/compose.yaml` builds its agent from the same Containerfile.
+  - **Egress:** both builds block to the shared workflows' endpoints and those `release.yml` lists.
+- **Because:**
+  - D139's rollout deploys an image; publishing one saves each deployment its own build and gives it a digest to pin.
+  - D27 takes the shared workflows first: their signer is the shared workflow (SLSA Build Level 3), and their verification commands are the organisation's.
+  - The image holds the archives' binaries: a release is one build per architecture, run on its own architecture, where an emulator would hide a wrong build.
+  - A static-PIE binary needs nothing else in its image (D49), and the agent opens no TLS connection, so `scratch` has no package to flag and no shell for an attacker.
+  - A version tag never moves, so a tag and its digest always agree.
+- **Cost:** a release needs both runner architectures and Sigstore up. Deployments bump the version by hand. Installing cargo-auditable adds a build of it to a cold `just musl`. Nothing checks that the binary's version is the tag's.
+- **Measured (2026-12-22, aarch64, Docker Desktop):** `just musl aarch64-unknown-linux-musl build` passes its checks with the `cargo auditable` list; syft 1.58.0 reads 207 packages from it; the image runs `--version` as `65534:65534` and has no `/bin/sh`.
+- **Revisit when:** the agent makes an outbound TLS call (CA certificates), another target ships, or the shared workflows change their contract.

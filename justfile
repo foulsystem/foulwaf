@@ -26,6 +26,9 @@ nightly := "nightly-2026-11-17"
 rapx_nightly := "nightly-2026-10-26"
 rapx_rev := "8d9d0a2f0389f48891b9e8bd3321a70a932e2e90"
 
+# cargo-auditable, which `just musl` builds with (D138), bumped by hand: the shared Renovate preset reads no justfile.
+cargo_auditable := "0.7.8"
+
 # List recipes.
 default:
     @just --list
@@ -119,12 +122,16 @@ haproxy-check:
     docker run --rm -v "$(pwd)/apps/spoa/haproxy:/usr/local/etc/haproxy:ro" "haproxy:${version}" \
         haproxy -dW -c -f /usr/local/etc/haproxy/haproxy.cfg
 
+# Build and verify the release binary of a target, without the tests: release.yml's recipe (D138).
+musl-build target: (musl target "build")
+
 # Build, test and verify the static-PIE musl release binary of a target, in a `rust:<channel>-alpine` container on a
 # runner (or a machine) of that architecture, as musl.md of rs-coding asks (D49), linked by mold through
 # `.cargo/mold-cc` (D48). The workspace is mounted read-only at `/src`, which `.cargo/config.toml` remaps. The volumes
 # foulwaf-registry and foulwaf-musl-<arch> keep the registry and the build. The recipe fails unless the binary is
 # static-pie, has no INTERP and no NEEDED entry, uses mimalloc (D47), carries no path of the build machine, and runs.
-# cargo-auditable joins the build with release.yml (D27 stage 5). `mode` `build` skips the tests, for `just e2e`.
+# `cargo auditable` embeds the dependency list the release's SBOMs are read from (D138); the volume keeps the tool,
+# under /target/tools. `mode` `build` skips the tests, for `just e2e` and `just musl-build`.
 # Build the binary into target/musl/<target>/foulwaf-spoa: just musl aarch64-unknown-linux-musl
 musl target mode="test":
     #!/usr/bin/env bash
@@ -141,7 +148,8 @@ musl target mode="test":
     docker run --rm -v "$(pwd):/src:ro" -w /src -v "$(pwd)/target/musl/{{ target }}:/out" \
         -v foulwaf-registry:/usr/local/cargo/registry -v "foulwaf-musl-{{ arch() }}:/target" \
         -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_TARGET="{{ target }}" -e RUSTUP_TOOLCHAIN="{{ channel }}" \
-        -e SOURCE_DATE_EPOCH=0 -e MODE="{{ mode }}" "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
+        -e SOURCE_DATE_EPOCH=0 -e MODE="{{ mode }}" -e CARGO_AUDITABLE="{{ cargo_auditable }}" \
+        "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
         sh -euc '
             apk add --quiet --no-cache mold file binutils git
             # The runner uid owns the workspace and git runs as root here: without this, every
@@ -149,13 +157,15 @@ musl target mode="test":
             # worktree, whose `.git` points outside the mount, git run in `/src` fails before it reads the option.
             git -C / config --global --add safe.directory "*"
             if [ "$MODE" = test ]; then cargo test --workspace --locked; fi
-            cargo build --release --locked -p foulwaf-spoa
+            cargo install --locked --quiet --root /target/tools "cargo-auditable@$CARGO_AUDITABLE"
+            PATH="/target/tools/bin:$PATH" cargo auditable build --release --locked -p foulwaf-spoa
             bin=/out/foulwaf-spoa
             cp "/target/$CARGO_BUILD_TARGET/release/foulwaf-spoa" "$bin"
             fail() { echo "musl: $1" >&2; exit 1; }
             file "$bin" | tee /dev/stderr | grep -q "static-pie linked" || fail "not static-pie"
             if readelf -d "$bin" | grep -q NEEDED; then fail "the binary has a NEEDED entry"; fi
             if readelf -l "$bin" | grep -q INTERP; then fail "the binary has an INTERP header"; fi
+            readelf -S "$bin" | grep -q "\.dep-v0" || fail "no cargo-auditable list in the binary"
             strings "$bin" | grep -q mimalloc || fail "no mimalloc in the binary"
             # A path starts a string or follows a non-path byte: the embedded CRS data holds `usr/home/user/lighttpd`.
             if strings "$bin" | grep -qE "(^|[^[:alnum:]_./-])(/usr/local/cargo|/home/|/Users/)"; then
@@ -181,7 +191,7 @@ e2e *args: (musl arch() + "-unknown-linux-musl" "build")
     }
     pin HAPROXY_VERSION .github/workflows/haproxy.yml
     pin GO_FTW_VERSION .github/workflows/e2e.yml
-    export FOULWAF_MUSL_TARGET="{{ arch() }}-unknown-linux-musl" E2E_USER="$(id -u):$(id -g)"
+    export E2E_USER="$(id -u):$(id -g)"
     out=target/e2e
     rm -rf "$out"
     mkdir -p "$out/logs"
