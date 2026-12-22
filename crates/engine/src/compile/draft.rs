@@ -69,7 +69,6 @@ pub(super) struct Defaults {
     pub(super) disposition: Disposition,
     pub(super) status: Option<NonZeroU16>,
     pub(super) log: bool,
-    pub(super) audit_log: bool,
 }
 
 /// The default of a phase no `SecDefaultAction` names: `log,auditlog,pass`, in every phase
@@ -78,7 +77,6 @@ const BUILT_IN_DEFAULT: Defaults = Defaults {
     disposition: Disposition::Pass,
     status: None,
     log: true,
-    audit_log: true,
 };
 
 /// An exclusion directive, applied to the rules loaded before it (see [`super::exclusions`]).
@@ -302,7 +300,6 @@ fn default_action(actions: &[Action], site: &Site) -> Result<(RulePhase, Default
         disposition: Disposition::Pass,
         status: None,
         log: false,
-        audit_log: false,
     };
     for action in actions {
         match action {
@@ -312,8 +309,8 @@ fn default_action(actions: &[Action], site: &Site) -> Result<(RulePhase, Default
             Action::Status(status) => merged.status = Some(*status),
             Action::Log => merged.log = true,
             Action::NoLog => merged.log = false,
-            Action::AuditLog => merged.audit_log = true,
-            Action::NoAuditLog => merged.audit_log = false,
+            // Accepted, never read: the audit log is the runtime's (D58).
+            Action::AuditLog | Action::NoAuditLog => {}
             _ => {
                 return Err(invalid(
                     "SecDefaultAction takes only phase, pass, deny, status, log, nolog, auditlog and noauditlog",

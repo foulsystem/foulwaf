@@ -313,7 +313,7 @@ fn the_built_in_default_applies_without_a_directive() {
         panic!("one op")
     };
     assert_eq!(op.disposition, Disposition::Pass);
-    assert!(op.log && op.audit_log);
+    assert!(op.log);
 }
 
 /// `coraza v3.9.0:internal/seclang/rule_parser_test.go:212-233` (`TestDefaultActionsForPhase2`): every phase has the
@@ -331,7 +331,7 @@ fn every_phase_has_the_built_in_default() {
             panic!("one op in phase {phase}")
         };
         let want = op.id.0 != 3;
-        assert_eq!((op.log, op.audit_log), (want, want), "rule {}", op.id.0);
+        assert_eq!(op.log, want, "rule {}", op.id.0);
     }
 }
 

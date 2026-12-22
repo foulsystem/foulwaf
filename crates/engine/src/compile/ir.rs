@@ -51,7 +51,6 @@ pub(crate) struct Op {
     /// forward only; landing on the list's length ends the phase.
     pub(crate) skip: Option<NonZeroUsize>,
     pub(crate) log: bool,
-    pub(crate) audit_log: bool,
     pub(crate) severity: Option<Severity>,
     pub(crate) msg: Option<TemplateId>,
     pub(crate) log_data: Option<TemplateId>,
