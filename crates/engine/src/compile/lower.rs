@@ -17,8 +17,7 @@ use super::tables::Tables;
 use crate::operator::{ByteRange, PhraseSet};
 use crate::program::{CompileError, Resolver};
 use crate::seclang::{
-    Action, Ctl, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, Variable,
-    VariableRef,
+    Action, Ctl, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, VariableRef,
 };
 use crate::transform::to_lower;
 
@@ -157,7 +156,7 @@ impl Lowering<'_> {
         let selector = target
             .selector
             .as_ref()
-            .map(|selector| selector_of(target.variable, selector, site, self.tables))
+            .map(|selector| selector_of(selector, site, self.tables))
             .transpose()?;
         Ok(Effect::RemoveTarget {
             rules,
@@ -328,7 +327,7 @@ fn targets(
         let selector = reference
             .selector
             .as_ref()
-            .map(|selector| selector_of(reference.variable, selector, site, tables))
+            .map(|selector| selector_of(selector, site, tables))
             .transpose()?;
         targets.push((
             Target {
@@ -347,7 +346,7 @@ fn targets(
                 site,
             ));
         };
-        let exception = selector_of(reference.variable, selector, site, tables)?;
+        let exception = selector_of(selector, site, tables)?;
         for (target, exceptions) in &mut targets {
             if target.variable == reference.variable {
                 exceptions.push(exception.clone());
@@ -363,22 +362,19 @@ fn targets(
         .collect())
 }
 
-/// A key is lowercased, except `XML` paths (D7); a pattern, of a rule or of a `ctl`, ignores case where keys are
-/// lowercased and it holds a capital (D129).
+/// A key is folded as Coraza folds it (D129), `XML`'s `/*` and `//@*` included, which no fold changes (D2); a
+/// pattern, of a rule or of a `ctl`, ignores case when it holds a capital (D129).
 fn selector_of(
-    variable: Variable,
     selector: &Selector,
     site: &Site,
     tables: &mut Tables,
 ) -> Result<TargetSelector, CompileError> {
-    let lowered = variable != Variable::Xml;
     Ok(match selector {
-        Selector::Key(key) if lowered => TargetSelector::Key(to_lower(key).into()),
-        Selector::Key(key) => TargetSelector::Key(key.as_str().into()),
+        Selector::Key(key) => TargetSelector::Key(to_lower(key).into()),
         Selector::Regex(pattern) => TargetSelector::Regex(tables.regexes.intern(
             pattern,
             Flavor::Selector {
-                case_insensitive: folds_case(pattern, lowered),
+                case_insensitive: folds_case(pattern),
             },
             site,
         )?),
