@@ -131,8 +131,7 @@ impl Collections<'_> {
                     self.body.truncated = true;
                     return Err(OverLimit);
                 }
-                // `chunk.len() >= room` here, so the `min` never bites: it only keeps the split in range.
-                LimitAction::ProcessPartial => kept = chunk.split_at(room.min(chunk.len())).0,
+                LimitAction::ProcessPartial => kept = chunk.get(..room).unwrap_or(chunk),
             }
         }
         self.body.buffer.extend_from_slice(kept);
@@ -225,17 +224,21 @@ impl Collections<'_> {
             self.set_scalar(Variable::ReqbodyProcessor, Cow::Borrowed(b"URLENCODED"));
             processor = Processor::Urlencoded;
         }
-        let process = match processor {
-            Processor::None => return,
-            Processor::Unknown => return self.fail_body(b"invalid body processor"),
-            Processor::Urlencoded => Self::parse_urlencoded,
-            Processor::Json => Self::parse_json,
-            Processor::Xml => Self::parse_xml,
-            Processor::Multipart => Self::parse_multipart,
-        };
+        match processor {
+            Processor::None => {}
+            Processor::Unknown => self.fail_body(b"invalid body processor"),
+            Processor::Urlencoded => self.run_processor(Self::parse_urlencoded),
+            Processor::Json => self.run_processor(|this| this.parse_json(deadline)),
+            Processor::Xml => self.run_processor(|this| this.parse_xml(deadline)),
+            Processor::Multipart => self.run_processor(Self::parse_multipart),
+        }
+    }
+
+    /// Runs `parse` and records what it did to the argument limit and what it failed with.
+    fn run_processor(&mut self, parse: impl FnOnce(&mut Self) -> Option<Vec<u8>>) {
         let limit_reached_before = self.flag(Variable::ArgumentsLimitReached);
         self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"0"));
-        let failure = process(self, deadline);
+        let failure = parse(self);
         if self.flag(Variable::ArgumentsLimitReached) {
             self.fail_body(b"SecArgumentsLimit exceeded");
         } else if limit_reached_before {
@@ -285,7 +288,7 @@ impl Collections<'_> {
     /// The values are owned, as the body is (D57). It never fails: a `%` that is no escape stays as it is
     /// (`internal/url/url.go:115-147`), so `URLENCODED_ERROR` has no cause here, and the argument limit is the one
     /// cause of `REQBODY_ERROR`.
-    fn parse_urlencoded(&mut self, _deadline: &mut Deadline) -> Option<Vec<u8>> {
+    fn parse_urlencoded(&mut self) -> Option<Vec<u8>> {
         // Taken out of `self` first: the pairs borrow the body, and `self` is borrowed mutably while they are added.
         let body = std::mem::take(&mut self.body.buffer);
         let found = super::target::QueryPairs::parse(&body, self.argument_limit);
@@ -407,13 +410,8 @@ impl Collections<'_> {
     /// On a body the integration cut (D35), a header cut in the middle of its last line is not reported
     /// ([`super::multipart::read`]); the rest of what a cut causes Coraza itself tolerates once `INBOUND_DATA_ERROR`
     /// is set.
-    fn parse_multipart(&mut self, _deadline: &mut Deadline) -> Option<Vec<u8>> {
+    fn parse_multipart(&mut self) -> Option<Vec<u8>> {
         let body = std::mem::take(&mut self.body.buffer);
-        let content_type = self
-            .headers
-            .iter()
-            .find(|entry| entry.folded() == b"content-type")
-            .map_or_default(|entry| entry.value.to_vec());
         let cut = super::multipart::Cut {
             flagged: self.flag(Variable::InboundDataError),
             by_integration: self.body.truncated,
@@ -422,7 +420,13 @@ impl Collections<'_> {
             arguments: self.argument_limit,
             files: self.body.config.upload_file_limit,
         };
-        let parsed = super::multipart::read(&body, &content_type, cut, limits);
+        // The first `Content-Type` the request sent; what `read` gives owns its data, so the header is not copied.
+        let content_type = self
+            .headers
+            .iter()
+            .find(|entry| entry.folded() == b"content-type")
+            .map_or_default(|entry| &*entry.value);
+        let parsed = super::multipart::read(&body, content_type, cut, limits);
         // `addField` files each field under its PHP name too (D124; `coraza v3.9.0:internal/bodyprocessors/
         // multipart.go:373-375`).
         for (name, value) in parsed.fields {
