@@ -410,13 +410,22 @@ const SECOND_RULE: &str = r#"SecRule ARGS "@rx y" "id:2,phase:2,pass""#;
 /// Whether a reload error is the one a test expects.
 type Expected = fn(&LoadError) -> bool;
 
-/// A config in `dir` whose only application is the file `apps/main.yaml`, holding `directives`.
-fn write_application_file(dir: &std::path::Path, directives: &str) -> PathBuf {
+/// A config in `dir` whose only application is the file `apps/main.yaml`, holding `directives`. The poller runs every
+/// `check_interval` when one is given; a test that reloads or polls by hand gives none, or the poller's own reloads
+/// would race with it.
+fn write_application_file(
+    dir: &std::path::Path,
+    directives: &str,
+    check_interval: Option<&str>,
+) -> PathBuf {
+    let reload = check_interval.map_or_else(String::new, |interval| {
+        format!("reload:\n  check_interval: {interval}\n")
+    });
     let path = dir.join("foulwaf.yaml");
     std::fs::create_dir_all(dir.join("apps")).unwrap();
     std::fs::write(
         &path,
-        "bind: 127.0.0.1:9000\nreload:\n  check_interval: 20ms\ndefault_application: main\napplications:\n  - file: apps/main.yaml\n",
+        format!("bind: 127.0.0.1:9000\n{reload}default_application: main\napplications:\n  - file: apps/main.yaml\n"),
     )
     .unwrap();
     std::fs::write(
@@ -485,7 +494,7 @@ fn a_relative_include_in_an_application_file_is_relative_to_that_file() {
 #[test]
 fn an_include_in_an_application_file_that_matches_nothing_fails_to_load() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), &format!("Include rules/*.cof\n{RULE}"));
+    let path = write_application_file(dir.path(), &format!("Include rules/*.cof\n{RULE}"), None);
     let error = crate::loader::load(&ConfigFile::read(&path).unwrap()).unwrap_err();
     assert!(
         matches!(&error, LoadError::IncludeMatchesNothing { application, pattern }
@@ -497,14 +506,14 @@ fn an_include_in_an_application_file_that_matches_nothing_fails_to_load() {
 #[test]
 fn a_reload_re_reads_a_changed_application_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), RULE);
+    let path = write_application_file(dir.path(), RULE, None);
     let (evaluator, seen) = counting();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
     let first = runtime.sha256();
     assert_eq!(rules_served(&runtime, &seen), 1);
 
     // Only the application file changes: the config file is the same bytes.
-    write_application_file(dir.path(), &format!("{RULE}\n{SECOND_RULE}"));
+    write_application_file(dir.path(), &format!("{RULE}\n{SECOND_RULE}"), None);
     let outcome = runtime.reload().unwrap();
     assert!(outcome.changed);
     assert_ne!(outcome.sha256, first);
@@ -516,7 +525,7 @@ fn a_reload_re_reads_a_changed_application_file() {
 #[test]
 fn the_poller_reloads_when_only_an_application_file_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), RULE);
+    let path = write_application_file(dir.path(), RULE, Some("20ms"));
     let (evaluator, seen) = counting();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
     let first = runtime.sha256();
@@ -540,7 +549,7 @@ fn the_poller_reloads_when_only_an_application_file_changes() {
 #[test]
 fn a_reload_with_a_broken_application_file_keeps_the_old_rules() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), RULE);
+    let path = write_application_file(dir.path(), RULE, None);
     let application = dir.path().join("apps/main.yaml");
     let (evaluator, seen) = counting();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
@@ -583,7 +592,7 @@ fn a_reload_with_a_broken_application_file_keeps_the_old_rules() {
 #[test]
 fn the_poller_keeps_the_old_rules_while_an_application_file_is_gone() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), RULE);
+    let path = write_application_file(dir.path(), RULE, Some("20ms"));
     let application = dir.path().join("apps/main.yaml");
     let (evaluator, seen) = counting();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
@@ -599,7 +608,7 @@ fn the_poller_keeps_the_old_rules_while_an_application_file_is_gone() {
     assert_eq!(rules_served(&runtime, &seen), 1);
 
     // The file comes back, changed: the poller loads it.
-    write_application_file(dir.path(), &format!("{RULE}\n{SECOND_RULE}"));
+    write_application_file(dir.path(), &format!("{RULE}\n{SECOND_RULE}"), Some("20ms"));
     let deadline = Instant::now() + WAIT;
     while runtime.sha256() == before && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -618,7 +627,7 @@ fn replace_with_a_device(path: &std::path::Path) {
 #[test]
 fn a_poll_refuses_an_application_file_replaced_by_a_non_regular_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), RULE);
+    let path = write_application_file(dir.path(), RULE, None);
     let (evaluator, seen) = counting();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
     let before = runtime.sha256();
@@ -640,7 +649,7 @@ fn a_poll_refuses_an_application_file_replaced_by_a_non_regular_file() {
 #[test]
 fn a_poll_refuses_a_config_file_replaced_by_a_non_regular_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), RULE);
+    let path = write_application_file(dir.path(), RULE, None);
     let (evaluator, seen) = counting();
     let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
     let before = runtime.sha256();
@@ -659,7 +668,7 @@ fn a_poll_refuses_a_config_file_replaced_by_a_non_regular_file() {
 #[test]
 fn a_poll_refuses_an_included_file_replaced_by_a_non_regular_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), "Include extra.conf");
+    let path = write_application_file(dir.path(), "Include extra.conf", None);
     let included = dir.path().join("apps/extra.conf");
     std::fs::write(&included, format!("{RULE}\n")).unwrap();
     let (evaluator, seen) = counting();
@@ -715,10 +724,10 @@ fn an_application_file_may_be_absolute_or_outside_the_config_directory() {
 #[test]
 fn check_compiles_the_application_files() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write_application_file(dir.path(), RULE);
+    let path = write_application_file(dir.path(), RULE, None);
     assert!(Runtime::check(&ConfigFile::read(&path).unwrap()).is_ok());
 
-    write_application_file(dir.path(), "SecNoSuchDirective");
+    write_application_file(dir.path(), "SecNoSuchDirective", None);
     let error = Runtime::check(&ConfigFile::read(&path).unwrap()).unwrap_err();
     assert!(
         matches!(&error, LoadError::Compile { .. })
