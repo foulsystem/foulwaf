@@ -898,6 +898,17 @@ fn a_missing_pm_file_is_an_error() {
     );
 }
 
+/// `directiveSecArgumentsLimit` refuses a limit of 0 or less (`coraza v3.9.0:internal/seclang/directives.go:2164-2166`).
+#[test]
+fn arguments_limit_zero_is_refused() {
+    let error = build("SecArgumentsLimit 0\n").expect_err("a limit of 0");
+    assert!(
+        matches!(error, CompileError::Invalid { line: 1, .. }),
+        "{error}"
+    );
+    build("SecArgumentsLimit 1\n").expect("compiles");
+}
+
 #[test]
 fn rx_prefilter_is_accepted_and_ignored() {
     build("SecRxPreFilter On\nSecRule ARGS \"@rx a\" \"id:1,phase:2,pass\"\n").expect("compiles");
