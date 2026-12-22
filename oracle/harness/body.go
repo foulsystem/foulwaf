@@ -17,7 +17,7 @@ import (
 // `urlencoded` processor (M0.11): ARGS_POST, the error variables, the
 // limits; XML://@* and XML:/* for the `xml` processor (M1); FILES, FILES_NAMES,
 // MULTIPART_PART_HEADERS and the MULTIPART_* flags for `multipart` (M2).
-// Citations are paths in Coraza v3.8.1+50 (`4e7f9751`).
+// Citations are paths in Coraza v3.9.0 (`c2d25b48`).
 
 // bodyRunner builds one WAF per request: the limit and the action are part
 // of the request, and without CRS a WAF compiles in microseconds.
@@ -28,7 +28,7 @@ func (bodyRunner) run(req protocol.BodyRequest) (protocol.BodyResponse, error) {
 	directives := corazaConf
 	if req.Limit > 0 {
 		// `SecRequestBodyInMemoryLimit` may not exceed the limit
-		// (`internal/corazawaf/waf.go:467-475`).
+		// (`internal/corazawaf/waf.go:476-484`).
 		directives += fmt.Sprintf("SecRequestBodyInMemoryLimit %d\nSecRequestBodyLimit %d\n", req.Limit, req.Limit)
 	}
 	if req.Action != "" {

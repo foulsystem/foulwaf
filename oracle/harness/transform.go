@@ -13,7 +13,7 @@ import (
 )
 
 // Mode A runs Coraza's own transformation code, through a rule. Citations
-// are paths in Coraza v3.8.1+50 (`4e7f9751`).
+// are paths in Coraza v3.9.0 (`c2d25b48`).
 //
 // Coraza keeps its transformations in `internal/transformations`, which a
 // module outside Coraza cannot import, and its public registry only
@@ -25,12 +25,12 @@ import (
 //
 // where `@foulwafCapture` stores the value it is given. That value is what
 // the rule pipeline hands every operator after `t:<name>`: the real
-// transformation, resolved by name at rule load (`internal/actions/t.go:34`).
-// For ARGS_GET the rule runs it through the per-phase cache, `Rule.transformArg`
-// (`internal/corazawaf/rule.go:270`, `:454`); `Rule.executeTransformations`
-// (`rule.go:273`, `:767`) is the uncached branch. Both keep the value as it
-// was before a step that fails (`rule.go:494-499`, `:770-775`); the oracle
-// reports what a rule would see.
+// transformation, resolved by name at rule load (`internal/actions/t.go:37`).
+// For ARGS_GET the rule runs it through the per-phase cache,
+// `Rule.transformArgBudget` (`internal/corazawaf/rule.go:306`, `:510`);
+// `Rule.executeTransformations` (`rule.go:309`, `:917`) is the uncached branch.
+// Both keep the value as it was before a step that fails (`rule.go:551-556`,
+// `:920-925`); the oracle reports what a rule would see.
 
 const (
 	captureOperator = "foulwafcapture"

@@ -41,7 +41,7 @@ func TestBodyUrlencoded(t *testing.T) {
 		{"plus and percent", form, "a=b+c&d=%41", []string{"a=b c", "d=A"}, false},
 		{"no equals", form, "flag&x=1", []string{"flag=", "x=1"}, false},
 		{"duplicates", form, "a=1&a=2", []string{"a=1", "a=2"}, false},
-		// A bad escape keeps its bytes (`internal/url/url.go:100-135`).
+		// A bad escape keeps its bytes (`internal/url/url.go:111-147`).
 		{"bad escape", form, "a=%zz&b=%", []string{"a=%zz", "b=%"}, false},
 		{"parameters", "Application/X-WWW-Form-Urlencoded; charset=utf-8", "a=1", []string{"a=1"}, false},
 		{"other type", "text/plain", "a=1", nil, false},
@@ -68,7 +68,7 @@ func TestBodyLimit(t *testing.T) {
 	if !ok {
 		t.Fatal("not a BodyResponse")
 	}
-	// A body of exactly the limit trips it (`internal/corazawaf/transaction.go:992`).
+	// A body of exactly the limit trips it (`internal/corazawaf/transaction.go:1241`).
 	if resp.Interruption == nil || resp.Interruption.Status != 413 || !resp.InboundDataError {
 		t.Errorf("Reject at the limit: %+v", resp)
 	}
@@ -132,8 +132,8 @@ func TestBodySplit(t *testing.T) {
 
 // A JSON body is chosen by rules 200001 and 200006 and flattened into ARGS_POST
 // (`internal/bodyprocessors/json.go`); a body that is not JSON fails with the
-// four variables of generateRequestBodyError (`transaction.go:1797-1802`) and
-// rule 200002 denies it; past the depth limit it fails too.
+// four variables of generateRequestBodyError (`transaction.go:2169-2173`,
+// `:2182-2196`) and rule 200002 denies it; past the depth limit it fails too.
 func TestBodyJSON(t *testing.T) {
 	h := New("")
 	request := func(contentType, body string, depth, arguments int) protocol.BodyResponse {
@@ -245,7 +245,7 @@ func TestBodyXML(t *testing.T) {
 
 // A multipart body is read into ARGS_POST (fields), FILES, FILES_NAMES,
 // FILES_COMBINED_SIZE and MULTIPART_PART_HEADERS, never into REQUEST_BODY
-// (`internal/bodyprocessors/multipart.go:22-203`); a body that fails the
+// (`internal/bodyprocessors/multipart.go:27-351`); a body that fails the
 // reader sets MULTIPART_STRICT_ERROR and is denied by rule 200003.
 func TestBodyMultipart(t *testing.T) {
 	h := New("")

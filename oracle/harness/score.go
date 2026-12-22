@@ -17,7 +17,7 @@ import (
 
 // Mode B loads CRS at paranoia level 4 and scores serialised requests the
 // way coraza-spoa does. Citations are paths in coraza-spoa v0.9.1+15
-// (`381ab07`) and Coraza v3.8.1+50 (`4e7f9751`).
+// (`381ab07`) and Coraza v3.9.0 (`c2d25b48`).
 
 // Directive order follows Coraza's own CRS test (Coraza
 // `testing/coreruleset/coreruleset_test.go:555-566`): Coraza config, test
@@ -125,7 +125,7 @@ type scorer struct {
 	waf    coraza.WAF
 	// logged collects the ids of rules that matched and log, in match order,
 	// for the transaction in flight. Coraza calls the error callback only for
-	// rules with logging on (`internal/corazawaf/transaction.go:631`), and
+	// rules with logging on (`internal/corazawaf/transaction.go:719`), and
 	// `MatchedRule` has no public accessor for that flag.
 	logged []int
 }
