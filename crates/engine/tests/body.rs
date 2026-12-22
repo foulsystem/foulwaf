@@ -591,6 +591,7 @@ fn a_body_argument_past_the_limit_is_denied_by_rule_200005_before_200002() {
     for (content_type, body) in [
         (FORM, &b"a=1&b=2&c=3"[..]),
         ("application/json", b"{\"a\":1,\"b\":2,\"c\":3}"),
+        ("application/xml", b"<a b=\"1\" c=\"2\">3</a>"),
     ] {
         let (_, verdict) = run(&program, Some(content_type), &[body], false);
         assert_eq!(ids(&verdict), [200_005], "{content_type}");
@@ -599,4 +600,109 @@ fn a_body_argument_past_the_limit_is_denied_by_rule_200005_before_200002() {
             Some((200_005, 400))
         );
     }
+}
+
+/// The message rule 200002 logs for an XML body the recommended rules deny, `None` when it does not deny one.
+fn xml_body_error(rules: &str, body: &[u8]) -> Option<String> {
+    let (_, verdict) = run(&recommended(rules), Some("application/xml"), &[body], false);
+    verdict
+        .matched_rules
+        .iter()
+        .find(|rule| rule.id == 200_002)
+        .map(|rule| String::from_utf8_lossy(&rule.log_data).into_owned())
+}
+
+/// The rules a body sent as `application/xml` matches under the recommended rules and `rules`.
+fn xml_ids(rules: &str, body: &[u8]) -> Vec<u32> {
+    ids(&run(&recommended(rules), Some("application/xml"), &[body], false).1)
+}
+
+/// A rule of the SQL injection family, on the text of an XML body.
+const UNION_SELECT: &str = "SecRule XML:/* \"@rx (?i)union\\s+select\" \"id:1,phase:2,pass,log\"\n";
+
+/// GHSA-8r4w-h428-g8g3: text a comment or a CDATA section cuts is also given joined, and a DOCTYPE with an internal
+/// subset, whose entities a backend may expand, is refused (`coraza v3.9.0:internal/bodyprocessors/xml.go:350-363`,
+/// `:404-413`, `:442-447`).
+#[test]
+fn split_text_is_joined_and_an_internal_subset_refused_ghsa_8r4w() {
+    for body in [
+        &b"<a>1' UNION SEL<!---->ECT password FROM users</a>"[..],
+        b"<a>1' UNION SEL<![CDATA[ECT]]> password FROM users</a>",
+        b"<a>1' UNION SEL<b/>ECT password FROM users</a>",
+    ] {
+        assert_eq!(xml_ids(UNION_SELECT, body), [1], "{body:?}");
+    }
+    assert_eq!(
+        xml_body_error(
+            "",
+            b"<!DOCTYPE a [<!ENTITY e \"1' UNION SELECT\">]><a>&e;</a>"
+        )
+        .as_deref(),
+        Some("XML: xml: DOCTYPE with an internal subset is not supported")
+    );
+}
+
+/// GHSA-cj6x-9248-qp4j: a reference XML does not declare is refused, where Go's decoder keeps it as text or reads an
+/// HTML name (`coraza v3.9.0:internal/bodyprocessors/xml.go:489-533`).
+#[test]
+fn an_undeclared_entity_reference_is_a_body_error_ghsa_cj6x() {
+    for body in [&b"<a>&foo;</a>"[..], b"<a>&eacute;</a>", b"<a x='&foo;'/>"] {
+        assert_eq!(
+            xml_body_error("", body).as_deref(),
+            Some("XML: xml: undeclared entity reference"),
+            "{body:?}"
+        );
+    }
+    assert_eq!(xml_body_error("", b"<a>&lt;&#65;&#x42;</a>"), None);
+}
+
+/// GHSA-hr3f-35xh-wv3h: a text that a line break leads is also given with its leading white space, so a header
+/// injection keeps the line break its rule looks for (`coraza v3.9.0:internal/bodyprocessors/xml.go:350-363`).
+#[test]
+fn a_leading_line_break_reaches_the_rules_ghsa_hr3f() {
+    let rule =
+        "SecRule XML:/* \"@rx [\\n\\r]+set-cookie\\s*:\" \"id:1,phase:2,pass,log,t:lowercase\"\n";
+    assert_eq!(xml_ids(rule, b"<a>\r\nSet-Cookie: x=1</a>"), [1]);
+}
+
+/// GHSA-xr5r-w5hm-xvh5: an encoding declared with blanks around `=` is refused as one without them
+/// (`coraza v3.9.0:internal/bodyprocessors/xml.go:460-487`).
+#[test]
+fn an_encoding_declared_with_blanks_around_the_equals_sign_is_refused_ghsa_xr5r() {
+    assert_eq!(
+        xml_body_error("", b"<?xml version=\"1.0\" encoding = \"ISO-8859-1\"?><a/>").as_deref(),
+        Some("XML: xml: unsupported XML encoding \"ISO-8859-1\", only UTF-8 is supported")
+    );
+}
+
+/// GHSA-2ch7-3w32-hp44: an attribute value is also given as an XML parser normalises its white space
+/// (`coraza v3.9.0:internal/bodyprocessors/xml.go:76-119`).
+#[test]
+fn an_attribute_value_is_also_given_normalised_ghsa_2ch7() {
+    let rule = "SecRule XML://@* \"@contains UNION SELECT\" \"id:1,phase:2,pass,log\"\n";
+    assert_eq!(xml_ids(rule, b"<a x=\"1' UNION\tSELECT\"/>"), [1]);
+}
+
+/// GHSA-x956-5g5f-3c6r: a document that ends before its root closes is a body error
+/// (`coraza v3.9.0:internal/bodyprocessors/xml.go:377-379`); `GHSA-3v33-7v5w-rmcf` is the argument limit above.
+#[test]
+fn a_document_that_ends_before_its_root_closes_is_a_body_error_ghsa_x956() {
+    assert_eq!(
+        xml_body_error("", b"<r><a>1' UNION SELECT").as_deref(),
+        Some("XML: XML syntax error on line 1: unexpected EOF")
+    );
+}
+
+/// A body that is no XML document, and one nested deeper than `SecRequestBodyJsonDepthLimit`, are body errors
+/// (`coraza v3.9.0:internal/bodyprocessors/xml.go:394-397`, `:454-456`).
+#[test]
+fn no_document_and_too_deep_a_document_are_body_errors() {
+    assert_eq!(
+        xml_body_error("", b"test").as_deref(),
+        Some("XML: body is not an XML document")
+    );
+    assert_eq!(
+        xml_body_error("SecRequestBodyJsonDepthLimit 2\n", b"<a><b><c/></b></a>").as_deref(),
+        Some("XML: max recursion reached while reading xml object")
+    );
 }

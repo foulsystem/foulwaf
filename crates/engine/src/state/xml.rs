@@ -1,10 +1,10 @@
-//! The `xml` body processor: the text and the attribute values of a request body (D43, D65).
+//! The `xml` body processor: the text and the attribute values of a request body (D43, D65, D126).
 //!
-//! It is a port of `readXML` of Coraza (`coraza 4e7f9751:internal/bodyprocessors/xml.go:33-65`) over a port of the
-//! decoder of Go's `encoding/xml` that Coraza configures (go1.26.1 `src/encoding/xml/xml.go`): `Strict = false`,
-//! `AutoClose = HTMLAutoClose`, `Entity = HTMLEntity` and no `CharsetReader`. A parser that reads a document otherwise
-//! than the one Coraza reads is an evasion (D43), and Go's decoder is lenient where a conforming one is not, so the
-//! port keeps the decoder's quirks instead of mapping onto another parser:
+//! It is a port of `readXMLCut` and `decodeXML` of Coraza (`coraza v3.9.0:internal/bodyprocessors/xml.go:56-458`)
+//! over a port of the decoder of Go's `encoding/xml` that Coraza configures (go1.26.1 `src/encoding/xml/xml.go`):
+//! `Strict = false`, `AutoClose = HTMLAutoClose`, `Entity = HTMLEntity` and no `CharsetReader`. A parser that reads
+//! a document otherwise than the one Coraza reads is an evasion (D43), and Go's decoder is lenient where a conforming
+//! one is not, so the port keeps the decoder's quirks instead of mapping onto another parser:
 //!
 //! - an attribute without a value is its own name (`<input disabled>`), and one with no quotes ends at the first
 //!   byte that is no letter, digit, `_`, `:` or `-`;
@@ -19,53 +19,100 @@
 //! [`read`] gives, in the order of the document:
 //!
 //! - **attributes** (`XML://@*`): the value of every attribute of every start tag, those with an empty value too;
+//!   then, when a value holds a tab, CR or LF, the values that differ once each of them, and each CRLF, is one
+//!   space, as an XML parser normalises them (`xml.go:76-91`, `:94-120`);
 //! - **content** (`XML:/*`): every run of text (a text node, a CDATA section, the part between two tags, comments
-//!   or processing instructions) with the white space around it trimmed, unless nothing is left.
+//!   or processing instructions) with the white space around it trimmed, unless nothing is left; and, where the
+//!   reader of the body sees the text otherwise, that text too ([`Walk::flush`], [`Walk::close`]).
 //!
 //! The names of the elements and of the attributes are read and never kept: Coraza keeps neither.
 //!
 //! # Failure
 //!
-//! A malformed document fails the whole read with the message of Go's decoder, as Coraza passes it on
-//! (`xml.go:41-43`): no attribute and no content is kept, and `REQBODY_ERROR` is 1. The message is Go's, byte for
-//! byte, but for the `%q` of a version or an encoding, which approximates `strconv.Quote` ([`quote`]).
+//! A malformed document fails the whole read with the message of Go's decoder, as Coraza passes it on: no attribute
+//! and no content is kept, and `REQBODY_ERROR` is 1. The message is Go's, byte for byte, but for the `%q` of a
+//! version or an encoding, which approximates `strconv.Quote` ([`quote`]). Coraza refuses more than the decoder
+//! does: a `DOCTYPE` with an internal subset, a reference that XML does not declare, an XML declaration that is
+//! malformed or names an encoding other than UTF-8, and nesting deeper than `SecRequestBodyJsonDepthLimit`.
 //!
-//! The one failure Coraza tolerates is a document that ends inside a token, or with an element open
-//! (`unexpected EOF`, `xml.go:62-65`): what was read before it is kept, and what the token held is not.
+//! A body with no root element, or with text outside it, is no document ([`Ending::NotDocument`]): what was read
+//! is kept, and it fails all the same.
 //!
 //! # A cut body
 //!
+//! A document that ends inside a token, or with an element open (`unexpected EOF`), or inside a reference, is
+//! tolerated only when the body was cut ([`Cut`]): what was read before it is kept, and what the token held is not.
 //! Two failures a body the integration cut (D35) can cause are ones Coraza does not tolerate: the end of a CDATA
-//! section that never came, and a UTF-8 sequence cut in two at the end of the text. For a cut body [`read`] treats
-//! them as the end of the document, as it does `unexpected EOF`; any other failure is a property of the prefix.
+//! section that never came, and a UTF-8 sequence cut in two at the end of the text. For such a body [`read`] treats
+//! them as the end of the document too; any other failure is a property of the prefix.
 //!
 //! # Cost
 //!
-//! The walk is a loop over a pull of tokens, with a stack of open elements; no recursion, so no body makes it
-//! overflow (D10). The stack holds 24 bytes per open element and Coraza has no depth limit: a body is bounded by
-//! `SecRequestBodyLimit` alone, and so is this stack.
+//! The values are bounded by `SecArgumentsLimit`, attributes and text counted together: past it the read ends
+//! ([`Ending::Truncated`]). A start tag is cut where it begins one attribute too many ([`Guard`]), since the decoder
+//! builds the whole list of a tag before it returns the tag. The walk is a loop over a pull of tokens, with a stack
+//! of open elements; no recursion, so no body makes it overflow (D10), and the stack is bounded by the depth limit.
 
 mod tables;
 #[cfg(test)]
 mod tests;
 
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 
 use super::gostr::quote;
 
 use self::tables::{AUTO_CLOSE, FIRST, HTML_ENTITY, SECOND};
 use crate::deadline::Deadline;
 
-/// What [`read`] found in a well-formed (or tolerated) document.
+/// How the body came to [`read`] (`cutByLimit`, `xml.go:26-30`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cut {
+    /// `INBOUND_DATA_ERROR` is 0: the document must end where the body does.
+    Whole,
+    /// `INBOUND_DATA_ERROR` is 1, as `SecRequestBodyLimit` sets it under `ProcessPartial`: an end that comes too
+    /// soon ends the read.
+    Limit,
+    /// The integration cut the body (D35): as [`Cut::Limit`], and the end of the body inside a CDATA section or a
+    /// UTF-8 sequence ends the read too.
+    Integration,
+}
+
+/// The bounds of [`read`] (`RequestBodyRecursionLimit` and `ArgumentLimit`, `coraza v3.9.0:internal/corazawaf/
+/// transaction.go:1444-1445`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    /// `SecRequestBodyJsonDepthLimit`: the elements open at once.
+    pub(crate) depth: NonZeroUsize,
+    /// `SecArgumentsLimit`: the attribute values and the text values together.
+    pub(crate) values: NonZeroUsize,
+}
+
+/// How a read that did not fail ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// The body was read to its end, or to where [`Cut`] lets it end.
+    #[default]
+    Complete,
+    /// The body holds more values than [`Limits::values`]: those past it are dropped, and the rest of the body is not
+    /// read, nor checked (`ARGUMENTS_LIMIT_REACHED`).
+    Truncated,
+    /// The body has no root element, or text outside it: what was read is kept, and the body fails with
+    /// `body is not an XML document` (`errNotXMLDocument`, `xml.go:24`, `:454-456`).
+    NotDocument,
+}
+
+/// What [`read`] found in a document that did not fail.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parsed {
     /// `XML://@*`.
     pub(crate) attributes: Vec<Vec<u8>>,
     /// `XML:/*`.
     pub(crate) content: Vec<Vec<u8>>,
+    pub(crate) ending: Ending,
 }
 
-/// Why a document is rejected: the message of Go's decoder.
+/// Why a document is rejected: the message of Go's decoder, or of Coraza's checks.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Error {
     /// The message as `Error()` of Go's error gives it (`XML syntax error on line 3: unexpected end element </b>`).
@@ -73,42 +120,536 @@ pub(crate) struct Error {
     pub(crate) message: Vec<u8>,
 }
 
-/// `readXML`: the attributes and the content of `body`. `cut`: the integration cut the body short (D35), so the
-/// failures a cut causes end the read as `unexpected EOF` does. The read also ends once `deadline`
-/// passed (D85), with what it read so far, which the caller drops; each token is a step.
+impl Error {
+    fn new(parts: &[&[u8]]) -> Self {
+        Self {
+            message: parts.concat(),
+        }
+    }
+}
+
+/// `readXMLCut` (`xml.go:56-92`): the attributes and the content of `body`. The read ends once `deadline` passed
+/// (D85), with what it read so far, which the caller drops; each token is a step.
 ///
 /// # Errors
 ///
-/// [`Error`] when Go's decoder rejects the document, other than by its end coming too soon.
-pub(crate) fn read(body: &[u8], cut: bool, deadline: &mut Deadline) -> Result<Parsed, Error> {
-    let mut decoder = Decoder::new(body);
-    while !deadline.step(1) {
-        match decoder.token() {
-            Ok(()) => {}
-            Err(Halt::End) => break,
+/// [`Error`] when the decoder or Coraza's checks reject the document.
+pub(crate) fn read(
+    body: &[u8],
+    cut: Cut,
+    limits: Limits,
+    deadline: &mut Deadline,
+) -> Result<Parsed, Error> {
+    let mut parsed = decode(body, cut, limits.depth, Some(limits.values), deadline)?;
+    // The caller drops a stopped read: the checks of the whole body would only spend the time the deadline saves.
+    if deadline.passed() {
+        return Ok(parsed);
+    }
+    if parsed.ending != Ending::Complete {
+        return Ok(parsed);
+    }
+    check_references(body, cut != Cut::Whole)?;
+    let breaks = |value: &Vec<u8>| {
+        value
+            .iter()
+            .any(|byte| matches!(byte, b'\t' | b'\r' | b'\n'))
+    };
+    if !parsed.attributes.iter().any(breaks) {
+        return Ok(parsed);
+    }
+    // Without a limit, and with the shape of the first read, white space being all that differs: the second read
+    // ends as the first did, and only its attributes count.
+    let normalized = decode(&normalize_space(body), cut, limits.depth, None, deadline)?;
+    for (index, value) in normalized.attributes.into_iter().enumerate() {
+        // `index` is past the values added here: there are as many normalised ones as read ones.
+        if parsed.attributes.get(index) == Some(&value) {
+            continue;
+        }
+        if parsed.attributes.len().saturating_add(parsed.content.len()) >= limits.values.get() {
+            parsed.ending = Ending::Truncated;
+            return Ok(parsed);
+        }
+        parsed.attributes.push(value);
+    }
+    Ok(parsed)
+}
+
+/// `normalizeSpaceReader` (`xml.go:94-120`): each tab, CR, LF and CRLF of `body` is one space.
+fn normalize_space(body: &[u8]) -> Vec<u8> {
+    let mut normalized = Vec::with_capacity(body.len());
+    let mut after_cr = false;
+    for &byte in body {
+        let skip = byte == b'\n' && after_cr;
+        after_cr = byte == b'\r';
+        if !skip {
+            normalized.push(if matches!(byte, b'\t' | b'\r' | b'\n') {
+                b' '
+            } else {
+                byte
+            });
+        }
+    }
+    normalized
+}
+
+/// `checkXMLRefs` (`xml.go:489-533`): every `&` outside comments, CDATA sections, processing instructions and
+/// declarations starts a reference XML declares; one that does not end is accepted only when the body was `cut`.
+fn check_references(body: &[u8], cut: bool) -> Result<(), Error> {
+    let mut at = 0_usize;
+    while let Some(rest) = body.get(at..).filter(|rest| !rest.is_empty()) {
+        at = at.saturating_add(1);
+        if rest.starts_with(b"&") {
+            let Some(end) = rest.iter().position(|&byte| byte == b';') else {
+                return if cut {
+                    Ok(())
+                } else {
+                    Err(Error::new(&[b"xml: unterminated entity reference"]))
+                };
+            };
+            if !declared(rest.get(1..end).unwrap_or_default()) {
+                return Err(Error::new(&[b"xml: undeclared entity reference"]));
+            }
+            at = at.saturating_add(end);
+            continue;
+        }
+        let end: &[u8] = if rest.starts_with(b"<!--") {
+            b"-->"
+        } else if rest.starts_with(b"<![CDATA[") {
+            b"]]>"
+        } else if rest.starts_with(b"<?") {
+            b"?>"
+        } else if rest.starts_with(b"<!") {
+            b">"
+        } else {
+            continue;
+        };
+        // The end is looked for from the byte after `<`: `<!-->` is a whole comment.
+        let Some(found) = find(rest.get(1..).unwrap_or_default(), end) else {
+            return Ok(());
+        };
+        at = at.saturating_add(found).saturating_add(end.len());
+    }
+    Ok(())
+}
+
+/// `declaredXMLRef` (`xml.go:535-549`): the five references XML predefines, and the character references.
+fn declared(name: &[u8]) -> bool {
+    match name {
+        b"lt" | b"gt" | b"amp" | b"apos" | b"quot" => true,
+        [b'#', b'x', hex @ ..] => !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit),
+        [b'#', digits @ ..] => !digits.is_empty() && digits.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
+/// `bytes.Index`.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The white space `checkXMLDecl` skips.
+fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// `checkXMLDecl` (`xml.go:460-487`): the `name="value"` pairs of an XML declaration, white space allowed around
+/// `=`, and an encoding that is UTF-8.
+fn check_declaration(mut declaration: &[u8]) -> Result<(), Error> {
+    let malformed = || Error::new(&[b"xml: malformed XML declaration"]);
+    loop {
+        let start = declaration.iter().position(|&byte| !is_blank(byte));
+        let Some(rest) = start.and_then(|start| declaration.get(start..)) else {
+            return Ok(());
+        };
+        let mut pair = rest.splitn(2, |&byte| byte == b'=');
+        let name = pair.next().unwrap_or_default();
+        let value = pair.next().ok_or_else(malformed)?;
+        let name = name
+            .iter()
+            .rposition(|&byte| !is_blank(byte))
+            .and_then(|last| name.get(..=last))
+            .unwrap_or_default();
+        let value = value
+            .iter()
+            .position(|&byte| !is_blank(byte))
+            .and_then(|first| value.get(first..))
+            .unwrap_or_default();
+        let Some((&quote_byte, quoted)) = value
+            .split_first()
+            .filter(|&(&quote_byte, _)| quote_byte == b'"' || quote_byte == b'\'')
+        else {
+            return Err(malformed());
+        };
+        if name.iter().any(|&byte| is_blank(byte)) {
+            return Err(malformed());
+        }
+        let mut quoted = quoted.splitn(2, |&byte| byte == quote_byte);
+        let value = quoted.next().unwrap_or_default();
+        declaration = quoted.next().ok_or_else(malformed)?;
+        if name == b"encoding" && !value.eq_ignore_ascii_case(b"utf-8") {
+            return Err(Error::new(&[
+                b"xml: unsupported XML encoding ",
+                &quote(value),
+                b", only UTF-8 is supported",
+            ]));
+        }
+    }
+}
+
+/// `decodeXML` (`xml.go:312-458`): one read of `body`, keeping at most `limit` values, attributes and text
+/// together; `None` keeps them all, and lets the decoder read every start tag whole.
+fn decode(
+    body: &[u8],
+    cut: Cut,
+    depth: NonZeroUsize,
+    limit: Option<NonZeroUsize>,
+    deadline: &mut Deadline,
+) -> Result<Parsed, Error> {
+    let mut walk = Walk::new(body, depth, limit);
+    while !walk.truncated && !deadline.step(1) {
+        let room = limit.map(|limit| limit.get().saturating_sub(walk.values()));
+        walk.decoder.begin(room);
+        // Coraza also ends the read when the guard ended the input and the decoder returns no token (`:372-376`).
+        // The guard ends it only between two attributes, where `>` closes the tag, and that tag holds one value more
+        // than the room: the walk is truncated before the decoder reads again, so the check is left out.
+        let token = match walk.decoder.token() {
+            Ok(token) => token,
+            Err(Halt::End) => return walk.finish(),
             Err(Halt::Fault(fault)) => match fault.kind {
-                Kind::UnexpectedEof => break,
-                Kind::Cut if cut => break,
-                Kind::Cut | Kind::Other => {
+                Kind::UnexpectedEof if cut != Cut::Whole => return walk.finish(),
+                Kind::Cut if cut == Cut::Integration => return walk.finish(),
+                Kind::UnexpectedEof | Kind::Cut | Kind::Other => {
                     return Err(Error {
                         message: fault.message,
                     });
                 }
             },
+        };
+        walk.take(token)?;
+    }
+    walk.end()
+}
+
+/// The text directly inside an open element (`ownText`, `xml.go:325-332`). Coraza also counts the texts that hold
+/// more than white space, and joins only past one (`pieces`, `:407`): `tight` implies two, the texts on either side
+/// of the cut, so the count is left out.
+#[derive(Debug, Default)]
+struct Own {
+    joined: Vec<u8>,
+    /// Markup cut the text with no white space on either side.
+    tight: bool,
+    ends_space: bool,
+    after_text: bool,
+}
+
+/// The state of `decodeXML` around the decoder.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one of the variables of `decodeXML`"
+)]
+struct Walk<'a> {
+    decoder: Decoder<'a>,
+    depth: NonZeroUsize,
+    limit: Option<NonZeroUsize>,
+    attributes: Vec<Vec<u8>>,
+    content: Vec<Vec<u8>>,
+    /// A value was dropped for the limit (`room`, `xml.go:318-324`).
+    truncated: bool,
+    open: Vec<Own>,
+    /// The texts since the last start or end tag (`text`), and how many (`tokens`).
+    text: Vec<u8>,
+    texts: usize,
+    root: bool,
+    outside: bool,
+    /// A directive held `[`: a `DOCTYPE` with an internal subset (`xml.go:442-447`).
+    subset: bool,
+}
+
+impl<'a> Walk<'a> {
+    fn new(body: &'a [u8], depth: NonZeroUsize, limit: Option<NonZeroUsize>) -> Self {
+        Self {
+            decoder: Decoder::new(body),
+            depth,
+            limit,
+            attributes: Vec::new(),
+            content: Vec::new(),
+            truncated: false,
+            open: Vec::new(),
+            text: Vec::new(),
+            texts: 0,
+            root: false,
+            outside: false,
+            subset: false,
         }
     }
-    Ok(Parsed {
-        attributes: decoder.attributes,
-        content: decoder.content,
-    })
+
+    fn values(&self) -> usize {
+        self.attributes.len().saturating_add(self.content.len())
+    }
+
+    /// `room`: whether one more value can be kept; once not, the read is truncated.
+    fn room(&mut self) -> bool {
+        if self.limit.is_some_and(|limit| self.values() >= limit.get()) {
+            self.truncated = true;
+        }
+        !self.truncated
+    }
+
+    /// The `switch` of `decodeXML` on a token (`xml.go:383-448`).
+    fn take(&mut self, token: Token) -> Result<(), Error> {
+        match token {
+            Token::Declaration { start, end } => {
+                check_declaration(self.decoder.input.get(start..end).unwrap_or_default())?;
+            }
+            Token::Start { attributes, .. } => {
+                self.flush();
+                self.root = true;
+                self.open.push(Own::default());
+                if self.open.len() > self.depth.get() {
+                    return Err(Error::new(&[
+                        b"max recursion reached while reading xml object",
+                    ]));
+                }
+                for value in attributes {
+                    if !self.room() {
+                        break;
+                    }
+                    self.attributes.push(value);
+                }
+            }
+            Token::End(_) => {
+                self.flush();
+                self.close();
+            }
+            Token::Text(text) => self.character_data(&text),
+            Token::Directive { subset } => self.subset |= subset,
+            Token::Other => {}
+        }
+        Ok(())
+    }
+
+    /// `flushText` (`xml.go:350-363`): a text cut by comments, CDATA sections or processing instructions is also
+    /// given joined, and so is one with a line break in front, which the trimmed value drops and the reader of the
+    /// body may take as a command separator; trimmed at the end only, and once.
+    fn flush(&mut self) {
+        let mut text = std::mem::take(&mut self.text);
+        // Every text is UTF-8: the decoder checked it.
+        let joined = std::str::from_utf8(&text)
+            .unwrap_or_default()
+            .trim_end_matches(char::is_whitespace);
+        let leading_break = joined
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .any(|c| matches!(c, '\r' | '\n'));
+        if !joined.is_empty()
+            && (self.texts > 1 || leading_break)
+            && self.content.last().map(Vec::as_slice) != Some(joined.as_bytes())
+            && self.room()
+        {
+            self.content.push(joined.as_bytes().to_vec());
+        }
+        text.clear();
+        self.text = text;
+        self.texts = 0;
+    }
+
+    /// An end tag closes the element on top (`xml.go:404-414`): a text of its own that markup cut with no white
+    /// space on either side, so that the value a reader of the body sees joins the pieces, is also given joined.
+    fn close(&mut self) {
+        let Some(own) = self.open.pop() else {
+            return;
+        };
+        if own.tight {
+            let joined = trim(&own.joined);
+            if self.content.last().map(Vec::as_slice) != Some(joined) && self.room() {
+                self.content.push(joined.to_vec());
+            }
+        }
+    }
+
+    /// Character data or a CDATA section (`xml.go:415-441`).
+    fn character_data(&mut self, text: &[u8]) {
+        self.text.extend_from_slice(text);
+        self.texts = self.texts.saturating_add(1);
+        let trimmed = trim(text);
+        if !trimmed.is_empty() {
+            if self.room() {
+                self.content.push(trimmed.to_vec());
+            }
+            if self.open.is_empty() && trimmed != "\u{feff}".as_bytes() {
+                self.outside = true;
+            }
+        }
+        if let Some(own) = self.open.last_mut() {
+            let characters = std::str::from_utf8(text).unwrap_or_default();
+            if let (Some(first), Some(last)) =
+                (characters.chars().next(), characters.chars().next_back())
+            {
+                if own.after_text && !own.ends_space && !first.is_whitespace() {
+                    own.tight = true;
+                }
+                own.ends_space = last.is_whitespace();
+                own.after_text = true;
+            }
+            own.joined.extend_from_slice(text);
+        }
+    }
+
+    /// The input ended, or ends here: the last text is flushed (`xml.go:450`).
+    fn finish(mut self) -> Result<Parsed, Error> {
+        self.flush();
+        self.end()
+    }
+
+    /// What `decodeXML` returns (`xml.go:451-457`).
+    fn end(self) -> Result<Parsed, Error> {
+        if self.subset {
+            return Err(Error::new(&[
+                b"xml: DOCTYPE with an internal subset is not supported",
+            ]));
+        }
+        let ending = if self.truncated {
+            Ending::Truncated
+        } else if !self.root || self.outside {
+            Ending::NotDocument
+        } else {
+            Ending::Complete
+        };
+        Ok(Parsed {
+            attributes: self.attributes,
+            content: self.content,
+            ending,
+        })
+    }
+}
+
+/// `startTagGuard` (`xml.go:122-310`): ends the input inside a start tag that begins one attribute more than the
+/// values the walk can still keep, plus one to tell it the limit is passed. It follows the decoder's reading of a
+/// start tag in non-strict mode, and only in a token that starts there.
+#[derive(Clone, Copy, Debug)]
+struct Guard {
+    tag: Tag,
+    /// The attributes begun in the current start tag.
+    begun: usize,
+    /// The values the walk can still keep.
+    room: usize,
+}
+
+/// Where the guard is in a start tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tag {
+    /// Not in a start tag.
+    None,
+    /// The next byte is the first of a token.
+    First,
+    /// After `<`.
+    Second,
+    Name,
+    /// Where an attribute, `/` or `>` may follow.
+    Between,
+    AttributeName,
+    /// After an attribute name: `=` or the next attribute.
+    AfterName,
+    /// After `=`: a quoted or an unquoted value.
+    AfterEquals,
+    Quoted(u8),
+    Unquoted,
+}
+
+impl Guard {
+    /// `overflows` (`xml.go:228-299`): follows `byte` through the start tag; whether it begins an attribute past
+    /// `room + 1`.
+    fn overflows(&mut self, byte: u8) -> bool {
+        loop {
+            match self.tag {
+                Tag::None => return false,
+                Tag::First => {
+                    self.tag = if byte == b'<' { Tag::Second } else { Tag::None };
+                    return false;
+                }
+                Tag::Second => {
+                    if matches!(byte, b'/' | b'?' | b'!') {
+                        self.tag = Tag::None;
+                        return false;
+                    }
+                    self.tag = Tag::Name;
+                }
+                Tag::Name => {
+                    if is_guard_name_byte(byte) {
+                        return false;
+                    }
+                    self.tag = Tag::Between;
+                }
+                Tag::Between => {
+                    if byte == b'>' {
+                        self.tag = Tag::None;
+                    } else if is_guard_name_byte(byte) {
+                        if self.begun > self.room {
+                            return true;
+                        }
+                        self.begun = self.begun.saturating_add(1);
+                        self.tag = Tag::AttributeName;
+                    }
+                    return false;
+                }
+                Tag::AttributeName => {
+                    if is_guard_name_byte(byte) {
+                        return false;
+                    }
+                    self.tag = Tag::AfterName;
+                }
+                Tag::AfterName => {
+                    if is_blank(byte) {
+                        return false;
+                    }
+                    if byte == b'=' {
+                        self.tag = Tag::AfterEquals;
+                        return false;
+                    }
+                    self.tag = Tag::Between;
+                }
+                Tag::AfterEquals => {
+                    if is_blank(byte) {
+                        return false;
+                    }
+                    if byte == b'"' || byte == b'\'' {
+                        self.tag = Tag::Quoted(byte);
+                        return false;
+                    }
+                    self.tag = Tag::Unquoted;
+                }
+                Tag::Quoted(quote) => {
+                    if byte == quote {
+                        self.tag = Tag::Between;
+                    }
+                    return false;
+                }
+                Tag::Unquoted => {
+                    // The bytes the decoder takes into an unquoted value.
+                    if byte != b'.' && byte.is_ascii() && is_guard_name_byte(byte) {
+                        return false;
+                    }
+                    self.tag = Tag::Between;
+                }
+            }
+        }
+    }
+}
+
+/// `isXMLNameByte` (`xml.go:301-305`): what the decoder takes into a name, any byte outside ASCII included.
+fn is_guard_name_byte(byte: u8) -> bool {
+    !byte.is_ascii() || is_name_byte(byte)
 }
 
 /// How a fault is treated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// `SyntaxError{Msg: "unexpected EOF"}`: the one `readXML` tolerates.
+    /// `SyntaxError{Msg: "unexpected EOF"}`: the one a [`Cut`] body tolerates (`isUnexpectedEOFXMLSyntaxError`,
+    /// `xml.go:551-554`).
     UnexpectedEof,
-    /// A failure the cut of a body can cause.
+    /// A failure the cut of a body by the integration can cause.
     Cut,
     Other,
 }
@@ -210,7 +751,18 @@ enum Token {
         declarations: usize,
     },
     End(Name),
-    /// Text (already kept), a comment, a processing instruction or a directive.
+    /// Character data or a CDATA section, the references resolved.
+    Text(Vec<u8>),
+    /// `<?xml ...?>`: the input from after the target and its white space to before `?>`.
+    Declaration {
+        start: usize,
+        end: usize,
+    },
+    /// `<!...>`, other than a comment or a CDATA section: whether `[` is among the bytes Go gives as its body.
+    Directive {
+        subset: bool,
+    },
+    /// A comment or another processing instruction.
     Other,
 }
 
@@ -226,8 +778,12 @@ struct Decoder<'a> {
     need_close: Option<Name>,
     /// `d.nextToken`: the token an automatic close set aside.
     next: Option<Token>,
-    attributes: Vec<Vec<u8>>,
-    content: Vec<Vec<u8>>,
+    /// The bytes handed out, past those read again (`read` of the guard).
+    high: usize,
+    /// Set for the token being read when the walk keeps a limited number of values.
+    guard: Option<Guard>,
+    /// Where the guard ended the input: the byte there reads as `>`, and none follows.
+    cut: Option<usize>,
 }
 
 impl<'a> Decoder<'a> {
@@ -240,14 +796,52 @@ impl<'a> Decoder<'a> {
             stack: Vec::new(),
             need_close: None,
             next: None,
-            attributes: Vec::new(),
-            content: Vec::new(),
+            high: 0,
+            guard: None,
+            cut: None,
         }
     }
 
-    /// `getc`: the next byte, `None` at the end.
+    /// `begin` of the guard (`xml.go:163-173`): the next token is read from here, and the walk can keep `room`
+    /// more values (`None`: any number, and no guard). The token starts at the next byte, or at a `<` read ahead
+    /// and given back. Coraza also checks that the byte read ahead is `<` (`:168`): the decoder gives back no other
+    /// byte between two tokens, only the `<` that ends a text, so the check is left out.
+    fn begin(&mut self, room: Option<usize>) {
+        let tag = if self.high == self.at {
+            Tag::First
+        } else if self.high == self.at.saturating_add(1) {
+            Tag::Second
+        } else {
+            Tag::None
+        };
+        self.guard = room.map(|room| Guard {
+            tag,
+            begun: 0,
+            room,
+        });
+    }
+
+    /// `getc`: the next byte, `None` at the end. A byte handed out for the first time goes through the guard,
+    /// which may end the input there (`ReadByte`, `xml.go:175-195`). The cut lies inside the input, so the end of
+    /// the input ends the read whichever byte stands there. Its callers that loop treat a read that did not move
+    /// past a byte as the end (`self.at != at`): each read moves, so the loops are bounded by the input.
     fn getc(&mut self) -> Option<u8> {
-        let byte = *self.input.get(self.at)?;
+        if self.cut.is_some_and(|cut| self.at > cut) {
+            return None;
+        }
+        let mut byte = *self.input.get(self.at)?;
+        if self.cut == Some(self.at) {
+            byte = b'>';
+        }
+        if self.at == self.high {
+            if let Some(guard) = &mut self.guard
+                && guard.overflows(byte)
+            {
+                self.cut = Some(self.at);
+                byte = b'>';
+            }
+            self.high = self.high.saturating_add(1);
+        }
         self.at = self.at.saturating_add(1);
         if byte == b'\n' {
             self.line = self.line.saturating_add(1);
@@ -265,7 +859,10 @@ impl<'a> Decoder<'a> {
 
     /// `mustgetc`: the end of the input is `unexpected EOF`.
     fn mustgetc(&mut self) -> Step<u8> {
-        self.getc().ok_or_else(|| self.unexpected_eof())
+        let at = self.at;
+        self.getc()
+            .filter(|_| self.at != at)
+            .ok_or_else(|| self.unexpected_eof())
     }
 
     fn unexpected_eof(&self) -> Halt {
@@ -295,9 +892,8 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// `Token` (`xml.go:197-278`): reads one token and acts on it. A start tag adds its attribute values, a text
-    /// adds its content, and an end tag closes an element.
-    fn token(&mut self) -> Step<()> {
+    /// `Token` (`xml.go:197-278`): reads one token and opens or closes the element it starts or ends.
+    fn token(&mut self) -> Step<Token> {
         let mut token = match self.next.take() {
             Some(token) => token,
             None => match self.raw_token() {
@@ -311,25 +907,23 @@ impl<'a> Decoder<'a> {
             self.next = Some(token);
             token = Token::End(name);
         }
-        match token {
+        match &token {
             Token::Start {
-                name,
-                attributes,
-                declarations,
+                name, declarations, ..
             } => {
                 self.stack
-                    .extend(std::iter::repeat_n(Frame::NAMESPACE, declarations));
+                    .extend(std::iter::repeat_n(Frame::NAMESPACE, *declarations));
                 self.stack.push(Frame {
                     start: name.start,
                     end: name.end,
-                    auto_close: self.closes_itself(&name),
+                    auto_close: self.closes_itself(name),
                 });
-                self.attributes.extend(attributes);
             }
-            Token::End(name) => self.pop_element(name)?,
-            Token::Other => {}
+            Token::End(name) => self.pop_element(*name)?,
+            Token::Text(_) | Token::Declaration { .. } | Token::Directive { .. } | Token::Other => {
+            }
         }
-        Ok(())
+        Ok(token)
     }
 
     /// `popElement` in non-strict mode (`xml.go:478-521`).
@@ -397,17 +991,24 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// `rawToken` (`xml.go:551-851`).
+    /// `rawToken` (`xml.go:551-851`). A token read from the input moves past one byte at least; one that did not
+    /// ends the input, which bounds the tokens by the input.
     fn raw_token(&mut self) -> Step<Token> {
         if let Some(name) = self.need_close.take() {
             return Ok(Token::End(name));
         }
+        let at = self.at;
+        let token = self.read_token()?;
+        (self.at != at).then_some(token).ok_or(Halt::End)
+    }
+
+    /// The token at the read position: text, or markup from `<`.
+    fn read_token(&mut self) -> Step<Token> {
         let first = self.getc().ok_or(Halt::End)?;
         if first != b'<' {
             self.ungetc(first);
             self.text(None, false)?;
-            self.keep_text();
-            return Ok(Token::Other);
+            return Ok(Token::Text(std::mem::take(&mut self.buf)));
         }
         match self.mustgetc()? {
             b'/' => self.end_tag(),
@@ -417,14 +1018,6 @@ impl<'a> Decoder<'a> {
                 self.ungetc(other);
                 self.start_tag()
             }
-        }
-    }
-
-    /// Keeps the text `text` left in the buffer, trimmed, if anything is left (`xml.go:53-56`).
-    fn keep_text(&mut self) {
-        let trimmed = trim(&self.buf);
-        if !trimmed.is_empty() {
-            self.content.push(trimmed.to_vec());
         }
     }
 
@@ -460,19 +1053,17 @@ impl<'a> Decoder<'a> {
             }
             previous = byte;
         }
-        if target_is_xml {
-            let data = self
-                .input
-                .get(start..self.at.saturating_sub(2))
-                .unwrap_or_default();
-            Self::check_declaration(data)?;
+        if !target_is_xml {
+            return Ok(Token::Other);
         }
-        Ok(Token::Other)
+        let end = self.at.saturating_sub(2);
+        Self::check_version(self.input.get(start..end).unwrap_or_default())?;
+        Ok(Token::Declaration { start, end })
     }
 
     /// The version and the encoding of `<?xml ...?>` (`xml.go:627-653`): no `CharsetReader`, so any encoding but
     /// UTF-8 is an error.
-    fn check_declaration(data: &[u8]) -> Step<()> {
+    fn check_version(data: &[u8]) -> Step<()> {
         let version = proc_inst(b"version", data);
         if !version.is_empty() && version != b"1.0" {
             return Err(plain(&[
@@ -520,26 +1111,29 @@ impl<'a> Decoder<'a> {
                     }
                 }
                 self.text(None, true)?;
-                self.keep_text();
-                Ok(Token::Other)
+                Ok(Token::Text(std::mem::take(&mut self.buf)))
             }
             _ => self.directive(),
         }
     }
 
     /// `<!DOCTYPE ...>` and the like (`xml.go:730-780`): read to the closing `>`, which quotes and comments in it
-    /// do not count for, and thrown away.
+    /// do not count for, and thrown away but for whether a `[` opens an internal subset.
     fn directive(&mut self) -> Step<Token> {
-        // The byte after `<!` was read already and is not looked at: `<!>` does not end the directive.
+        // The byte after `<!` was read already and is not looked at: `<!>` does not end the directive. It is no
+        // `[`, which starts a CDATA section.
         let mut quote = 0_u8;
         let mut depth = 0_usize;
+        let mut subset = false;
         loop {
             let mut byte = self.mustgetc()?;
             if quote == 0 && byte == b'>' && depth == 0 {
-                return Ok(Token::Other);
+                return Ok(Token::Directive { subset });
             }
-            // `HandleB`: a byte that was read ahead is handled again from here.
+            // `HandleB`: a byte that was read ahead is handled again from here. Each byte it sees is one of the
+            // directive Go gives; a comment is not.
             loop {
+                subset |= byte == b'[';
                 if byte == quote {
                     quote = 0;
                 } else if quote != 0 {
@@ -693,7 +1287,8 @@ impl<'a> Decoder<'a> {
         let mut trunc = 0_usize;
         let mut at_end = false;
         loop {
-            let Some(byte) = self.getc() else {
+            let at = self.at;
+            let Some(byte) = self.getc().filter(|_| self.at != at) else {
                 if cdata {
                     return Err(self.syntax(Kind::Cut, &[b"unexpected EOF in CDATA section"]));
                 }
@@ -919,8 +1514,8 @@ fn equal_fold(left: &[u8], right: &[u8]) -> bool {
     }
 }
 
-/// `strings.TrimSpace` (`xml.go:54`). Go trims `unicode.IsSpace`, which is the `White_Space` property, as Rust's
-/// `char::is_whitespace` is. The text is valid UTF-8 (`text` checked it).
+/// `strings.TrimSpace` (Coraza's `xml.go:408`, `:418`). Go trims `unicode.IsSpace`, which is the `White_Space`
+/// property, as Rust's `char::is_whitespace` is. The text is valid UTF-8 (`text` checked it).
 fn trim(text: &[u8]) -> &[u8] {
     std::str::from_utf8(text).map_or(text, |text| {
         text.trim_matches(char::is_whitespace).as_bytes()

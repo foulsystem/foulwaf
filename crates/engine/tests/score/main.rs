@@ -400,7 +400,7 @@ fn mix(parts: &[u64]) -> u64 {
 }
 
 #[test]
-#[ignore = "M2.4 area 5: XML bodies"]
+#[ignore = "M2.4 area 8: \\v in \\s (941190-2); the two Content-Type headers of 920620-1, cause unconfirmed (D118)"]
 fn regression_requests_score_as_coraza_scores_them() {
     let Some(stages) = stages() else { return };
     if !ready() {
@@ -461,7 +461,7 @@ fn matrix(payloads: &[Payload], sample: u64) -> (Vec<(Case, Request)>, usize) {
 }
 
 #[test]
-#[ignore = "M2.4 area 5: XML bodies"]
+#[ignore = "M2.4 area 8: \\v in \\s (920460-2, 941190-2, 942160-24, 944210-40)"]
 fn mutated_payloads_in_every_placement_score_as_coraza_scores_them() {
     let Some(stages) = stages() else { return };
     if !ready() {
