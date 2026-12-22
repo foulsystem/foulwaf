@@ -145,7 +145,7 @@ pub(crate) struct Input {
 impl Input {
     /// Whether a poll can take the digest as it stands: the embedded table never changes under a running binary.
     fn is_embedded(&self) -> bool {
-        self.name.starts_with('@') || self.name.starts_with(&format!("{GLOB_PREFIX}@"))
+        self.glob_pattern().unwrap_or(&self.name).starts_with('@')
     }
 
     /// The `<dir>/<pattern>` of a glob input, or `None` for a file.
