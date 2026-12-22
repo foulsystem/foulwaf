@@ -64,6 +64,24 @@ pub(crate) fn atoi_lenient(text: &[u8]) -> i64 {
     atoi(text).unwrap_or_else(AtoiError::value)
 }
 
+/// The new value of `setvar:tx.key=+operand` or `=-operand` once `operand` is expanded (`coraza
+/// v3.9.0:internal/actions/setvar.go:225-279`), or `None` when Coraza leaves the variable alone: an operand that
+/// starts with `tx.`, the name an unset macro once left. Other text adds 0 and an operand out of range is its bound, as
+/// [`atoi_lenient`] reads it; a current value `Atoi` refuses, out of range included, counts as 0; `-` of `i64::MIN` is
+/// `i64::MAX`; the sum saturates.
+pub(crate) fn relative_change(current: &[u8], operand: &[u8], subtracts: bool) -> Option<i64> {
+    if operand.starts_with(b"tx.") {
+        return None;
+    }
+    let operand = atoi_lenient(operand);
+    let operand = if subtracts {
+        operand.checked_neg().unwrap_or(i64::MAX)
+    } else {
+        operand
+    };
+    Some(atoi(current).unwrap_or(0).saturating_add(operand))
+}
+
 /// Whether `value op operand` holds. The value is the left side: `@gt 5` matches values above 5.
 pub(crate) fn compare(operator: NumericOperator, value: &[u8], operand: &[u8]) -> bool {
     let (value, operand) = (atoi_lenient(value), atoi_lenient(operand));
@@ -271,5 +289,36 @@ mod tests {
             "99999999999999999999",
             "9223372036854775807"
         ));
+    }
+
+    /// `coraza v3.9.0:internal/actions/setvar_nonint_current_test.go`, `testing/engine/setvar_relative.go` and the
+    /// branches of `setvar.go:225-279`.
+    #[test]
+    fn relative_change_follows_coraza() {
+        let max = i64::MAX.to_string();
+        let rows: [(&str, &str, bool, Option<i64>); 15] = [
+            ("0.1", "5", false, Some(5)),
+            ("0.1", "5", true, Some(-5)),
+            ("abc", "2", false, Some(2)),
+            ("3", "5", false, Some(8)),
+            ("3", "5", true, Some(-2)),
+            ("", "", false, Some(0)),
+            ("5", "x", false, Some(5)),
+            ("5", "tx.a", false, None),
+            ("5", &max, false, Some(i64::MAX)),
+            ("5", "99999999999999999999", false, Some(i64::MAX)),
+            ("5", "-99999999999999999999", true, Some(i64::MAX)),
+            ("-1", "-9223372036854775808", true, Some(i64::MAX - 1)),
+            ("99999999999999999999", "1", false, Some(1)),
+            ("-5", "-3", true, Some(-2)),
+            ("+7", "1", false, Some(8)),
+        ];
+        for (current, operand, subtracts, want) in rows {
+            assert_eq!(
+                relative_change(current.as_bytes(), operand.as_bytes(), subtracts),
+                want,
+                "{current:?} {operand:?} {subtracts}"
+            );
+        }
     }
 }
