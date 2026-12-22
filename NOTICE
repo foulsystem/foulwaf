@@ -14,21 +14,25 @@ This product includes configuration ported from the OWASP CRS (https://github.co
 Copyright (c) 2006-2020 Trustwave and contributors, Copyright (c) 2021-2026 CRS project, licensed under the Apache
 License, Version 2.0.
 
-This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.8.1+50 (4e7f9751), the
+This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.9.0 (c2d25b48), the
 transformations of `internal/transformations/`: `crates/engine/src/transform/`, with the best-fit table
 `unicode_bestfit.go` in `best_fit.rs`. Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed under
 the Apache License, Version 2.0.
 
-This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.8.1+50 (4e7f9751), the
+This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.9.0 (c2d25b48), the
 operators of `internal/operators/` and their test tables (`pm.json`, `pmFromFile.json`, `pm_test.go` among them):
 `crates/engine/src/operator/`, with the `@pm` matching semantics of `petar-dambovaliev/aho-corasick` (463d218d4745) as
 Coraza configures it. Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed under the Apache
 License, Version 2.0.
 
-This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.8.1+50 (4e7f9751), the body
-processors of `internal/bodyprocessors/` (`urlencoded.go`, `json.go`, `xml.go`, `multipart.go`): `crates/engine/src/state/body.rs`,
-`crates/engine/src/state/json.rs`, `crates/engine/src/state/xml.rs` and `crates/engine/src/state/multipart.rs`. Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed under
-the Apache License, Version 2.0.
+This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.9.0 (c2d25b48), the body
+processors of `internal/bodyprocessors/` (`urlencoded.go`, `json.go`, `xml.go`, `multipart.go` and the multipart
+scanners): `crates/engine/src/state/body.rs`, `crates/engine/src/state/json.rs` and `json/valid.rs`,
+`crates/engine/src/state/xml.rs`, and `crates/engine/src/state/multipart.rs` and `multipart/` (`lines.rs`,
+`params.rs`, `disposition.rs`); the request target of `ProcessURI` (`internal/corazawaf/transaction.go`) and
+`internal/url/url.go`, in `crates/engine/src/state/target.rs`; and `ParseCookies` of `internal/cookies/cookies.go`,
+in `crates/engine/src/state/request.rs`. Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed
+under the Apache License, Version 2.0.
 
 This product includes software ported from coraza-spoa (https://github.com/corazawaf/coraza-spoa) v0.9.1+15 (381ab07):
 `readHeaders` of `internal/application.go`, in `apps/spoa/src/headers.rs`, the reading of a NOTIFY's arguments of
@@ -42,7 +46,7 @@ and `valid.rs`. Copyright (c) 2016 Josh Baker, licensed under the MIT License.
 
 This product includes software ported from the Go standard library (https://go.dev) 1.26.1: `path.Clean` and
 `strings.ToLower`, `unicode/utf8` and the case ranges of `unicode/tables.go` (Unicode 15.0.0), in
-`crates/engine/src/transform/`; the decoder of `encoding/xml` (`xml.go`: the token reader and its tables) in
+`crates/engine/src/transform/`; `net/url` (`ParseRequestURI`) in `crates/engine/src/state/target.rs`; the decoder of `encoding/xml` (`xml.go`: the token reader and its tables) in
 `crates/engine/src/state/xml.rs`; `mime/multipart`, `net/textproto`, `bufio`, `mime` (`ParseMediaType`) and
 `mime/quotedprintable` in `crates/engine/src/state/multipart/`, with `strings.TrimSpace` and `strconv.Quote` in
 `crates/engine/src/state/gostr.rs`, the first copied into `apps/spoa/src/headers.rs`. Copyright 2009 The Go Authors, licensed under the BSD 3-Clause License.
