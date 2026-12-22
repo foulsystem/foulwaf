@@ -170,12 +170,11 @@ impl Worker {
             timeout,
             reply,
         } = job;
-        let application: &str = &selected.application;
         let waited = arrived.elapsed();
         let answer = if waited > timeout {
             let failure = Failure::Expired;
             self.counters
-                .failed_transaction(&failure, application, waited);
+                .failed_transaction(&failure, &selected.application, waited);
             Err(failure)
         } else {
             self.evaluate(&selected, &request, waited)
@@ -204,7 +203,7 @@ impl Worker {
                 Err(failure) => {
                     self.counters.failed_transaction(
                         &failure,
-                        application,
+                        &selected.application,
                         waited + started.elapsed(),
                     );
                     return Err(failure);
@@ -228,10 +227,10 @@ impl Worker {
                     waited,
                 ));
             }
-            telemetry::transaction(application, &evaluation, &answer, waited);
+            telemetry::transaction(&selected.application, &evaluation, &answer, waited);
             // An evaluation that passed its deadline counts whatever `on_timeout` answered, phase 5 included.
             if evaluation.verdict.deadline_exceeded.is_some() {
-                self.counters.timeout(application);
+                self.counters.timeout(&selected.application);
             }
             if let Err(failure) = &answer {
                 // The transaction is counted above, with the answer as its outcome.
@@ -243,8 +242,11 @@ impl Worker {
             Ok(answer) => answer,
             Err(payload) => {
                 let failure = Failure::Panicked;
-                self.counters
-                    .failed_transaction(&failure, application, waited + started.elapsed());
+                self.counters.failed_transaction(
+                    &failure,
+                    &selected.application,
+                    waited + started.elapsed(),
+                );
                 tracing::error!(
                     application,
                     id = %request.id,
