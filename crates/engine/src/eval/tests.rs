@@ -1506,6 +1506,35 @@ SecRule ARGS:'Token'|ARGS:'unused' "@contains attack" "id:836,phase:2,deny,statu
     assert_eq!(ids(&cookie), [827]);
 }
 
+/// `coraza v3.9.0:testing/engine/action_escaped_quotes.go`: in an action's value, `\"` is `"`, and `\'` is `'` when
+/// the value is single-quoted (`2d68021a`).
+#[test]
+fn an_action_value_resolves_its_escaped_quotes() {
+    let rules = r#"
+SecRuleEngine On
+SecAction "id:853,phase:1,pass,nolog,setvar:'TX.sq=o\'brien'"
+SecRule TX:sq "@streq o'brien" "id:854,phase:2,pass,log"
+SecAction "id:855,phase:1,pass,nolog,setvar:'TX.dq=\"a\":\"b\"'"
+SecRule TX:dq "@streq \"a\":\"b\"" "id:856,phase:2,pass,log"
+SecRule ARGS:s1 "@streq 1" "id:857,phase:2,pass,nolog,skipAfter:'END_O\'BRIEN'"
+SecRule ARGS:s1 "@streq 0" "id:858,phase:2,pass,log"
+SecMarker "END_O'BRIEN"
+SecRule ARGS:s1 "@rx ." "id:859,phase:2,pass,log"
+SecRule ARGS:s2 "@streq 1" "id:860,phase:2,pass,nolog,skipAfter:'END_\"X\"_FEED'"
+SecRule ARGS:s2 "@streq 0" "id:861,phase:2,pass,log"
+SecMarker "END_\"X\"_FEED"
+SecRule ARGS:s2 "@rx ." "id:862,phase:2,pass,log"
+"#;
+    let rows: [(&str, &[u32]); 3] = [
+        ("/?s1=0&s2=0", &[854, 856, 858, 859, 861, 862]),
+        ("/?s1=1&s2=0", &[854, 856, 859, 861, 862]),
+        ("/?s1=0&s2=1", &[854, 856, 858, 859, 862]),
+    ];
+    for (uri, want) in rows {
+        assert_eq!(ids(&run_request(rules, "GET", uri, &[])), want, "{uri}");
+    }
+}
+
 /// `8fae0d03`: an `@rx` writes its ninth group to `TX:9`.
 #[test]
 fn rx_captures_group_9() {
