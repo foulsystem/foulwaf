@@ -2,9 +2,9 @@
 //!
 //! The closed set of operators is [`Matcher`], which the compiler builds (D2); this module gives it [`Matcher::evaluate`]
 //! and gives [`Link`] [`Link::bind`], which expands the operand once and applies `!`. Nothing here is wired to a transaction: the
-//! evaluator (M0.8) owns that, through two seams:
+//! evaluator owns that, through two seams:
 //!
-//! - [`Captures`], what `@rx`, `@pm` and `@detectSQLi` hand the transaction for `TX:0`..`TX:8`;
+//! - [`Captures`], what `@rx`, `@pm` and `@detectSQLi` hand the transaction for `TX:0` onwards, [`captures::CAPACITY`] of them at most;
 //! - [`MacroSource`], what an operand's `%{tx.x}` reads.
 //!
 //! Every operator follows its Go twin at `coraza v3.9.0:internal/operators/` (behaviour only, D24); each file cites

@@ -9,7 +9,7 @@ pub(crate) const CAPACITY: usize = 10;
 
 /// The groups of the last matching `@rx` (or the first match of an `@pm`), borrowed from the value it ran on.
 ///
-/// # The seam with the evaluator (M0.8)
+/// # The seam with the evaluator
 ///
 /// A link with the `capture` action passes one `Captures` to [`Bound::matches`]; after a `true` it holds what Coraza
 /// writes to the transaction collection (`rx.go:245-273`): for each index `i` in `0..len()`, `TX:i` is set to group
