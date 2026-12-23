@@ -66,7 +66,7 @@ The P rows of area 4 rest on HAProxy's rejections (D109, D110). They become A fo
 
 - How a given backend reads a part: taken from the advisories.
 - 8cw8 in other shapes: only the two shapes above were probed. `x='a;filename=y'` is caught by 920120 because the file name holds a quote.
-- The P rows that rest on what CRS v4.31.0 holds (no `TX:9`, no `\x{...}`, no `FILES:` key) hold only for that version and must be checked again when the CRS pin moves.
+- The P rows that rest on what CRS v4.31.0 holds (no `TX:9`, no `\x{...}`, no `FILES:` key) hold only for that version and must be checked again when the CRS pin moves. Checked again at v4.32.0, by grep over `rules/`: no `TX:9`, no braced escape wider than a byte (`\x{100}` and up), no keyed `FILES:` selector, no `&TX:<digit>`, no rule that reads `MATCHED_VAR_NAME`, the same eight `multiMatch` rules and none with `t:htmlEntityDecode`, the data files unchanged. The probes were not rerun.
 
 ## Advisories
 
