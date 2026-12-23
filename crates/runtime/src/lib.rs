@@ -23,5 +23,5 @@ pub use foulwaf_engine::Connection;
 pub use loader::{ContentHash, LoadError, Warning};
 pub use pool::Reply;
 pub use request::{Denial, Failure, Request, Summary};
-pub use runtime::{ReloadOutcome, Runtime, StartError};
+pub use runtime::{Gauges, ReloadOutcome, Runtime, StartError};
 pub use telemetry::{ANOMALY_SCORE_BUCKETS, Stats};

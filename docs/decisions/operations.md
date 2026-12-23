@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D160)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D160, D161)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -278,3 +278,20 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants the latencies as real histograms, and native ones: a summary cannot be aggregated across agents, and classic buckets fix the resolution in advance; coraza-spoa's `DefBuckets` start at 5 ms, above most of our evaluations. Exponential buckets keep a relative error of about 5 % at any scale for at most 160 buckets per series. The exporter already builds both expositions, so the feature and the negotiation are the smallest change; a classic fallback in the text exposition would need a second recorder. Negotiating keeps a text scrape, `curl` included, working for everything else.
 - **Cost:** a scrape that does not ask for protobuf has no latency. 26 crates to vet, most of them run only at build time to generate the exporter's protobuf types. The protobuf exposition is not human-readable.
 - **Revisit when:** the exporter renders native histograms in a text format (OpenMetrics 2.0), or a deployment's Prometheus cannot scrape protobuf.
+
+
+## D161: The runtime's gauges are set at each scrape, and a gauge no scrape sets is gone (amends D32, D69)
+
+- **Decision:**
+  - **New metrics:** `foulwaf_build_info{version}` (1), `foulwaf_workers`, `foulwaf_queue_capacity`, `foulwaf_workers_busy` (the workers evaluating a job now), `foulwaf_rules{application}` (the operations of phases 1 and 2, `Program::request_ops`), `foulwaf_ruleset_warnings{application}` (the rules of phases 3 and 4 that never run, D4), all gauges; `foulwaf_queue_wait_seconds{application}` (a job's time in the queue, expired jobs included) and `foulwaf_ruleset_load_seconds` (reading and compiling the config at start and at each reload that finds a change, a failed one excepted), native histograms (D160).
+  - **Gauges at scrape time:** the runtime sets no gauge as it runs. It counts the queue depth and the busy workers in atomics; `Runtime::gauges()` returns a `Gauges` handle whose `publish()` sets every gauge of the runtime from the active state. The app calls it before each render of `/metrics`, one scrape at a time (`Scrape`, `apps/spoa/src/app.rs`).
+  - **Stale series:** the exporter is built with `idle_timeout(MetricKindMask::GAUGE, Some(Duration::ZERO))`. A render drops a gauge that has not been set since the render before (metrics-util `v0.21.0:src/registry/recency.rs:375`; the exporter's renders, text and protobuf, both pass through it, `metrics-exporter-prometheus` `v0.19.0:src/recorder.rs:83-130`, and its upkeep does not, `:338-341`). After a reload, `publish` sets the new program's `foulwaf_ruleset_info{application,sha256}` only, so the old series is gone from the next scrape instead of being left at 0 (D32's coraza-spoa practice). An application removed by a reload loses its `foulwaf_rules` and `foulwaf_ruleset_warnings` the same way.
+  - **Rule for every later gauge:** any gauge, in the runtime or an app, is set in the publish that precedes a render, never on the request path: one set elsewhere and not at the next scrape vanishes.
+  - **Dependency (app only):** `metrics-util` 0.21.0, for `MetricKindMask`, becomes a direct dependency of `apps/spoa`; the exporter already depends on that version, so the lock gains no crate.
+  - **Tests:** `crates/runtime/tests/metrics.rs` (`the_runtime_records_the_metrics_of_d32`: every new metric, and one `ruleset_info` after a changing reload), `telemetry.rs` (`the_depth_and_the_busy_workers_follow_the_pool`), `apps/spoa/src/app/tests.rs` (`a_scrape_after_a_reload_shows_only_the_new_program`, `a_scrape_keeps_every_gauge_still_published`) and the e2e (one `ruleset_info` after the SIGHUP reload).
+- **Because:**
+  - The user wants the replaced `ruleset_info` removed, not left at 0: a series at 0 per past hash grows without bound across reloads and breaks `count(foulwaf_ruleset_info)`. `metrics` 0.25 has no call to remove a series and the exporter none either; its idle timeout is the one mechanism. Setting every gauge before each render makes a timeout of zero exact, where a longer one would keep a stale series for that long and drop a live one that a slow path forgot to set.
+  - A gauge set at scrape time costs nothing per request; the queue depth was set on each submission and each dequeue before.
+  - The exporter's histograms and counters keep no idle timeout: a counter that vanished would reset a `rate()`.
+- **Cost:** scrapes are serialised, and two Prometheus servers scraping one agent wait for each other's render. A gauge set outside `publish` disappears at the next scrape.
+- **Revisit when:** `metrics` gains a removal call, or a gauge has to move faster than the scrape interval.

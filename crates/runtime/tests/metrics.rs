@@ -9,29 +9,39 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{crs_directives, request, write_config};
-use foulwaf_runtime::{ConfigFile, Runtime};
+use foulwaf_runtime::{ConfigFile, Runtime, Warning};
 use metrics::{
     Counter, CounterFn, Gauge, GaugeFn, Histogram, HistogramFn, Key, KeyName, Metadata, Recorder,
     SharedString, Unit,
 };
 
-/// Counts increments and histogram samples per `name{label="value",…}`.
+/// Counts increments and histogram samples per `name{label="value",…}`, and keeps the last value of each gauge.
 #[derive(Default)]
 struct Tally {
     cells: Mutex<BTreeMap<String, Arc<AtomicU64>>>,
+    levels: Mutex<BTreeMap<String, Arc<AtomicU64>>>,
     described: Mutex<BTreeSet<String>>,
+}
+
+/// `name{label="value",…}`, the labels sorted.
+fn series(key: &Key) -> String {
+    let mut labels: Vec<String> = key
+        .labels()
+        .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
+        .collect();
+    labels.sort();
+    format!("{}{{{}}}", key.name(), labels.join(","))
 }
 
 impl Tally {
     fn cell(&self, key: &Key) -> Arc<AtomicU64> {
-        let mut labels: Vec<String> = key
-            .labels()
-            .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
-            .collect();
-        labels.sort();
-        let name = format!("{}{{{}}}", key.name(), labels.join(","));
         let mut cells = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(cells.entry(name).or_default())
+        Arc::clone(cells.entry(series(key)).or_default())
+    }
+
+    fn level(&self, key: &Key) -> Arc<AtomicU64> {
+        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(levels.entry(series(key)).or_default())
     }
 
     fn snapshot(&self) -> BTreeMap<String, u64> {
@@ -39,6 +49,15 @@ impl Tally {
         cells
             .iter()
             .map(|(name, cell)| (name.clone(), cell.load(Ordering::Relaxed)))
+            .collect()
+    }
+
+    /// The gauges set since the last call, with their values.
+    fn take_levels(&self) -> BTreeMap<String, f64> {
+        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *levels)
+            .into_iter()
+            .map(|(name, level)| (name, f64::from_bits(level.load(Ordering::Relaxed))))
             .collect()
     }
 
@@ -77,14 +96,16 @@ impl HistogramFn for Cell {
     }
 }
 
-impl GaugeFn for Cell {
+/// The last value a gauge was set to. The runtime only sets its gauges.
+struct Level(Arc<AtomicU64>);
+
+impl GaugeFn for Level {
     fn increment(&self, _value: f64) {}
 
     fn decrement(&self, _value: f64) {}
 
     fn set(&self, value: f64) {
-        // `foulwaf_ruleset_info` is set to 1; the depth gauge is not what this test reads.
-        self.0.store(u64::from(value > 0.0), Ordering::Relaxed);
+        self.0.store(value.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -108,7 +129,7 @@ impl Recorder for Forward {
     }
 
     fn register_gauge(&self, key: &Key, _: &Metadata<'_>) -> Gauge {
-        Gauge::from_arc(Arc::new(Cell(self.0.cell(key))))
+        Gauge::from_arc(Arc::new(Level(self.0.level(key))))
     }
 
     fn register_histogram(&self, key: &Key, _: &Metadata<'_>) -> Histogram {
@@ -125,7 +146,9 @@ fn the_runtime_records_the_metrics_of_d32() {
     let path = dir.path().join("foulwaf.yaml");
     write_config(&path, "workers: 1\nqueue_size: 8\n", &crs_directives(""));
     let file = ConfigFile::read(&path).expect("the config is valid");
+    let deferred = deferred_rules(&file);
     let runtime = Runtime::start(file).expect("the CRS compiles");
+    let gauges = runtime.gauges();
     let wait = Duration::from_secs(60);
     let sha256 = runtime.sha256().to_string();
 
@@ -137,6 +160,19 @@ fn the_runtime_records_the_metrics_of_d32() {
             .expect("evaluated");
     }
     let _ = runtime.reload().expect("nothing changed");
+    gauges.publish();
+    let levels = tally.take_levels();
+
+    // D161: a reload that changes the programs replaces the `ruleset_info` the next publish sets.
+    write_config(
+        &path,
+        "workers: 1\nqueue_size: 8\n",
+        &crs_directives("# changed"),
+    );
+    let reloaded = runtime.reload().expect("the CRS compiles");
+    assert!(reloaded.changed);
+    gauges.publish();
+    let replaced = tally.take_levels();
     drop(runtime);
 
     let seen = tally.snapshot();
@@ -177,21 +213,75 @@ fn the_runtime_records_the_metrics_of_d32() {
         )),
         Some(1)
     );
-    assert_eq!(count("foulwaf_reload_total{result=\"unchanged\"}"), Some(1));
     assert_eq!(
-        count(&format!(
-            "foulwaf_ruleset_info{{{main},sha256=\"{sha256}\"}}"
-        )),
-        Some(1)
+        count(&format!("foulwaf_queue_wait_seconds{{{main}}}")),
+        Some(2)
     );
-    assert!(seen.contains_key("foulwaf_queue_depth{}"), "{seen:?}");
+    assert_eq!(count("foulwaf_reload_total{result=\"unchanged\"}"), Some(1));
+    assert_eq!(count("foulwaf_reload_total{result=\"reloaded\"}"), Some(1));
+    // The start and the reload that changed the programs; not the one that found nothing to do.
+    assert_eq!(count("foulwaf_ruleset_load_seconds{}"), Some(2));
+
+    assert_gauges(&levels, &sha256, deferred);
+    let infos = replaced
+        .keys()
+        .filter(|name| name.starts_with("foulwaf_ruleset_info"));
+    let new = reloaded.sha256.to_string();
+    assert_eq!(
+        infos.collect::<Vec<_>>(),
+        [&format!("foulwaf_ruleset_info{{{main},sha256=\"{new}\"}}")]
+    );
 
     // An exporter prints help text only for what `describe` told it of.
     let described = tally.described();
-    for name in seen.keys().filter_map(|key| key.split('{').next()) {
+    for name in seen
+        .keys()
+        .chain(levels.keys())
+        .filter_map(|key| key.split('{').next())
+    {
         assert!(
             described.contains(name),
             "{name} is recorded, not described"
         );
     }
+}
+
+/// The rules of phases 3 and 4 that `file` compiles and never runs (D4).
+fn deferred_rules(file: &ConfigFile) -> usize {
+    Runtime::check(file)
+        .expect("the CRS compiles")
+        .iter()
+        .map(|warning| match warning {
+            Warning::PhasesNotEvaluated { rules, .. } => rules.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The gauges a publish set, D161's, for the CRS application `main` of `sha256` with `deferred` rules of phases 3 and 4.
+fn assert_gauges(levels: &BTreeMap<String, f64>, sha256: &str, deferred: usize) {
+    let level = |name: &str| levels.get(name).copied();
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        level(&format!("foulwaf_build_info{{version=\"{version}\"}}")),
+        Some(1.0)
+    );
+    assert_eq!(level("foulwaf_workers{}"), Some(1.0));
+    assert_eq!(level("foulwaf_queue_capacity{}"), Some(8.0));
+    assert_eq!(level("foulwaf_queue_depth{}"), Some(0.0));
+    assert_eq!(level("foulwaf_workers_busy{}"), Some(0.0));
+    let main = "application=\"main\"";
+    let info = format!("foulwaf_ruleset_info{{{main},sha256=\"{sha256}\"}}");
+    assert_eq!(level(&info), Some(1.0));
+    assert!(
+        level(&format!("foulwaf_rules{{{main}}}")).is_some_and(|rules| rules > 0.0),
+        "{levels:?}"
+    );
+    assert!(deferred > 0, "the CRS has rules in phases 3 and 4");
+    assert_eq!(
+        level(&format!("foulwaf_ruleset_warnings{{{main}}}")),
+        Some(f64::from(
+            u32::try_from(deferred).expect("a few hundred rules")
+        ))
+    );
 }

@@ -51,6 +51,8 @@ tempfile = "3.27.0"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json"] }
 # `protobuf`: the exposition that carries native histograms (D160).
 metrics-exporter-prometheus = { version = "0.19.0", default-features = false, features = ["protobuf"] }
+# D161: the kind mask of the exporter's idle timeout; the exporter already depends on it.
+metrics-util = { version = "0.21.0", default-features = false }
 # D160: the tests of `apps/spoa` decode the protobuf exposition; the exporter already builds it. A dev-dependency.
 prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
 hyper = { version = "1.13.1", default-features = false, features = ["http1", "http2", "server"] }
