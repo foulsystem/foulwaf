@@ -684,19 +684,25 @@ async fn connection_ends_when_a_write_fails_while_the_peer_is_silent() {
     }
 }
 
+/// As `testlog::capture`, down to `debug`, with a line at each span's close, which the agent's own subscriber does not
+/// write: it shows how long each span lives.
+fn capture_spans() -> (crate::testlog::Log, tracing::subscriber::DefaultGuard) {
+    crate::testlog::ask_every_subscriber();
+    let log = crate::testlog::Log::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .finish();
+    (log, tracing::subscriber::set_default(subscriber))
+}
+
 /// D170: a request is submitted in its span, `notify{id}`, in its connection's, and the span closes when its ACK
 /// is built; not one line at `info` or above (D32).
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_is_submitted_in_its_notify_span() {
-    // Down to `debug`, with a line at each span's close, which the agent's own subscriber does not write: here it
-    // shows how long each span lives.
-    let log = crate::testlog::Log::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(log.clone())
-        .with_max_level(tracing::Level::DEBUG)
-        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (log, _guard) = capture_spans();
     let (result, ()) = with_agent(20, async |mut peer, mut requests| {
         peer.handshake().await;
         peer.send(&coraza_req(1, 1, "abc")).await;
