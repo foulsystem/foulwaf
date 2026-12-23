@@ -627,7 +627,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Revisit when:** Coraza changes a selector's flags or its `\s` again. Two differences stay open in `docs/TODECIDE.md`: an exclusion that names no rule, and the spelling and order of `TX` keys.
 
 
-## D130: The operators follow Coraza v3.9.0: numbers read as C's `atoi`, `@detectSQLi` cuts costly words, `@detectXSS` captures (amends D56, D62, D67)
+## D130: The operators follow Coraza v3.9.0: numbers read as C's `atoi`, `@detectSQLi` cuts costly words, `@detectXSS` captures (amends D56, D62, D67; amended by D147)
 
 - **Decision:** the operators follow the changes of `f1058316` (`coraza v3.9.0`), which the survey of `git log 4e7f9751..v3.9.0` missed: a squash commit named after `@inspectFile`.
   - **Numbers** (`operator/number.rs`, `order`). `@eq`, `@ge`, `@gt` and `@lt` read each side as C's `atoi` does, no longer with Go's `strconv.Atoi` (`coraza v3.9.0:internal/operators/atoi.go:11-36`, `compare_integers.go:17-57`, `eq.go:48-51`, `ge.go`, `gt.go`, `lt.go`, same lines): blanks (space, `\t` to `\r`) are skipped, one sign is taken, then the digits up to the first other byte, and text with no digit is 0, so `5000abc`, ` 5000` and `5000.0` are 5000. A number past the `i64` range is its bound, and two sides at the same bound are ordered by their digits, so `99999999999999999999` is above `9223372036854775807`. `setvar`'s `=+` and `=-` still read with `Atoi` (D129), and so do `@validateByteRange` (D56) and the setup snapshot, which gives up on any text `Atoi` refuses (D54).

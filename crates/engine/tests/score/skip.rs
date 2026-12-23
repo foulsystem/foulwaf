@@ -55,12 +55,14 @@ const SKIPS: &[Skip] = &[
     Skip {
         name: "byte-regexes-read-bytes",
         only_ours: &[],
-        only_theirs: &[(932_237, CRITICAL)],
+        only_theirs: &[(932_237, CRITICAL), (942_330, CRITICAL)],
         when: When::NonAscii,
-        reason: "D8, D130: the regexes are bytes with Unicode off; Coraza's read runes, then bytes when the runes do not \
-                 match, so it matches more only where the runes match and the bytes do not: a counted repeat \
-                 (`pip[^\\s\\x0b]{1,10}\\b` of 932237) spans more bytes in runes. First: 944130-210, a full-width \
-                 `java.io.PipedReader` in the path (`pip` and four full-width letters take 12 bytes, 4 runes)",
+        reason: "D8, D130, D147: the regexes are bytes with Unicode off; Coraza's read runes, then bytes when the runes \
+                 do not match, so it matches more only where the runes match and the bytes do not: a counted repeat \
+                 (`pip[^\\s\\x0b]{1,10}\\b` of 932237) spans more bytes in runes, and an optional `.` \
+                 (``^(?:.?[\"'`]$`` of 942330) takes a whole multi-byte character. First: 944130-210, a full-width \
+                 `java.io.PipedReader` in the path (`pip` and four full-width letters take 12 bytes, 4 runes); \
+                 942330-1, a full-width quote before an apostrophe (`%EF%BC%82%27`: 4 bytes, 2 runes)",
     },
     Skip {
         name: "c-xss-name-prefix",
@@ -392,6 +394,25 @@ mod tests {
             &json,
         );
         assert!(found.is_some());
+    }
+
+    /// D147: 942330-1's `"'` with a full-width quote (U+FF02), which `.?` of ``^(?:.?["'`]$`` reads as one rune.
+    #[test]
+    fn a_full_width_quote_explains_a_coraza_only_942330() {
+        let found = explain(
+            &gap(&[], &[942_330], false),
+            &answer(18, true),
+            &answer(23, true),
+            &request(b"/?q=%EF%BC%82%27"),
+        );
+        assert_eq!(found.as_deref(), Some("byte-regexes-read-bytes"));
+        let ascii = explain(
+            &gap(&[], &[942_330], false),
+            &answer(18, true),
+            &answer(23, true),
+            &request(b"/?q=%22%27"),
+        );
+        assert_eq!(ascii, None, "ASCII bytes read as the runes do");
     }
 
     #[test]

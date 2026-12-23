@@ -109,6 +109,19 @@ mod tests {
         assert!(!run("ハロー", "グッバイワールド".as_bytes()));
     }
 
+    /// D8, D147: a `.` takes one byte, where Go's takes one rune. 942330's branch ``^(?:.?["'`]$`` matches a quote
+    /// after one byte here and, under Coraza v3.9.0, after one character, a full-width one too (U+FF02, three bytes);
+    /// Coraza's retry with bytes runs only when the runes do not match
+    /// (`coraza v3.9.0:internal/operators/rx.go:234-240`). The score skip entry `byte-regexes-read-bytes` names this
+    /// difference.
+    #[test]
+    fn a_dot_takes_one_byte_of_a_multi_byte_character() {
+        let pattern = r#"^(?:.?["'`]$)"#;
+        assert!(run(pattern, b"\"'"));
+        assert!(run(pattern, b"\xff'"));
+        assert!(!run(pattern, "＂'".as_bytes()));
+    }
+
     /// `rx_test.go:43-52`: raw byte escapes, which Coraza sends to `binaryregexp`.
     #[test]
     fn byte_escapes_match_raw_bytes() {
