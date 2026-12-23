@@ -1,7 +1,7 @@
 //! The go-ftw YAML test format, as the CRS regression corpus uses it.
 //!
 //! The structs mirror `ftw-tests-schema v3.0.1:types/types.go` (`FTWTest` :20, `Test` :107, `Stage` :320,
-//! `Input` :362, `Output` :552, `Log` :617), cut down to the keys the corpus uses at CRS v4.31.0. They are strict:
+//! `Input` :362, `Output` :552, `Log` :617), cut down to the keys the corpus uses at CRS v4.32.0. They are strict:
 //! an unknown key fails the parse, so a CRS bump that changes the format is caught here and not as a silent
 //! change in what the runner sends. Defaults and header completion are not applied here (see `request`).
 

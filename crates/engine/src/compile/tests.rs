@@ -142,7 +142,7 @@ fn the_warning_lists_the_phase_3_and_4_rules() {
     );
 }
 
-/// What `just conformance`'s configuration compiles to at PL4: CRS v4.31.0, its `crs-setup.conf.example`,
+/// What `just conformance`'s configuration compiles to at PL4: CRS v4.32.0, its `crs-setup.conf.example`,
 /// `coraza.conf-recommended` and the one-rule site file of [`crs`]. Every number is cross-checked below; a change in
 /// one is a change in what the compiler keeps, so it is reviewed, not regenerated.
 #[test]
@@ -152,13 +152,13 @@ fn the_crs_at_pl4_has_the_golden_counts() {
     assert_eq!(
         *stats,
         Stats {
-            ops: [155, 301, 43, 106, 13],
+            ops: [156, 305, 43, 106, 13],
             pre_evaluated: 34,
-            rx_operators: 343,
-            rx_patterns: 311,
-            selector_patterns: 20,
-            chains: 38,
-            templates: 494,
+            rx_operators: 347,
+            rx_patterns: 313,
+            selector_patterns: 24,
+            chains: 39,
+            templates: 510,
         }
     );
 }

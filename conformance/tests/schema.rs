@@ -8,13 +8,13 @@ use foulwaf_conformance::schema;
 #[test]
 fn the_whole_corpus_parses_strictly() {
     let corpus = common::corpus();
-    // 335 files with tests and `920539.yaml`, which holds only comments.
-    assert_eq!(corpus.files().len(), 335);
+    // 337 files with tests and `920539.yaml`, which holds only comments.
+    assert_eq!(corpus.files().len(), 337);
     assert_eq!(
         corpus.empty_files(),
         ["REQUEST-920-PROTOCOL-ENFORCEMENT/920539.yaml"]
     );
-    assert_eq!(corpus.tests().count(), 5328);
+    assert_eq!(corpus.tests().count(), 5516);
 }
 
 #[test]

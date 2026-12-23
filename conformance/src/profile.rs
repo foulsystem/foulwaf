@@ -2,7 +2,7 @@
 //! at the thresholds CRS's own test setup uses, and `BLOCKING_PARANOIA: 4` (D21). The benchmarks also compile it at
 //! paranoia level 1 (D112).
 //!
-//! `tests/docker-compose.yml` of CRS v4.31.0 (`x-common-env`) sets `BLOCKING_PARANOIA: 4`, `ARG_LENGTH: 400`,
+//! `tests/docker-compose.yml` of CRS v4.32.0 (`x-common-env`) sets `BLOCKING_PARANOIA: 4`, `ARG_LENGTH: 400`,
 //! `TOTAL_ARG_LENGTH: 6400`, `COMBINED_FILE_SIZES: 65535` and `MAX_FILE_SIZE: 64100`. The example setup file keeps
 //! them commented out, so the runner sets them with the same `SecAction` ids the example uses.
 
@@ -25,7 +25,7 @@ pub enum Paranoia {
     Pl4 = 4,
 }
 
-/// The engine mode, `paranoia`, and the thresholds of CRS's test setup (`tests/docker-compose.yml` at v4.31.0), as
+/// The engine mode, `paranoia`, and the thresholds of CRS's test setup (`tests/docker-compose.yml` at v4.32.0), as
 /// the `SecAction`s of `crs-setup.conf.example` that would set them.
 ///
 /// `SecRuleEngine DetectionOnly` is the mode of CRS's own rig (`tests/docker-compose.yml:16,60`: `MODSEC_RULE_ENGINE`,

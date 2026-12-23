@@ -29,7 +29,7 @@ output, to stderr.
 
 ```sh
 go test ./...   # CRS comes from FOULWAF_CRS_DIR, else third_party/coreruleset,
-                # else a download of CRS v4.31.0 into .crs-cache/ (git-ignored),
+                # else a download of CRS v4.32.0 into .crs-cache/ (git-ignored),
                 # checked against a pinned sha256
 ```
 
@@ -252,7 +252,7 @@ connection, URI, headers, body, then phase 2.
 |---|---|
 | Coraza | `github.com/corazawaf/coraza/v3` at v3.9.0 (`c2d25b48`, `go.mod`), default build (D36) |
 | Transformations | run through Coraza's public operator registry (`experimental/plugins/operators.go:13`): the harness compiles a rule `t:<name>` + a capturing operator, so Coraza's own code transforms the bytes. Nothing of `internal/` is copied. The `coraza.conf-recommended` subset and CRS's rule 900005 are, and are credited in `score.go` and `NOTICE` (D24) |
-| CRS | v4.31.0 (D21) |
+| CRS | v4.32.0 (D21) |
 
 ## Layout
 

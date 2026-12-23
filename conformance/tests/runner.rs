@@ -100,9 +100,9 @@ fn program_942100() -> Program {
 }
 
 #[test]
-fn selection_is_the_5214_request_side_tests() {
+fn selection_is_the_5402_request_side_tests() {
     let selection = select(common::corpus());
-    assert_eq!(selection.selected.len(), 5214);
+    assert_eq!(selection.selected.len(), 5402);
     assert!(selection.selected.iter().all(|t| {
         !EXCLUSIONS
             .iter()
@@ -116,7 +116,7 @@ fn exclusions_cover_the_response_files_and_say_why() {
     let counts: Vec<usize> = selection.excluded.iter().map(|e| e.tests).collect();
     // RESPONSE-950..956, RESPONSE-959 and RESPONSE-980.
     assert_eq!(counts, [108, 3, 3]);
-    assert_eq!(counts.iter().sum::<usize>(), 5328 - 5214);
+    assert_eq!(counts.iter().sum::<usize>(), 5516 - 5402);
     for exclusion in EXCLUSIONS {
         assert!(exclusion.reason.contains("(D4)"), "{}", exclusion.reason);
     }
@@ -396,8 +396,8 @@ fn the_report_adds_up() {
         &Overrides::default(),
     )
     .expect("runs");
-    assert_eq!(report.corpus.tests, 5328);
-    assert_eq!(report.selected, 5214);
+    assert_eq!(report.corpus.tests, 5516);
+    assert_eq!(report.selected, 5402);
     let t = report.total;
     assert_eq!(
         (t.passed + t.failed + t.pending + t.skipped) as usize,
@@ -409,7 +409,7 @@ fn the_report_adds_up() {
     assert_eq!(report.failures.len(), t.failed as usize);
     assert_eq!(report.baseline().passing.len(), t.passed as usize);
     let json = serde_json::to_value(&report).expect("serializes");
-    assert_eq!(json["selected"], 5214);
+    assert_eq!(json["selected"], 5402);
     assert_eq!(json["total"]["vacuous"], t.vacuous);
     assert!(json["files"].is_object());
 }

@@ -88,7 +88,7 @@ SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?
 	// crsTestOverrides is rule 900005 of CRS's regression-suite README with
 	// the same setvars, minus `ctl:ruleEngine=DetectionOnly` (the harness runs with the
 	// engine On, like production) and `ctl:ruleRemoveById=910000` (no such
-	// rule in v4.31.0). It sets paranoia level 4 and the limits that enable
+	// rule in v4.32.0). It sets paranoia level 4 and the limits that enable
 	// CRS's size and encoding checks.
 	//
 	// Ported from OWASP CRS v4.31.0 `tests/regression/README.md:48-61`,

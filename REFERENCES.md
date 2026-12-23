@@ -25,7 +25,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 
 | Repo | Version read | Use for |
 |---|---|---|
-| `coreruleset/coreruleset` | v4.31.0 (the pinned tag, D21); `5623d6e4c` (4.32.0-dev, after v4.31.0) for the research notes | the rules, `crs-setup.conf.example`, the regression suite (`tests/regression/tests`), its Coraza overrides (`tests/regression/coraza-overrides.yaml`) and its rig (`tests/docker-compose.yml`, the marker rule and the engine mode of the HTTP check, D109) |
+| `coreruleset/coreruleset` | v4.32.0 (the pinned tag, D21, D145); `5623d6e4c` (4.32.0-dev) for the research notes | the rules, `crs-setup.conf.example`, the regression suite (`tests/regression/tests`), its Coraza overrides (`tests/regression/coraza-overrides.yaml`) and its rig (`tests/docker-compose.yml`, the marker rule and the engine mode of the HTTP check, D109) |
 | `coreruleset/documentation` | `8f688ca` | contribution rules (RE2 policy), exclusion mechanisms, paranoia levels, plugins |
 | `coreruleset/crslang` | v0.2.0+17 (`05a7523`) | CRS's planned YAML rule language; not used yet |
 | `coreruleset/website` | `8a2e3d3` | project context only |
