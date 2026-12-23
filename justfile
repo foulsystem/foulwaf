@@ -90,6 +90,26 @@ properties cases="65536":
 conformance *args:
     cargo run --release --locked --quiet -p foulwaf-conformance -- {{ args }}
 
+# Record a CPU profile of `just conformance`'s workload, CRS compiled and its regression tests evaluated (D195): the
+# `profiling` profile, with frame pointers, under samply (macOS, Linux) or else perf (Linux), into target/profile.
+# Arguments go to the conformance run. Open it with `samply load target/profile/conformance.json.gz` or
+# `perf report -i target/profile/conformance.perf.data`.
+[positional-arguments]
+profile *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling --locked -p foulwaf-conformance
+    bin=target/profiling/foulwaf-conformance
+    mkdir -p target/profile
+    if command -v samply > /dev/null; then
+        samply record --save-only -o target/profile/conformance.json.gz -- "$bin" "$@"
+    elif command -v perf > /dev/null; then
+        perf record --call-graph fp -o target/profile/conformance.perf.data -- "$bin" "$@"
+    else
+        echo "profile: needs samply (cargo install --locked samply) or perf" >&2
+        exit 1
+    fi
+
 # Replay the fuzz seeds on stable (D22): the files of `fuzz/seeds/` and, for `seclang`, every CRS configuration file.
 fuzz-smoke:
     cargo test --manifest-path fuzz/Cargo.toml --lib --locked
@@ -131,7 +151,9 @@ musl-build target: (musl target "build")
 # foulwaf-registry and foulwaf-musl-<arch> keep the registry and the build. The recipe fails unless the binary is
 # static-pie, has no INTERP and no NEEDED entry, uses mimalloc (D47), carries no path of the build machine, and runs.
 # `cargo auditable` embeds the dependency list the release's SBOMs are read from (D138); the volume keeps the tool,
-# under /target/tools. `mode` `build` skips the tests, for `just e2e` and `just musl-build`.
+# under /target/tools. `mode` `build` skips the tests, for `just e2e` and `just musl-build`. The `profiling` profile
+# builds it with its line tables, which go to foulwaf-spoa.debug, the debug info the release publishes beside the
+# stripped binary, both with the same GNU build ID (D195).
 # Build the binary into target/musl/<target>/foulwaf-spoa: just musl aarch64-unknown-linux-musl
 musl target mode="test":
     #!/usr/bin/env bash
@@ -158,10 +180,18 @@ musl target mode="test":
             git -C / config --global --add safe.directory "*"
             if [ "$MODE" = test ]; then cargo test --workspace --locked; fi
             cargo install --locked --quiet --root /target/tools "cargo-auditable@$CARGO_AUDITABLE"
-            PATH="/target/tools/bin:$PATH" cargo auditable build --release --locked -p foulwaf-spoa
+            PATH="/target/tools/bin:$PATH" cargo auditable build --profile profiling --locked -p foulwaf-spoa
             bin=/out/foulwaf-spoa
-            cp "/target/$CARGO_BUILD_TARGET/release/foulwaf-spoa" "$bin"
+            built="/target/$CARGO_BUILD_TARGET/profiling/foulwaf-spoa"
+            objcopy --only-keep-debug --compress-debug-sections=zlib "$built" "$bin.debug"
+            objcopy --strip-all "$built" "$bin"
             fail() { echo "musl: $1" >&2; exit 1; }
+            build_id() { readelf -n "$1" | sed -n "s/.*Build ID: //p"; }
+            [ -n "$(build_id "$bin")" ] || fail "no GNU build ID in the binary"
+            [ "$(build_id "$bin")" = "$(build_id "$bin.debug")" ] || fail "the debug info has another build ID"
+            readelf -S "$bin.debug" | grep -q "\.debug_line" || fail "no line table in the debug info"
+            # Not `.debug_`: rustc puts a `.debug_gdb_scripts` of 34 bytes in the loaded image.
+            if readelf -S "$bin" | grep -qE "\.debug_(info|line)"; then fail "debug info is in the binary"; fi
             file "$bin" | tee /dev/stderr | grep -q "static-pie linked" || fail "not static-pie"
             if readelf -d "$bin" | grep -q NEEDED; then fail "the binary has a NEEDED entry"; fi
             if readelf -l "$bin" | grep -q INTERP; then fail "the binary has an INTERP header"; fi

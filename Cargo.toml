@@ -124,6 +124,13 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 
+# D195: the release's code with its symbols and line tables. `just musl` builds with it and splits the debug info off the
+# released binary; `just profile` with it, plus frame pointers.
+[profile.profiling]
+inherits = "release"
+strip = "none"
+debug = "line-tables-only"
+
 # D112: Callgrind finds the benchmark function by its symbol, and attributes costs by line.
 [profile.bench]
 strip = "none"

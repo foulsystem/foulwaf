@@ -16,4 +16,12 @@ Changes reach `main` through pull requests only (D72, D76). Before you open one:
 - Run `just check`, which runs everything CI's `check` job runs.
 - Write commit subjects as [Conventional Commits](https://www.conventionalcommits.org/) (`type(scope)!: description`); CI checks them.
 
+## Profiling
+
+The benchmarks count instructions (`just gungraun`, D112); to see where the time goes, record a CPU profile (D195):
+
+- `just profile` builds the `profiling` profile, the release's code with symbols, line tables and frame pointers, and records `just conformance`'s workload, CRS compiled and its regression tests evaluated, about a second. It uses [samply](https://github.com/mstange/samply) where installed (macOS: run `samply setup` once), else `perf` (Linux). `samply load target/profile/conformance.json.gz` opens the profile in the Firefox Profiler; `perf report -i target/profile/conformance.perf.data` reads perf's.
+- For a load against a running agent, build it the same way, `RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p foulwaf-spoa`, and run `samply record target/profiling/foulwaf-spoa --config <file>` or `perf record --call-graph fp` while sending the requests.
+- A release binary is stripped; its debug info is `foulwaf-spoa.debug` beside it in `just musl`'s output, with the same GNU build ID (`readelf -n`). Placed at `/usr/lib/debug/.build-id/<first two hex digits>/<the rest>.debug`, or served by a debuginfod server, it gives gdb, perf and eBPF profilers the symbols and lines of a production profile.
+
 By contributing, you agree that your contribution is licensed under [Apache-2.0](LICENSE), the project's license.

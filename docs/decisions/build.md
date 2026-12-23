@@ -79,7 +79,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** pedantic lints and checked indexing make parser code longer. The MSRV follows the newest dependency rather than the users' toolchains.
 - **Revisit when:** a dependency raises its MSRV past the pin, or a lint costs more than it catches.
 
-## D47: Release profile and allocator
+## D47: Release profile and allocator (amended by D195)
 
 - **Decision:**
   - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "unwind"`.
@@ -276,7 +276,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** the flavor's `default.supp` is made for Debian trixie's glibc, and the runner's is newer: an error inside `ld.so` or libc would need a `--suppressions` file.
 - **Revisit when:** such errors appear (run the job in a `debian:trixie-slim` container instead), or the tests run musl binaries (D49), which take the `-musl` flavor.
 
-## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94)
+## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94; amended by D195)
 
 - **Decision:** `.github/workflows/release.yml` is D27's stage 5, two calls to `foulsystem/.github` at `@main` (D94):
   - **Trigger:** a pushed `v<version>` tag. The organisation's rulesets (`foulsystem/meta` `rulesets.tf`) let only the maintainer create one and nobody move or delete it. A pull request that changes the workflow, the Containerfile, the justfile or the Cargo files runs both calls without publishing. The first release is `v0.1.0`, the `version` of `[workspace.package]`.
@@ -302,3 +302,22 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the user chose it on 2026-12-23. An informational check can be merged past: a surviving mutant is a test that asserts nothing, and an AddressSanitizer finding is undefined behaviour. A required check must report on every pull request, or one that skips it never merges; a skipped job counts as passed, so each gate runs `always()` and reads the results itself.
 - **Cost:** a pull request waits for the slowest of careful's three shards, the engine's unit tests: 12.5 and 18 minutes on this change's two runs, where the other two took 5.5 to 9; and for its mutants: 1.4 to 2.1 minutes each against the workspace's tests (D96), in up to four shards, up to their 350-minute limit. A pull request with no Rust change pays a careful run and a mutant listing. An equivalent mutant has no test to catch it: the code is rewritten so the mutant no longer exists, as `crates/engine/src/state/entries.rs` lost its redundant early return on 2026-12-23. The pinned nightly can break careful on its own.
 - **Revisit when:** mutant runs keep pull requests waiting for hours (fewer mutants per diff, or more shards); an equivalent mutant cannot be written away (an exclusion in `.cargo/mutants.toml`, through a decision); careful finds nothing the stable tests miss for long.
+
+## D195: Profiling builds, and each release's debug info (amends D47, D138)
+
+- **Decision:**
+  - `[profile.profiling]` inherits `release` with `strip = "none"` and `debug = "line-tables-only"`: the release's code, with its symbols and line tables. `[profile.release]` keeps `strip = true`.
+  - `just musl` builds the agent with it, then splits the result: `objcopy --only-keep-debug --compress-debug-sections=zlib` writes `foulwaf-spoa.debug`, `objcopy --strip-all` the binary. It fails unless both carry the same GNU build ID (mold writes a SHA-1 one), the debug file has a line table and the binary no `.debug_info` or `.debug_line`.
+  - The release publishes, for each target, `foulwaf-<tag>-<target>.debug.tar.gz`, holding `foulwaf-spoa.debug`, signed and attested like the archive, through `release-rust.yml`'s `debug-info` input (foulsystem/.github#49).
+  - `just profile` builds `foulwaf-conformance` with the `profiling` profile and `-C force-frame-pointers=yes`, and records `just conformance`'s workload: CRS compiled and its 5,402 request-side regression tests evaluated. It uses samply where installed (macOS, Linux), else perf, and writes the profile to `target/profile`. CONTRIBUTING.md says how to profile a running agent under load instead.
+  - No continuous profiling backend, and the release keeps no frame pointers.
+- **Because:**
+  - D51 optimises only against a profile, and a profile of a stripped binary shows addresses. eBPF profilers (Parca's, OpenTelemetry's) unwind through `.eh_frame`, which the release keeps, and name frames from a debug file found by build ID. A file published with each release lets a deployed binary be profiled later without rebuilding it.
+  - One build split in two, not two builds: the debug file describes the released binary exactly, and the shared build ID proves it.
+  - Releases are immutable once published (the organisation's setting), so the file must be published by the workflow that publishes the release; a later job in this repository could not add it.
+  - Line tables give what a profile shows: functions, inlined frames and lines. Full debug info adds types and variables, for a debugger, at several times the size.
+  - The conformance workload runs the real compile and evaluation, from the repository alone, in about a second. The benchmarks (D112) run one request each under Valgrind. A load through HAProxy needs the e2e setup and a load generator.
+  - Frame pointers serve samply and `perf --call-graph fp`, not `.eh_frame` unwinders, and cost a register.
+- **Cost:** each release carries two more files of about 7 MB, and its build emits line tables under fat LTO. `just profile` records about 1,000 samples at samply's default 1 kHz: enough to rank the costliest functions, not enough for a rare path. The debug file keeps the build container's paths of mimalloc's C sources (`/usr/local/cargo/registry/...`), which `cc` does not remap; they are paths of the container, not of the machine. `release.yml` calls `release-rust.yml` at `@main` (D94), so foulsystem/.github#49 merges first.
+- **Measured (2026-12-23, aarch64, Docker Desktop):** with `strip = true` the binary is 7,070,688 bytes; built this way, 7,071,608. The extra 920 bytes are rustc's 34-byte `.debug_gdb_scripts` section in the loaded image, plus alignment. `.text` is 176 bytes smaller: line tables shift codegen slightly. `foulwaf-spoa.debug` is 7,471,024 bytes. `addr2line -i` on the debug file resolves an address in `Transaction::evaluate` to its inlined frames down to `foulwaf/crates/engine/src/state/entries.rs:251`.
+- **Revisit when:** a continuous profiler is deployed (frame pointers in the release, a debuginfod server), or the debug files' size matters.
