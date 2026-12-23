@@ -1,19 +1,11 @@
 name: mutants
 
-# Mutation testing of the code a pull request changes (`just mutants-diff`), in shards: informational, outside
-# `required` (D72). The whole tree is `mutants-nightly.yml`'s (D96).
+# Mutation testing of the code a pull request changes (`just mutants-diff`), in shards (D72). The `mutants` job is the
+# status the `main` ruleset names (D144); with no path filter, it reports on every pull request, as a required check
+# must, and a diff with no mutant runs no shard. The whole tree is `mutants-nightly.yml`'s (D96).
 # Ported from speculaire `.github/workflows/mutants.yml` at 397c06bd (D24).
 on:
   pull_request:
-    # Only what can change a mutant or its outcome.
-    paths:
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - Cargo.lock
-      - .cargo/mutants.toml
-      - .config/nextest.toml
-      - .github/workflows/mutants.yml
-      - justfile
 
 # A new push cancels the running check.
 concurrency:
@@ -177,3 +169,26 @@ jobs:
               echo "\`\`\`"
             } >> "$GITHUB_STEP_SUMMARY"
           done
+
+  # The ruleset requires this job's status (`mutants`, from GitHub Actions). A skipped required check counts as passed,
+  # so `always()`: the plan must succeed, and the shards too unless the diff has no mutant. A cancelled run fails.
+  required:
+    name: mutants
+    if: always()
+    needs: [plan, shard]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # It makes no request: every egress is blocked.
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+      - name: The plan and every shard succeeded
+        env:
+          PLAN: ${{ needs.plan.result }}
+          COUNT: ${{ needs.plan.outputs.count }}
+          SHARD: ${{ needs.shard.result }}
+        run: |
+          [ "$PLAN" = success ] || { echo "::error::plan: $PLAN"; exit 1; }
+          [ "$SHARD" = success ] || { [ "$COUNT" = 0 ] && [ "$SHARD" = skipped ]; } || { echo "::error::shard: $SHARD"; exit 1; }

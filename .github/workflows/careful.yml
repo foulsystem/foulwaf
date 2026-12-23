@@ -1,0 +1,103 @@
+name: careful
+
+# The tests on a checked standard library under AddressSanitizer (`just careful`), in three shards of five to seven
+# minutes, on every pull request (D72, D144). The `careful` job is the status the `main` ruleset names; with no path
+# filter, it reports on every pull request, as a required check must.
+# Ported from speculaire `.github/workflows/deep.yml` at 397c06bd (D24).
+on:
+  pull_request:
+  workflow_dispatch:
+
+# A new push cancels the running check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  careful:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The engine's unit tests, its integration tests, and the other packages, each the third of a 17-minute run.
+        # The engine has no doctests; a `--doc` run cannot share a shard with `--lib` or `--test`.
+        include:
+          - shard: engine-unit
+            args: -p foulwaf-engine --lib
+          - shard: engine-integration
+            args: -p foulwaf-engine --test *
+          - shard: others
+            args: --workspace --exclude foulwaf-engine
+    name: careful (${{ matrix.shard }})
+    env:
+      # renovate: datasource=crate depName=cargo-careful
+      CARGO_CAREFUL_VERSION: "0.4.10"
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            dl.google.com:443
+            github.com:443
+            go.dev:443
+            index.crates.io:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            static.crates.io:443
+            static.rust-lang.org:443
+            sum.golang.org:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          # renovate: datasource=crate depName=just
+          just-version: "1.60.0"
+      - run: just nightly-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/careful
+          key: ${{ matrix.shard }}
+      # The parity tests of foulwaf-oracle-client build and ask the Go oracle; `CI` makes a missing Go fail them.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: oracle/go.mod
+          cache: true
+          cache-dependency-path: oracle/go.sum
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-careful@${{ env.CARGO_CAREFUL_VERSION }}
+      # Split on spaces into `just`'s arguments, without globbing: `*` is cargo's.
+      - run: read -ra args <<< "$ARGS" && just careful "${args[@]}"
+        env:
+          ARGS: ${{ matrix.args }}
+
+  # The ruleset requires this job's status (`careful`, from GitHub Actions). A skipped required check counts as passed,
+  # so `always()`, and anything but success fails: a cancelled run included.
+  required:
+    name: careful
+    if: always()
+    needs: [careful]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # It makes no request: every egress is blocked.
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+      - name: Every shard succeeded
+        env:
+          RESULT: ${{ needs.careful.result }}
+        run: |
+          [ "$RESULT" = success ] || { echo "::error::careful: $RESULT"; exit 1; }
