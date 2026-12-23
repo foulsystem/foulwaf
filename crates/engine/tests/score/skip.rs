@@ -18,7 +18,6 @@ use crate::{Answer, Gap};
 
 /// The anomaly score a rule adds (`tx.*_anomaly_score` of `crs-setup.conf.example`).
 const CRITICAL: i64 = 5;
-const WARNING: i64 = 3;
 
 /// The inbound blocking threshold of the profile (`tx.inbound_anomaly_score_threshold`, CRS default).
 const THRESHOLD: i64 = 5;
@@ -26,8 +25,6 @@ const THRESHOLD: i64 = 5;
 /// When an entry applies.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum When {
-    /// For every request: the engine lacks something that the rule needs.
-    Always,
     /// The request holds a multi-byte UTF-8 character, in any of the forms the matrix writes it (raw, percent-encoded
     /// once to three times, `\uXXXX`, `%uXXXX`, `&#N;`). D8: Go's regexes read runes where ours read bytes.
     NonAscii,
@@ -49,10 +46,6 @@ pub(crate) struct Skip {
     /// The rules this entry lets only Coraza log.
     pub(crate) only_theirs: &'static [Scored],
     pub(crate) when: When,
-    /// Whether a rule of this entry adds its score once per matching variable and logs once: its `setvar` sits in the
-    /// link of a chain that holds the variables (920240, 920250), so a request with two matching variables scores the
-    /// rule twice and logs it once.
-    pub(crate) per_match: bool,
     /// The cause, with the decision or the note that records it, and the first input that showed it.
     pub(crate) reason: &'static str,
 }
@@ -60,29 +53,10 @@ pub(crate) struct Skip {
 /// The entries. Every one names a decision.
 const SKIPS: &[Skip] = &[
     Skip {
-        name: "deferred-validate-url-encoding",
-        only_ours: &[],
-        only_theirs: &[(920_240, WARNING)],
-        when: When::Always,
-        per_match: true,
-        reason: "`@validateUrlEncoding` is deferred (`Matcher::Deferred` matches nothing), so 920240 never logs here; \
-                 First: 920240-1, `x=new %w20$`",
-    },
-    Skip {
-        name: "deferred-validate-utf8-encoding",
-        only_ours: &[],
-        only_theirs: &[(920_250, WARNING)],
-        when: When::Always,
-        per_match: true,
-        reason: "`@validateUtf8Encoding` is deferred, so 920250 never logs here (D67). First: 920250-1, \
-                 `GET /?param=%c0%af`",
-    },
-    Skip {
         name: "byte-regexes-read-bytes",
         only_ours: &[],
         only_theirs: &[(932_237, CRITICAL)],
         when: When::NonAscii,
-        per_match: false,
         reason: "D8, D130: the regexes are bytes with Unicode off; Coraza's read runes, then bytes when the runes do not \
                  match, so it matches more only where the runes match and the bytes do not: a counted repeat \
                  (`pip[^\\s\\x0b]{1,10}\\b` of 932237) spans more bytes in runes. First: 944130-210, a full-width \
@@ -93,7 +67,6 @@ const SKIPS: &[Skip] = &[
         only_ours: &[(941_100, CRITICAL), (941_101, CRITICAL)],
         only_theirs: &[],
         when: When::XssNamePrefix,
-        per_match: false,
         reason: "D62: C libinjection takes an attribute name that starts with `xmlns`, `xlink` or `on` and a letter as \
                  black (`xmlns:x=` is XSS for C and for us); Coraza's libinjection-go compares the whole name; the \
                  engine follows C. First: 941130-5, `<acp xmlns:xi=...>`",
@@ -103,7 +76,6 @@ const SKIPS: &[Skip] = &[
         only_ours: &[],
         only_theirs: &[(941_100, CRITICAL), (941_101, CRITICAL)],
         when: When::XssNulInName,
-        per_match: false,
         reason: "D62: libinjection-go removes the NULs of an attribute name before it compares, C keeps them, so a name \
                  a NUL cuts (`onerr\\0or`) is black for Coraza only; the engine follows C",
     },
@@ -130,10 +102,8 @@ pub(crate) fn explain(
     }
     let views = Views::of(request);
     let mut used: Vec<&'static str> = Vec::new();
-    // What the rules score once each, and the scores of those that score once per matching variable.
+    // What the rules score, ours less theirs.
     let mut scored: i64 = 0;
-    let mut per_match: Vec<i64> = Vec::new();
-    let mut per_match_side: Option<bool> = None;
     let sides = [(&gap.only_ours, true), (&gap.only_theirs, false)];
     for (rules, from_ours) in sides {
         for rule in rules {
@@ -146,13 +116,7 @@ pub(crate) fn explain(
                 let (_, score) = named.iter().find(|(id, _)| id == rule)?;
                 views.holds(entry.when).then_some((entry, *score))
             })?;
-            if entry.per_match {
-                if per_match_side.is_some_and(|side| side != from_ours) {
-                    return None;
-                }
-                per_match_side = Some(from_ours);
-                per_match.push(score);
-            } else if from_ours {
+            if from_ours {
                 scored = scored.saturating_add(score);
             } else {
                 scored = scored.saturating_sub(score);
@@ -162,17 +126,7 @@ pub(crate) fn explain(
             }
         }
     }
-    // What is left of the score difference is the per-match rules' share, on their side.
-    let left = ours
-        .score
-        .saturating_sub(theirs.score)
-        .saturating_sub(scored);
-    let share = if per_match_side == Some(false) {
-        left.saturating_neg()
-    } else {
-        left
-    };
-    if !sums_to_each_at_least_once(&per_match, share) {
+    if ours.score.saturating_sub(theirs.score) != scored {
         return None;
     }
     let follows = |answer: &Answer| answer.interruption.is_some() == (answer.score >= THRESHOLD);
@@ -181,31 +135,6 @@ pub(crate) fn explain(
     }
     used.sort_unstable();
     Some(used.join(" + "))
-}
-
-/// Whether `total` is a sum of the `scores`, each taken once or more (an empty list sums to zero only).
-fn sums_to_each_at_least_once(scores: &[i64], total: i64) -> bool {
-    let once: i64 = scores.iter().sum();
-    let Ok(rest) = usize::try_from(total.saturating_sub(once)) else {
-        return false;
-    };
-    let coins: Vec<usize> = scores
-        .iter()
-        .filter_map(|score| usize::try_from(*score).ok())
-        .filter(|score| *score > 0)
-        .collect();
-    // `reachable[n]`: some coins sum to `n`.
-    let mut reachable = vec![true];
-    for n in 1..=rest {
-        let found = coins.iter().any(|coin| {
-            n.checked_sub(*coin)
-                .and_then(|before| reachable.get(before))
-                .copied()
-                .unwrap_or(false)
-        });
-        reachable.push(found);
-    }
-    reachable.last().copied().unwrap_or(false)
 }
 
 /// The chain of 941100 and 941101, which show libinjection what a request says in full-width or escaped letters.
@@ -263,7 +192,6 @@ impl Views {
 
     fn holds(&self, when: When) -> bool {
         match when {
-            When::Always => true,
             When::NonAscii => self.plain.iter().any(|view| non_ascii(view)),
             When::XssNamePrefix => self
                 .plain
@@ -393,41 +321,23 @@ mod tests {
     #[test]
     fn a_rule_is_explained_when_the_score_follows() {
         let found = explain(
-            &gap(&[], &[920_250], false),
+            &gap(&[], &[932_237], false),
             &answer(0, false),
-            &answer(3, false),
-            &request(b"/"),
+            &answer(5, false),
+            &request(b"/?q=%EF%BD%90"),
         );
-        assert_eq!(found.as_deref(), Some("deferred-validate-utf8-encoding"));
+        assert_eq!(found.as_deref(), Some("byte-regexes-read-bytes"));
     }
 
     #[test]
     fn an_explained_rule_does_not_hide_another_score_difference() {
         let found = explain(
-            &gap(&[], &[920_250], false),
+            &gap(&[], &[932_237], false),
             &answer(0, false),
-            &answer(4, false),
-            &request(b"/"),
+            &answer(8, false),
+            &request(b"/?q=%EF%BD%90"),
         );
         assert_eq!(found, None);
-    }
-
-    #[test]
-    fn a_per_match_rule_scores_once_per_variable() {
-        let twice = explain(
-            &gap(&[], &[920_250], false),
-            &answer(0, false),
-            &answer(6, false),
-            &request(b"/"),
-        );
-        assert!(twice.is_some());
-        let none = explain(
-            &gap(&[], &[920_250], false),
-            &answer(3, false),
-            &answer(3, false),
-            &request(b"/"),
-        );
-        assert_eq!(none, None, "the rule has to score at least once");
     }
 
     #[test]

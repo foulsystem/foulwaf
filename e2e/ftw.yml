@@ -49,6 +49,3 @@ testoverride:
     '^(932220-1[5-7]|932235-7[0-7]|941140-1[6-8]|941160-(19|2[0-6]|29|3[01])|941310-24)$': 'log: `Warning. ... [id "..."]` and `[msg "` are ModSecurity''s error-log text; the rule matches'
     '^(933210-2[34]|934200-2[23]|941200-6|942260-3|942340-1[2-4]|942370-1[3-5])$': 'log: `[id "..."] ... [msg "` is ModSecurity''s error-log text; the rule matches'
     '^(942133-19|942134-25|942521-32)$': 'log: `[id "..."]` and `[data "Matched Data: ..."]` are ModSecurity''s error-log text; the rule matches'
-    # engine: the gaps the in-process runner fails too (conformance/baseline.json; D67) (7).
-    '^920240-[156]$': 'engine: @validateUrlEncoding is deferred (D67)'
-    '^920250-[1-4]$': 'engine: @validateUtf8Encoding is deferred (D67)'

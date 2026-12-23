@@ -94,7 +94,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Revisit when:** M1 ends below 80%, or a CRS release changes the count of request-side tests.
 
 
-## D67: The score-parity differential: the regression suite, then its mutations in every placement (amends D34, D42, D8; amended by D68, D129, D130)
+## D67: The score-parity differential: the regression suite, then its mutations in every placement (amends D34, D42, D8; amended by D68, D129, D130, D146)
 
 - **Decision:** `crates/engine/tests/score/` sends requests through the engine and through the oracle's `score` op (D22) and compares the inbound anomaly score, the matched rules and the interruption. Rule 949110 (the blocking evaluation) is left out of the matched rules, and so is any phase 5 rule (the oracle runs the request side only, D4). Two tests:
   1. **The suite as it is:** the 5,334 stages of the regression suite, built by the conformance runner (`foulwaf_conformance::request`, D52); the 178 `multipart` ones were left out until the multipart processor (D68) and are in since. The bodies are whole, so D35's truncated-JSON exclusion has nothing to remove here.
@@ -144,7 +144,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Revisit when:** the milestone is planned; or an advisory turns out to apply to a behaviour we ported (fix it first, and record it as a deviation).
 
 
-## D109: The HTTP check: go-ftw through HAProxy 3.2 and the agent, reading the audit line (amends D21, D23, D34, D71, D72; amended by D110, D145)
+## D109: The HTTP check: go-ftw through HAProxy 3.2 and the agent, reading the audit line (amends D21, D23, D34, D71, D72; amended by D110, D145, D146)
 
 - **Decision:** D34's second check runs in `e2e/` with `just e2e`: go-ftw sends CRS's request-side regression tests to HAProxy 3.2, which asks the agent through SPOE, and judges each stage on the agent's audit log.
   - **The log go-ftw reads** is the D71 audit line, unchanged: no ModSecurity-format output (D13 holds). go-ftw finds a stage's lines between two marker requests carrying `X-CRS-Test`, which the agent logs through coraza-spoa's marker rule (id 999999, ported from `381ab07:ftw/coraza-spoa.yaml:39-45`, D24); a marker line holds the header's name and the marker once lowercased, which is all go-ftw v2.8.0 asks (`waflog/read.go:302-303`). It reads the rule ids with `custom_log_id_regex: '\{"id":(\d+)'` (`e2e/ftw.yml`): the `id` that opens each object of `rules`, never the request's `id`, a string, digits though it may be (go-ftw's default regexes would read it: `waflog/read.go:29`, `:35`). This makes `rules[].id`, written first in its object, part of the audit line's contract; `crates/runtime/tests/crs.rs` pins both (`a_marker_request_leaves_the_line_go_ftw_looks_for`, `go_ftw_reads_the_matched_rules_of_an_audit_line_and_no_other_id`), on the agent config the check runs.

@@ -967,6 +967,23 @@ fn validate_byte_range_without_an_operand_always_matches() {
     assert!(matches!(first_matcher(&program), Matcher::Always));
 }
 
+/// D146: the encoding operators lower to their own matchers; `@ipMatch` stays deferred.
+#[test]
+fn the_encoding_operators_lower_to_their_matchers() {
+    let lowered = |rule: &str| {
+        build(&format!("SecRule ARGS \"{rule}\" \"id:1,phase:2,pass\"\n")).expect("compiles")
+    };
+    let url = lowered("@validateUrlEncoding");
+    assert!(matches!(first_matcher(&url), Matcher::ValidateUrlEncoding));
+    let utf8 = lowered("@validateUtf8Encoding");
+    assert!(matches!(
+        first_matcher(&utf8),
+        Matcher::ValidateUtf8Encoding
+    ));
+    let ip = lowered("@ipMatch 127.0.0.1");
+    assert!(matches!(first_matcher(&ip), Matcher::Deferred));
+}
+
 #[test]
 fn a_bad_byte_range_names_its_rule_place() {
     let (reason, line) =
