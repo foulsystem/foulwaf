@@ -16,10 +16,23 @@ metrics:
 # What `SIGTERM` waits for: the drain takes at most `queue_timeout` plus the longest `evaluation_timeout` (D106).
 queue_timeout: 1s
 
+# The audit log: one JSON record per line (D89, D151), in the shape of `crates/runtime/schema/audit-record-v1.json`.
+audit_log: /dev/stdout
+# `relevant` (a rule matched, the request was or would have been denied, or its deadline passed), `all` (every
+# request) or `verbose` (`all`, with the headers and the values each rule matched). Unset, it is `all` under
+# `DetectionOnly` and `relevant` otherwise (D79); an application may set its own.
+audit: relevant
+# Headers whose value the record hides, each cookie's for `Cookie`, a value a rule matched aside (D89). The default:
+audit_redact: [authorization, proxy-authorization, cookie, set-cookie]
+# Arguments whose name holds one of these, in any case, have their value hidden everywhere in the record (D151).
+# The default:
+audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
+
 default_application: main
 applications:
   - name: main
     evaluation_timeout: 2s
+    audit: verbose
     directives: |
       SecRuleEngine On
       SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403"

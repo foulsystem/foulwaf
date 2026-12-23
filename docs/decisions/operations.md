@@ -83,7 +83,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** a build script, and the CRS checkout must exist at build time (the build fails naming the directory when it does not).
 - **Revisit when:** the runtime is published as a crates.io package: `third_party/` is outside the package, and the files must be vendored into the crate.
 
-## D71: The audit line (amends D13; amended by D79, D85, D89, D109)
+## D71: The audit line (amends D13; amended by D79, D85, D89, D109, D151)
 
 - **Decision:** the audit writer (D13) logs a transaction when it matched a rule, was interrupted or would have been (DetectionOnly); a clean request leaves no line. A line is one JSON object, built by the evaluation thread so that the writer only does I/O:
   - `ts` (UTC, RFC 3339, milliseconds), `sha256` (the active content hash, D31), `application`, `id`, `client`, `client_port`, `method`, `uri`, `proto` (lossy UTF-8);
@@ -134,7 +134,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** each shadow application adds one evaluation per mirrored request. Shadow threads share the CPU with the enforcing ones: without priorities, a saturated host slows enforcing evaluations, which `shadow_sample` and `shadow_workers` bound. Twice the threads by default. The `Arc` holds each mirrored request until its last evaluation ends.
 - **Revisit when:** a profile shows shadow threads delaying enforcing ones (give them `SCHED_IDLE`, through a decision on the syscall, since `unsafe` is denied), or an operator needs an online disagreement count rather than joining audit lines.
 
-## D79: Audit levels (amends D71; amended by D89)
+## D79: Audit levels (amends D71; amended by D89, D151)
 
 - **Decision:** what the audit writer (D71) logs is an `audit` level, set at the top level of the config and overridden per application:
   - `relevant`: D71's rule, a line when a rule matched or the transaction was or would have been interrupted;
@@ -216,7 +216,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** a profile shows the clock reads, or a stuck worker is seen: then a watchdog metric of workers busy past their deadline.
 
 
-## D89: One record for the audit log and captures (amends D71, D79, D80; amended by D92)
+## D89: One record for the audit log and captures (amends D71, D79, D80; amended by D92, D151)
 
 - **Decision:** an audit line (D71) and a capture (D80) are the same JSON object, a record, which D88 reads as a test case.
   - **Shape:** `v` (1), `ts`, `sha256`, `id`, `route`, `application`, `shadow_of` (D78), then:
@@ -264,6 +264,32 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.
 
 
+## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142)
+
+- **Decision:** the audit log writes D89's record at D79's levels, with these choices where the two leave one open or cannot be built yet.
+  - **Record:** `v` (1), `ts`, `sha256`, `id`, `application`, `request` (`client` and `server`, each `address` and `port`; `method`, `uri`, `proto`; `headers` at `verbose`, a list of `[name, value]` in order; `body_len`; `body_truncated`), `verdict` (`action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout`, `rules`, each `id`, `severity`, `msg`, `data`, `tags` and, at `verbose`, `matches`), `queue_us`, `eval_us`. A field with nothing to say is left out, never `null`.
+    - **Left out until built:** `route`, `shadow_of` and `body`. Routes (D77), shadow evaluation (D78) and captures (D80) do not exist; each adds its field and the schema's with it.
+    - **Where the type lives:** `crates/runtime/src/audit/record.rs`, not `foulwaf-format` (D89), which does not exist yet; it moves there with D88's reader. It serialises from the request and the verdict, borrowing their bytes, and copies only what redaction changes and the `NAME:key` of a match (D7).
+    - **Bytes:** as D88: a JSON string when UTF-8, else `{"base64": "…"}` (RFC 4648 § 4, padded), never lossy as D71 was.
+    - **`matches`:** D150's `MatchedValue`, `variable` written as `NAME:key` (the key as spelled) or `NAME`, `value` the transformed value the operator read.
+    - **Version:** `v` changes when a field changes meaning or goes; a new optional field keeps it.
+  - **Server end:** `Request::server` (a `SocketAddr`), filled by `apps/spoa` from `dst-ip` and `dst-port` (D100), which it no longer drops; the engine's `Connection` keeps the client's address only, as D142's **Revisit when** says.
+  - **Levels:** `audit` at the top level and per application, the application's winning, as D79. Unset, the level is `all` when the transaction ended under `DetectionOnly` (`Verdict::rule_engine`, after any `ctl:ruleEngine`, D85) and `relevant` otherwise, so a request that a `ctl:ruleEngine=DetectionOnly` exclusion turns to detection is logged as D79 means for a detecting application. `relevant` keeps D71's rule plus a deadline passed (D85).
+  - **Redaction:** one `Redaction` for the URI, `headers`, `matches`, `msg` and `data`; `[redacted]` replaces a hidden value.
+    - `audit_redact`, header names in any case, default D79's `authorization`, `proxy-authorization`, `cookie`, plus `set-cookie`, which a request may carry by mistake: as D89, a listed header's value is hidden, and for `Cookie` each cookie's value, except a value a rule matched.
+    - `audit_redact_args`, new, at the top level: parts of an argument's name, in any case, default `pass`, `pwd`, `secret`, `token`, `apikey`, `api_key`. The value of an argument whose name holds one is hidden in the URI's query, in `matches` (`ARGS`, `ARGS_GET`, `ARGS_POST`), and in `msg` and `data`, wherever the value a rule matched appears and wherever a `name=value` pair names it. A matched value is hidden too: this ends D79's "a matched argument value is logged as it is" for those names.
+    - An empty list hides nothing; an empty name is refused at load.
+  - **Schema:** `crates/runtime/schema/audit-record-v1.json`, JSON Schema 2020-12, `additionalProperties: false` at every level, one file per `v`. `crates/runtime/tests/schema/mod.rs` checks the lines of the CRS tests against it with a hand-written check of the keywords the schema uses, refusing any other, and a test that it fails a broken record per field.
+  - **`SecAuditEngine`, `SecAuditLogRelevantStatus`, `SecAuditLogParts`:** they still parse and select nothing; the levels are the runtime's keys (the TODECIDE question, settled on its proposed default).
+  - **Fuzz:** `audit_record` (D22) feeds arbitrary bytes as the URI, a `Cookie`, an `Authorization` and a form body through a `verbose` runtime whose rule matches every argument, cookie and header and copies them into `msg` and `logdata`, and fails on a panic of the record's building.
+- **Because:** the user asked for D79 and D89 as decided. Passwords sent as arguments are credentials as much as an `Authorization` header (`SECURITY.md`), and CRS's `logdata` copies a matched argument into `data`; D79 named the redaction of credentials as a goal and left arguments out. Basing the default level on the transaction's own engine mode costs nothing more than the program's and follows what the transaction enforced. A published schema lets a log collector check the shape and keeps the record from changing by accident; a hand check needs no dependency (D12) for the few keywords the schema uses.
+- **Cost:**
+  - D71's flat line is gone: `client`, `client_port`, `method`, `uri` and `proto` move under `request`, the verdict under `verdict`. A breaking change for a reader of the log, before 1.0.
+  - A deployment under `DetectionOnly` that sets no level now writes a line per request (D79's default), where D71 wrote one per detection: the volume follows the traffic, and the writer drops when it cannot keep up (D71).
+  - Redaction by name parts hides some values that are not credentials (`passenger`, `tokenizer`), and misses a credential whose name holds none of them. The masking of `msg` and `data` hides the transformed value a rule matched: a credential that a rule did not match, or that it read through another variable, is hidden in them only as a `name=value` pair.
+  - A hidden argument value is not replayable from a `verbose` line (D88): its `[redacted]` is what the replay sends.
+- **Revisit when:** a deployment needs a credential in its log, or one the redaction misses; routes, shadow evaluation or captures are built (their fields); `foulwaf-format` exists (the type moves).
+
 ## D160: Latencies are native histograms, served in protobuf (amends D32, D106)
 
 - **Decision:**
@@ -278,7 +304,6 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants the latencies as real histograms, and native ones: a summary cannot be aggregated across agents, and classic buckets fix the resolution in advance; coraza-spoa's `DefBuckets` start at 5 ms, above most of our evaluations. Exponential buckets keep a relative error of about 5 % at any scale for at most 160 buckets per series. The exporter already builds both expositions, so the feature and the negotiation are the smallest change; a classic fallback in the text exposition would need a second recorder. Negotiating keeps a text scrape, `curl` included, working for everything else.
 - **Cost:** a scrape that does not ask for protobuf has no latency. 26 crates to vet, most of them run only at build time to generate the exporter's protobuf types. The protobuf exposition is not human-readable.
 - **Revisit when:** the exporter renders native histograms in a text format (OpenMetrics 2.0), or a deployment's Prometheus cannot scrape protobuf.
-
 
 ## D161: The runtime's gauges are set at each scrape, and a gauge no scrape sets is gone (amends D32, D69)
 

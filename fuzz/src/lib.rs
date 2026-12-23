@@ -26,7 +26,7 @@ use tokio_util::codec::{Decoder, Encoder};
 use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source};
-use foulwaf_runtime::{Denial, Failure, Summary};
+use foulwaf_runtime::{ConfigFile, Denial, Failure, Request, Runtime, Summary};
 use foulwaf_spoa::ack::{Answer, FrameSize, Target};
 use foulwaf_spoa::codec::{Codec, Error as CodecError};
 
@@ -66,6 +66,7 @@ targets!(
     request_line,
     cookies,
     runtime_config,
+    audit_record,
     spoa_headers,
     spoa_notify,
     spoa_codec,
@@ -560,4 +561,65 @@ fn the_runtime_config_seeds_with_an_application_file_read_it() {
     ] {
         assert_eq!(parse_runtime_config(seed), 1);
     }
+}
+
+/// The config of [`audit_record`]: every record `verbose`, the default redaction, and one rule that matches each
+/// argument, cookie and header and copies its name and value into `msg` and `logdata`.
+const AUDIT_CONFIG: &str = r#"bind: 127.0.0.1:1
+audit: verbose
+default_application: main
+applications:
+  - name: main
+    directives: |
+      SecRuleEngine DetectionOnly
+      SecRequestBodyAccess On
+      SecRule ARGS|REQUEST_COOKIES|REQUEST_HEADERS "@rx ." "id:1,phase:2,pass,log,msg:'%{MATCHED_VAR}',logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
+"#;
+
+static AUDIT_RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+/// Arbitrary bytes as the parts of a request the audit record redacts (D79, D151): the target, a `Cookie`, an
+/// `Authorization` and a form body, split at NULs. The record is built on a worker that answers a panic with
+/// `Failure::Panicked` (D37), so the target asks for the answer.
+///
+/// # Panics
+///
+/// When the worker answers `Failure::Panicked`, which is the finding, or when its fixed config does not load.
+pub fn audit_record(data: &[u8]) {
+    let runtime = AUDIT_RUNTIME.get_or_init(|| {
+        let file = ConfigFile::from_bytes(
+            PathBuf::from("/fuzz/audit.yaml"),
+            AUDIT_CONFIG.as_bytes().to_vec(),
+        )
+        .expect("the config of audit_record is valid");
+        Runtime::start_with_audit_sink(file, Box::new(std::io::sink()))
+            .expect("the config of audit_record compiles")
+    });
+    let mut parts = data.split(|byte| *byte == 0);
+    let mut next = || parts.next().unwrap_or_default().to_vec();
+    let request = Request {
+        application: None,
+        id: "fuzz".to_owned(),
+        connection: CLIENT,
+        client_port: 1,
+        server: (Ipv4Addr::LOCALHOST, 80).into(),
+        method: b"POST".to_vec(),
+        uri: next(),
+        proto: b"HTTP/1.1".to_vec(),
+        headers: vec![
+            (b"Cookie".to_vec(), next()),
+            (b"Authorization".to_vec(), next()),
+            (
+                b"Content-Type".to_vec(),
+                b"application/x-www-form-urlencoded".to_vec(),
+            ),
+        ],
+        body: next(),
+        body_truncated: None,
+    };
+    let answer = runtime.submit(request).recv();
+    assert!(
+        !matches!(answer, Ok(Err(Failure::Panicked))),
+        "building the audit record panicked"
+    );
 }

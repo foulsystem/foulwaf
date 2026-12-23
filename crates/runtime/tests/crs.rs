@@ -1,7 +1,8 @@
 //! The runtime over the real CRS: concurrent evaluation, the audit lines, a reload that changes a verdict, and the
-//! audit lines of the HTTP check's config as go-ftw reads them (D109).
+//! audit lines of the HTTP check's config as go-ftw reads them (D109), and the records each audit level writes.
 
 mod common;
+mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -131,27 +132,30 @@ fn the_audit_log_holds_one_wellformed_line_per_attack() {
         .collect();
     assert_eq!(lines.len(), ATTACKS, "{text}");
     for line in &lines {
+        assert_eq!(schema::errors(line), Vec::<String>::new(), "{line}");
         assert_eq!(line["application"], "main");
         assert_eq!(line["sha256"], sha256.as_str());
-        assert_eq!(line["action"], "deny");
-        assert_eq!(line["status"], 403);
-        assert_eq!(line["interrupted_by"], 949_110);
+        assert_eq!(line["verdict"]["action"], "deny");
+        assert_eq!(line["verdict"]["status"], 403);
+        assert_eq!(line["verdict"]["interrupted_by"], 949_110);
         assert!(
             line["id"]
                 .as_str()
                 .is_some_and(|id| id.starts_with("attack-"))
         );
-        assert_eq!(line["client"], "127.0.0.1");
-        assert_eq!(line["method"], "GET");
-        assert_eq!(line["uri"], SQLI);
+        assert_eq!(line["request"]["client"]["address"], "127.0.0.1");
+        assert_eq!(line["request"]["method"], "GET");
+        assert_eq!(line["request"]["uri"], SQLI);
         assert!(
-            line["blocking_score"]
+            line["verdict"]["blocking_score"]
                 .as_u64()
                 .is_some_and(|score| score >= 5)
         );
         assert!(line["ts"].as_str().is_some_and(|ts| ts.ends_with('Z')));
         assert!(line["queue_us"].is_u64() && line["eval_us"].is_u64());
-        let rules = line["rules"].as_array().expect("rules is a list");
+        let rules = line["verdict"]["rules"]
+            .as_array()
+            .expect("rules is a list");
         assert!(rules.iter().any(|rule| rule["id"] == 942_100), "{line}");
         assert!(
             rules
@@ -263,8 +267,15 @@ fn an_evaluation_past_its_deadline_is_answered_by_on_timeout() {
         .collect();
     assert_eq!(lines.len(), 2);
     for (application, action) in [("main", "error"), ("strict", "deny")] {
-        assert_eq!(lines[application]["timeout"], true, "{application}");
-        assert_eq!(lines[application]["action"], action, "{application}");
+        assert_eq!(schema::errors(&lines[application]), Vec::<String>::new());
+        assert_eq!(
+            lines[application]["verdict"]["timeout"], true,
+            "{application}"
+        );
+        assert_eq!(
+            lines[application]["verdict"]["action"], action,
+            "{application}"
+        );
     }
 }
 
@@ -291,7 +302,7 @@ fn ftw_rule_ids(line: &str) -> BTreeSet<u64> {
 
 /// The ids of the `rules` of an audit line.
 fn logged_rule_ids(line: &serde_json::Value) -> BTreeSet<u64> {
-    line["rules"]
+    line["verdict"]["rules"]
         .as_array()
         .expect("rules is a list")
         .iter()
@@ -365,8 +376,9 @@ fn go_ftw_reads_the_matched_rules_of_an_audit_line_and_no_other_id() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 1, "{text}");
     let line: serde_json::Value = serde_json::from_str(lines[0]).expect("one JSON object");
+    assert_eq!(schema::errors(&line), Vec::<String>::new(), "{line}");
     assert_eq!(line["id"], "4242");
-    assert_eq!(line["would_deny"]["rule_id"], 949_110);
+    assert_eq!(line["verdict"]["would_deny"]["rule_id"], 949_110);
     assert!(
         lines[0].contains(r#"{\"id\":123"#),
         "the matched data holds the quoted id: {text}"
@@ -375,4 +387,104 @@ fn go_ftw_reads_the_matched_rules_of_an_audit_line_and_no_other_id() {
     assert!(read.contains(&942_100), "{text}");
     assert!(!read.contains(&123), "{text}");
     assert_eq!(read, logged_rule_ids(&line));
+}
+
+/// The records of a CRS deployment at each level hold to the published schema, and hide what `audit_redact` and
+/// `audit_redact_args` name (D79, D89, D151): `relevant` logs the attack alone, `all` the clean request too, and
+/// `verbose` adds the headers and what each rule matched.
+#[test]
+fn each_level_writes_records_that_hold_to_the_schema() {
+    // `1' OR '1'='1` in an argument redaction does not hide, and `1' OR '2'='2` in one it hides; libinjection matches
+    // both (942100).
+    const ATTACK: &str =
+        "/login?user=1%27%20OR%20%271%27%3D%271&password=1%27%20OR%20%272%27%3D%272";
+    let records = |level: &str| -> Vec<serde_json::Value> {
+        let sink = Sink::default();
+        let runtime = start(&format!("audit: {level}\n"), "", Some(sink.clone()));
+        answer(&runtime, "clean", BENIGN);
+        let mut attack = request("attack", ATTACK);
+        attack.headers.extend([
+            (b"Authorization".to_vec(), b"Bearer s3cr3t-t0k3n".to_vec()),
+            (b"Cookie".to_vec(), b"session=c00k1e; theme=dark".to_vec()),
+        ]);
+        runtime
+            .submit(attack)
+            .recv_timeout(WAIT)
+            .expect("a reply comes")
+            .expect("the request is evaluated")
+            .denial
+            .expect("the attack is denied");
+        // Bytes that are not UTF-8 are written as base64 (D88).
+        let mut raw = request("raw", BENIGN);
+        raw.uri = b"/?q=\xff".to_vec();
+        runtime
+            .submit(raw)
+            .recv_timeout(WAIT)
+            .expect("a reply comes")
+            .expect("the request is evaluated");
+        drop(runtime);
+        let text = sink.text();
+        for secret in ["s3cr3t-t0k3n", "c00k1e", "'2'='2", "%272%27"] {
+            assert!(!text.contains(secret), "{level}: {text}");
+        }
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+            .inspect(|record| assert_eq!(schema::errors(record), Vec::<String>::new(), "{record}"))
+            .collect()
+    };
+    let ids = |records: &[serde_json::Value]| -> Vec<String> {
+        records
+            .iter()
+            .map(|record| record["id"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    // CRS finds the byte that is not UTF-8 worth a rule, the clean request nothing.
+    let relevant = records("relevant");
+    assert_eq!(ids(&relevant), ["attack", "raw"]);
+    assert_eq!(
+        relevant[0]["request"]["uri"],
+        "/login?user=1%27%20OR%20%271%27%3D%271&password=[redacted]"
+    );
+    assert_eq!(relevant[0]["request"].get("headers"), None);
+    assert_eq!(
+        relevant[1]["request"]["uri"],
+        serde_json::json!({"base64": "Lz9xPf8="})
+    );
+    assert_eq!(ids(&records("all")), ["clean", "attack", "raw"]);
+    let verbose = records("verbose");
+    assert_eq!(ids(&verbose), ["clean", "attack", "raw"]);
+    let attack = &verbose[1];
+    let headers = attack["request"]["headers"]
+        .as_array()
+        .expect("verbose holds the headers");
+    assert!(
+        headers.contains(&serde_json::json!(["Authorization", "[redacted]"])),
+        "{attack}"
+    );
+    assert!(
+        headers.contains(&serde_json::json!([
+            "Cookie",
+            "session=[redacted]; theme=[redacted]"
+        ])),
+        "{attack}"
+    );
+    let matches: Vec<&serde_json::Value> = attack["verdict"]["rules"]
+        .as_array()
+        .expect("rules is a list")
+        .iter()
+        .filter(|rule| rule["id"] == 942_100)
+        .flat_map(|rule| {
+            rule["matches"]
+                .as_array()
+                .expect("verbose holds the matches")
+        })
+        .collect();
+    assert!(
+        matches.contains(&&serde_json::json!({"variable": "ARGS:user", "value": "1' OR '1'='1"})),
+        "{attack}"
+    );
+    assert!(
+        matches.contains(&&serde_json::json!({"variable": "ARGS:password", "value": "[redacted]"})),
+        "{attack}"
+    );
 }

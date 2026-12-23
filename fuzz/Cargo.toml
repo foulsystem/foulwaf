@@ -131,6 +131,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audit_record"
+path = "fuzz_targets/audit_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "spoa_headers"
 path = "fuzz_targets/spoa_headers.rs"
 test = false

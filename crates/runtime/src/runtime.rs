@@ -330,6 +330,8 @@ impl Runtime {
             sha256: Arc::clone(&active.loaded.hex),
             evaluation_timeout: application.evaluation_timeout,
             on_timeout: application.on_timeout,
+            audit: application.audit,
+            redaction: Arc::clone(&active.loaded.redaction),
         };
         self.pool.submit(selected, request, config.queue_timeout)
     }

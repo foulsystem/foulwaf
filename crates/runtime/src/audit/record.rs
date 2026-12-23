@@ -1,0 +1,355 @@
+//! The audit record (D89, D151): what the audit log holds of one transaction, one JSON object per line, in the shape
+//! of `crates/runtime/schema/audit-record-v1.json`.
+
+use std::borrow::Cow;
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use foulwaf_engine::{Interruption, MatchedRule, MatchedValue, RuleEngine, Severity, Verdict};
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
+
+use super::redact::{Redaction, Seen};
+use crate::config::AuditLevel;
+use crate::request::{Evaluation, Failure, Request, Summary};
+
+/// `v`: it changes when a field changes meaning or goes; a new optional field keeps it (D151).
+const VERSION: u8 = 1;
+
+/// Where a transaction ran, and how its application audits.
+#[derive(Debug)]
+pub(crate) struct Origin<'a> {
+    /// The active content hash (D31).
+    pub(crate) sha256: &'a str,
+    pub(crate) application: &'a str,
+    /// `audit`, if the config sets it (D79).
+    pub(crate) level: Option<AuditLevel>,
+    pub(crate) redaction: &'a Redaction,
+}
+
+/// The level a transaction is logged at: its application's, or else `all` when it ran under `DetectionOnly` and
+/// `relevant` otherwise (D79, D151).
+fn level_of(set: Option<AuditLevel>, verdict: &Verdict) -> AuditLevel {
+    set.unwrap_or(match verdict.rule_engine {
+        RuleEngine::DetectionOnly => AuditLevel::All,
+        RuleEngine::On | RuleEngine::Off => AuditLevel::Relevant,
+    })
+}
+
+/// Whether `relevant` logs a transaction: it matched a rule that logs, it was, or would have been, interrupted, or
+/// its evaluation passed the deadline (D71, D85).
+fn is_relevant(verdict: &Verdict) -> bool {
+    !verdict.matched_rules.is_empty()
+        || verdict.interruption.is_some()
+        || verdict.would_interrupt.is_some()
+        || verdict.deadline_exceeded.is_some()
+}
+
+/// The record of one transaction, ending in a newline, or none when its level leaves it out.
+pub(crate) fn record(
+    now: SystemTime,
+    origin: &Origin<'_>,
+    request: &Request,
+    evaluation: &Evaluation,
+    answer: &Result<Summary, Failure>,
+    waited: Duration,
+) -> Option<Vec<u8>> {
+    let verdict = &evaluation.verdict;
+    let level = level_of(origin.level, verdict);
+    if level == AuditLevel::Relevant && !is_relevant(verdict) {
+        return None;
+    }
+    let verbose = level == AuditLevel::Verbose;
+    let redaction = origin.redaction;
+    let seen = Seen::of(&verdict.matched_rules);
+    let denial = answer.as_ref().ok().and_then(|summary| summary.denial);
+    let record = Record {
+        v: VERSION,
+        ts: rfc3339(now),
+        sha256: origin.sha256,
+        id: &request.id,
+        application: origin.application,
+        request: RequestPart {
+            client: Peer {
+                address: request.connection.client_addr,
+                port: request.client_port,
+            },
+            server: Peer::from(request.server),
+            method: Bytes::from(&request.method),
+            uri: Bytes(redaction.pairs(&request.uri)),
+            proto: Bytes::from(&request.proto),
+            headers: verbose.then(|| {
+                request
+                    .headers
+                    .iter()
+                    .map(|(name, value)| {
+                        [
+                            Bytes::from(name),
+                            Bytes(redaction.header(name, value, &seen)),
+                        ]
+                    })
+                    .collect()
+            }),
+            body_len: u64::try_from(request.body.len()).unwrap_or(u64::MAX),
+            body_truncated: request.body_truncated,
+        },
+        verdict: VerdictPart {
+            action: match (answer, denial) {
+                (Err(_), _) => "error",
+                (Ok(_), Some(_)) => "deny",
+                (Ok(_), None) => "pass",
+            },
+            status: denial.map(|denial| denial.status),
+            interrupted_by: verdict
+                .interruption
+                .map(|interruption| interruption.rule_id),
+            would_deny: verdict.would_interrupt.map(WouldDeny::from),
+            timeout: verdict.deadline_exceeded.is_some(),
+            blocking_score: verdict.blocking_anomaly_score,
+            detection_score: verdict.detection_anomaly_score,
+            rules: verdict
+                .matched_rules
+                .iter()
+                .map(|rule| RulePart::of(rule, redaction, verbose))
+                .collect(),
+        },
+        queue_us: micros(waited),
+        eval_us: micros(evaluation.total()),
+    };
+    let mut bytes = serde_json::to_vec(&record).unwrap_or_else(|error| {
+        // Every field is a string, a number or a list or map of them: serialisation cannot fail. Keep the line
+        // parseable if that ever changes.
+        format!(r#"{{"v":{VERSION},"error":"audit record not serialised: {error}"}}"#).into_bytes()
+    });
+    bytes.push(b'\n');
+    Some(bytes)
+}
+
+#[derive(Serialize)]
+struct Record<'a> {
+    v: u8,
+    ts: String,
+    sha256: &'a str,
+    id: &'a str,
+    application: &'a str,
+    request: RequestPart<'a>,
+    verdict: VerdictPart<'a>,
+    queue_us: u64,
+    eval_us: u64,
+}
+
+#[derive(Serialize)]
+struct RequestPart<'a> {
+    client: Peer,
+    server: Peer,
+    method: Bytes<'a>,
+    uri: Bytes<'a>,
+    proto: Bytes<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    headers: Option<Vec<[Bytes<'a>; 2]>>,
+    body_len: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_truncated: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct Peer {
+    address: IpAddr,
+    port: u16,
+}
+
+impl From<SocketAddr> for Peer {
+    fn from(addr: SocketAddr) -> Self {
+        Self {
+            address: addr.ip(),
+            port: addr.port(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct VerdictPart<'a> {
+    action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupted_by: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    would_deny: Option<WouldDeny>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    timeout: bool,
+    blocking_score: u32,
+    detection_score: u32,
+    rules: Vec<RulePart<'a>>,
+}
+
+#[derive(Serialize)]
+struct WouldDeny {
+    rule_id: u32,
+    status: u16,
+}
+
+impl From<Interruption> for WouldDeny {
+    fn from(interruption: Interruption) -> Self {
+        Self {
+            rule_id: interruption.rule_id,
+            status: interruption.status,
+        }
+    }
+}
+
+/// A matched rule. `id` comes first: the HTTP check reads the ids of `rules` as the `id`s that open an object (D109).
+#[derive(Serialize)]
+struct RulePart<'a> {
+    id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    severity: Option<&'static str>,
+    msg: Bytes<'a>,
+    data: Bytes<'a>,
+    tags: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches: Option<Vec<MatchPart<'a>>>,
+}
+
+impl<'a> RulePart<'a> {
+    /// The rule as `verbose` writes it when `verbose`, else without its matches. A value redaction hides from the
+    /// matches is hidden from `msg` and `data` too, where `logdata` copies it (D151).
+    fn of(rule: &'a MatchedRule, redaction: &Redaction, verbose: bool) -> Self {
+        let secrets: Vec<&[u8]> = rule
+            .matches
+            .iter()
+            .filter(|found| redaction.hides_match(found) && !found.value.is_empty())
+            .map(|found| found.value.as_slice())
+            .collect();
+        Self {
+            id: rule.id,
+            severity: rule.severity.map(severity_name),
+            msg: Bytes(redaction.text(&rule.msg, &secrets)),
+            data: Bytes(redaction.text(&rule.log_data, &secrets)),
+            tags: &rule.tags,
+            matches: verbose.then(|| {
+                rule.matches
+                    .iter()
+                    .map(|found| MatchPart {
+                        variable: Bytes(Cow::Owned(variable_name(found))),
+                        value: Bytes(redaction.match_value(found)),
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct MatchPart<'a> {
+    variable: Bytes<'a>,
+    value: Bytes<'a>,
+}
+
+/// `ARGS:foo`, or `REQUEST_METHOD` for a variable with no key (D79).
+fn variable_name(found: &MatchedValue) -> Vec<u8> {
+    let mut name = found.variable.as_bytes().to_vec();
+    if let Some(key) = &found.key {
+        name.push(b':');
+        name.extend_from_slice(key);
+    }
+    name
+}
+
+/// A byte string as D88 writes it: a JSON string when it is UTF-8, else `{"base64": "…"}`, so no byte is lost.
+pub(super) struct Bytes<'a>(pub(super) Cow<'a, [u8]>);
+
+impl<'a> From<&'a Vec<u8>> for Bytes<'a> {
+    fn from(bytes: &'a Vec<u8>) -> Self {
+        Self(Cow::Borrowed(bytes))
+    }
+}
+
+impl Serialize for Bytes<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Ok(text) = std::str::from_utf8(&self.0) {
+            serializer.serialize_str(text)
+        } else {
+            let mut map = serializer.serialize_map(Some(1))?;
+            map.serialize_entry("base64", &base64(&self.0))?;
+            map.end()
+        }
+    }
+}
+
+/// Base64 with padding, the standard alphabet (RFC 4648 § 4).
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let sextet = |group: u32, shift: u32| {
+        char::from(ALPHABET[usize::try_from(group >> shift & 63).unwrap_or(0)])
+    };
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk
+            .iter()
+            .enumerate()
+            .fold(0_u32, |group, (index, byte)| {
+                group | u32::from(*byte) << (16 - 8 * index)
+            });
+        text.push(sextet(group, 18));
+        text.push(sextet(group, 12));
+        text.push(if chunk.len() > 1 {
+            sextet(group, 6)
+        } else {
+            '='
+        });
+        text.push(if chunk.len() > 2 {
+            sextet(group, 0)
+        } else {
+            '='
+        });
+    }
+    text
+}
+
+/// The severity as the record spells it: upper case. The metric label is lower case, as coraza-spoa's (D32).
+fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Emergency => "EMERGENCY",
+        Severity::Alert => "ALERT",
+        Severity::Critical => "CRITICAL",
+        Severity::Error => "ERROR",
+        Severity::Warning => "WARNING",
+        Severity::Notice => "NOTICE",
+        Severity::Info => "INFO",
+        Severity::Debug => "DEBUG",
+    }
+}
+
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// `2023-11-14T22:13:20.123Z`: UTC, millisecond precision, from the days-to-civil algorithm of Howard Hinnant
+/// (<https://howardhinnant.github.io/date_algorithms.html#civil_from_days>), which the standard library lacks.
+fn rfc3339(time: SystemTime) -> String {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = since.as_secs();
+    let (hour, minute, second) = (seconds % 86_400 / 3600, seconds % 3600 / 60, seconds % 60);
+    let shifted = seconds / 86_400 + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+        since.subsec_millis()
+    )
+}
+
+#[cfg(test)]
+mod tests;
