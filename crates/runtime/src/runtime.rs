@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 
 use crate::audit::{self, AuditWriter};
-use crate::config::{AuditTarget, Bind, Config, ConfigFile};
+use crate::config::{AuditTarget, Bind, Config, ConfigFile, Tracing};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::request::{self, Failure, Request};
@@ -59,6 +59,7 @@ struct Startup {
     metrics_bind: Option<std::net::SocketAddr>,
     audit_log: Option<AuditTarget>,
     reload_check_interval: Option<Duration>,
+    tracing: Option<Tracing>,
 }
 
 impl Startup {
@@ -71,6 +72,7 @@ impl Startup {
             metrics_bind: config.metrics_bind,
             audit_log: config.audit_log.clone(),
             reload_check_interval: config.reload_check_interval,
+            tracing: config.tracing.clone(),
         }
     }
 
@@ -86,6 +88,7 @@ impl Startup {
                 "reload.check_interval",
                 self.reload_check_interval != new.reload_check_interval,
             ),
+            ("tracing", self.tracing != new.tracing),
         ]
         .into_iter()
         .filter(|(_, differs)| *differs)

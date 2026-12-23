@@ -738,6 +738,35 @@ async fn a_request_is_submitted_in_its_notify_span() {
     );
 }
 
+/// D171: a failed request says why in its span's `error`, which keeps its trace.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_request_says_why_in_its_notify_span() {
+    let log = crate::testlog::Log::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_max_level(tracing::Level::DEBUG)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (result, ()) = with_agent(20, async |mut peer, mut requests| {
+        peer.handshake().await;
+        peer.send(&coraza_req(1, 1, "abc")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        reply.send(Err(Failure::QueueFull)).expect("awaited");
+        peer.ack().await;
+    })
+    .await;
+    result.expect("closed by the peer");
+    let text = log.text();
+    assert!(
+        text.contains(&format!(
+            "notify{{id=abc error={}}}: foulwaf_spoa::connection: close",
+            Failure::QueueFull
+        )),
+        "{text}"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn pipelined_acks_come_back_out_of_order() {
     let (result, ()) = with_agent(20, async |mut peer, mut requests| {

@@ -167,6 +167,10 @@ version = "0.8.17"
 criteria = "safe-to-deploy"
 
 [[exemptions.getrandom]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.getrandom]]
 version = "0.4.4"
 criteria = "safe-to-deploy"
 
@@ -386,6 +390,18 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.opentelemetry]]
+version = "0.33.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.opentelemetry-proto]]
+version = "0.33.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.opentelemetry_sdk]]
+version = "0.33.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.owo-colors]]
 version = "4.4.2"
 criteria = "safe-to-run"
@@ -400,6 +416,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.portable-atomic]]
 version = "1.15.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.ppv-lite86]]
+version = "0.2.21"
 criteria = "safe-to-deploy"
 
 [[exemptions.proc-macro-error-attr3]]
@@ -455,6 +475,10 @@ version = "0.12.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.r-efi]]
+version = "5.2.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.r-efi]]
 version = "7.2.0"
 criteria = "safe-to-deploy"
 
@@ -465,6 +489,10 @@ criteria = "safe-to-run"
 [[exemptions.rand]]
 version = "0.8.8"
 criteria = "safe-to-run"
+
+[[exemptions.rand]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
 
 [[exemptions.rand]]
 version = "0.10.5"
@@ -626,6 +654,10 @@ criteria = "safe-to-deploy"
 version = "0.1.37"
 criteria = "safe-to-deploy"
 
+[[exemptions.tracing-opentelemetry]]
+version = "0.34.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.tracing-serde]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
@@ -780,11 +812,11 @@ criteria = "safe-to-run"
 
 [[exemptions.zerocopy]]
 version = "0.8.66"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.zerocopy-derive]]
 version = "0.8.66"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.zmij]]
 version = "1.0.23"

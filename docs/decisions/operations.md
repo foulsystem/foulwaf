@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171)
 
 - **Decision:** the agent reads one YAML file, given by `--config`, and the application files it names (D107). It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -363,7 +363,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** each scrape reads `/proc/self/stat`, `/proc/self/limits` and lists `/proc/self/fd`. 21 more exemptions, most for targets we do not build (D49). Go's `go_*` metrics and `process_network_*` have no counterpart.
 - **Revisit when:** `metrics-process` 3 is published, whose `Collector` records through `metrics` 0.25; or a worker's busy time (Tokio's 64-bit `worker_total_busy_duration`) is wanted.
 
-## D170: `log_filter`, applied by a reload, and the spans of a request (amends D30, D31, D32, D69, D106)
+## D170: `log_filter`, applied by a reload, and the spans of a request (amends D30, D31, D32, D69, D106; amended by D171)
 
 - **Decision:**
   - **Key:** `log_filter` (amends D30), `tracing-subscriber` `EnvFilter` directives: `info,foulwaf_runtime=debug`, or `warn,[notify{id=abc}]=trace` for one request. Set, it takes the place of `log_level`; unset, `log_level` filters alone, as before. A field value in a directive matches the value as displayed, unquoted (`id` is recorded with `Display`): regular expressions are off (`with_regex(false)`).
@@ -388,3 +388,28 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - At the default level, a span that no directive enables costs a callsite check. A directive with span fields makes the filter track the spans each thread enters, on every request.
   - At `debug`, one line more per request; at `trace`, three more.
 - **Revisit when:** spans are exported elsewhere than the log (OpenTelemetry), or a step of the connection needs a line of its own.
+
+## D171: The spans of a request exported over OTLP, kept at its end (amends D30, D32, D170)
+
+- **Decision:**
+  - **Key:** `tracing` (amends D30); unset, nothing changes: no layer, no thread, no span recorded for export. Changing it needs a restart, which a reload reports as it does for `bind`.
+
+    ```yaml
+    tracing:
+      otlp_endpoint: http://alloy:4318   # OTLP/HTTP; without a path, /v1/traces
+      sample_ratio: 0.01                 # default
+      slow: 25ms                         # default: half the default evaluation_timeout
+    ```
+
+    `otlp_endpoint` is `http://` with a host, no user and no TLS: the collector is a neighbour (the cluster's Alloy receiver, which forwards to Tempo).
+  - **What is exported:** D170's spans from `notify` down: `notify` is the root of a trace, `evaluate` its child across the thread hop, the phases the children of `evaluate`. `spoe_connection` is left out (one connection carries thousands of requests for hours), and so are events and other crates' spans. The export has its own per-layer filter: `log_filter` and `log_level` do not change what is exported. `id` is exported as `foulwaf.request_id` (HAProxy's unique-id, the access log's trace id, D100) and `application` as `foulwaf.application`. `notify` gains an `error` field, recorded when the runtime fails the request (D40) or the NOTIFY is not a request; it sets the root's status to `Error` with its text. No location, thread, target or busy/idle attributes. The resource is `service.name=foulwaf-spoa` and `service.version`.
+  - **Kept at the end:** every span of a request is recorded, and the decision falls when `notify` ends. The trace is kept when the request failed, when `notify` lasted `slow` or more (from the NOTIFY's decoding to its ACK), or when its trace id falls within `sample_ratio`, by the SDK's `TraceIdRatioBased` (opentelemetry_sdk 0.33.1, `src/trace/sampler.rs:404-412`), so the ratio's share is a function of the trace id. Otherwise its spans are dropped. The children end before the root (the job keeps a handle of `notify` until the worker is done, D170), so a span processor of foulwaf-spoa holds the ended children by trace id until their root ends. A head sampler cannot do this: when a request starts, its time and its outcome are unknown.
+  - **Off the request path:** a kept trace goes into a bounded queue that a thread of its own, `foulwaf-otlp`, reads; it posts batches (up to 512 spans, or what came within 1 s of the first) as OTLP/HTTP protobuf with hyper's HTTP/1 client on a current-thread tokio runtime, a connection per post, within 10 s. Nothing on the request path waits. Past 1024 traces held, a child is dropped; past 256 kept traces queued, a trace is dropped; a failed post drops its batch, without a retry. Each is counted in `foulwaf_otlp_dropped_total{reason}` (`buffer_full`, `queue_full`, `export_failed`), in spans (amends D32). A failed post writes a warning when the failures start and an info line when a post succeeds again, not one per post. At exit the queue is not flushed: up to a second of kept traces is lost.
+  - **Trace context:** each request starts a trace of its own. The NOTIFY carries no `traceparent` (D15 stays unchanged), and HAProxy emits no trace; were one added, it would come from the client, untrusted: a link at most, never the parent. A trace and an access log line meet through `foulwaf.request_id`.
+  - **Dependencies** (foulwaf-spoa only, always built): `opentelemetry` and `opentelemetry_sdk` 0.33.1 (`trace`), `opentelemetry-proto` 0.33.1 (`gen-tonic-messages` and `trace`: the prost messages and the SDK-to-protobuf transform, no tonic), `tracing-opentelemetry` 0.34.0 (no default features: no `tracing-log`, no metrics), `prost` 0.14.6; hyper gains its `client` feature. New to the lockfile: these and `either`, `futures-executor`, `futures-macro`, `getrandom` 0.3, `itertools`, `percent-encoding`, `prost-derive`, `r-efi` 5, `rand` 0.9, `rand_chacha`, `rand_core` 0.9, `wasip2`, `web-time`, `wit-bindgen` (the last four for targets foulwaf does not build). `rand` 0.9 sits beside metrics-util's 0.10 in the binary. cargo-vet takes them as exemptions; cargo-deny passes, the duplicates as warnings.
+- **Because:** a slow or failed request is the one to look at, and a 1% head sampler drops 99% of them; deciding in the agent, at the end, exports about `sample_ratio` of the traffic plus the slow and the failed, without a tail-sampling collector. Not `opentelemetry-otlp`: its HTTP exporter needs `opentelemetry-http` and a client of its own (reqwest, or hyper-util's legacy client), and its `http-proto` feature turns the metrics signal on (opentelemetry-otlp 0.33.1, `Cargo.toml` `[features] http-proto`); posting protobuf is forty lines on the hyper the agent already links. Not the SDK's `BatchSpanProcessor`: it decides nothing at a trace's end, and its count of dropped spans is private, written only at shutdown (`src/trace/span_processor.rs:870`, `:930-935`). No cargo feature: the cost below is small, and one binary keeps D138's release whole.
+- **Cost:**
+  - **Measured** (2026-12-23, as D170: `aarch64-unknown-linux-musl` release build of `just musl-build`, Apple M-series Docker VM, one application with `coraza.conf-recommended` and CRS v4.32.0, five runs each, median): the stripped binary grows from 7,353,440 to 7,821,552 bytes (+468,112, +6.4%); idle RSS 8 s after start from 37.05 MB to 37.24 MB without `tracing` (+0.19 MB) and 37.72 MB with it (+0.67 MB), the export thread waiting on an empty queue.
+  - With `tracing` set, every request records its three to five spans in the SDK (allocations, a mutex of the processor), whatever is kept; unset, the subscriber has no export layer.
+  - A child that ended after its root would be lost; none does today.
+- **Revisit when:** HAProxy propagates a trace context over SPOE, a collector does the tail sampling, the collector needs TLS, or the cost with `tracing` set shows in `bench/`.
