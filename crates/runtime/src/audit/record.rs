@@ -24,6 +24,8 @@ pub(crate) struct Origin<'a> {
     pub(crate) application: &'a str,
     /// `audit`, if the config sets it (D79).
     pub(crate) level: Option<AuditLevel>,
+    /// `audit_slow_threshold`, if the config sets it (D152).
+    pub(crate) slow_threshold: Option<Duration>,
     pub(crate) redaction: &'a Redaction,
 }
 
@@ -45,7 +47,12 @@ fn is_relevant(verdict: &Verdict) -> bool {
         || verdict.deadline_exceeded.is_some()
 }
 
-/// The record of one transaction, ending in a newline, or none when its level leaves it out.
+/// Whether a transaction is slow: its evaluation took `threshold` or more (D152).
+fn is_slow(threshold: Option<Duration>, evaluation: &Evaluation) -> bool {
+    threshold.is_some_and(|threshold| evaluation.total() >= threshold)
+}
+
+/// The record of one transaction, ending in a newline, or none when its level leaves it out and it is not slow.
 pub(crate) fn record(
     now: SystemTime,
     origin: &Origin<'_>,
@@ -56,7 +63,9 @@ pub(crate) fn record(
 ) -> Option<Vec<u8>> {
     let verdict = &evaluation.verdict;
     let level = level_of(origin.level, verdict);
-    if level == AuditLevel::Relevant && !is_relevant(verdict) {
+    let relevant = is_relevant(verdict);
+    let slow = is_slow(origin.slow_threshold, evaluation);
+    if level == AuditLevel::Relevant && !relevant && !slow {
         return None;
     }
     let verbose = level == AuditLevel::Verbose;
@@ -69,6 +78,10 @@ pub(crate) fn record(
         sha256: origin.sha256,
         id: &request.id,
         application: origin.application,
+        reasons: [(relevant, "relevant"), (slow, "slow")]
+            .into_iter()
+            .filter_map(|(holds, reason)| holds.then_some(reason))
+            .collect(),
         request: RequestPart {
             client: Peer {
                 address: request.connection.client_addr,
@@ -115,6 +128,11 @@ pub(crate) fn record(
         },
         queue_us: micros(waited),
         eval_us: micros(evaluation.total()),
+        phases_us: Phases {
+            request_headers: micros(evaluation.request_headers),
+            request_body: micros(evaluation.request_body),
+            logging: micros(evaluation.logging),
+        },
     };
     let mut bytes = serde_json::to_vec(&record).unwrap_or_else(|error| {
         // Every field is a string, a number or a list or map of them: serialisation cannot fail. Keep the line
@@ -132,10 +150,22 @@ struct Record<'a> {
     sha256: &'a str,
     id: &'a str,
     application: &'a str,
+    /// Why the line is written besides its level: `relevant` (D71), `slow` (D152); none when only the level wrote it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reasons: Vec<&'static str>,
     request: RequestPart<'a>,
     verdict: VerdictPart<'a>,
     queue_us: u64,
     eval_us: u64,
+    phases_us: Phases,
+}
+
+/// The engine time of each phase in whole microseconds; `eval_us` is that of their sum (D152).
+#[derive(Serialize)]
+struct Phases {
+    request_headers: u64,
+    request_body: u64,
+    logging: u64,
 }
 
 #[derive(Serialize)]

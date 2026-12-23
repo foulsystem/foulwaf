@@ -95,7 +95,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Because:** 403 is what n42-gateway's template returns. A malformed body or URI (200002–200005, 200009) is a client error, and 400 says so to the client; a body over the limit is Coraza's 413 (D59, D92).
 - **Revisit when:** a client depends on another status, or n42-gateway's template supports a status from the agent.
 
-## D40: Runtime robustness (amends D29, D30, D32; amended by D69, D85)
+## D40: Runtime robustness (amends D29, D30, D32; amended by D69, D85, D152)
 
 - **Decision:** the runtime of D29 also:
   - **isolates panics:** each evaluation thread runs one transaction inside `std::panic::catch_unwind`. A panic answers that request with `error` set, counts `errors_total{kind="panic"}`, and the thread keeps serving. This needs `panic = "unwind"` in release builds;

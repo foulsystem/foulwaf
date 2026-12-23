@@ -216,6 +216,7 @@ fn the_check_fails_what_breaks_the_schema() {
         "sha256": "0".repeat(64),
         "id": "a",
         "application": "main",
+        "reasons": ["relevant", "slow"],
         "request": {
             "client": {"address": "192.0.2.1", "port": 1},
             "server": {"address": "::1", "port": 443},
@@ -233,6 +234,7 @@ fn the_check_fails_what_breaks_the_schema() {
         },
         "queue_us": 0,
         "eval_us": 0,
+        "phases_us": {"request_headers": 0, "request_body": 0, "logging": 0},
     });
     assert_eq!(errors(&valid), Vec::<String>::new());
     for (pointer, broken) in [
@@ -252,12 +254,20 @@ fn the_check_fails_what_breaks_the_schema() {
         ("/verdict/rules/0/severity", serde_json::json!("critical")),
         ("/verdict/rules/0/matches/0/value", serde_json::json!(1)),
         ("/eval_us", serde_json::json!("1")),
+        ("/reasons", serde_json::json!([])),
+        ("/reasons/1", serde_json::json!("all")),
+        ("/phases_us/logging", serde_json::json!(-1)),
     ] {
         let mut record = valid.clone();
         *record.pointer_mut(pointer).expect("the place exists") = broken;
         assert!(!errors(&record).is_empty(), "{pointer}");
     }
-    for (object, extra) in [("", "route"), ("/request", "body"), ("/verdict", "reason")] {
+    for (object, extra) in [
+        ("", "route"),
+        ("/request", "body"),
+        ("/verdict", "reason"),
+        ("/phases_us", "queue"),
+    ] {
         let mut record = valid.clone();
         record
             .pointer_mut(object)

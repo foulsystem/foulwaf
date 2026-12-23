@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/foulsystem/foulwaf/blob/main/crates/runtime/schema/audit-record-v1.json",
   "title": "foulwaf audit record, version 1",
-  "description": "One line of the audit log (D89, D151). A new optional field keeps the version; a field that changes meaning or goes changes it.",
+  "description": "One line of the audit log (D89, D151, D152). A new optional field keeps the version; a field that changes meaning or goes changes it.",
   "type": "object",
   "properties": {
     "v": { "const": 1 },
@@ -18,10 +18,28 @@
     },
     "id": { "description": "The request id (D71).", "type": "string" },
     "application": { "type": "string" },
+    "reasons": {
+      "description": "Why the line is written besides its level (D152): relevant (D71), slow (audit_slow_threshold). Absent when only the level wrote it.",
+      "type": "array",
+      "items": { "enum": ["relevant", "slow"] },
+      "minItems": 1,
+      "maxItems": 2
+    },
     "request": { "$ref": "#/$defs/request" },
     "verdict": { "$ref": "#/$defs/verdict" },
     "queue_us": { "description": "Microseconds the transaction waited for a worker.", "$ref": "#/$defs/u64" },
-    "eval_us": { "description": "Microseconds the engine spent on the transaction.", "$ref": "#/$defs/u64" }
+    "eval_us": { "description": "Microseconds the engine spent on the transaction.", "$ref": "#/$defs/u64" },
+    "phases_us": {
+      "description": "Microseconds the engine spent in each phase (D152).",
+      "type": "object",
+      "properties": {
+        "request_headers": { "$ref": "#/$defs/u64" },
+        "request_body": { "$ref": "#/$defs/u64" },
+        "logging": { "$ref": "#/$defs/u64" }
+      },
+      "required": ["request_headers", "request_body", "logging"],
+      "additionalProperties": false
+    }
   },
   "required": ["v", "ts", "sha256", "id", "application", "request", "verdict", "queue_us", "eval_us"],
   "additionalProperties": false,

@@ -173,6 +173,7 @@ pub(crate) struct LoadedApplication {
     pub(crate) evaluation_timeout: Duration,
     pub(crate) on_timeout: OnTimeout,
     pub(crate) audit: Option<AuditLevel>,
+    pub(crate) audit_slow_threshold: Option<Duration>,
 }
 
 /// Every program of a config, and the hash that identifies them.
@@ -254,6 +255,7 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
             evaluation_timeout: app.evaluation_timeout,
             on_timeout: app.on_timeout,
             audit: app.audit,
+            audit_slow_threshold: app.audit_slow_threshold,
         });
     }
     let inputs = resolver.into_inputs();

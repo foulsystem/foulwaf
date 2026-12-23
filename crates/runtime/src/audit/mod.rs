@@ -13,7 +13,7 @@ pub(crate) use self::record::{Origin, record};
 pub(crate) use self::redact::Redaction;
 use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use crate::sync::thread::{self, JoinHandle};
-use crate::telemetry::Counters;
+use crate::telemetry::{AuditDrop, Counters};
 
 /// The sending end of the audit channel; cheap to clone, one per evaluation thread.
 #[derive(Clone, Debug)]
@@ -23,12 +23,13 @@ pub(crate) struct AuditQueue {
 }
 
 impl AuditQueue {
-    /// Hands `line` to the writer; when the channel is full or the writer is gone, drops it and counts it.
+    /// Hands `line` to the writer; when the channel is full or the writer is gone, drops it and counts why.
     pub(crate) fn push(&self, line: Vec<u8>) {
         match self.sender.try_send(line) {
             Ok(()) => {}
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                self.counters.audit_dropped();
+            Err(TrySendError::Full(_)) => self.counters.audit_dropped(AuditDrop::Full),
+            Err(TrySendError::Disconnected(_)) => {
+                self.counters.audit_dropped(AuditDrop::WriteError);
             }
         }
     }
@@ -69,8 +70,8 @@ pub(crate) fn spawn(
     ))
 }
 
-/// Writes every line it receives, flushing whenever the channel runs empty. A failed write drops that line and
-/// counts it; the first failure and the first success after it are logged, not every line. A failure can leave a
+/// Writes every line it receives, flushing whenever the channel runs empty, and counts each line written. A failed
+/// write, or a failed flush after it, drops that line and counts it; the first failure and the first success after it are logged, not every line. A failure can leave a
 /// cut line in the sink, so the next write starts with a resync newline: the cut line stays alone on its line and
 /// every whole line stays parseable.
 fn write_lines(receiver: &Receiver<Vec<u8>>, mut sink: Box<dyn Write + Send>, counters: &Counters) {
@@ -95,13 +96,15 @@ fn write_lines(receiver: &Receiver<Vec<u8>>, mut sink: Box<dyn Write + Send>, co
             (result, _) => result,
         };
         match result {
-            Ok(()) if failing => {
-                failing = false;
-                tracing::info!("the audit log is writable again");
+            Ok(()) => {
+                counters.audit_line();
+                if failing {
+                    failing = false;
+                    tracing::info!("the audit log is writable again");
+                }
             }
-            Ok(()) => {}
             Err(error) => {
-                counters.audit_dropped();
+                counters.audit_dropped(AuditDrop::WriteError);
                 if !failing {
                     failing = true;
                     tracing::error!(%error, "cannot write the audit log: lines are dropped until it recovers");
@@ -181,14 +184,22 @@ mod tests {
             queue.push(format!("line {index}\n").into_bytes());
         }
         // Read now, asserted once the writer is released: a failed assertion with the gate shut would hang the test.
-        let dropped_while_full = counters.stats().audit_dropped;
+        let dropped_while_full = counters.stats().audit_dropped_full;
         gate.release();
         drop(queue);
         drop(writer);
         assert_eq!(dropped_while_full, 7);
         let written = String::from_utf8(gate.bytes.lock().unwrap().clone()).unwrap();
         assert_eq!(written, "line 0\nline 1\nline 2\n");
-        assert_eq!(counters.stats().audit_dropped, 7);
+        let stats = counters.stats();
+        assert_eq!(
+            (
+                stats.audit_lines,
+                stats.audit_dropped_full,
+                stats.audit_dropped_write_error
+            ),
+            (3, 7, 0)
+        );
     }
 
     #[test]
@@ -209,7 +220,44 @@ mod tests {
         }
         drop(queue);
         drop(writer);
-        assert_eq!(counters.stats().audit_dropped, 3);
+        let stats = counters.stats();
+        assert_eq!(
+            (
+                stats.audit_lines,
+                stats.audit_dropped_full,
+                stats.audit_dropped_write_error
+            ),
+            (0, 0, 3)
+        );
+    }
+
+    /// A line pushed once the writer thread is gone is lost to the writer, not to a full channel.
+    #[test]
+    fn a_line_for_a_dead_writer_counts_as_a_write_error() {
+        struct Panicking;
+        impl Write for Panicking {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                panic!("the sink panics")
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let counters = Arc::new(Counters::default());
+        let (queue, writer) = spawn(Box::new(Panicking), 8, Arc::clone(&counters)).unwrap();
+        queue.push(b"x\n".to_vec());
+        // The writer panics on its first line; dropping it waits for that.
+        drop(writer);
+        queue.push(b"y\n".to_vec());
+        let stats = counters.stats();
+        assert_eq!(
+            (
+                stats.audit_lines,
+                stats.audit_dropped_full,
+                stats.audit_dropped_write_error
+            ),
+            (0, 0, 1)
+        );
     }
 
     /// What `write_lines` logged, run on this thread over `lines` and a sink whose first `failures` writes fail.

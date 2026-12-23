@@ -39,6 +39,8 @@ pub(crate) struct Selected {
     pub(crate) on_timeout: OnTimeout,
     /// The application's audit level, if set (D79).
     pub(crate) audit: Option<AuditLevel>,
+    /// Its `audit_slow_threshold`, if set (D152).
+    pub(crate) audit_slow_threshold: Option<Duration>,
     /// What its records hide (D79, D151).
     pub(crate) redaction: Arc<Redaction>,
 }
@@ -223,6 +225,7 @@ impl Worker {
                     sha256: &selected.sha256,
                     application,
                     level: selected.audit,
+                    slow_threshold: selected.audit_slow_threshold,
                     redaction: &selected.redaction,
                 };
                 if let Some(record) = audit::record(
@@ -382,6 +385,7 @@ mod schedules {
                     evaluation_timeout: Duration::from_secs(3600),
                     on_timeout: OnTimeout::Error,
                     audit: None,
+                    audit_slow_threshold: None,
                     redaction: Arc::default(),
                 };
                 let submitters: Vec<_> = (0..3)
@@ -438,10 +442,10 @@ mod schedules {
                     .iter()
                     .filter(|byte| **byte == b'\n')
                     .count();
-                assert_eq!(
-                    u64::try_from(lines).expect("a few lines") + stats.audit_dropped,
-                    answered
-                );
+                let lines = u64::try_from(lines).expect("a few lines");
+                assert_eq!(stats.audit_lines, lines);
+                assert_eq!(stats.audit_dropped_write_error, 0);
+                assert_eq!(lines + stats.audit_dropped_full, answered);
             },
             1_000,
         );
@@ -630,6 +634,7 @@ mod properties {
                 evaluation_timeout: Duration::from_secs(3600),
                 on_timeout,
                 audit: None,
+                    audit_slow_threshold: None,
                 redaction: Arc::default(),
             };
             let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
@@ -683,7 +688,10 @@ mod properties {
             prop_assert_eq!(stats.timeout_errors, if on_timeout == OnTimeout::Error { answered_by_timeout } else { 0 });
             #[expect(clippy::naive_bytecount, reason = "a few short lines")]
             let lines = kept.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|byte| **byte == b'\n').count();
-            prop_assert_eq!(u64::try_from(lines).expect("a few lines") + stats.audit_dropped, logged);
+            let lines = u64::try_from(lines).expect("a few lines");
+            prop_assert_eq!(stats.audit_lines, lines);
+            prop_assert_eq!(stats.audit_dropped_write_error, 0);
+            prop_assert_eq!(lines + stats.audit_dropped_full, logged);
         }
     }
 }
