@@ -9,14 +9,19 @@
 //! they match are lowercased and the pattern holds a capital (`coraza v3.9.0:internal/corazawaf/rule.go:695-710`,
 //! `:788-793`, `internal/actions/ctl.go:437-439`, D7, D129).
 //!
+//! An `@rx` pattern that has a class taking every non-ASCII byte (`.`, `[^=]`, `\W`) gets a second regex, which reads
+//! characters, built from the byte regex's syntax tree (`runes.rs`, D148); the table holds both.
+//!
 //! Compile-time code: it allocates freely, it is not the request path (D51).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 use regex::bytes::{Regex, RegexBuilder};
+use regex_syntax::ParserBuilder;
 
-use super::ir::{RegexId, Site};
+use super::ir::{Reading, RegexId, Rx, Site};
+use super::runes;
 use crate::program::CompileError;
 use crate::transform::to_lower;
 
@@ -34,6 +39,8 @@ pub(crate) enum Flavor {
 pub(crate) struct Regexes {
     compiled: Vec<Regex>,
     index: HashMap<(String, Flavor), RegexId>,
+    /// The reading of each `@rx` operand, by its byte regex.
+    readings: HashMap<RegexId, Reading>,
 }
 
 impl Regexes {
@@ -63,9 +70,50 @@ impl Regexes {
         Ok(id)
     }
 
+    /// The `@rx` operand `pattern`: its byte regex and, when it reads characters, the regex that does (D148),
+    /// compiled the first time.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileError::Invalid`] at `site` when the `regex` crate rejects the pattern, or the regex that reads its
+    /// characters, which a pattern that names no byte of 0x80 or above always gives.
+    pub(crate) fn intern_rx(&mut self, pattern: &str, site: &Site) -> Result<Rx, CompileError> {
+        let bytes = self.intern(pattern, Flavor::Operator, site)?;
+        if let Some(&reading) = self.readings.get(&bytes) {
+            return Ok(Rx { bytes, reading });
+        }
+        let invalid = |reason: String| CompileError::Invalid {
+            reason,
+            file: site.file.to_string(),
+            line: site.line,
+        };
+        let reading = match tree(pattern) {
+            Some(tree) => {
+                let characters = Regex::new(&tree.characters.to_string()).map_err(|error| {
+                    invalid(format!("regex {pattern:?}, read as characters: {error}"))
+                })?;
+                let id = RegexId(self.compiled.len());
+                self.compiled.push(characters);
+                if tree.counts {
+                    Reading::CharactersThenBytes(id)
+                } else {
+                    Reading::Characters(id)
+                }
+            }
+            None => Reading::Bytes,
+        };
+        self.readings.insert(bytes, reading);
+        Ok(Rx { bytes, reading })
+    }
+
     /// The compiled regex `id` names.
     pub(crate) fn get(&self, id: RegexId) -> Option<&Regex> {
         self.compiled.get(id.0)
+    }
+
+    /// Every compiled regex, `RegexId` indexing them.
+    pub(crate) fn all(&self) -> &[Regex] {
+        &self.compiled
     }
 
     /// How many `@rx` operands and how many selector patterns the table holds: the numbers of [`Stats`](super::Stats).
@@ -76,6 +124,20 @@ impl Regexes {
             .filter(|(_, flavor)| matches!(flavor, Flavor::Operator))
             .count();
         (operators, self.index.len().saturating_sub(operators))
+    }
+
+    /// How many `@rx` operands read characters, and how many of those retry on the bytes: the numbers of
+    /// [`Stats`](super::Stats).
+    pub(crate) fn characters(&self) -> (usize, usize) {
+        self.readings
+            .values()
+            .fold((0, 0), |(characters, retried), reading| match reading {
+                Reading::Bytes => (characters, retried),
+                Reading::Characters(_) => (characters.saturating_add(1), retried),
+                Reading::CharactersThenBytes(_) => {
+                    (characters.saturating_add(1), retried.saturating_add(1))
+                }
+            })
     }
 
     /// The compiled regexes, `RegexId` indexing them.
@@ -98,6 +160,36 @@ pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error
         builder.case_insensitive(case_insensitive);
     }
     builder.build()
+}
+
+/// What an `@rx` pattern that reads characters reads them with (D148).
+struct Tree {
+    /// The syntax tree of the regex that reads characters.
+    characters: regex_syntax::hir::Hir,
+    /// Whether the pattern counts characters, so Coraza retries it on the bytes.
+    counts: bool,
+}
+
+/// The tree of `pattern`'s regex that reads characters, or `None` when the byte regex reads them as Coraza does: the
+/// pattern names a byte of 0x80 or above, so Coraza reads bytes (`coraza v3.9.0:internal/operators/rx.go:149-154`),
+/// or no class of it takes a non-ASCII byte. A pattern the byte-mode parser rejects has none either: [`build`]
+/// rejects it too.
+fn tree(pattern: &str) -> Option<Tree> {
+    if runes::names_a_high_byte(pattern) {
+        return None;
+    }
+    // The byte regex's own syntax: what `build` gives `RegexBuilder` for an `@rx` operand.
+    let hir = ParserBuilder::new()
+        .unicode(false)
+        .utf8(false)
+        .dot_matches_new_line(true)
+        .build()
+        .parse(&rewrite_escapes(pattern, false))
+        .ok()?;
+    Some(Tree {
+        characters: runes::characters(&hir)?,
+        counts: runes::counts_characters(&hir),
+    })
 }
 
 /// Whether a selector pattern ignores case: only when Go's `strings.ToLower` changes it ([`to_lower`]), as Coraza

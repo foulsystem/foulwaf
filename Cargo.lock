@@ -414,6 +414,7 @@ dependencies = [
  "foulwaf-oracle-client",
  "proptest",
  "regex",
+ "regex-syntax",
  "sha1",
  "thiserror",
 ]

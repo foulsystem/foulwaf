@@ -15,6 +15,7 @@ workspace = true
 aho-corasick.workspace = true
 barbacane-libinjection.workspace = true
 regex.workspace = true
+regex-syntax.workspace = true
 sha1.workspace = true
 thiserror.workspace = true
 

@@ -169,7 +169,7 @@ impl Lowering<'_> {
             actions,
         } = link;
         let targets = targets(&variables, &site, self.tables)?;
-        let matcher = self.matcher(&operator.operator, &site)?;
+        let matcher = self.matcher(&operator.operator, operator.negated, &site)?;
         let mut chain = Vec::new();
         let mut multi_match = false;
         let mut capture = false;
@@ -226,13 +226,18 @@ impl Lowering<'_> {
         })
     }
 
-    fn matcher(&mut self, operator: &Operator, site: &Site) -> Result<Matcher, CompileError> {
+    fn matcher(
+        &mut self,
+        operator: &Operator,
+        negated: bool,
+        site: &Site,
+    ) -> Result<Matcher, CompileError> {
         Ok(match operator {
             Operator::Rx(pattern) => Matcher::Rx {
-                regex: self
-                    .tables
-                    .regexes
-                    .intern(pattern, Flavor::Operator, site)?,
+                rx: {
+                    let rx = self.tables.regexes.intern_rx(pattern, site)?;
+                    if negated { rx.negated() } else { rx }
+                },
                 // The prefilter seam of D46: no literal is extracted yet.
                 required_literal: None,
             },

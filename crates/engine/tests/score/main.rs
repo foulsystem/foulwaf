@@ -423,6 +423,31 @@ fn regression_requests_score_as_coraza_scores_them() {
     judge("regression", compared, &differences, started);
 }
 
+/// D148: the requests on which Coraza's `@rx` reads characters where the byte regexes alone did not match, which the
+/// sample of `just check` misses: 942330's ``^(?:.?["'`]$`` on a full-width quote before an apostrophe (942330-1's
+/// payload, full-width mutation, `%EF%BC%82%27`), and 932237's `pip[^\s\x0b]{1,10}\b` on a full-width
+/// `java.io.PipedReader` in the path (a payload of 944130's tests). Coraza matches each rule, so the test is not vacuous.
+#[test]
+fn values_read_as_characters_score_as_coraza_scores_them() {
+    if !ready() {
+        return;
+    }
+    let cases = [
+        (942_330, Placement::Query, "＂'"),
+        (932_237, Placement::Path, "java.io.PipｅｄＲｅader"),
+    ];
+    for (rule, placement, value) in cases {
+        let request = placement
+            .request(value.as_bytes())
+            .expect("the placement carries the value");
+        let theirs = theirs(&request)
+            .expect("the oracle answers")
+            .expect("the oracle compares the request");
+        assert!(theirs.matched.contains(&rule), "Coraza matches {rule}");
+        assert_eq!(ours(&request), theirs, "{rule} on {value}");
+    }
+}
+
 /// The matrix: payloads, mutations and placements, a sample of them; and how many (payload, mutation) pairs were
 /// dropped because the mutation left the value as it was (the identity is kept).
 fn matrix(payloads: &[Payload], sample: u64) -> (Vec<(Case, Request)>, usize) {

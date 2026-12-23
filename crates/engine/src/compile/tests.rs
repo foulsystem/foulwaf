@@ -156,6 +156,8 @@ fn the_crs_at_pl4_has_the_golden_counts() {
             pre_evaluated: 34,
             rx_operators: 347,
             rx_patterns: 313,
+            rx_characters: 180,
+            rx_retried: 78,
             selector_patterns: 24,
             chains: 39,
             templates: 510,

@@ -214,7 +214,7 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
     }
     let found = match &link.matcher {
         Matcher::Always => true,
-        Matcher::Rx { regex, .. } => tables.regexes.get(*regex)?.is_match(value.as_bytes()),
+        Matcher::Rx { rx, .. } => rx.matches(tables.regexes.all(), value.as_bytes(), None),
         Matcher::Numeric { operator, operand } => {
             let operand = number(&expand(tables.template_of(*operand)?, tx)?)?;
             let value = number(value)?;
