@@ -289,6 +289,26 @@ fn an_observer_sees_each_config_that_becomes_active() {
     assert!(levels.try_recv().is_err());
 }
 
+/// D170: the runtime's debug output shows its active config and its startup settings; the observers, closures,
+/// are left out.
+#[test]
+fn the_runtime_debug_shows_its_config_and_startup_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write_config(&path, "");
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    runtime.on_config(|_| {});
+
+    let debug = format!("{runtime:?}");
+    assert!(debug.contains("State { active: "), "{debug}");
+    assert!(
+        debug.contains("startup: Startup { bind: Tcp(127.0.0.1:9000)"),
+        "{debug}"
+    );
+    assert!(debug.contains(", .. }"), "{debug}");
+}
+
 #[test]
 fn a_reload_reports_the_settings_that_need_a_restart() {
     let dir = tempfile::tempdir().unwrap();

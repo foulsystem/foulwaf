@@ -1020,6 +1020,18 @@ mod tests {
         assert!(message("bind: 127.0.0.1:1\nlog_filter:\n").contains("log_filter"));
     }
 
+    /// D170: a field value in `log_filter` is the value as displayed, not a regular expression: an id such as `a(`,
+    /// no valid one, is taken as it is.
+    #[test]
+    fn a_log_filter_field_value_is_matched_literally() {
+        let config =
+            parse("bind: 127.0.0.1:1\nlog_filter: \"warn,[notify{id=a(}]=debug\"\n").unwrap();
+        assert_eq!(
+            config.log_filter.expect("set").env_filter().to_string(),
+            "warn,[notify{id=a(}]=debug"
+        );
+    }
+
     #[test]
     fn audit_log_names_the_standard_streams() {
         let target = |path| {
