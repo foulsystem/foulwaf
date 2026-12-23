@@ -8,7 +8,8 @@ bind: 127.0.0.1:9000
 log_level: info
 log_format: console
 
-# `/metrics`, `/healthz` and `/readyz` (D84). Leave it out to serve none of them.
+# `/metrics`, `/healthz` and `/readyz` (D84). Leave it out to serve none of them. The latencies are native histograms,
+# served only in protobuf: Prometheus needs `scrape_native_histograms: true` to see them (D160).
 metrics:
   bind: 127.0.0.1:9100
 

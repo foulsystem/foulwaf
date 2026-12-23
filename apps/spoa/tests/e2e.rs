@@ -10,6 +10,10 @@
     reason = "a test fails by panicking, and `spec.rs`, included whole, is test code"
 )]
 
+#[path = "../src/exposition.rs"]
+#[expect(dead_code, reason = "the e2e reads part of what the decoder offers")]
+mod exposition;
+
 #[path = "../src/spec.rs"]
 #[expect(dead_code, reason = "the e2e uses part of the spec's encoders")]
 mod spec;
@@ -306,18 +310,25 @@ impl Drop for Agent {
 
 /// The status and body of `GET path` on `addr`, or `None` while nothing listens there.
 fn get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
+    let (head, body) = exchange(addr, path, "")?;
+    let status = head.split_whitespace().nth(1)?.parse().ok()?;
+    Some((status, String::from_utf8(body).ok()?))
+}
+
+/// The head and body of `GET path` on `addr` with the header lines `headers`, or `None` while nothing listens there.
+fn exchange(addr: SocketAddr, path: &str, headers: &str) -> Option<(String, Vec<u8>)> {
     let mut stream = TcpStream::connect(addr).ok()?;
     stream.set_read_timeout(Some(ANSWER)).ok()?;
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: test\r\n{headers}Connection: close\r\n\r\n"
     )
     .ok()?;
-    let mut text = String::new();
-    stream.read_to_string(&mut text).ok()?;
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    let status = head.split_whitespace().nth(1)?.parse().ok()?;
-    Some((status, body.to_owned()))
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).ok()?;
+    let end = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let head = String::from_utf8(bytes[..end].to_vec()).ok()?;
+    Some((head, bytes.split_off(end + 4)))
 }
 
 struct Haproxy {
@@ -415,6 +426,26 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
         "{metrics}"
     );
     assert!(get(agent.metrics, "/nothing").is_some_and(|(status, _)| status == 404));
+
+    // A scrape that accepts protobuf gets the latencies as native histograms (D160).
+    let (head, body) = exchange(
+        agent.metrics,
+        "/metrics",
+        "Accept: application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited\r\n",
+    )
+    .expect("answers");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: application/vnd.google.protobuf;"),
+        "{head}"
+    );
+    let families = exposition::decode(&body);
+    let family = exposition::family(&families, "foulwaf_handle_spoe_duration_seconds")
+        .expect("the request was timed");
+    assert_eq!(family.kind, Some(exposition::HISTOGRAM));
+    let histogram = family.metric[0].histogram.as_ref().expect("a histogram");
+    assert!(histogram.is_native(), "{histogram:?}");
+    assert_eq!(family.metric[0].label("application"), Some("main"));
 
     // SIGHUP: the new rule set answers, on the same connection, once the reload is done.
     agent.rewrite(json, PASS);

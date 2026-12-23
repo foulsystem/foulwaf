@@ -1,0 +1,1 @@
+APPLICATION/VND.GOOGLE.PROTOBUF; Proto="io.prometheus.client.MetricFamily"; q=1

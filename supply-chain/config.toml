@@ -114,6 +114,10 @@ criteria = "safe-to-run"
 version = "0.11.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.either]]
+version = "1.19.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.either-or-both]]
 version = "0.3.1"
 criteria = "safe-to-run"
@@ -132,10 +136,14 @@ criteria = "safe-to-deploy"
 
 [[exemptions.fastrand]]
 version = "2.5.0"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.find-msvc-tools]]
 version = "0.1.18"
+criteria = "safe-to-deploy"
+
+[[exemptions.fixedbitset]]
+version = "0.5.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.funty]]
@@ -187,6 +195,10 @@ version = "0.1.13"
 criteria = "safe-to-deploy"
 
 [[exemptions.hashbrown]]
+version = "0.14.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.hashbrown]]
 version = "0.17.2"
 criteria = "safe-to-deploy"
 
@@ -226,6 +238,10 @@ criteria = "safe-to-deploy"
 version = "2.15.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.itertools]]
+version = "0.10.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.itoa]]
 version = "1.0.19"
 criteria = "safe-to-deploy"
@@ -254,6 +270,30 @@ criteria = "safe-to-deploy"
 version = "0.4.35"
 criteria = "safe-to-deploy"
 
+[[exemptions.logos]]
+version = "0.15.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.logos]]
+version = "0.16.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.logos-codegen]]
+version = "0.15.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.logos-codegen]]
+version = "0.16.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.logos-derive]]
+version = "0.15.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.logos-derive]]
+version = "0.16.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.loom]]
 version = "0.7.3"
 criteria = "safe-to-deploy"
@@ -274,12 +314,28 @@ criteria = "safe-to-deploy"
 version = "0.21.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.miette]]
+version = "7.6.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.miette-derive]]
+version = "7.6.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.mimalloc]]
 version = "0.1.52"
 criteria = "safe-to-deploy"
 
+[[exemptions.mime]]
+version = "0.3.18"
+criteria = "safe-to-deploy"
+
 [[exemptions.mio]]
 version = "1.2.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.multimap]]
+version = "0.10.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.nix]]
@@ -301,6 +357,10 @@ criteria = "safe-to-deploy"
 [[exemptions.owo-colors]]
 version = "4.4.2"
 criteria = "safe-to-run"
+
+[[exemptions.petgraph]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
 version = "0.2.19"
@@ -325,6 +385,34 @@ criteria = "safe-to-deploy"
 [[exemptions.proptest]]
 version = "1.11.0"
 criteria = "safe-to-run"
+
+[[exemptions.prost]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.prost-build]]
+version = "0.14.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.prost-derive]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.prost-reflect]]
+version = "0.16.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.prost-types]]
+version = "0.14.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.protox]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.protox-parse]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
 
 [[exemptions.quanta]]
 version = "0.12.6"
@@ -452,10 +540,14 @@ criteria = "safe-to-deploy"
 
 [[exemptions.syn]]
 version = "2.0.119"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.syn]]
 version = "3.0.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.tempfile]]
+version = "3.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror]]

@@ -150,3 +150,10 @@ path = "fuzz_targets/spoa_codec.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "spoa_accept"
+path = "fuzz_targets/spoa_accept.rs"
+test = false
+doc = false
+bench = false

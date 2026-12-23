@@ -10,8 +10,10 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use foulwaf_runtime::{ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Runtime};
 use foulwaf_spoa::agent;
-use foulwaf_spoa::ops::{Limits, Ops};
-use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use foulwaf_spoa::ops::{Exposition, Limits, Ops};
+use metrics_exporter_prometheus::{
+    Matcher, NativeHistogramConfig, PrometheusBuilder, PrometheusHandle,
+};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
@@ -22,6 +24,21 @@ use crate::logging;
 
 /// How often the exporter drains its histograms (its builder's own default).
 const UPKEEP: Duration = Duration::from_secs(5);
+
+/// The suffix of the latency histograms, which are native histograms (D160).
+const LATENCY: &str = "_seconds";
+
+/// The growth factor of a native histogram's buckets: 1.1 gives schema 3, eight buckets per power of two, the value
+/// `client_golang` calls a good trade-off (`v1.24.1:prometheus/histogram.go:432`).
+const BUCKET_FACTOR: f64 = 1.1;
+
+/// The most buckets a native histogram keeps before it halves its resolution: a bound on what a burst of odd
+/// latencies costs, as `client_golang` advises for observations from outside (`histogram.go:465-471`).
+const MAX_BUCKETS: u32 = 160;
+
+/// The width of a native histogram's zero bucket, `client_golang`'s `DefNativeHistogramZeroThreshold`, 2^-128
+/// (`histogram.go:278`).
+const ZERO_THRESHOLD: f64 = 2.938_735_877_055_719e-39;
 
 /// `--check` (D83): loads and compiles the config as a start would, and says what it found. Warnings go to `err`
 /// and the verdict to `out`.
@@ -76,13 +93,21 @@ pub(crate) fn run(path: &Path) -> anyhow::Result<()> {
     result
 }
 
-/// The recorder behind `/metrics`, with the buckets coraza-spoa sets (D32), and the task that keeps it tidy.
-fn install_metrics() -> anyhow::Result<PrometheusHandle> {
-    let handle = PrometheusBuilder::new()
+/// The exporter behind `/metrics`: the buckets coraza-spoa sets (D32), and the latencies as native histograms (D160).
+fn exporter() -> anyhow::Result<PrometheusBuilder> {
+    let native = NativeHistogramConfig::new(BUCKET_FACTOR, MAX_BUCKETS, ZERO_THRESHOLD)
+        .map_err(|reason| anyhow!("invalid native histogram config: {reason}"))?;
+    Ok(PrometheusBuilder::new()
         .set_buckets_for_metric(
             Matcher::Full("foulwaf_inbound_anomaly_score".to_owned()),
             &ANOMALY_SCORE_BUCKETS,
         )?
+        .set_native_histogram_for_metric(Matcher::Suffix(LATENCY.to_owned()), native))
+}
+
+/// Installs [`exporter`]'s recorder, and starts the task that keeps it tidy.
+fn install_metrics() -> anyhow::Result<PrometheusHandle> {
+    let handle = exporter()?
         .install_recorder()
         .context("cannot install the metrics recorder")?;
     let upkeep = handle.clone();
@@ -103,12 +128,20 @@ async fn start_ops(bind: SocketAddr, ready: &Arc<AtomicBool>) -> anyhow::Result<
     let ops = Ops::start(
         bind,
         Arc::clone(ready),
-        move || handle.render(),
+        move |exposition| render(&handle, exposition),
         Limits::default(),
     )
     .await?;
     tracing::info!(addr = %ops.addr(), "metrics endpoint listening");
     Ok(ops)
+}
+
+/// What `/metrics` answers in `exposition`.
+fn render(handle: &PrometheusHandle, exposition: Exposition) -> Vec<u8> {
+    match exposition {
+        Exposition::Text => handle.render().into_bytes(),
+        Exposition::Protobuf => handle.render_protobuf(),
+    }
 }
 
 fn signals() -> anyhow::Result<[Signal; 3]> {

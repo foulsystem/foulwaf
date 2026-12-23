@@ -68,7 +68,8 @@ targets!(
     runtime_config,
     spoa_headers,
     spoa_notify,
-    spoa_codec
+    spoa_codec,
+    spoa_accept
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -120,6 +121,12 @@ fn parse_runtime_config(data: &[u8]) -> usize {
         },
     ));
     reads.get()
+}
+
+/// Arbitrary bytes as the `Accept` header of a scrape of `/metrics`: an exposition chosen, and never a panic (D22,
+/// D160). The seeds (`seeds/spoa_accept/`) are the headers of the `negotiate` tests of `apps/spoa/src/ops/tests.rs`.
+pub fn spoa_accept(data: &[u8]) {
+    std::hint::black_box(foulwaf_spoa::ops::Exposition::negotiate(data));
 }
 
 /// Arbitrary bytes as the `headers` argument of `coraza-req`, through both decoders, `req.hdrs_bin` and `req.hdrs`: a

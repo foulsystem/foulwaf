@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::exposition;
 
 const RULE: &str = r#"SecRuleEngine On
 SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403""#;
@@ -168,4 +169,82 @@ async fn a_reload_that_panics_is_logged_and_the_next_can_start() {
         log.text()
     );
     assert!(reloads.request(|| {}), "the panic left no reload running");
+}
+
+// ------------------------------------------------------------------------------------------------------ metrics
+
+/// What `record` makes `exporter`'s recorder expose, in protobuf (D160) and in text.
+fn exposed(record: impl FnOnce()) -> (Vec<exposition::Family>, String) {
+    let recorder = exporter().expect("a valid exporter").build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, record);
+    let protobuf = handle.render_protobuf();
+    (exposition::decode(&protobuf), handle.render())
+}
+
+#[test]
+fn the_latency_histograms_are_native_in_the_protobuf_exposition() {
+    let latencies = [
+        "foulwaf_handle_spoe_duration_seconds",
+        "foulwaf_evaluation_duration_seconds",
+    ];
+    let (families, text) = exposed(|| {
+        for name in latencies {
+            for seconds in [0.000_1, 0.002] {
+                metrics::histogram!(name, "application" => "main").record(seconds);
+            }
+        }
+    });
+    for name in latencies {
+        let family = exposition::family(&families, name).expect("the family is exposed");
+        assert_eq!(family.kind, Some(exposition::HISTOGRAM), "{name}");
+        let [metric] = family.metric.as_slice() else {
+            panic!("{name}: one series, not {}", family.metric.len());
+        };
+        assert_eq!(metric.label("application"), Some("main"));
+        let histogram = metric.histogram.as_ref().expect("a histogram");
+        assert!(histogram.is_native(), "{name}: {histogram:?}");
+        assert_eq!(histogram.schema, Some(3), "{name}: factor 1.1");
+        assert_eq!(histogram.zero_threshold, Some(ZERO_THRESHOLD));
+        assert_eq!(histogram.sample_count, Some(2));
+        assert_eq!(histogram.positive_count(), 2);
+        // The text format cannot carry a native histogram: a text scrape has none of it (D160).
+        assert!(!text.contains(name), "{text}");
+    }
+}
+
+#[test]
+fn the_anomaly_score_keeps_coraza_spoa_s_classic_buckets() {
+    let (families, text) = exposed(|| {
+        metrics::histogram!("foulwaf_inbound_anomaly_score", "application" => "main").record(5.0);
+    });
+    let family = exposition::family(&families, "foulwaf_inbound_anomaly_score").expect("exposed");
+    let histogram = family.metric[0].histogram.as_ref().expect("a histogram");
+    assert!(!histogram.is_native(), "{histogram:?}");
+    assert_eq!(
+        histogram.bucket.len(),
+        ANOMALY_SCORE_BUCKETS.len() + 1,
+        "and +Inf"
+    );
+    assert!(
+        text.contains("foulwaf_inbound_anomaly_score_bucket{application=\"main\",le=\"5\"} 1"),
+        "{text}"
+    );
+}
+
+#[test]
+fn metrics_answers_each_exposition_in_its_own_format() {
+    let recorder = exporter().expect("a valid exporter").build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        metrics::counter!("foulwaf_requests_total").increment(1);
+    });
+    assert_eq!(
+        render(&handle, Exposition::Text),
+        handle.render().into_bytes()
+    );
+    assert_eq!(
+        render(&handle, Exposition::Protobuf),
+        handle.render_protobuf()
+    );
 }
