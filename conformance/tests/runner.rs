@@ -4,11 +4,14 @@ mod common;
 
 use foulwaf_conformance::baseline::Baseline;
 use foulwaf_conformance::baseline::Regression;
-use foulwaf_conformance::check::{Expectation, Failure, Outcome, TestResult, run_test};
+use foulwaf_conformance::check::{
+    Expectation, Failure, Outcome, TestResult, evaluate, evaluate_profiled, run_test,
+};
 use foulwaf_conformance::corpus::{CorpusFile, TestId, TestRef};
 use foulwaf_conformance::overrides::Overrides;
 use foulwaf_conformance::profile::{Paranoia, Profile, RulesDir};
 use foulwaf_conformance::report::{Report, RunError};
+use foulwaf_conformance::request::RawRequest;
 use foulwaf_conformance::schema;
 use foulwaf_conformance::selection::{EXCLUSIONS, select};
 use foulwaf_conformance::skip::{SkipError, SkipList};
@@ -521,6 +524,29 @@ fn the_shipped_baseline_is_what_the_engine_scores() {
         shipped,
         "run `just conformance --update-baseline`"
     );
+}
+
+/// The benchmarks' profiled evaluation gives the verdict of the unprofiled one, and counts the rule it ran (D190).
+#[test]
+fn a_profiled_evaluation_gives_the_same_verdict_and_counts_the_rule() {
+    let program = program_942100();
+    let request = RawRequest {
+        method: b"GET".to_vec(),
+        uri: b"/".to_vec(),
+        proto: b"HTTP/1.1".to_vec(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let mut profile = program.rule_profile();
+    let profiled = evaluate_profiled(&program, &request, &mut profile).expect("evaluates");
+    assert_eq!(profiled, evaluate(&program, &request).expect("evaluates"));
+    let matched: Vec<u32> = profiled.matched_rules.iter().map(|rule| rule.id).collect();
+    assert_eq!(matched, [942_100]);
+    let evaluations: Vec<(u32, u64)> = profile
+        .costs()
+        .map(|cost| (cost.rule_id, cost.evaluations))
+        .collect();
+    assert_eq!(evaluations, [(942_100, 1)]);
 }
 
 /// The binary fails, with exit code 2, on a root that holds no rule set.
