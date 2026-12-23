@@ -16,6 +16,13 @@ log_format: console
 metrics:
   bind: 127.0.0.1:9100
 
+# The spans of the requests, exported over OTLP/HTTP (D171). Leave it out to export nothing. A trace is kept when the
+# request fails, takes `slow` or more, or falls in `sample_ratio`; changing it needs a restart.
+# tracing:
+#   otlp_endpoint: http://127.0.0.1:4318   # without a path, /v1/traces
+#   sample_ratio: 0.01
+#   slow: 25ms
+
 # What `SIGTERM` waits for: the drain takes at most `queue_timeout` plus the longest `evaluation_timeout` (D106).
 queue_timeout: 1s
 

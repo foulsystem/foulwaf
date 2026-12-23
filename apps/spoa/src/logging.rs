@@ -4,15 +4,23 @@
 //! What they keep is `log_filter`, or `log_level` without it, and a reload applies a new one live (D170). A span is
 //! no line of its own, only the context of its events: a directive on a span's fields enables the span whatever its
 //! fields, and a line at its close would show every request.
+//!
+//! With `tracing` set, the spans of the requests are also exported, whatever the filter (D171).
 
 use std::io;
 
 use foulwaf_runtime::{Config, LogFormat, LogLevel};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::Layered;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
+
+use crate::otlp::{self, Otlp};
+
+/// The subscriber the log layer sits on: the registry and the OTLP export, when there is one.
+type Base = Layered<Option<Otlp>, Registry>;
 
 const fn level(level: LogLevel) -> LevelFilter {
     match level {
@@ -33,8 +41,8 @@ fn filter(config: &Config) -> EnvFilter {
 }
 
 /// The handle that swaps the filter of the installed subscriber.
-#[derive(Clone, Debug)]
-pub(crate) struct Filter(reload::Handle<EnvFilter, Registry>);
+#[derive(Clone)]
+pub(crate) struct Filter(reload::Handle<EnvFilter, Base>);
 
 impl Filter {
     /// Keeps what `config` says from now on.
@@ -44,8 +52,12 @@ impl Filter {
     }
 }
 
-/// The subscriber `config` asks for, writing to `writer`, and the handle of its filter.
-fn subscriber<W>(config: &Config, writer: W) -> (impl tracing::Subscriber + Send + Sync, Filter)
+/// The subscriber `config` asks for, writing to `writer` and exporting through `otlp`, and the handle of its filter.
+fn subscriber<W>(
+    config: &Config,
+    writer: W,
+    otlp: Option<Otlp>,
+) -> (impl tracing::Subscriber + Send + Sync, Filter)
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
@@ -56,18 +68,21 @@ where
         LogFormat::Json => layer.json().flatten_event(true).boxed(),
     };
     (
-        tracing_subscriber::registry().with(layer.with_filter(filter)),
+        tracing_subscriber::registry()
+            .with(otlp)
+            .with(layer.with_filter(filter)),
         Filter(handle),
     )
 }
 
-/// Installs the global subscriber, on stderr.
+/// Installs the global subscriber, on stderr, and starts the OTLP export when `tracing` is set.
 ///
 /// # Errors
 ///
-/// A subscriber is already installed.
+/// The OTLP export does not start, or a subscriber is already installed.
 pub(crate) fn init(config: &Config) -> anyhow::Result<Filter> {
-    let (subscriber, filter) = subscriber(config, io::stderr);
+    let otlp = config.tracing.as_ref().map(otlp::layer).transpose()?;
+    let (subscriber, filter) = subscriber(config, io::stderr, otlp);
     subscriber
         .try_init()
         .map_err(|error| anyhow::anyhow!("cannot install the log subscriber: {error}"))?;
@@ -97,7 +112,7 @@ mod tests {
     #[test]
     fn the_filter_follows_the_config() {
         let log = Log::default();
-        let (subscriber, filter) = subscriber(&config("log_level: warn\n"), log.clone());
+        let (subscriber, filter) = subscriber(&config("log_level: warn\n"), log.clone(), None);
         let _guard = tracing::subscriber::set_default(subscriber);
         let said = |text: &str| log.text().contains(text);
 
@@ -124,7 +139,7 @@ mod tests {
     fn a_directive_on_a_field_keeps_that_span_alone() {
         let log = Log::default();
         let keys = "log_filter: \"warn,[notify{id=b}]=trace\"\n";
-        let (subscriber, _filter) = subscriber(&config(keys), log.clone());
+        let (subscriber, _filter) = subscriber(&config(keys), log.clone(), None);
         tracing::subscriber::with_default(subscriber, || {
             for id in ["a", "b"] {
                 tracing::debug_span!("notify", id = %id).in_scope(|| tracing::trace!("evaluated"));

@@ -132,6 +132,114 @@ impl LogFilter {
     }
 }
 
+/// The OpenTelemetry export of the spans of the requests: `tracing` (D171). The app exports; the runtime checks the
+/// keys.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Tracing {
+    /// `tracing.otlp_endpoint`: the OTLP/HTTP traces URL the spans are posted to. Required.
+    pub otlp_endpoint: OtlpEndpoint,
+    /// `tracing.sample_ratio`: the share of the requests exported whatever their time and outcome; default 0.01.
+    #[serde(default)]
+    pub sample_ratio: SampleRatio,
+    /// `tracing.slow`: a request that takes at least this long is exported; default `DEFAULT_SLOW`.
+    #[serde(default = "default_slow", deserialize_with = "interval")]
+    pub slow: Duration,
+}
+
+/// The default `tracing.slow`: half the default `evaluation_timeout`, so that a request is seen before it times out.
+const DEFAULT_SLOW: Duration = Duration::from_millis(25);
+
+const fn default_slow() -> Duration {
+    DEFAULT_SLOW
+}
+
+fn interval<'de, D: de::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    Interval::deserialize(deserializer).map(|interval| interval.0)
+}
+
+/// `tracing.otlp_endpoint`: an `http://` URL, as OTLP/HTTP's `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Without a path, the
+/// path is OTLP's `/v1/traces`. No TLS: the collector is a neighbour (D171).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtlpEndpoint(String);
+
+impl OtlpEndpoint {
+    /// The URL.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for OtlpEndpoint {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::parse(String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+impl OtlpEndpoint {
+    fn parse(url: String) -> Result<Self, Invalid> {
+        let invalid = |reason: &str| Invalid::OtlpEndpoint {
+            value: url.clone(),
+            reason: reason.to_owned(),
+        };
+        let rest = url
+            .strip_prefix("http://")
+            .ok_or_else(|| invalid("expected http://host:port/path"))?;
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        if authority.is_empty() {
+            return Err(invalid("no host"));
+        }
+        if authority.contains('@') || url.contains(|c: char| c.is_ascii_whitespace()) {
+            return Err(invalid("no user and no space"));
+        }
+        Ok(Self(if path.is_empty() {
+            format!("{url}/v1/traces")
+        } else {
+            url
+        }))
+    }
+}
+
+/// `tracing.sample_ratio`: a share in `[0, 1]`.
+#[derive(Clone, Copy, Debug)]
+pub struct SampleRatio(f64);
+
+impl SampleRatio {
+    /// The share.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl Default for SampleRatio {
+    fn default() -> Self {
+        Self(0.01)
+    }
+}
+
+impl<'de> Deserialize<'de> for SampleRatio {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ratio = f64::deserialize(deserializer)?;
+        if (0.0..=1.0).contains(&ratio) {
+            Ok(Self(ratio))
+        } else {
+            Err(de::Error::custom(Invalid::SampleRatio(ratio)))
+        }
+    }
+}
+
+// Never NaN: the bits compare as the values.
+impl PartialEq for SampleRatio {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for SampleRatio {}
+
 /// The format of the agent's own logs: `log_format`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -263,6 +371,8 @@ pub struct Config {
     pub metrics_bind: Option<SocketAddr>,
     /// `reload.check_interval`: how often the runtime recomputes the content hash (D31); unset, it never does.
     pub reload_check_interval: Option<Duration>,
+    /// `tracing`: the OpenTelemetry export of the requests' spans (D171); unset, none.
+    pub tracing: Option<Tracing>,
     ignored: Vec<String>,
 }
 
@@ -439,6 +549,7 @@ struct RawConfig {
     audit_redact_args: Option<Names>,
     metrics: Option<RawMetrics>,
     reload: Option<RawReload>,
+    tracing: Option<Tracing>,
 }
 
 /// An entry of `applications`. Every key is optional here, so that one shape serves an inline application and a
@@ -551,6 +662,10 @@ enum Invalid {
     EmptyLogFilter,
     #[error("`log_filter` {value:?}: {reason}")]
     LogFilter { value: String, reason: String },
+    #[error("`tracing.otlp_endpoint` {value:?}: {reason}")]
+    OtlpEndpoint { value: String, reason: String },
+    #[error("`tracing.sample_ratio` {0} is not between 0 and 1")]
+    SampleRatio(f64),
 }
 
 /// The value of a `file` key: a path, or nothing if the key has no value or an empty one.
@@ -815,6 +930,7 @@ impl Config {
                 .reload
                 .and_then(|reload| reload.check_interval)
                 .map(|interval| interval.0),
+            tracing: raw.tracing,
             ignored,
         })
     }
@@ -998,6 +1114,61 @@ mod tests {
         );
         assert_eq!(config.metrics_bind, Some("127.0.0.1:9100".parse().unwrap()));
         assert_eq!(config.reload_check_interval, Some(Duration::from_secs(30)));
+    }
+
+    /// D171: `tracing` needs an `http://` endpoint, defaults its path, ratio and threshold, and refuses a ratio out of
+    /// `[0, 1]`.
+    #[test]
+    fn tracing_is_checked_when_the_config_is_parsed() {
+        let tracing = |keys: &str| {
+            parse(&format!("bind: 127.0.0.1:1\ntracing:\n{keys}")).map(|config| config.tracing)
+        };
+        let set = tracing("  otlp_endpoint: http://alloy:4318\n")
+            .unwrap()
+            .expect("set");
+        assert_eq!(set.otlp_endpoint.as_str(), "http://alloy:4318/v1/traces");
+        assert_eq!(set.sample_ratio.get().to_bits(), 0.01_f64.to_bits());
+        assert_eq!(set.slow, Duration::from_millis(25));
+        let set =
+            tracing("  otlp_endpoint: http://alloy:4318/otlp\n  sample_ratio: 1\n  slow: 1s\n")
+                .unwrap()
+                .expect("set");
+        assert_eq!(set.otlp_endpoint.as_str(), "http://alloy:4318/otlp");
+        assert_eq!(set.sample_ratio, SampleRatio(1.0));
+        assert_eq!(set.slow, Duration::from_secs(1));
+        assert_eq!(parse("bind: 127.0.0.1:1\n").unwrap().tracing, None);
+        for (keys, error) in [
+            ("  sample_ratio: 0.5\n", "otlp_endpoint"),
+            (
+                "  otlp_endpoint: https://alloy:4318\n",
+                "expected http://host:port/path",
+            ),
+            ("  otlp_endpoint: http:///v1/traces\n", "no host"),
+            (
+                "  otlp_endpoint: http://me@alloy:4318\n",
+                "no user and no space",
+            ),
+            (
+                "  otlp_endpoint: \"http://alloy:4318/a b\"\n",
+                "no user and no space",
+            ),
+            (
+                "  otlp_endpoint: http://a\n  sample_ratio: 1.5\n",
+                "1.5 is not between 0 and 1",
+            ),
+            (
+                "  otlp_endpoint: http://a\n  sample_ratio: -0.1\n",
+                "not between 0 and 1",
+            ),
+            (
+                "  otlp_endpoint: http://a\n  slow: 0ms\n",
+                "must not be zero",
+            ),
+            ("  otlp_endpoint: http://a\n  head: 1\n", "head"),
+        ] {
+            let message = tracing(keys).unwrap_err().to_string();
+            assert!(message.contains(error), "{keys}: {message}");
+        }
     }
 
     /// D170: `log_filter` is parsed with the config, and a bad one fails it with its line.
@@ -1610,6 +1781,11 @@ mod properties {
             ]),
             metrics_bind in prop::option::of(address()),
             reload in prop::option::of(interval()),
+            tracing in prop::option::of((
+                prop::sample::select(&[("http://alloy:4318", "http://alloy:4318/v1/traces"), ("http://[::1]:4318/otlp", "http://[::1]:4318/otlp")][..]),
+                prop::option::of(0.0..=1.0_f64),
+                prop::option::of(interval()),
+            )),
         ) -> (String, Vec<(PathBuf, Vec<u8>)>, Config) {
             let mut text = String::new();
             let mut files = Vec::new();
@@ -1674,6 +1850,15 @@ mod properties {
             if let Some((interval, _)) = &reload {
                 line(format!("reload:\n  check_interval: {interval}"));
             }
+            if let Some(((endpoint, _), ratio, slow)) = &tracing {
+                line(format!("tracing:\n  otlp_endpoint: {endpoint}"));
+                if let Some(ratio) = ratio {
+                    line(format!("  sample_ratio: {ratio}"));
+                }
+                if let Some((interval, _)) = slow {
+                    line(format!("  slow: {interval}"));
+                }
+            }
             let config = Config {
                 bind: bind.1,
                 log_level: log_level.1,
@@ -1709,6 +1894,11 @@ mod properties {
                 reload_check_interval: reload.map(|(_, duration)| duration),
                 audit_redact: DEFAULT_AUDIT_REDACT.map(str::to_owned).to_vec(),
                 audit_redact_args: DEFAULT_AUDIT_REDACT_ARGS.map(str::to_owned).to_vec(),
+                tracing: tracing.map(|((_, endpoint), ratio, slow)| Tracing {
+                    otlp_endpoint: OtlpEndpoint(endpoint.to_owned()),
+                    sample_ratio: ratio.map_or_else(SampleRatio::default, SampleRatio),
+                    slow: slow.map_or(DEFAULT_SLOW, |(_, duration)| duration),
+                }),
                 ignored,
             };
             (text, files, config)

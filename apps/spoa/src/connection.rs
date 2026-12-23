@@ -301,8 +301,13 @@ enum Handled {
 }
 
 /// Handles one NOTIFY in its span, `notify{id}`, which the runtime's spans of the request are children of (D170).
+/// The span's `error` is why the request failed, which keeps its trace (D171).
 fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target) -> Handled {
-    let span = tracing::debug_span!("notify", id = tracing::field::Empty);
+    let span = tracing::debug_span!(
+        "notify",
+        id = tracing::field::Empty,
+        error = tracing::field::Empty
+    );
     let _entered = span.enter();
     match notify::request(messages, ids) {
         Ok(Some(request)) => {
@@ -318,6 +323,7 @@ fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target
         Err(bad) => {
             let id = notify::id(messages, ids);
             span.record("id", tracing::field::display(&id));
+            span.record("error", tracing::field::display(&bad));
             tracing::debug!(connection = ids.connection, %id, %bad, "the NOTIFY is not a request");
             telemetry::error(telemetry::Error::BadNotify);
             Handled::Done(ack::ack(target, Answer::Bad { id: &id }))
@@ -337,13 +343,16 @@ async fn finish(id: String, reply: Reply, target: Target) -> Ack {
                 summary: &summary,
             },
         ),
-        Err(failure) => ack::ack(
-            target,
-            Answer::Failed {
-                id: &id,
-                failure: &failure,
-            },
-        ),
+        Err(failure) => {
+            tracing::Span::current().record("error", tracing::field::display(&failure));
+            ack::ack(
+                target,
+                Answer::Failed {
+                    id: &id,
+                    failure: &failure,
+                },
+            )
+        }
     }
 }
 

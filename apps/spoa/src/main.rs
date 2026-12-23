@@ -12,6 +12,7 @@ mod cli;
 #[cfg(test)]
 mod exposition;
 mod logging;
+mod otlp;
 // The library's log capture, compiled again: the library's own is private to it.
 #[cfg(test)]
 #[path = "testlog.rs"]

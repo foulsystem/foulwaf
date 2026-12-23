@@ -15,7 +15,8 @@ bytes.workspace = true
 foulwaf-engine = { path = "../../crates/engine" }
 foulwaf-runtime = { path = "../../crates/runtime" }
 http-body-util.workspace = true
-hyper.workspace = true
+# D171: the OTLP export posts to the collector.
+hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
 # D162: the SPOE layer records its own metrics.
 metrics.workspace = true
@@ -25,18 +26,22 @@ spop.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-proto.workspace = true
+prost.workspace = true
+tracing-opentelemetry.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 # D28: the tests stand in for the runtime with replies they complete themselves.
 oneshot.workspace = true
-# The tests of the endpoints are HTTP clients; the drain tests run on a paused clock.
-hyper = { workspace = true, features = ["client"] }
+# The drain tests run on a paused clock.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 # D160: the tests decode the exporter's protobuf exposition.
-prost.workspace = true
+prost = { workspace = true, features = ["derive"] }
 
 # D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.
 [target.'cfg(target_env = "musl")'.dependencies]

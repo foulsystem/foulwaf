@@ -319,7 +319,7 @@ fn a_reload_reports_the_settings_that_need_a_restart() {
 
     std::fs::write(
         &path,
-        format!("bind: 127.0.0.1:9001\nworkers: 3\nmax_in_flight: 7\n{MAIN}"),
+        format!("bind: 127.0.0.1:9001\nworkers: 3\nmax_in_flight: 7\ntracing:\n  otlp_endpoint: http://a\n{MAIN}"),
     )
     .unwrap();
     let outcome = runtime.reload().unwrap();
@@ -327,6 +327,7 @@ fn a_reload_reports_the_settings_that_need_a_restart() {
     assert!(outcome.restart_required.contains(&"bind"));
     assert!(outcome.restart_required.contains(&"workers"));
     assert!(outcome.restart_required.contains(&"max_in_flight"));
+    assert!(outcome.restart_required.contains(&"tracing"));
 
     // The old values stay, so a reload that changes nothing still says so.
     let outcome = runtime.reload().unwrap();
