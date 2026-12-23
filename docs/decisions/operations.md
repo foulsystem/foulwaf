@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170)
 
 - **Decision:** the agent reads one YAML file, given by `--config`, and the application files it names (D107). It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -23,7 +23,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
 
-## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103, D111)
+## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103, D111, D170)
 
 - **Decision:** the runtime reloads when it receives SIGHUP. It can also poll: with `reload.check_interval` set (off by default), it recomputes the hash on that schedule and reloads when the hash changed.
   - **Hash:** SHA-256 (`sha2`, D39) over the config file and every input of the load, in load order, each as its length-prefixed name and length-prefixed contents. An embedded file enters as its path and the SHA-256 of its bytes, computed once at load (D70), so a poll never re-hashes it. A glob the load expanded enters as `glob:<dir>/<pattern>` and the SHA-256 of the names it matched, so a file appearing under an `Include *` moves the poll hash too; without it, only a SIGHUP reload would see the new file.
@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -63,7 +63,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.
 
-## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161)
+## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170)
 
 - **Decision:** `foulwaf-runtime` is a library with one handle, `Runtime`; the apps own the process, the signals and the sockets.
   - **API:** `Runtime::start(ConfigFile)`, `submit(Request) -> oneshot::Receiver<Result<Summary, Failure>>`, `reload()`, `poll()`, `sha256()`, `stats()`. A `Request` is the engine's terms (method, target, headers, body, connection) plus the application name and the integration's id. A `Summary` is the denial (status, rule id), the attack-rule ids coraza-spoa exports (`internal/application.go:672-726`) and the blocking score. A `Failure` is what the integration answers with `error` set (D37): `QueueFull`, `Expired`, `Panicked`, `UnknownApplication`, `Engine`, `Stopped`.
@@ -362,3 +362,29 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants the process's cost and the executor's load on the same scrape as the rest, under the names a dashboard for coraza-spoa already queries. The user accepted `metrics-process`; its `metrics` 0.25 release (3.0.0) is not published, so its collector alone is used. Tokio's unstable metrics need `--cfg tokio_unstable`, which a release build does not set.
 - **Cost:** each scrape reads `/proc/self/stat`, `/proc/self/limits` and lists `/proc/self/fd`. 21 more exemptions, most for targets we do not build (D49). Go's `go_*` metrics and `process_network_*` have no counterpart.
 - **Revisit when:** `metrics-process` 3 is published, whose `Collector` records through `metrics` 0.25; or a worker's busy time (Tokio's 64-bit `worker_total_busy_duration`) is wanted.
+
+## D170: `log_filter`, applied by a reload, and the spans of a request (amends D30, D31, D32, D69, D106)
+
+- **Decision:**
+  - **Key:** `log_filter` (amends D30), `tracing-subscriber` `EnvFilter` directives: `info,foulwaf_runtime=debug`, or `warn,[notify{id=abc}]=trace` for one request. Set, it takes the place of `log_level`; unset, `log_level` filters alone, as before. A field value in a directive matches the value as displayed, unquoted (`id` is recorded with `Display`): regular expressions are off (`with_regex(false)`).
+  - **Checked with the config (amends D32):** `foulwaf-runtime` parses the key into `LogFilter` when it parses the file, so a bad or empty filter fails a start, `--check` and a reload, at its line, like any bad value; the runtime then depends on `tracing-subscriber` with `env-filter`, which D32 kept in the apps. The app still installs the subscriber.
+  - **Applied by a reload (amends D31, D69):** `Runtime::on_config(observer)` calls `observer` with the active config, then with each config a reload makes active, from SIGHUP or the poll, on the reloading thread, under the reload's mutex, before the swap. A failed reload calls nothing: the filter before stays. `foulwaf-spoa`'s observer swaps the filter of its subscriber through `tracing_subscriber::reload`, a per-layer filter on the `fmt` layer. `log_level` applies the same way when no `log_filter` is set; `log_format` still needs a restart.
+  - **Spans (amends D106):** `foulwaf-spoa` opens `spoe_connection{connection}` (debug) around a connection and `notify{id}` (debug) around one NOTIFY, from its decoding to its ACK; `id` is the request's id (D100), recorded before the request is submitted. The runtime's `evaluate{application,id}` (debug) is a child of `notify`, and the phases that run, `request_headers`, `request_body` and `logging` (trace), are children of `evaluate`:
+
+    ```text
+    spoe_connection{connection=7}
+      notify{id=7-1-1}
+        evaluate{application="main" id=7-1-1}      worker thread
+          request_headers / request_body / logging
+    ```
+
+    The thread hop is explicit: `Pool::submit` keeps `Span::current()` in the job, and the worker enters it around the evaluation, so the tree holds and a directive on `notify`'s fields reaches the worker's spans.
+  - **Lines:** a span is no line of its own, only the context of the lines written in it: the runtime writes `evaluated` (debug, `elapsed`, `ok`) at the end of `evaluate`, and `phase done` (trace, `elapsed`) at the end of each phase. No line at a span's close (`FmtSpan::CLOSE`): `EnvFilter` enables a span that a directive names whatever its fields, so with `[notify{id=abc}]=trace` every request's `notify` would write its close.
+  - **D32's rule stands:** nothing per request at `info` or above. A test checks it at `info`, before and after a filter.
+- **Because:** one global level is all or nothing: `debug` for one request is `debug` for every request and every module. Directives per target and per span field narrow it to a module or a request id, and the reload that already exists applies them without a restart, which is when they are needed. Parsing in the runtime keeps D31's promise for this key too (a bad file fails the reload and changes nothing); applying in the app keeps the subscriber, a process-wide choice, in the binary (D29). The phase spans give, for one request, the split `evaluation_duration_seconds{phase}` gives in aggregate.
+- **Cost:**
+  - `env-filter` adds `matchers` to what the binaries link, and `matchers` turns on `regex-automata`'s `dfa-build` and `dfa-search`. Cargo unifies features, so the engine's `regex` gets them too: its meta engine then builds a full DFA for a small pattern, where it used the lazy DFA alone (D8, D45). No crate is new to the lockfile, and cargo-vet and cargo-deny pass unchanged.
+  - **Measured** (2026-12-23, `aarch64-unknown-linux-musl` release build of `just musl-build`, Apple M-series Docker VM, one application with `coraza.conf-recommended` and CRS v4.32.0, five runs each): the stripped binary grows from 7,070,688 to 7,353,440 bytes (+282,752, +4.0%); idle RSS 8 s after start from 35.1 to 37.1 MB (median; +2.0 MB, +5.7%), with or without a `log_filter`; peak RSS of `--check` from 33.3 to 34.4–34.8 MB. A build of `main` with the feature alone and no code change measures the same: the cost is the feature, through the engine's regexes. Without CRS (one rule), idle RSS does not move (9.4–9.6 MB). Load time stays within the run-to-run noise (0.14–0.45 s).
+  - At the default level, a span that no directive enables costs a callsite check. A directive with span fields makes the filter track the spans each thread enters, on every request.
+  - At `debug`, one line more per request; at `trace`, three more.
+- **Revisit when:** spans are exported elsewhere than the log (OpenTelemetry), or a step of the connection needs a line of its own.

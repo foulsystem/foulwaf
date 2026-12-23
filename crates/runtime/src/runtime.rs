@@ -101,17 +101,29 @@ struct Active {
     loaded: Loaded,
 }
 
-#[derive(Debug)]
+/// What [`Runtime::on_config`] calls with each config that becomes active.
+type Observer = dyn Fn(&Config) + Send + Sync;
+
 struct State {
     active: ArcSwap<Active>,
-    reloading: Mutex<()>,
+    /// Held for the whole of a reload, which it serialises, it holds the observers the reload calls.
+    reloading: Mutex<Vec<Box<Observer>>>,
     startup: Startup,
     counters: Arc<Counters>,
 }
 
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("active", &self.active)
+            .field("startup", &self.startup)
+            .finish_non_exhaustive()
+    }
+}
+
 impl State {
     fn reload(&self) -> Result<ReloadOutcome, LoadError> {
-        let _serialised = self
+        let observers = self
             .reloading
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -143,6 +155,9 @@ impl State {
         loaded.warnings.iter().for_each(Warning::log);
         if !restart_required.is_empty() {
             tracing::warn!(keys = ?restart_required, "these settings changed and need a restart; the old values stay");
+        }
+        for observer in observers.iter() {
+            observer(file.config());
         }
         self.active.store(Arc::new(Active {
             file: Arc::new(file),
@@ -272,7 +287,7 @@ impl Runtime {
                 file: Arc::new(file),
                 loaded,
             }),
-            reloading: Mutex::new(()),
+            reloading: Mutex::new(Vec::new()),
             startup,
             counters,
         });
@@ -371,6 +386,20 @@ impl Runtime {
     #[must_use]
     pub fn config(&self) -> Arc<ConfigFile> {
         Arc::clone(&self.state.active.load().file)
+    }
+
+    /// Calls `observe` with the active config now, and with each config a reload makes active, from
+    /// [`reload`](Self::reload) or the poller: for a setting the app applies live itself, `log_filter` (D170). It
+    /// runs on the reloading thread, one reload at a time, before the new programs are active and the reload is
+    /// logged.
+    pub fn on_config(&self, observe: impl Fn(&Config) + Send + Sync + 'static) {
+        let mut observers = self
+            .state
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        observe(self.state.active.load().file.config());
+        observers.push(Box::new(observe));
     }
 
     /// The runtime's own counters.

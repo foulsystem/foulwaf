@@ -90,12 +90,12 @@ pub(crate) fn run(path: &Path) -> anyhow::Result<()> {
     let file = ConfigFile::read(path)?;
     let config = file.config();
     let addr = tcp_addr(&config.bind)?;
-    logging::init(config.log_level, config.log_format)?;
+    let filter = logging::init(config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("cannot start the async runtime")?;
-    let result = runtime.block_on(serve(file, addr));
+    let result = runtime.block_on(serve(file, addr, filter));
     // A second signal leaves a reload on the blocking pool, which the drop of the runtime would wait for.
     runtime.shutdown_background();
     result
@@ -274,7 +274,7 @@ fn agent_failure(ended: Result<(), JoinError>) -> anyhow::Error {
     }
 }
 
-async fn serve(file: ConfigFile, addr: SocketAddr) -> anyhow::Result<()> {
+async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> anyhow::Result<()> {
     // First, so that a signal that comes during the start is acted on once it is done.
     let [mut hangup, mut terminate, mut interrupt] = signals()?;
     let ready = Arc::new(AtomicBool::new(false));
@@ -294,6 +294,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr) -> anyhow::Result<()> {
     if let Some(scrape) = scrape {
         scrape.attach(runtime.gauges());
     }
+    runtime.on_config(move |config| filter.apply(config));
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;

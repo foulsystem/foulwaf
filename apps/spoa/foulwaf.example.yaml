@@ -6,6 +6,9 @@
 bind: 127.0.0.1:9000
 
 log_level: info
+# `tracing-subscriber` directives that take the place of `log_level`, applied by a reload (D170): one module, or one
+# request by its id, down to the spans of its phases.
+# log_filter: "info,[notify{id=abc}]=trace"
 log_format: console
 
 # `/metrics`, `/healthz` and `/readyz` (D84). Leave it out to serve none of them. The latencies are native histograms,

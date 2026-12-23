@@ -587,6 +587,92 @@ fn log_level_filters_what_the_agent_says() {
     );
 }
 
+/// D170: at `info` a request adds no line (D32); a `log_filter` that a SIGHUP brings shows a request's spans, from
+/// its connection down to each phase on the worker thread; a bad one fails the reload and the one before stays.
+#[test]
+fn log_filter_applies_on_sighup_and_shows_the_spans_of_a_request() {
+    let mut agent = Agent::start("log_level: info\n", DENY);
+    let mut haproxy = agent.connect();
+    let before = agent.stderr();
+    haproxy.request();
+    haproxy.request();
+    assert_eq!(agent.stderr(), before, "nothing per request at info (D32)");
+
+    let spans = |log: &str| {
+        log.lines()
+            .filter(|line| {
+                line.contains(" TRACE spoe_connection{connection=")
+                    && line.contains("}:notify{id=")
+                    && line.contains("}:evaluate{application=\"main\" id=")
+                    && line
+                        .contains("}:request_body: foulwaf_runtime::request: phase done elapsed=")
+            })
+            .count()
+    };
+    let filter = "log_level: info\nlog_filter: \"info,foulwaf_spoa::connection=debug,foulwaf_runtime=trace\"\n";
+    agent.rewrite(filter, DENY);
+    agent.signal("HUP");
+    // A connection opened before the filter has no span of its own: a new one has.
+    eventually("the spans of a request", || {
+        agent.connect().request();
+        (spans(&agent.stderr()) > 0).then_some(())
+    });
+    let log = agent.stderr();
+    for phase in ["request_headers", "logging"] {
+        assert!(
+            log.contains(&format!(
+                "}}:{phase}: foulwaf_runtime::request: phase done elapsed="
+            )),
+            "{log}"
+        );
+    }
+
+    agent.rewrite("log_filter: \"foulwaf=loud\"\n", DENY);
+    agent.signal("HUP");
+    eventually("the failed reload to be logged", || {
+        agent
+            .stderr()
+            .contains("`log_filter` \"foulwaf=loud\"")
+            .then_some(())
+    });
+    let seen = spans(&agent.stderr());
+    agent.connect().request();
+    eventually("the filter before to stay", || {
+        (spans(&agent.stderr()) > seen).then_some(())
+    });
+
+    agent.signal("TERM");
+    haproxy.goodbye();
+    assert_eq!(agent.exited().code(), Some(0), "{}", agent.stderr());
+}
+
+/// D170: a directive on `notify`'s id traces that request alone, on the worker thread too.
+#[test]
+fn log_filter_traces_one_request_by_its_id() {
+    let mut agent = Agent::start("log_filter: \"warn,[notify{id=2-1-1}]=trace\"\n", DENY);
+    let mut first = agent.connect();
+    first.request();
+    let mut second = agent.connect();
+    second.request();
+    agent.signal("TERM");
+    first.goodbye();
+    second.goodbye();
+    assert_eq!(agent.exited().code(), Some(0), "{}", agent.stderr());
+
+    let log = agent.stderr();
+    assert!(!log.contains("1-1-1"), "{log}");
+    for event in [
+        ": foulwaf_runtime::pool: evaluated",
+        "}:logging: foulwaf_runtime::request: phase done",
+    ] {
+        assert!(
+            log.lines()
+                .any(|line| line.contains("notify{id=2-1-1}") && line.contains(event)),
+            "{log}"
+        );
+    }
+}
+
 #[test]
 fn a_second_stop_signal_during_the_drain_exits_1_at_once() {
     let mut agent = Agent::start("log_level: info\n", DENY);

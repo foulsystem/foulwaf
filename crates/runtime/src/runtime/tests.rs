@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use foulwaf_engine::{Connection, Program};
 
 use super::*;
-use crate::config::ConfigError;
+use crate::config::{ConfigError, LogLevel};
 use crate::request::Evaluation;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -260,6 +260,33 @@ fn a_reload_swaps_programs_and_keeps_the_old_ones_on_failure() {
         (stats.reloaded, stats.reload_unchanged, stats.reload_failed),
         (1, 1, 2)
     );
+}
+
+/// D170: an observer sees the active config, then each config a reload makes active, and not one that fails.
+#[test]
+fn an_observer_sees_each_config_that_becomes_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    let with_level = |level: &str| {
+        std::fs::write(
+            &path,
+            format!("bind: 127.0.0.1:9000\nlog_level: {level}\n{MAIN}"),
+        )
+        .unwrap();
+    };
+    with_level("warn");
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let (seen, levels) = mpsc::channel();
+    runtime.on_config(move |config| seen.send(config.log_level).unwrap());
+    assert_eq!(levels.try_recv(), Ok(LogLevel::Warn));
+
+    with_level("debug");
+    runtime.reload().unwrap();
+    assert_eq!(levels.try_recv(), Ok(LogLevel::Debug));
+    with_level("loud");
+    runtime.reload().unwrap_err();
+    assert!(levels.try_recv().is_err());
 }
 
 #[test]

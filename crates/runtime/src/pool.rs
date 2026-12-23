@@ -48,6 +48,9 @@ pub(crate) struct Selected {
 struct Job {
     selected: Selected,
     request: Request,
+    /// The span current at submission, on the integration's thread: the worker enters it around the evaluation
+    /// (D170).
+    parent: tracing::Span,
     arrived: Instant,
     timeout: Duration,
     reply: oneshot::Sender<Result<Summary, Failure>>,
@@ -116,6 +119,7 @@ impl Pool {
         let job = Job {
             selected,
             request,
+            parent: tracing::Span::current(),
             arrived: Instant::now(),
             timeout,
             reply,
@@ -173,6 +177,7 @@ impl Worker {
         let Job {
             selected,
             request,
+            parent,
             arrived,
             timeout,
             reply,
@@ -185,7 +190,7 @@ impl Worker {
                 .failed_transaction(&failure, &selected.application, waited);
             Err(failure)
         } else {
-            self.evaluate(&selected, &request, waited)
+            self.evaluate(&selected, &request, &parent, waited)
         };
         // The receiver is gone when the integration gave up on the request (HAProxy's own timeout): nothing to do.
         let _ = reply.send(answer);
@@ -195,10 +200,14 @@ impl Worker {
         &self,
         selected: &Selected,
         request: &Request,
+        parent: &tracing::Span,
         waited: Duration,
     ) -> Result<Summary, Failure> {
         let application: &str = &selected.application;
         let started = Instant::now();
+        // The span of the request on the integration's thread is entered here too: the evaluation's spans are its
+        // children, and a filter on its fields reaches them (D170).
+        let _parent = parent.enter();
         let span = tracing::debug_span!("evaluate", application, id = %request.id);
         let _entered = span.enter();
         // The guard covers the metrics, the audit line and the summary too: a panic anywhere in the job answers
@@ -251,7 +260,10 @@ impl Worker {
             answer
         }));
         match outcome {
-            Ok(answer) => answer,
+            Ok(answer) => {
+                tracing::debug!(elapsed = ?started.elapsed(), ok = answer.is_ok(), "evaluated");
+                answer
+            }
             Err(payload) => {
                 let failure = Failure::Panicked;
                 self.counters.failed_transaction(

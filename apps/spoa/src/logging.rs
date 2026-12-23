@@ -1,33 +1,138 @@
-//! The agent's own logs (D32): `tracing-subscriber` on stderr, at `log_level`, as text or JSON per `log_format`, the JSON flat
+//! The agent's own logs (D32): `tracing-subscriber` on stderr, as text or JSON per `log_format`, the JSON flat
 //! (`level`, `message` and the fields side by side, as zerolog writes them). stderr, because `audit_log: /dev/stdout` is a stream of its own (D13).
+//!
+//! What they keep is `log_filter`, or `log_level` without it, and a reload applies a new one live (D170). A span is
+//! no line of its own, only the context of its events: a directive on a span's fields enables the span whatever its
+//! fields, and a line at its close would show every request.
 
 use std::io;
 
-use foulwaf_runtime::{LogFormat, LogLevel};
-use tracing::Level;
+use foulwaf_runtime::{Config, LogFormat, LogLevel};
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
-const fn level(level: LogLevel) -> Level {
+const fn level(level: LogLevel) -> LevelFilter {
     match level {
-        LogLevel::Trace => Level::TRACE,
-        LogLevel::Debug => Level::DEBUG,
-        LogLevel::Info => Level::INFO,
-        LogLevel::Warn => Level::WARN,
-        LogLevel::Error => Level::ERROR,
+        LogLevel::Trace => LevelFilter::TRACE,
+        LogLevel::Debug => LevelFilter::DEBUG,
+        LogLevel::Info => LevelFilter::INFO,
+        LogLevel::Warn => LevelFilter::WARN,
+        LogLevel::Error => LevelFilter::ERROR,
     }
 }
 
-/// Installs the global subscriber.
+/// What `config` keeps: `log_filter`, or `log_level` without it.
+fn filter(config: &Config) -> EnvFilter {
+    config.log_filter.as_ref().map_or_else(
+        || EnvFilter::default().add_directive(level(config.log_level).into()),
+        foulwaf_runtime::LogFilter::env_filter,
+    )
+}
+
+/// The handle that swaps the filter of the installed subscriber.
+#[derive(Clone, Debug)]
+pub(crate) struct Filter(reload::Handle<EnvFilter, Registry>);
+
+impl Filter {
+    /// Keeps what `config` says from now on.
+    pub(crate) fn apply(&self, config: &Config) {
+        // The subscriber lives as long as the process: the swap cannot fail.
+        let _ = self.0.reload(filter(config));
+    }
+}
+
+/// The subscriber `config` asks for, writing to `writer`, and the handle of its filter.
+fn subscriber<W>(config: &Config, writer: W) -> (impl tracing::Subscriber + Send + Sync, Filter)
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    let (filter, handle) = reload::Layer::new(filter(config));
+    let layer = tracing_subscriber::fmt::layer().with_writer(writer);
+    let layer = match config.log_format {
+        LogFormat::Console => layer.boxed(),
+        LogFormat::Json => layer.json().flatten_event(true).boxed(),
+    };
+    (
+        tracing_subscriber::registry().with(layer.with_filter(filter)),
+        Filter(handle),
+    )
+}
+
+/// Installs the global subscriber, on stderr.
 ///
 /// # Errors
 ///
 /// A subscriber is already installed.
-pub(crate) fn init(log_level: LogLevel, format: LogFormat) -> anyhow::Result<()> {
-    let builder = tracing_subscriber::fmt()
-        .with_max_level(level(log_level))
-        .with_writer(io::stderr);
-    let installed = match format {
-        LogFormat::Console => builder.try_init(),
-        LogFormat::Json => builder.json().flatten_event(true).try_init(),
-    };
-    installed.map_err(|error| anyhow::anyhow!("cannot install the log subscriber: {error}"))
+pub(crate) fn init(config: &Config) -> anyhow::Result<Filter> {
+    let (subscriber, filter) = subscriber(config, io::stderr);
+    subscriber
+        .try_init()
+        .map_err(|error| anyhow::anyhow!("cannot install the log subscriber: {error}"))?;
+    Ok(filter)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use foulwaf_runtime::ConfigFile;
+
+    use super::*;
+    use crate::testlog::Log;
+
+    fn config(keys: &str) -> Config {
+        ConfigFile::from_bytes(
+            PathBuf::from("/nonexistent/foulwaf.yaml"),
+            format!("bind: 127.0.0.1:1\n{keys}").into_bytes(),
+        )
+        .expect("the test config is valid")
+        .config()
+        .clone()
+    }
+
+    /// D170: `log_filter` takes the place of `log_level`, and a new config's filter applies at once.
+    #[test]
+    fn the_filter_follows_the_config() {
+        let log = Log::default();
+        let (subscriber, filter) = subscriber(&config("log_level: warn\n"), log.clone());
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let said = |text: &str| log.text().contains(text);
+
+        tracing::info!("at warn");
+        filter.apply(&config(
+            "log_level: warn\nlog_filter: \"warn,foulwaf_spoa=debug\"\n",
+        ));
+        tracing::debug!("at debug");
+        tracing::trace!("at trace");
+        filter.apply(&config("log_level: trace\nlog_filter: error\n"));
+        tracing::warn!("at error");
+        filter.apply(&config("log_level: info\n"));
+        tracing::info!("back at info");
+
+        assert!(!said("at warn"));
+        assert!(said("at debug"));
+        assert!(!said("at trace"));
+        assert!(!said("at error"));
+        assert!(said("back at info"));
+    }
+
+    /// D170: a directive on a span's field keeps the events of that span alone, and a span is no line of its own.
+    #[test]
+    fn a_directive_on_a_field_keeps_that_span_alone() {
+        let log = Log::default();
+        let keys = "log_filter: \"warn,[notify{id=b}]=trace\"\n";
+        let (subscriber, _filter) = subscriber(&config(keys), log.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            for id in ["a", "b"] {
+                tracing::debug_span!("notify", id = %id).in_scope(|| tracing::trace!("evaluated"));
+            }
+        });
+        let text = log.text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("notify{id=b}: "), "{text}");
+        assert!(text.contains("evaluated"), "{text}");
+    }
 }
