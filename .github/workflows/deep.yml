@@ -77,7 +77,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
+          just-version: "1.60.0"
       - run: just nightly-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -120,7 +120,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
+          just-version: "1.60.0"
       - run: just toolchains
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
@@ -152,7 +152,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
+          just-version: "1.60.0"
       - run: just toolchains
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -185,7 +185,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
+          just-version: "1.60.0"
       # The stable of rust-toolchain.toml, which builds Kani's driver.
       - run: just toolchains
       # Kani's driver compiles from source for minutes; later runs restore it.
@@ -230,7 +230,7 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           # renovate: datasource=crate depName=just
-          just-version: "1.59.0"
+          just-version: "1.60.0"
       - run: just toolchains
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
