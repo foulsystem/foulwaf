@@ -18,6 +18,7 @@ mod exclusions;
 pub(crate) mod ir;
 mod lower;
 pub(crate) mod regexes;
+mod runes;
 mod setup;
 mod tables;
 #[cfg(test)]
@@ -184,6 +185,10 @@ pub(crate) struct Stats {
     pub(crate) rx_operators: usize,
     /// Distinct `@rx` patterns compiled.
     pub(crate) rx_patterns: usize,
+    /// Of those, the patterns that also read characters (D148).
+    pub(crate) rx_characters: usize,
+    /// Of those, the patterns that count characters, retried on the bytes (D148).
+    pub(crate) rx_retried: usize,
     /// Distinct selector patterns (`ARGS:/^id_/`) compiled.
     pub(crate) selector_patterns: usize,
     /// Distinct transformation chains.
@@ -229,12 +234,15 @@ pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compi
     let (initial_tx, pre_evaluated) = setup::pre_evaluate(&mut placed, &tables);
     let phases = split(placed)?;
     let (rx_patterns, selector_patterns) = tables.regexes.counts();
+    let (rx_characters, rx_retried) = tables.regexes.characters();
     let parts = tables.into_parts();
     let stats = Stats {
         ops: phases.each_ref().map(|ops| ops.len()),
         pre_evaluated,
         rx_operators,
         rx_patterns,
+        rx_characters,
+        rx_retried,
         selector_patterns,
         chains: parts.chains.len(),
         templates: parts.templates.len(),

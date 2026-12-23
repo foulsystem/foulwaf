@@ -25,9 +25,6 @@ const THRESHOLD: i64 = 5;
 /// When an entry applies.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum When {
-    /// The request holds a multi-byte UTF-8 character, in any of the forms the matrix writes it (raw, percent-encoded
-    /// once to three times, `\uXXXX`, `%uXXXX`, `&#N;`). D8: Go's regexes read runes where ours read bytes.
-    NonAscii,
     /// The request holds `xmlns`, `xlink` or `on` and a letter that starts a name: the inputs on which C libinjection
     /// says XSS and its Go port does not (D62, [`xss::ours_only`]).
     XssNamePrefix,
@@ -52,16 +49,6 @@ pub(crate) struct Skip {
 
 /// The entries. Every one names a decision.
 const SKIPS: &[Skip] = &[
-    Skip {
-        name: "byte-regexes-read-bytes",
-        only_ours: &[],
-        only_theirs: &[(932_237, CRITICAL)],
-        when: When::NonAscii,
-        reason: "D8, D130: the regexes are bytes with Unicode off; Coraza's read runes, then bytes when the runes do not \
-                 match, so it matches more only where the runes match and the bytes do not: a counted repeat \
-                 (`pip[^\\s\\x0b]{1,10}\\b` of 932237) spans more bytes in runes. First: 944130-210, a full-width \
-                 `java.io.PipedReader` in the path (`pip` and four full-width letters take 12 bytes, 4 runes)",
-    },
     Skip {
         name: "c-xss-name-prefix",
         only_ours: &[(941_100, CRITICAL), (941_101, CRITICAL)],
@@ -192,7 +179,6 @@ impl Views {
 
     fn holds(&self, when: When) -> bool {
         match when {
-            When::NonAscii => self.plain.iter().any(|view| non_ascii(view)),
             When::XssNamePrefix => self
                 .plain
                 .iter()
@@ -234,60 +220,6 @@ fn percent_decode(input: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A byte of 0x80 or more, or an escape that writes a code point of 0x80 or more.
-fn non_ascii(view: &[u8]) -> bool {
-    if view.iter().any(|byte| *byte >= 0x80) {
-        return true;
-    }
-    view.windows(2).enumerate().any(|(at, pair)| {
-        let rest = view.get(at.saturating_add(2)..).unwrap_or_default();
-        let value = match pair {
-            // `\uXXXX` of JSON and `%uXXXX` of `urlDecodeUni`.
-            [b'\\' | b'%', b'u' | b'U'] => hex(rest, 4),
-            // `&#N;` and `&#xH;`.
-            [b'&', b'#'] => match rest.first() {
-                Some(b'x' | b'X') => hex(rest.get(1..).unwrap_or_default(), 6),
-                _ => decimal(rest),
-            },
-            _ => None,
-        };
-        value.is_some_and(|value| value >= 0x80)
-    })
-}
-
-/// The value of up to `max` leading hex digits, `None` for none.
-fn hex(text: &[u8], max: usize) -> Option<u32> {
-    let digits: Vec<u32> = text
-        .iter()
-        .take(max)
-        .map_while(|byte| char::from(*byte).to_digit(16))
-        .collect();
-    if digits.is_empty() {
-        return None;
-    }
-    Some(
-        digits
-            .iter()
-            .fold(0_u32, |acc, d| acc.saturating_mul(16).saturating_add(*d)),
-    )
-}
-
-fn decimal(text: &[u8]) -> Option<u32> {
-    let digits: Vec<u32> = text
-        .iter()
-        .take(8)
-        .map_while(|byte| char::from(*byte).to_digit(10))
-        .collect();
-    if digits.is_empty() {
-        return None;
-    }
-    Some(
-        digits
-            .iter()
-            .fold(0_u32, |acc, d| acc.saturating_mul(10).saturating_add(*d)),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,21 +253,21 @@ mod tests {
     #[test]
     fn a_rule_is_explained_when_the_score_follows() {
         let found = explain(
-            &gap(&[], &[932_237], false),
-            &answer(0, false),
+            &gap(&[941_100], &[], false),
             &answer(5, false),
-            &request(b"/?q=%EF%BD%90"),
+            &answer(0, false),
+            &request(b"/?q=<a%20onerror=x>"),
         );
-        assert_eq!(found.as_deref(), Some("byte-regexes-read-bytes"));
+        assert_eq!(found.as_deref(), Some("c-xss-name-prefix"));
     }
 
     #[test]
     fn an_explained_rule_does_not_hide_another_score_difference() {
         let found = explain(
-            &gap(&[], &[932_237], false),
-            &answer(0, false),
+            &gap(&[941_100], &[], false),
             &answer(8, false),
-            &request(b"/?q=%EF%BD%90"),
+            &answer(0, false),
+            &request(b"/?q=<a%20onerror=x>"),
         );
         assert_eq!(found, None);
     }

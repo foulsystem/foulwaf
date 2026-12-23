@@ -94,7 +94,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Revisit when:** M1 ends below 80%, or a CRS release changes the count of request-side tests.
 
 
-## D67: The score-parity differential: the regression suite, then its mutations in every placement (amends D34, D42, D8; amended by D68, D129, D130, D146)
+## D67: The score-parity differential: the regression suite, then its mutations in every placement (amends D34, D42, D8; amended by D68, D129, D130, D146, D148)
 
 - **Decision:** `crates/engine/tests/score/` sends requests through the engine and through the oracle's `score` op (D22) and compares the inbound anomaly score, the matched rules and the interruption. Rule 949110 (the blocking evaluation) is left out of the matched rules, and so is any phase 5 rule (the oracle runs the request side only, D4). Two tests:
   1. **The suite as it is:** the 5,334 stages of the regression suite, built by the conformance runner (`foulwaf_conformance::request`, D52); the 178 `multipart` ones were left out until the multipart processor (D68) and are in since. The bodies are whole, so D35's truncated-JSON exclusion has nothing to remove here.

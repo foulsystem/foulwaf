@@ -28,6 +28,9 @@ aho-corasick = "1.1.5"
 # `smallvec`, a default feature, stays off until it is measured to help.
 barbacane-libinjection = { version = "=0.1.4", default-features = false, features = ["std"] }
 regex = "1.13.2"
+# The syntax tree of an `@rx` pattern, from which the compiler builds the regex that reads characters (D148). The
+# version `regex` itself pulls.
+regex-syntax = "0.8.12"
 # The SPOE agent's SPOP framing (D17). Pinned: 0.x, audited at this release (D98).
 spop = "=0.14.0"
 # `apps/spoa` wraps `spop`'s `SpopCodec`, a `tokio_util` codec over `BytesMut` (D98).

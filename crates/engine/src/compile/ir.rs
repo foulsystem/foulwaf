@@ -99,12 +99,46 @@ pub(crate) enum Selector {
     Regex(RegexId),
 }
 
+/// An `@rx` operand: the regex that reads bytes and how a value that is not ASCII is read (D148).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rx {
+    /// The pattern compiled in byte mode (D8).
+    pub(crate) bytes: RegexId,
+    pub(crate) reading: Reading,
+}
+
+/// How an `@rx` reads a value that is not ASCII (D148); an ASCII value is always read by the byte regex, which reads
+/// it as Go does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// By the byte regex: the pattern has no class that takes a non-ASCII byte, so bytes and characters read the
+    /// same, or it names a byte of 0x80 or above and Coraza reads it as bytes too.
+    Bytes,
+    /// By this regex, which reads characters; then by the byte regex when the value is not valid UTF-8.
+    Characters(RegexId),
+    /// As [`Reading::Characters`], then by the byte regex when the characters do not match: the pattern counts
+    /// characters, and Coraza retries it on the bytes.
+    CharactersThenBytes(RegexId),
+}
+
+impl Rx {
+    /// The reading of a negated `@rx`: the characters alone, without the retry on the bytes, as Coraza's
+    /// `CharMatchOnly` does (`coraza v3.9.0:internal/corazawaf/rule.go:873-875`).
+    pub(crate) fn negated(self) -> Self {
+        let reading = match self.reading {
+            Reading::CharactersThenBytes(characters) => Reading::Characters(characters),
+            reading @ (Reading::Bytes | Reading::Characters(_)) => reading,
+        };
+        Self { reading, ..self }
+    }
+}
+
 /// The operator of a link, with everything it needs at run time already resolved.
 #[derive(Debug)]
 pub(crate) enum Matcher {
     /// `@rx`: the compiled pattern and the prefilter seam (D10).
     Rx {
-        regex: RegexId,
+        rx: Rx,
         /// A literal every match must contain, for a prefilter to test before the regex runs (D46). Always `None`
         /// until the prefilter lands; the seam exists so an op already knows its requirement.
         #[expect(

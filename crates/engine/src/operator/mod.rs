@@ -99,10 +99,7 @@ impl Matcher {
         captures: Option<&mut Captures<'v>>,
     ) -> bool {
         match self {
-            Self::Rx { regex, .. } => tables
-                .regexes
-                .get(regex.0)
-                .is_some_and(|regex| rx::matches(regex, value, captures)),
+            Self::Rx { rx, .. } => rx.matches(&tables.regexes, value, captures),
             Self::Numeric { operator, .. } => {
                 operand.is_some_and(|operand| number::compare(*operator, value, operand))
             }

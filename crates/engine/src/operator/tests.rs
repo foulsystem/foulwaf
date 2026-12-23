@@ -8,7 +8,7 @@ use regex::bytes::Regex;
 use super::expand::stub::{Stub, literal, template, tx};
 use super::*;
 use crate::compile::ir::{
-    NumericOperator, RegexId, TemplateId, TextOperator, TransformationChainId,
+    NumericOperator, Reading, RegexId, Rx, TemplateId, TextOperator, TransformationChainId,
 };
 use crate::compile::regexes::{Flavor, build};
 use crate::seclang::Template;
@@ -242,7 +242,10 @@ fn an_id_the_tables_lack_matches_nothing() {
     assert!(!run(&numeric(NumericOperator::Eq), b"0", &tables, &none));
     assert!(!run(
         &Matcher::Rx {
-            regex: RegexId(3),
+            rx: Rx {
+                bytes: RegexId(3),
+                reading: Reading::Bytes,
+            },
             required_literal: None
         },
         b"",
@@ -253,7 +256,10 @@ fn an_id_the_tables_lack_matches_nothing() {
 
 fn rx() -> Matcher {
     Matcher::Rx {
-        regex: RegexId(0),
+        rx: Rx {
+            bytes: RegexId(0),
+            reading: Reading::Bytes,
+        },
         required_literal: None,
     }
 }

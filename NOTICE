@@ -21,9 +21,10 @@ the Apache License, Version 2.0.
 
 This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.9.0 (c2d25b48), the
 operators of `internal/operators/` and their test tables (`pm.json`, `pmFromFile.json`, `pm_test.go` among them):
-`crates/engine/src/operator/`, with the `@pm` matching semantics of `petar-dambovaliev/aho-corasick` (463d218d4745) as
-Coraza configures it. Copyright 2022 Juan Pablo Tosso and the OWASP Coraza contributors, licensed under the Apache
-License, Version 2.0.
+`crates/engine/src/operator/`, with `matchesArbitraryBytes` (`rx.go`), `countsMultibyte` (`rx_bytes.go`) and their
+test tables in `crates/engine/src/compile/runes.rs`, and the `@pm` matching semantics of
+`petar-dambovaliev/aho-corasick` (463d218d4745) as Coraza configures it. Copyright 2022 Juan Pablo Tosso and the OWASP
+Coraza contributors, licensed under the Apache License, Version 2.0.
 
 This product includes software ported from Coraza (https://github.com/corazawaf/coraza) v3.9.0 (c2d25b48), the body
 processors of `internal/bodyprocessors/` (`urlencoded.go`, `json.go`, `xml.go`, `multipart.go` and the multipart

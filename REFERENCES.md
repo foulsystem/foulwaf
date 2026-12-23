@@ -74,7 +74,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `barbacane-libinjection` | 0.1.4 | the libinjection port we use (D11) |
 | crate `spop` | 0.14.0 | SPOP framing for the agent (D17, D98); `src/parser.rs:66-93`, `:135-136`, `src/frame.rs:206-214` and nbari/spop#18 (`DecodeError::status`) for the statuses of `apps/spoa/src/codec.rs` |
 | crate `tokio-util` | 0.7.20 | the codec traits `apps/spoa` implements; `src/codec/decoder.rs:144-151`, the default `decode_eof` that `apps/spoa/src/codec.rs` replaces (D98) |
-| crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching and the prefilter's literal extraction (D8, D10) |
+| crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching, the syntax tree of the regex that reads characters (D148) and the prefilter's literal extraction (D8, D10) |
 | crate `aho-corasick` | 1.1.5 | `@pm` / `@pmFromFile`: ASCII-case-insensitive leftmost-longest search (D12, D61); Coraza's twin is `petar-dambovaliev/aho-corasick` |
 | crate `regex-automata` | 0.4.19 | the lazy-DFA cache limit (D45) |
 | crate `serde-saphyr` | 3.1.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |

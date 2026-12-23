@@ -316,6 +316,7 @@ dependencies = [
  "aho-corasick",
  "barbacane-libinjection",
  "regex",
+ "regex-syntax",
  "sha1",
  "thiserror",
 ]
