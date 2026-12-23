@@ -217,6 +217,7 @@ mod tests {
             tags: Vec::new(),
             msg: msg.as_bytes().to_vec(),
             log_data: Vec::new(),
+            matches: Vec::new(),
         }
     }
 

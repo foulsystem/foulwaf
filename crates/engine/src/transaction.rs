@@ -77,6 +77,22 @@ pub struct MatchedRule {
     /// The rule's `logdata`, expanded as `msg` is; empty when `msg` is, because Coraza keeps the data of the match
     /// that gave the message (`coraza v3.9.0:internal/corazawaf/transaction.go:709-716`).
     pub log_data: Vec<u8>,
+    /// What the rule matched, in the order the matches were made, the links of a chain included: `MATCHED_VARS` as
+    /// the rule left it (`coraza v3.9.0:internal/corazawaf/rule.go:332-338`, `:429`). Copied when the rule matched
+    /// (D150).
+    pub matches: Vec<MatchedValue>,
+}
+
+/// One value a rule matched (D150).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchedValue {
+    /// The variable, as SecLang names it: `ARGS`, `REQUEST_HEADERS`.
+    pub variable: &'static str,
+    /// The key the value was at, as the request spelled it, even empty; `None` for a value with none (a scalar, a
+    /// count).
+    pub key: Option<Vec<u8>>,
+    /// The value the operator saw: after the rule's transformations.
+    pub value: Vec<u8>,
 }
 
 /// What [`Transaction::process_logging`] returns: what the transaction decided and what it matched.

@@ -334,6 +334,7 @@ mod tests {
                     tags: vec!["attack-sqli".to_owned()],
                     msg: b"SQL \"injection\"".to_vec(),
                     log_data: b"Matched Data: 1' or '1'='1".to_vec(),
+                    matches: Vec::new(),
                 }],
                 blocking_anomaly_score: 5,
                 detection_anomaly_score: 5,

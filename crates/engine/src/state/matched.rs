@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use super::entries::{Ids, SharedName, grouped_order};
 use super::select::Text;
+use crate::MatchedValue;
 use crate::seclang::Variable;
 use crate::transform::{ValueId, fold_key};
 
@@ -85,6 +86,15 @@ impl<'a> Match<'a> {
         match self.joined() {
             Some(joined) => Text::Shared(joined),
             None => Text::Transient(Cow::Borrowed(self.name())),
+        }
+    }
+
+    /// The match as the verdict keeps it: a copy of its key and value, made when a logged rule matched (D150).
+    pub(crate) fn snapshot(&self) -> MatchedValue {
+        MatchedValue {
+            variable: self.variable.name(),
+            key: self.key.as_ref().map(|key| key.bytes().to_vec()),
+            value: self.value.to_vec(),
         }
     }
 

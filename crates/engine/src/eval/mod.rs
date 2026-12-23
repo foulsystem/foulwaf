@@ -310,6 +310,7 @@ fn eval_op<'a>(
             tags: op.tags.iter().map(ToString::to_string).collect(),
             msg: picked.msg,
             log_data: picked.log_data,
+            matches: state.collections.matched_values(),
         });
     }
     Ok(op.skip)

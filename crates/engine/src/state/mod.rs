@@ -48,12 +48,12 @@ use std::num::NonZeroUsize;
 use self::body::Body;
 pub(crate) use self::body::Partial;
 use self::entries::{Entries, Ids, Stored};
-use self::matched::MatchedVars;
+use self::matched::{Match, MatchedVars};
 use self::tx::Tx;
 use crate::compile::{BodyConfig, Snapshot};
 use crate::operator::MacroSource;
 use crate::seclang::Variable;
-use crate::transaction::{Connection, MatchedRule};
+use crate::transaction::{Connection, MatchedRule, MatchedValue};
 use crate::transform::TransformCache;
 
 /// What one transaction holds. The cache is a field of its own, next to the collections, so that the evaluator can
@@ -251,6 +251,11 @@ impl<'a> Collections<'a> {
     /// `MATCHED_VAR_NAME` stay.
     pub(crate) fn reset_matched_vars(&mut self) {
         self.matched_vars.clear();
+    }
+
+    /// A copy of `MATCHED_VARS`, in the order the matches were made: what a logged rule keeps (D150).
+    pub(crate) fn matched_values(&self) -> Vec<MatchedValue> {
+        self.matched_vars.iter().map(Match::snapshot).collect()
     }
 }
 
