@@ -437,8 +437,8 @@ mutants *args:
     CARGO_TARGET_DIR="$build" cargo mutants --in-place --timeout 300 --output "$out" "$@"
 
 # Mutation testing in two passes, of the mutants cargo-mutants' arguments choose (`--in-diff`, `--shard`, `-f`): each
-# against its own package's tests, then those it missed or timed out on against every package's. The counts of both
-# passes go to target/mutants/outcomes.json. Exit 2 is missed mutants, 3 timeouts; with `--list`, only lists. Ported
+# against its own package's tests, then those it missed or timed out on against the tests of every package that can
+# reach them (D200). The counts of both passes go to target/mutants/outcomes.json. Exit 2 is missed mutants, 3 timeouts; with `--list`, only lists. Ported
 # from speculaire `justfile` at 397c06bd (D24).
 [positional-arguments]
 mutants-twice *args:
@@ -468,8 +468,20 @@ mutants-twice *args:
     # without colours, which `CARGO_TERM_COLOR` would otherwise add.
     {{ just_executable() }} mutants --list --colors=never | { grep -vxF -f <(cat "$first/missed.txt" "$first/timeout.txt") || [ $? -eq 1 ]; } \
         > "$first/previously_caught.txt"
+    # The packages whose tests run a missed or timed-out mutant's code (D200): its package, the members that link it
+    # through normal or build dependencies, at any depth, and the members whose tests take one of those as a
+    # dev-dependency (the engine's take the conformance crate and the oracle client).
+    mutated=$(jq -c '[.outcomes[] | select(.summary == "MissedMutant" or .summary == "Timeout")
+        | .scenario.Mutant.package] | unique' "$first/outcomes.json")
+    tested=$(cargo metadata --format-version 1 --no-deps | jq -r --argjson mutated "$mutated" '
+        [.packages[] | {name, deps: [.dependencies[] | select(.path) | {name, dev: (.kind == "dev")}]}] as $members
+        | def linking($set): ($set + [$members[] | select(any(.deps[]; (.dev | not) and (.name | IN($set[])))) | .name]
+            | unique) as $more | if $more == $set then $set else linking($more) end;
+        linking($mutated) as $linking
+        | $linking + [$members[] | select(any(.deps[]; .dev and (.name | IN($linking[])))) | .name] | unique | join(",")')
+    echo "second pass tests: $tested"
     status=0
-    {{ just_executable() }} mutants --iterate || status=$?
+    {{ just_executable() }} mutants --iterate --test-package "$tested" || status=$?
     case $status in
     0 | 2 | 3) ;;
     *) exit "$status" ;;

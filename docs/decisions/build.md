@@ -109,7 +109,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109, D144)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109, D144, D200)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -247,7 +247,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** most of the tree is exempted, not audited (`just vet` on 2026-12-19: 27 crates fully audited, 6 partially, 78 exempted), so the check records consent more than review.
 - **Revisit when:** a trust entry reaches its end (renew it or exempt the crates); a dependency is to be audited by us, `barbacane-libinjection` first (D11).
 
-## D96: The whole tree's mutants, a seventh each night (amends D72)
+## D96: The whole tree's mutants, a seventh each night (amends D72; amended by D200)
 
 - **Decision:**
   - `mutants-nightly.yml`, at 00:30 UTC and on demand: cargo-mutants splits the tree's mutants in 56 shards (`--shard k/56`, contiguous slices), and the night of weekday d (Monday 0) runs shards 8d to 8d + 7, eight jobs, so the whole tree once a week. Amends D72, whose whole-tree runs were local only.
@@ -321,3 +321,10 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** each release carries two more files of about 7 MB, and its build emits line tables under fat LTO. `just profile` records about 1,000 samples at samply's default 1 kHz: enough to rank the costliest functions, not enough for a rare path. The debug file keeps the build container's paths of mimalloc's C sources (`/usr/local/cargo/registry/...`), which `cc` does not remap; they are paths of the container, not of the machine. `release.yml` calls `release-rust.yml` at `@main` (D94), so foulsystem/.github#49 merges first.
 - **Measured (2026-12-23, aarch64, Docker Desktop):** with `strip = true` the binary is 7,070,688 bytes; built this way, 7,071,608. The extra 920 bytes are rustc's 34-byte `.debug_gdb_scripts` section in the loaded image, plus alignment. `.text` is 176 bytes smaller: line tables shift codegen slightly. `foulwaf-spoa.debug` is 7,471,024 bytes. `addr2line -i` on the debug file resolves an address in `Transaction::evaluate` to its inlined frames down to `foulwaf/crates/engine/src/state/entries.rs:251`.
 - **Revisit when:** a continuous profiler is deployed (frame pointers in the release, a debuginfod server), or the debug files' size matters.
+
+## D200: The second mutants pass tests only the packages that reach its mutants (amends D72, D96)
+
+- **Decision:** `just mutants-twice`'s second pass, in `mutants.yml`, `mutants-nightly.yml` and `just mutants-diff`, runs each missed or timed-out mutant of the first pass against the tests of the workspace members that can run its code, not the whole workspace's (`--test-package`): the packages of those mutants, read from the first pass's `outcomes.json`; every member that depends on one of them through normal or build dependencies, at any depth; and every member whose tests take one of those as a dev-dependency. `cargo metadata --no-deps` gives the graph. On today's graph, a mutant in `foulwaf-engine` runs the tests of the engine, `foulwaf-runtime`, `foulwaf-spoa` and `foulwaf-conformance`, as before; one in `foulwaf-runtime` those of the runtime and `foulwaf-spoa`; one in `foulwaf-conformance` or `foulwaf-oracle-client` its own and the engine's (whose tests take both); one in `foulwaf-crowdsec` or `foulwaf-spoa` only its own. `just mutants` alone still tests the workspace (`.cargo/mutants.toml`). Amends D72 and D96, whose second pass ran every package's tests.
+- **Because:** a test can catch a mutant only if it runs the mutated code, so the tests of a package that cannot reach it are time with no possible catch. The engine's tests alone, its Coraza parity tests first, run past the 300-second test timeout under the runner's load, so every mutant of another package that the first pass missed came back as a timeout instead of a missed mutant: on #96's first run (`51414127501`, 2026-12-23), the two missed `foulwaf-runtime` mutants each took 300 seconds and stopped at 639 of 1213 tests, with the engine's parity tests the slowest running. A dev-dependency of a member does not make the code reach that member's dependents, so the closure follows normal and build edges only and adds the dev edges once.
+- **Cost:** one test set for the whole second pass of a shard: the union over its mutants' packages, so a shard mixing an engine mutant and a `foulwaf-crowdsec` one tests both sets for each. A mutant in the engine, or one whose dependents' tests are slow, can still time out: that is D104's and D144's to handle.
+- **Revisit when:** a mutant is caught only by a package outside its dependents (a test that runs a binary or reads files instead of linking the code), or cargo-mutants chooses the tests per mutant from the dependency graph itself.
