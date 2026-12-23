@@ -322,6 +322,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "metrics",
  "metrics-exporter-prometheus",
  "metrics-util",
  "mimalloc",

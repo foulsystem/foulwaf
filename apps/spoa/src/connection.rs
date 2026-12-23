@@ -34,6 +34,7 @@
 
 use std::io;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::BytesMut;
@@ -52,6 +53,7 @@ use tokio_util::sync::CancellationToken;
 use crate::ack::{self, Answer, FrameSize, FrameSizeTooSmall, Target};
 use crate::codec::{self, Codec, Refusal};
 use crate::notify::{self, Ids};
+use crate::telemetry::{self, Load, Side};
 
 /// What one read from the stream asks for.
 const READ_CHUNK: usize = 4096;
@@ -117,6 +119,7 @@ impl Violation {
 fn disconnect(connection: u64, violation: &Violation) -> AgentDisconnect {
     let status = violation.status();
     tracing::warn!(connection, %violation, status = status.to_u32(), "refusing the connection");
+    telemetry::disconnected(Side::Agent, status);
     farewell(status)
 }
 
@@ -302,6 +305,7 @@ fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target
         Err(bad) => {
             let id = notify::id(messages, ids);
             tracing::debug!(connection = ids.connection, %id, %bad, "the NOTIFY is not a request");
+            telemetry::error(telemetry::Error::BadNotify);
             Handled::Done(ack::ack(target, Answer::Bad { id: &id }))
         }
     }
@@ -333,6 +337,7 @@ async fn finish(id: String, reply: Reply, target: Target) -> Ack {
 struct Session<'a, S, R, W> {
     connection: u64,
     runtime: &'a S,
+    load: &'a Arc<Load>,
     size: FrameSize,
     max_in_flight: usize,
     shutdown: &'a CancellationToken,
@@ -409,6 +414,7 @@ where
     /// (`SPOE.txt:982-985`), and the close lingers.
     async fn stop(&mut self) -> io::Result<()> {
         self.tasks.shutdown().await;
+        telemetry::disconnected(Side::Agent, StatusCode::None);
         self.end(farewell(StatusCode::None)).await?;
         self.linger().await;
         Ok(())
@@ -458,6 +464,7 @@ where
             // Only a panic of `finish` ends a task without an ACK, and HAProxy then times that request out.
             Err(error) => {
                 tracing::error!(connection = self.connection, %error, "a request's task failed");
+                telemetry::error(telemetry::Error::TaskFailed);
                 Ok(())
             }
         }
@@ -471,7 +478,14 @@ where
                 frame,
             }) => self.notify(messages, stream, frame).await,
             Ok(Event::Disconnect) => {
-                if let Some((status, message)) = haproxy_reason(&*frame) {
+                let reason = haproxy_reason(&*frame);
+                // A DISCONNECT without a status is counted as SPOE's `unknown error`.
+                let status = reason.as_ref().map_or(StatusCode::Unknown, |(status, _)| {
+                    StatusCode::from_u32(*status)
+                });
+                telemetry::disconnected(Side::Haproxy, status);
+                // Status 0 is a normal end (`SPOE.txt:964-975`): only another is worth a warning.
+                if let Some((status, message)) = reason.filter(|(status, _)| *status != 0) {
                     tracing::warn!(
                         connection = self.connection,
                         status,
@@ -500,7 +514,11 @@ where
         match handle(self.runtime, messages, ids, target) {
             Handled::Done(ack) => self.writer.send(Box::new(ack)).await?,
             Handled::Waiting { id, reply } => {
-                self.tasks.spawn(finish(id, reply, target));
+                let held = self.load.request();
+                self.tasks.spawn(async move {
+                    let _held = held;
+                    finish(id, reply, target).await
+                });
             }
         }
         Ok(Flow::Go)
@@ -526,8 +544,7 @@ async fn elapsed(after: Option<Duration>) {
     }
 }
 
-/// HAProxy's reason for ending the connection, when it is not a normal end: its status and message
-/// (`SPOE.txt:964-975`).
+/// HAProxy's reason for ending the connection: its status and message (`SPOE.txt:964-975`).
 fn haproxy_reason(frame: &dyn SpopFrame) -> Option<(u32, String)> {
     let FramePayload::KVList(items) = frame.payload() else {
         return None;
@@ -539,13 +556,14 @@ fn haproxy_reason(frame: &dyn SpopFrame) -> Option<(u32, String)> {
         Some(TypedData::String(message)) => message.clone(),
         _ => String::new(),
     };
-    (*status != 0).then_some((*status, message))
+    Some((*status, message))
 }
 
 async fn run<IO, S>(
     io: IO,
     connection: u64,
     runtime: &S,
+    load: &Arc<Load>,
     max_in_flight: NonZeroUsize,
     shutdown: &CancellationToken,
     budget: Duration,
@@ -575,6 +593,7 @@ where
     Session {
         connection,
         runtime,
+        load,
         size,
         max_in_flight: max_in_flight.get(),
         shutdown,
@@ -605,12 +624,12 @@ fn quiet(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Serves one HAProxy connection on `io` until it ends: `connection` is the agent's number for it (D100), and at
-/// most `max_in_flight` NOTIFYs are in flight at once. When `shutdown` is cancelled, a connection past its handshake
-/// goes on answering NOTIFYs, and sends AGENT-DISCONNECT 0 as soon as nothing is in flight and no frame is half read,
-/// or [`DRAIN_MARGIN`] before `budget` has passed since it saw the signal, answering nothing more; it then closes its
-/// write side and reads until HAProxy closes, for the rest of the budget at most. The caller bounds the whole by
-/// dropping the future.
+/// Serves one HAProxy connection on `io` until it ends: `connection` is the agent's number for it (D100), at most
+/// `max_in_flight` NOTIFYs are in flight at once, and `load` counts them (D162). When `shutdown` is cancelled, a
+/// connection past its handshake goes on answering NOTIFYs, and sends AGENT-DISCONNECT 0 as soon as nothing is in
+/// flight and no frame is half read, or [`DRAIN_MARGIN`] before `budget` has passed since it saw the signal, answering
+/// nothing more; it then closes its write side and reads until HAProxy closes, for the rest of the budget at most. The
+/// caller bounds the whole by dropping the future.
 ///
 /// It returns `Ok` when the connection ended as the protocol says, including AGENT-DISCONNECT for a violation, and
 /// when the peer closed or reset it; the NOTIFYs still in flight when the peer closes are answered while the stream
@@ -623,6 +642,7 @@ pub async fn serve<IO, S>(
     io: IO,
     connection: u64,
     runtime: &S,
+    load: &Arc<Load>,
     max_in_flight: NonZeroUsize,
     shutdown: &CancellationToken,
     budget: Duration,
@@ -631,7 +651,18 @@ where
     IO: AsyncRead + AsyncWrite + Unpin,
     S: Submit,
 {
-    quiet(run(io, connection, runtime, max_in_flight, shutdown, budget).await)
+    quiet(
+        run(
+            io,
+            connection,
+            runtime,
+            load,
+            max_in_flight,
+            shutdown,
+            budget,
+        )
+        .await,
+    )
 }
 
 #[cfg(test)]

@@ -435,7 +435,7 @@ pub(crate) fn describe() {
     );
     describe_counter!(
         "foulwaf_errors_total",
-        "Requests answered with an error, by kind."
+        "Requests answered with an error, or left unanswered (kind=\"task_failed\"), by kind."
     );
 }
 

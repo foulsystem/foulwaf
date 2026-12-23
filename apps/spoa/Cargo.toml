@@ -17,6 +17,8 @@ foulwaf-runtime = { path = "../../crates/runtime" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+# D162: the SPOE layer records its own metrics.
+metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 metrics-util.workspace = true
 spop.workspace = true
@@ -33,8 +35,7 @@ oneshot.workspace = true
 hyper = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
-# D160: the tests record into the exporter's recorder and decode its protobuf exposition.
-metrics.workspace = true
+# D160: the tests decode the exporter's protobuf exposition.
 prost.workspace = true
 
 # D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.

@@ -14,6 +14,8 @@ use crate::spec::{
     self, AgentDisconnect as Disconnected, AgentHello as Hello, Data, FIN, HAPROXY_DISCONNECT,
     HAPROXY_HELLO, Message as Spec, NOTIFY, Value,
 };
+use crate::telemetry::tests::{recorded, sample};
+use crate::testlog::capture;
 
 type Sent = (Request, oneshot::Sender<Result<Summary, Failure>>);
 
@@ -106,13 +108,25 @@ async fn with_agent_until<T>(
     budget: Duration,
     script: impl AsyncFnOnce(Peer, UnboundedReceiver<Sent>) -> T,
 ) -> (io::Result<()>, T) {
+    let load = Arc::new(Load::default());
+    with_agent_counted(max_in_flight, shutdown, budget, &load, script).await
+}
+
+/// Like [`with_agent_until`], with the `load` the connection counts its requests in.
+async fn with_agent_counted<T>(
+    max_in_flight: usize,
+    shutdown: &CancellationToken,
+    budget: Duration,
+    load: &Arc<Load>,
+    script: impl AsyncFnOnce(Peer, UnboundedReceiver<Sent>) -> T,
+) -> (io::Result<()>, T) {
     let (agent, io) = duplex();
     let (sent, requests) = unbounded_channel();
     let runtime = Fake(sent);
     let limit = NonZeroUsize::new(max_in_flight).expect("one or more");
     within(async {
         tokio::join!(
-            serve(agent, 7, &runtime, limit, shutdown, budget),
+            serve(agent, 7, &runtime, load, limit, shutdown, budget),
             script(Peer { io }, requests)
         )
     })
@@ -191,18 +205,23 @@ fn pipelining() -> Hello {
 
 #[tokio::test(flavor = "current_thread")]
 async fn connection_refuses_a_first_frame_that_is_not_hello() {
-    let (result, ()) = with_agent(20, async |mut peer, _| {
-        peer.send(&coraza_req(1, 1, "")).await;
-        peer.refused(4).await;
+    let ((), metrics) = recorded(async |_| {
+        let (result, ()) = with_agent(20, async |mut peer, _| {
+            peer.send(&coraza_req(1, 1, "")).await;
+            peer.refused(4).await;
+        })
+        .await;
+        result.expect("a refusal is the protocol");
+        let (result, ()) = with_agent(20, async |mut peer, _| {
+            peer.send(&spec::haproxy_disconnect(0, "normal")).await;
+            peer.refused(4).await;
+        })
+        .await;
+        result.expect("a refusal is the protocol");
     })
     .await;
-    result.expect("a refusal is the protocol");
-    let (result, ()) = with_agent(20, async |mut peer, _| {
-        peer.send(&spec::haproxy_disconnect(0, "normal")).await;
-        peer.refused(4).await;
-    })
-    .await;
-    result.expect("a refusal is the protocol");
+    let refused = r#"foulwaf_spoe_disconnects_total{side="agent",status="4"}"#;
+    assert_eq!(sample(&metrics, refused), Some(2.0), "{metrics}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -400,6 +419,34 @@ async fn connection_answers_haproxy_disconnect_with_status_0_and_closes() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn connection_counts_haproxys_disconnect_and_warns_only_of_an_abnormal_one() {
+    let (log, _guard) = capture();
+    let ((), metrics) = recorded(async |_| {
+        for (status, message) in [(0, "normal"), (2, "timeout")] {
+            let (result, ()) = with_agent(20, async |mut peer, _| {
+                peer.handshake().await;
+                peer.send(&spec::haproxy_disconnect(status, message)).await;
+                peer.disconnect().await;
+                peer.closed().await;
+            })
+            .await;
+            result.expect("a disconnect is the protocol");
+        }
+    })
+    .await;
+    let warnings = log.text().matches("HAProxy ends the connection").count();
+    assert_eq!(warnings, 1, "{}", log.text());
+    assert!(log.text().contains("timeout"), "{}", log.text());
+    for status in [0, 2] {
+        let series =
+            format!(r#"foulwaf_spoe_disconnects_total{{side="haproxy",status="{status}"}}"#);
+        assert_eq!(sample(&metrics, &series), Some(1.0), "{metrics}");
+    }
+    // The agent's answer to HAProxy's disconnect is not one of its own.
+    assert!(!metrics.contains(r#"side="agent""#), "{metrics}");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn connection_closes_quietly_when_the_stream_ends() {
     // Before any frame, after the handshake, and between two frames.
     let (result, ()) = with_agent(20, async |peer, _| drop(peer)).await;
@@ -573,6 +620,7 @@ async fn serve_broken(stream: Broken) -> io::Result<()> {
         stream,
         7,
         &Fake(sent),
+        &Arc::default(),
         NonZeroUsize::MIN,
         &CancellationToken::new(),
         BUDGET,
@@ -666,62 +714,73 @@ async fn pipelined_acks_come_back_out_of_order() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_request_does_not_close_the_connection() {
-    let (result, ()) = with_agent(20, async |mut peer, mut requests| {
-        peer.handshake().await;
+    let (result, metrics) = recorded(async |_| {
+        with_agent(20, async |mut peer, mut requests| {
+            peer.handshake().await;
 
-        // The runtime's failure.
-        peer.send(&coraza_req(1, 1, "")).await;
-        let (_, reply) = requests.recv().await.expect("submitted");
-        reply.send(Err(Failure::QueueFull)).expect("awaited");
-        assert_eq!(int(&peer.ack().await, "error"), Some(2001));
+            // The runtime's failure.
+            peer.send(&coraza_req(1, 1, "")).await;
+            let (_, reply) = requests.recv().await.expect("submitted");
+            reply.send(Err(Failure::QueueFull)).expect("awaited");
+            assert_eq!(int(&peer.ack().await, "error"), Some(2001));
 
-        // A job the runtime dropped.
-        peer.send(&coraza_req(2, 1, "")).await;
-        drop(requests.recv().await.expect("submitted"));
-        assert_eq!(int(&peer.ack().await, "error"), Some(2007));
+            // A job the runtime dropped.
+            peer.send(&coraza_req(2, 1, "")).await;
+            drop(requests.recv().await.expect("submitted"));
+            assert_eq!(int(&peer.ack().await, "error"), Some(2007));
 
-        // A NOTIFY that is not a request: never submitted.
-        peer.send(&spec::notify(
-            3,
-            1,
-            &[Spec {
-                name: "coraza-req",
-                args: vec![],
-            }],
-        ))
-        .await;
-        assert_eq!(int(&peer.ack().await, "error"), Some(2008));
+            // A NOTIFY that is not a request: never submitted.
+            peer.send(&spec::notify(
+                3,
+                1,
+                &[Spec {
+                    name: "coraza-req",
+                    args: vec![],
+                }],
+            ))
+            .await;
+            assert_eq!(int(&peer.ack().await, "error"), Some(2008));
 
-        // A NOTIFY the agent ignores: an ACK with no action.
-        peer.send(&spec::notify(
-            4,
-            1,
-            &[Spec {
-                name: "other",
-                args: vec![],
-            }],
-        ))
-        .await;
-        let ignored = peer.ack().await;
-        assert_eq!((ignored.stream_id, ignored.frame_id), (4, 1));
-        assert_eq!(ignored.vars, vec![]);
+            // A NOTIFY the agent ignores: an ACK with no action.
+            peer.send(&spec::notify(
+                4,
+                1,
+                &[Spec {
+                    name: "other",
+                    args: vec![],
+                }],
+            ))
+            .await;
+            let ignored = peer.ack().await;
+            assert_eq!((ignored.stream_id, ignored.frame_id), (4, 1));
+            assert_eq!(ignored.vars, vec![]);
 
-        // And the connection serves the next request.
-        peer.send(&coraza_req(5, 1, "")).await;
-        let (_, reply) = requests.recv().await.expect("submitted");
-        reply.send(Ok(Summary::default())).expect("awaited");
-        let verdict = peer.ack().await;
-        assert_eq!(verdict.stream_id, 5);
-        assert_eq!(int(&verdict, "error"), None);
-        assert!(requests.try_recv().is_err(), "only two reached the runtime");
+            // And the connection serves the next request.
+            peer.send(&coraza_req(5, 1, "")).await;
+            let (_, reply) = requests.recv().await.expect("submitted");
+            reply.send(Ok(Summary::default())).expect("awaited");
+            let verdict = peer.ack().await;
+            assert_eq!(verdict.stream_id, 5);
+            assert_eq!(int(&verdict, "error"), None);
+            assert!(requests.try_recv().is_err(), "only two reached the runtime");
+        })
+        .await
     })
     .await;
-    result.expect("closed by the peer");
+    result.0.expect("closed by the peer");
+    let bad = r#"foulwaf_errors_total{kind="bad_notify"}"#;
+    assert_eq!(sample(&metrics, bad), Some(1.0), "{metrics}");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn connection_stops_reading_at_the_in_flight_bound_and_resumes() {
-    let (result, ()) = with_agent(2, async |mut peer, mut requests| {
+    let load = Arc::new(Load::default());
+    let in_flight = async || {
+        let ((), metrics) = recorded(async |_| load.publish()).await;
+        sample(&metrics, "foulwaf_spoe_in_flight")
+    };
+    let shutdown = CancellationToken::new();
+    let script = async |mut peer: Peer, mut requests: UnboundedReceiver<Sent>| {
         peer.handshake().await;
         for stream in 1..=3 {
             peer.send(&coraza_req(stream, 1, "")).await;
@@ -730,6 +789,7 @@ async fn connection_stops_reading_at_the_in_flight_bound_and_resumes() {
         let (_, second) = requests.recv().await.expect("submitted");
         settle().await;
         assert_eq!(requests.try_recv().err(), Some(TryRecvError::Empty));
+        assert_eq!(in_flight().await, Some(2.0));
 
         // The first ACK frees a slot, and the third frame is read.
         first.send(Ok(Summary::default())).expect("awaited");
@@ -742,8 +802,9 @@ async fn connection_stops_reading_at_the_in_flight_bound_and_resumes() {
         assert_eq!(peer.ack().await.stream_id, 3);
         second.send(Ok(Summary::default())).expect("awaited");
         assert_eq!(peer.ack().await.stream_id, 2);
-    })
-    .await;
+        assert_eq!(in_flight().await, Some(0.0));
+    };
+    let (result, ()) = with_agent_counted(2, &shutdown, BUDGET, &load, script).await;
     result.expect("closed by the peer");
 }
 
@@ -773,6 +834,7 @@ fn connection_serve_is_send() {
         agent,
         0,
         &runtime,
+        &Arc::default(),
         NonZeroUsize::MIN,
         &CancellationToken::new(),
         BUDGET,
@@ -940,7 +1002,16 @@ async fn connection_dropped_aborts_the_requests_in_flight() {
     let runtime = Fake(sent);
     let mut peer = Peer { io };
     let shutdown = CancellationToken::new();
-    let serving = serve(agent, 7, &runtime, NonZeroUsize::MIN, &shutdown, BUDGET);
+    let load = Arc::default();
+    let serving = serve(
+        agent,
+        7,
+        &runtime,
+        &load,
+        NonZeroUsize::MIN,
+        &shutdown,
+        BUDGET,
+    );
     let script = async {
         peer.handshake().await;
         peer.send(&coraza_req(1, 1, "")).await;
@@ -960,13 +1031,16 @@ async fn connection_dropped_aborts_the_requests_in_flight() {
 }
 
 #[test]
-fn connection_reports_haproxys_reason_when_it_is_not_a_normal_end() {
+fn connection_reads_haproxys_status_and_message() {
     let reason = |bytes: &[u8]| haproxy_reason(&*spec::decode(bytes));
     assert_eq!(
         reason(&spec::haproxy_disconnect(2, "timeout")),
         Some((2, "timeout".to_owned()))
     );
-    assert_eq!(reason(&spec::haproxy_disconnect(0, "normal")), None);
+    assert_eq!(
+        reason(&spec::haproxy_disconnect(0, "normal")),
+        Some((0, "normal".to_owned()))
+    );
     assert_eq!(reason(&coraza_req(1, 1, "")), None);
 }
 
@@ -1143,7 +1217,17 @@ fn serving(
     let (sent, requests) = unbounded_channel();
     let shutdown = shutdown.clone();
     let serving = Box::pin(async move {
-        serve(agent, 7, &Fake(sent), NonZeroUsize::MIN, &shutdown, budget).await
+        let load = Arc::default();
+        serve(
+            agent,
+            7,
+            &Fake(sent),
+            &load,
+            NonZeroUsize::MIN,
+            &shutdown,
+            budget,
+        )
+        .await
     });
     (serving, Peer { io }, requests)
 }
@@ -1241,7 +1325,16 @@ async fn drain_is_cut_short_by_the_caller_dropping_the_connection() {
     let runtime = Fake(sent);
     let mut peer = Peer { io };
     let shutdown = CancellationToken::new();
-    let serving = serve(agent, 7, &runtime, NonZeroUsize::MIN, &shutdown, BUDGET);
+    let load = Arc::default();
+    let serving = serve(
+        agent,
+        7,
+        &runtime,
+        &load,
+        NonZeroUsize::MIN,
+        &shutdown,
+        BUDGET,
+    );
     let script = async {
         peer.handshake().await;
         peer.send(&coraza_req(1, 1, "")).await;

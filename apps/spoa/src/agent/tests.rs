@@ -11,6 +11,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::*;
 use crate::spec::{self, Data, FIN, Message as Spec, NOTIFY};
+use crate::telemetry::tests::{recorded, sample};
 use crate::testlog::capture;
 
 /// Long enough never to run out in a test that works, short enough to end a test that hangs.
@@ -120,6 +121,7 @@ impl Peer {
 struct Agent {
     addr: std::net::SocketAddr,
     requests: UnboundedReceiver<Sent>,
+    load: Arc<Load>,
     shutdown: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
@@ -131,9 +133,11 @@ impl Agent {
         let (sent, requests) = unbounded_channel();
         let shutdown = CancellationToken::new();
         let limit = NonZeroUsize::new(4).expect("one or more");
+        let load = Arc::new(Load::default());
         let task = tokio::spawn(run(
             listener,
             Arc::new(Fake(sent)),
+            Arc::clone(&load),
             limit,
             budget,
             shutdown.clone(),
@@ -141,6 +145,7 @@ impl Agent {
         Self {
             addr,
             requests,
+            load,
             shutdown,
             task,
         }
@@ -210,6 +215,44 @@ async fn shutdown_answers_what_is_in_flight_then_every_connection_says_goodbye()
         agent.task.await.expect("the loop does not panic");
     })
     .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_loop_counts_its_connections_what_is_in_flight_and_its_goodbyes() {
+    let (during, after) = recorded(async |metrics| {
+        within(async {
+            let mut agent = Agent::start(WAIT).await;
+            let mut busy = agent.connect().await;
+            let idle = agent.connect().await;
+            busy.notify(1).await;
+            let (_request, reply) = agent.request().await;
+            agent.load.publish();
+            let during = metrics.render();
+            agent.shutdown.cancel();
+            idle.goodbye().await;
+            reply.send(Ok(Summary::default())).expect("awaited");
+            spec::ack(&busy.frame().await);
+            busy.goodbye().await;
+            agent.task.await.expect("the loop does not panic");
+            agent.load.publish();
+            during
+        })
+        .await
+    })
+    .await;
+    assert_eq!(sample(&during, "foulwaf_spoe_connections"), Some(2.0));
+    assert_eq!(sample(&during, "foulwaf_spoe_in_flight"), Some(1.0));
+    for (series, value) in [
+        ("foulwaf_spoe_connections", 0.0),
+        ("foulwaf_spoe_connections_total", 2.0),
+        ("foulwaf_spoe_in_flight", 0.0),
+        (
+            r#"foulwaf_spoe_disconnects_total{side="agent",status="0"}"#,
+            2.0,
+        ),
+    ] {
+        assert_eq!(sample(&after, series), Some(value), "{series} in {after}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
