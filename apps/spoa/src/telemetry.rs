@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use metrics::{counter, describe_counter, describe_gauge, gauge};
+
+pub mod process;
 use spop::StatusCode;
 
 /// Who sent the DISCONNECT frame that ended a connection.

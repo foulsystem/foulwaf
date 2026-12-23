@@ -397,6 +397,24 @@ fn assert_samples(metrics: &str, samples: &[&str]) {
     }
 }
 
+/// D163: the async executor's gauges, and on Linux the process's.
+fn assert_process_metrics(metrics: &str) {
+    let process: &[&str] = if cfg!(target_os = "linux") {
+        &["process_threads ", "process_resident_memory_bytes "]
+    } else {
+        &[]
+    };
+    for name in ["foulwaf_executor_workers ", "foulwaf_executor_tasks "]
+        .iter()
+        .chain(process)
+    {
+        assert!(
+            metrics.lines().any(|line| line.starts_with(name)),
+            "{name} in {metrics}"
+        );
+    }
+}
+
 fn var<'a>(ack: &'a spec::Ack, name: &str) -> Option<&'a Value> {
     ack.vars
         .iter()
@@ -441,6 +459,7 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
             "foulwaf_spoe_in_flight 0",
         ],
     );
+    assert_process_metrics(&metrics);
     assert!(get(agent.metrics, "/nothing").is_some_and(|(status, _)| status == 404));
 
     // A scrape that accepts protobuf gets the latencies as native histograms (D160).
