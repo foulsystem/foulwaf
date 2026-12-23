@@ -289,7 +289,7 @@ fn base64(bytes: &[u8]) -> String {
             .iter()
             .enumerate()
             .fold(0_u32, |group, (index, byte)| {
-                group | u32::from(*byte) << (16 - 8 * index)
+                group + (u32::from(*byte) << (16 - 8 * index))
             });
         text.push(sextet(group, 18));
         text.push(sextet(group, 12));
