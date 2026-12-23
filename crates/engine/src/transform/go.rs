@@ -148,6 +148,26 @@ pub(crate) fn to_lower(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// `strings.ToLower(string(bytes))`: [`to_lower`] of the bytes read as Go reads them, each invalid *byte* as a
+/// `U+FFFD` (Go's `strings.Map` writes one per byte of an invalid sequence, where `String::from_utf8_lossy` writes one
+/// per sequence: `\xF0\x9F` is two). That is what a `ToLower` of Coraza's request values gives (the media types,
+/// parameters and charsets of a multipart body), and two names that differ only in their invalid bytes are the same
+/// when they have as many. The bytes themselves when no rune changes and all are valid.
+pub(crate) fn to_lower_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return match to_lower(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(bytes),
+            Cow::Owned(lower) => Cow::Owned(lower.into_bytes()),
+        };
+    }
+    let mut lower = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        lower.push_str(&to_lower(chunk.valid()));
+        lower.extend(chunk.invalid().iter().map(|_| '\u{FFFD}'));
+    }
+    Cow::Owned(lower.into_bytes())
+}
+
 /// A collection key as Coraza folds it (`coraza v3.9.0:internal/strings/strings.go:145-159`, `ToLower`; `d7a2a1da`):
 /// [`to_lower`] when it is valid UTF-8, its ASCII letters only otherwise, so different undecodable bytes stay apart.
 pub(crate) fn fold_key(key: &[u8]) -> Cow<'_, [u8]> {
@@ -253,6 +273,26 @@ mod tests {
     fn to_lower_takes_the_simple_mapping() {
         assert_eq!(to_lower("AbC-\u{c9}\u{130}\u{3a3}"), "abc-\u{e9}i\u{3c3}");
         assert!(matches!(to_lower("abc-\u{e9}"), Cow::Borrowed(_)));
+    }
+
+    /// Go's `strings.Map` writes a `U+FFFD` for each invalid byte; `from_utf8_lossy` writes one for a whole sequence.
+    #[test]
+    fn to_lower_bytes_replaces_each_invalid_byte() {
+        assert_eq!(
+            &*to_lower_bytes(b"N\xf0\x9f"),
+            "n\u{fffd}\u{fffd}".as_bytes()
+        );
+        assert_eq!(
+            &*to_lower_bytes(b"n\xff\xff"),
+            "n\u{fffd}\u{fffd}".as_bytes()
+        );
+        assert_eq!(&*to_lower_bytes(b"n\xf0"), "n\u{fffd}".as_bytes());
+        assert_eq!(
+            &*to_lower_bytes(b"\xc3\x89\xff"),
+            "\u{e9}\u{fffd}".as_bytes()
+        );
+        assert!(matches!(to_lower_bytes(b"abc"), Cow::Borrowed(_)));
+        assert!(matches!(to_lower_bytes(b""), Cow::Borrowed(_)));
     }
 
     /// `coraza v3.9.0:internal/strings/tolower_test.go` (`TestToLower`).

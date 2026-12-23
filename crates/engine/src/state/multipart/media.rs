@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::state::gostr::{trim_unicode, trim_unicode_start};
-use crate::transform::Transformation;
+use crate::transform::to_lower_bytes;
 
 /// A parsed media type.
 #[derive(Debug, PartialEq, Eq)]
@@ -206,7 +206,7 @@ fn decode_2231(value: &[u8]) -> Option<Vec<u8>> {
     let rest = rest.get(1..)?;
     let second = rest.iter().position(|&byte| byte == b'\'')?;
     let encoded = rest.get(second.saturating_add(1)..)?;
-    let lowered = Transformation::Lowercase.apply(charset).value;
+    let lowered = to_lower_bytes(charset);
     if !matches!(&*lowered, b"us-ascii" | b"utf-8") {
         return None;
     }
@@ -224,10 +224,8 @@ pub(super) fn parse(value: &[u8]) -> Result<Media, Error> {
         .position(|&byte| byte == b';')
         .unwrap_or(value.len());
     let base = value.get(..base_len).unwrap_or_default();
-    // Go lowers with the Unicode `strings.ToLower`, this one is ASCII (D8): `multİpart/…` parses as multipart
-    // there and not here. Unreachable through the engine: processor selection (`request.rs`) picks multipart by
-    // an ASCII prefix test, so a type that differs only in a non-ASCII letter never gets this far.
-    let lowered = Transformation::Lowercase.apply(base).value;
+    // Go's `strings.ToLower` is Unicode: `multİpart/…` is `multipart/…` to it, and to the processor selection.
+    let lowered = to_lower_bytes(base);
     let kind = trim_unicode(&lowered).to_vec();
     check_media_type_disposition(&kind)?;
 

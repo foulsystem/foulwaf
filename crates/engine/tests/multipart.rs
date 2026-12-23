@@ -103,6 +103,42 @@ fn ghsa_jw4w_a_multipart_mixed_body_is_read_as_multipart() {
     );
 }
 
+/// Go's `strings.ToLower` is Unicode: U+0130 lowers to `i`, so `multİpart` is `multipart` to Coraza, which reads the
+/// body as a form (`coraza v3.9.0:internal/corazawaf/transaction.go:477-482`).
+#[test]
+fn a_unicode_upper_case_content_type_is_lowered_as_go_lowers_it() {
+    assert_eq!(
+        matched(
+            "multİpart/form-data; boundary=B",
+            &one_part("form-data; name=\"q\"", SQLI)
+        ),
+        [FIELD_Q]
+    );
+}
+
+/// `isNestedMultipart` lowers the part's `Content-Type` as Go does (`multipart.go:483-488`, the `ToLower` at `:487`): a part that says it is
+/// `multİpart/mixed` with a boundary is nested multipart, a strict error.
+#[test]
+fn a_nested_multipart_content_type_is_lowered_as_go_lowers_it() {
+    let body = one_part(
+        "form-data; name=\"q\"\r\nContent-Type: multİpart/mixed; boundary=C",
+        SQLI,
+    );
+    assert_eq!(matched(FORM, &body), [STRICT, FIELD_Q]);
+}
+
+/// `isGoExtendedCharset` lowers the charset of a `filename*` as Go does: `us-ascİİ` is `us-ascii`, which Go's
+/// `mime.ParseMediaType` decodes, so the part is a file that Go reads as a field too (an empty value), and
+/// rule 200007 sees the charset as written.
+#[test]
+fn a_filename_star_charset_is_lowered_as_go_lowers_it() {
+    let body = one_part(
+        "form-data; name=\"q\"; filename=\"a.txt\"; filename*=\"us-ascİİ''\"",
+        SQLI,
+    );
+    assert_eq!(matched(FORM, &body), [STRICT, FIELD_Q, CHARSET]);
+}
+
 /// GHSA-q5vr-wvcf-w8cg: `filename*` without a plain `filename` is a field (`multipart.go:206-213`), and a strict
 /// error.
 #[test]

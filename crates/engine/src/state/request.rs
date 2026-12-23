@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use super::gostr::trim_unicode_start;
 use super::target::{QueryPairs, RequestTarget};
 use super::{Collections, Variable};
-use crate::transform::Transformation;
+use crate::transform::{fold_key, to_lower};
 
 impl<'a> Collections<'a> {
     /// `ProcessURI`: sets the request line variables from the method, the target and the protocol
@@ -70,8 +70,7 @@ impl<'a> Collections<'a> {
         let value = trim_space_and_tab(value);
         self.headers
             .push(&mut self.ids, Cow::Borrowed(name), Cow::Borrowed(value));
-        let lowered = Transformation::Lowercase.apply(name);
-        match &*lowered.value {
+        match &*fold_key(name) {
             b"content-type" if !self.content_type_seen => {
                 self.content_type_seen = true;
                 if let Some(processor) = body_processor(value) {
@@ -135,10 +134,12 @@ impl<'a> Collections<'a> {
 /// `REQBODY_PROCESSOR` for a `Content-Type` value, as `AddRequestHeader` picks it
 /// (`coraza v3.9.0:internal/corazawaf/transaction.go:477-482`): `TrimSpace(ToLower(value))` has the prefix of a form,
 /// of a `multipart/form-data` body or of a `multipart/mixed` one, which `net/http` reads as a form too. Only the start
-/// of the value is trimmed, because only the start can hide the prefix.
+/// of the value is trimmed, because only the start can hide the prefix. `ToLower` is Go's, so `U+0130` and the Kelvin
+/// sign fold to `i` and `k`, and an invalid byte becomes `U+FFFD` after the valid runes before it are lowered.
 fn body_processor(content_type: &[u8]) -> Option<&'static [u8]> {
-    let lowered = Transformation::Lowercase.apply(content_type).value;
-    let trimmed = trim_unicode_start(&lowered);
+    let text = String::from_utf8_lossy(content_type);
+    let lowered = to_lower(&text);
+    let trimmed = trim_unicode_start(lowered.as_bytes());
     if trimmed.starts_with(b"application/x-www-form-urlencoded") {
         Some(b"URLENCODED")
     } else if trimmed.starts_with(b"multipart/form-data") || trimmed.starts_with(b"multipart/mixed")

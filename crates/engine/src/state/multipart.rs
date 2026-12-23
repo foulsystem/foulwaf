@@ -115,12 +115,12 @@ fn is_cut_header(error: &NextError, cut: Cut) -> bool {
 /// `isNestedMultipart`: a part header says the part is a multipart body with a boundary.
 fn is_nested_multipart(key: &[u8], value: &[u8]) -> bool {
     use crate::state::gostr::trim_unicode;
-    use crate::transform::Transformation;
+    use crate::transform::to_lower_bytes;
 
     if !trim_unicode(key).eq_ignore_ascii_case(b"Content-Type") {
         return false;
     }
-    let lowered = Transformation::Lowercase.apply(value).value;
+    let lowered = to_lower_bytes(value);
     contains(&lowered, b"multipart/") && contains(&lowered, b"boundary")
 }
 

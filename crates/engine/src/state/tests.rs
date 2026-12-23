@@ -621,6 +621,42 @@ fn reqbody_processor_follows_the_first_content_type() {
     );
 }
 
+/// `AddRequestHeader` lowers the header name and the `Content-Type` value with Go's `strings.ToLower`, which maps
+/// `U+0130` to `i` and the Kelvin sign to `k`, and a value that is not UTF-8 keeps its valid runes lowered
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:451`, `:479`; state-core audit, finding 2).
+#[test]
+fn header_names_and_content_types_are_lowered_as_go_lowers() {
+    let processor = |value: &'static [u8]| {
+        let snap = Snapshot::new();
+        let mut c = Collections::new(&snap, &connection(), limit(1000));
+        c.add_header(b"Content-Type", value);
+        one(&c, Variable::ReqbodyProcessor)
+    };
+    assert_eq!(
+        processor("multİpart/form-data; boundary=x".as_bytes()),
+        "MULTIPART"
+    );
+    assert_eq!(
+        processor(b"appl\xc4\xb0cation/x-www-form-urlencoded\xff"),
+        "URLENCODED"
+    );
+    assert_eq!(processor(b"multipart/form-data\xff"), "MULTIPART");
+    assert_eq!(processor(b"multipart/form\xffdata"), "");
+
+    let snap = Snapshot::new();
+    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    c.add_header("Coo\u{212a}ie".as_bytes(), b"x=y");
+    assert_eq!(
+        select(&c, &target(Variable::RequestCookies), &[]),
+        [pair("x", "y")]
+    );
+    c.add_header(b"Coo\xc4kie", b"z=1");
+    assert_eq!(
+        select(&c, &target(Variable::RequestCookies), &[]),
+        [pair("x", "y")]
+    );
+}
+
 // --- selectors ---
 
 fn id_arguments() -> (Snapshot, Vec<Regex>) {
