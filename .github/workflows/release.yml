@@ -2,7 +2,8 @@ name: release
 
 # A release (D138), on a `v<version>` tag, which the organisation's rulesets let only the maintainer create and nobody
 # move: foulsystem/.github's release-rust.yml builds `just musl-build <target>` on a runner of each architecture (D49)
-# and publishes the GitHub release, archives with SBOMs, cosign signatures, build provenance and SHA256SUMS; then its
+# and publishes the GitHub release, archives with SBOMs, cosign signatures, build provenance and SHA256SUMS, and the
+# binary's debug info, `foulwaf-<tag>-<target>.debug.tar.gz`, which `just musl` splits off (D195); then its
 # build-image.yml builds ghcr.io/foulsystem/foulwaf:<tag> from those binaries, signs, attests and scans it. A pull
 # request that changes what a release builds runs both without publishing.
 on:
@@ -35,6 +36,8 @@ jobs:
       recipe: musl-build
       # The CRS (third_party/), which the runtime embeds.
       submodules: "true"
+      # foulwaf-spoa.debug, beside the binary in target/musl/<target> (D195).
+      debug-info: true
       publish: ${{ github.event_name == 'push' }}
       # Set, it blocks the builds' egress to release-rust.yml's own endpoints and these: Alpine's packages, which the
       # musl build adds, and Docker Hub, the fallback of the mirrors of the build's Rust image.
