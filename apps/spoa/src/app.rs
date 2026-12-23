@@ -3,17 +3,18 @@
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
-use foulwaf_runtime::{ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Runtime};
+use foulwaf_runtime::{ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, Runtime};
 use foulwaf_spoa::agent;
 use foulwaf_spoa::ops::{Exposition, Limits, Ops};
 use metrics_exporter_prometheus::{
     Matcher, NativeHistogramConfig, PrometheusBuilder, PrometheusHandle,
 };
+use metrics_util::MetricKindMask;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
@@ -39,6 +40,11 @@ const MAX_BUCKETS: u32 = 160;
 /// The width of a native histogram's zero bucket, `client_golang`'s `DefNativeHistogramZeroThreshold`, 2^-128
 /// (`histogram.go:278`).
 const ZERO_THRESHOLD: f64 = 2.938_735_877_055_719e-39;
+
+/// How long the exporter keeps a gauge that no render saw set again (D161): not at all. Every gauge is set before each
+/// render, so a gauge a render finds as the previous one left it is one nothing publishes any more, as the
+/// `foulwaf_ruleset_info` of a replaced program.
+const GAUGE_IDLE_TIMEOUT: Duration = Duration::ZERO;
 
 /// `--check` (D83): loads and compiles the config as a start would, and says what it found. Warnings go to `err`
 /// and the verdict to `out`.
@@ -93,7 +99,8 @@ pub(crate) fn run(path: &Path) -> anyhow::Result<()> {
     result
 }
 
-/// The exporter behind `/metrics`: the buckets coraza-spoa sets (D32), and the latencies as native histograms (D160).
+/// The exporter behind `/metrics`: the buckets coraza-spoa sets (D32), the latencies as native histograms (D160), and
+/// the gauges no render saw set pruned (D161).
 fn exporter() -> anyhow::Result<PrometheusBuilder> {
     let native = NativeHistogramConfig::new(BUCKET_FACTOR, MAX_BUCKETS, ZERO_THRESHOLD)
         .map_err(|reason| anyhow!("invalid native histogram config: {reason}"))?;
@@ -102,7 +109,8 @@ fn exporter() -> anyhow::Result<PrometheusBuilder> {
             Matcher::Full("foulwaf_inbound_anomaly_score".to_owned()),
             &ANOMALY_SCORE_BUCKETS,
         )?
-        .set_native_histogram_for_metric(Matcher::Suffix(LATENCY.to_owned()), native))
+        .set_native_histogram_for_metric(Matcher::Suffix(LATENCY.to_owned()), native)
+        .idle_timeout(MetricKindMask::GAUGE, Some(GAUGE_IDLE_TIMEOUT)))
 }
 
 /// Installs [`exporter`]'s recorder, and starts the task that keeps it tidy.
@@ -122,25 +130,57 @@ fn install_metrics() -> anyhow::Result<PrometheusHandle> {
 }
 
 /// The endpoint of `metrics.bind` (D84); `/readyz` follows `ready`. The recorder goes in first, so that the runtime's
-/// descriptions and first counts reach it.
-async fn start_ops(bind: SocketAddr, ready: &Arc<AtomicBool>) -> anyhow::Result<Ops> {
-    let handle = install_metrics()?;
+/// descriptions and first counts reach it; the runtime's gauges join the scrape once it has started.
+async fn start_ops(
+    bind: SocketAddr,
+    ready: &Arc<AtomicBool>,
+) -> anyhow::Result<(Ops, Arc<Scrape>)> {
+    let scrape = Arc::new(Scrape::new(install_metrics()?));
+    let rendered = Arc::clone(&scrape);
     let ops = Ops::start(
         bind,
         Arc::clone(ready),
-        move |exposition| render(&handle, exposition),
+        move |exposition| rendered.render(exposition),
         Limits::default(),
     )
     .await?;
     tracing::info!(addr = %ops.addr(), "metrics endpoint listening");
-    Ok(ops)
+    Ok((ops, scrape))
 }
 
-/// What `/metrics` answers in `exposition`.
-fn render(handle: &PrometheusHandle, exposition: Exposition) -> Vec<u8> {
-    match exposition {
-        Exposition::Text => handle.render().into_bytes(),
-        Exposition::Protobuf => handle.render_protobuf(),
+/// What `/metrics` renders: the gauges, set again, then the exposition (D161). One scrape at a time, so that no render
+/// prunes a gauge another scrape has set and not rendered yet.
+struct Scrape {
+    handle: PrometheusHandle,
+    gauges: OnceLock<Gauges>,
+    serial: Mutex<()>,
+}
+
+impl Scrape {
+    fn new(handle: PrometheusHandle) -> Self {
+        Self {
+            handle,
+            gauges: OnceLock::new(),
+            serial: Mutex::new(()),
+        }
+    }
+
+    /// Adds the runtime's gauges to every later scrape.
+    fn attach(&self, gauges: Gauges) {
+        // Set once, by `serve`.
+        let _ = self.gauges.set(gauges);
+    }
+
+    /// What `/metrics` answers in `exposition`.
+    fn render(&self, exposition: Exposition) -> Vec<u8> {
+        let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(gauges) = self.gauges.get() {
+            gauges.publish();
+        }
+        match exposition {
+            Exposition::Text => self.handle.render().into_bytes(),
+            Exposition::Protobuf => self.handle.render_protobuf(),
+        }
     }
 }
 
@@ -227,12 +267,18 @@ async fn serve(file: ConfigFile, addr: SocketAddr) -> anyhow::Result<()> {
     let config = file.config();
     let (max_in_flight, metrics_bind) = (config.max_in_flight, config.metrics_bind);
     let budget = agent::drain_budget(config);
-    let ops = match metrics_bind {
-        Some(bind) => Some(start_ops(bind, &ready).await?),
-        None => None,
+    let (ops, scrape) = match metrics_bind {
+        Some(bind) => {
+            let (ops, scrape) = start_ops(bind, &ready).await?;
+            (Some(ops), Some(scrape))
+        }
+        None => (None, None),
     };
 
     let runtime = Arc::new(Runtime::start(file)?);
+    if let Some(scrape) = scrape {
+        scrape.attach(runtime.gauges());
+    }
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;

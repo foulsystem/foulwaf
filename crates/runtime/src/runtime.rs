@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
@@ -15,7 +15,7 @@ use crate::config::{AuditTarget, Bind, Config, ConfigFile};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::request::{self, Failure, Request};
-use crate::telemetry::{self, Counters, ReloadResult, Stats};
+use crate::telemetry::{self, Counters, ReloadResult, Sizes, Stats};
 
 /// Why the runtime did not start.
 #[derive(Debug, thiserror::Error)]
@@ -122,6 +122,7 @@ impl State {
         {
             return Ok(self.unchanged(&current));
         }
+        let started = Instant::now();
         let built = ConfigFile::read(current.file.path())
             .map_err(LoadError::from)
             .and_then(|file| loader::load(&file).map(|loaded| (file, loaded)));
@@ -132,18 +133,13 @@ impl State {
                 return Err(error);
             }
         };
+        telemetry::ruleset_load(started.elapsed());
         let sha256 = loaded.hash;
         // The check above could not read an input, or the inputs changed and changed back before the load.
         if sha256 == current.loaded.hash {
             return Ok(self.unchanged(&current));
         }
         let restart_required = self.startup.differences(&Startup::of(file.config()));
-        for application in &current.loaded.applications {
-            telemetry::ruleset_info(&application.name, &current.loaded.hex, false);
-        }
-        for application in &loaded.applications {
-            telemetry::ruleset_info(&application.name, &loaded.hex, true);
-        }
         loaded.warnings.iter().for_each(Warning::log);
         if !restart_required.is_empty() {
             tracing::warn!(keys = ?restart_required, "these settings changed and need a restart; the old values stay");
@@ -242,13 +238,12 @@ impl Runtime {
         evaluator: &Arc<Evaluator>,
     ) -> Result<Self, StartError> {
         telemetry::describe();
+        let started = Instant::now();
         let loaded = loader::load(&file)?;
+        telemetry::ruleset_load(started.elapsed());
         let config = file.config();
         loaded.warnings.iter().for_each(Warning::log);
         let counters = Arc::new(Counters::default());
-        for application in &loaded.applications {
-            telemetry::ruleset_info(&application.name, &loaded.hex, true);
-        }
         tracing::info!(sha256 = %loaded.hash, applications = loaded.applications.len(), "programs loaded");
 
         let queue_size = config.queue_size.get();
@@ -379,6 +374,34 @@ impl Runtime {
     #[must_use]
     pub fn stats(&self) -> Stats {
         self.state.counters.stats()
+    }
+
+    /// What sets the runtime's gauges. It outlives the runtime, whose threads it does not hold.
+    #[must_use]
+    pub fn gauges(&self) -> Gauges {
+        Gauges {
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+/// Sets the runtime's gauges (D161): the version, the pool's size and use, and the active programs. The runtime sets
+/// no gauge itself; an app calls [`publish`](Self::publish) before each scrape, so that an exporter that prunes the
+/// gauges a scrape did not see set drops the `foulwaf_ruleset_info` of a replaced program.
+#[derive(Clone, Debug)]
+pub struct Gauges {
+    state: Arc<State>,
+}
+
+impl Gauges {
+    /// Sets every gauge to its value now.
+    pub fn publish(&self) {
+        let sizes = Sizes {
+            workers: self.state.startup.workers,
+            queue_capacity: self.state.startup.queue_size,
+        };
+        let active = self.state.active.load();
+        telemetry::publish(sizes, &self.state.counters, &active.loaded);
     }
 }
 

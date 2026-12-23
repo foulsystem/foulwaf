@@ -460,6 +460,15 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
         metrics.contains("foulwaf_reload_total{result=\"reloaded\"} 1"),
         "{metrics}"
     );
+    // D161: the replaced program's `ruleset_info` is gone, not left at 0.
+    let infos = metrics
+        .lines()
+        .filter(|line| line.starts_with("foulwaf_ruleset_info{"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(infos.as_slice(), [info] if info.ends_with(" 1")),
+        "{infos:?}"
+    );
 
     // SIGTERM. A client that has connected and said nothing holds the drain open until its budget (60s + 2s), far
     // past what the test waits: `/readyz` is seen at 503 while the agent is still up, whatever the machine. It

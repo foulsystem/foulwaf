@@ -1,6 +1,9 @@
 //! Metrics (D32): coraza-spoa's names and labels under the `foulwaf_` prefix, recorded through the `metrics` facade.
 //! Only an app installs an exporter. The counters of [`Stats`] are bumped beside them, so that a test or an
 //! in-process embedding reads them without one.
+//!
+//! Counters and histograms are recorded as things happen; gauges only by [`publish`], which an app calls before each
+//! scrape (D161).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -11,6 +14,7 @@ use metrics::{
     Unit, counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram,
 };
 
+use crate::loader::{Loaded, Warning};
 use crate::request::{Evaluation, Failure, Summary};
 
 /// The buckets of `foulwaf_inbound_anomaly_score`, coraza-spoa's (`internal/metrics.go:44`). The exporter is the
@@ -63,6 +67,7 @@ pub(crate) struct Counters {
     reload_unchanged: AtomicU64,
     reload_failed: AtomicU64,
     queue_depth: AtomicUsize,
+    busy: AtomicUsize,
 }
 
 fn bump(atomic: &AtomicU64) {
@@ -164,28 +169,82 @@ impl Counters {
     }
 
     pub(crate) fn queued(&self) {
-        let depth = self
-            .queue_depth
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1);
-        set_depth(depth);
+        self.queue_depth.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn dequeued(&self) {
-        let depth = self
-            .queue_depth
-            .fetch_sub(1, Ordering::Relaxed)
-            .saturating_sub(1);
-        set_depth(depth);
+        self.queue_depth.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Counts a worker busy until the guard drops, a panic included.
+    pub(crate) fn busy(&self) -> Busy<'_> {
+        self.busy.fetch_add(1, Ordering::Relaxed);
+        Busy(&self.busy)
     }
 }
 
+/// A worker counted in `foulwaf_workers_busy`, until it drops.
+pub(crate) struct Busy<'a>(&'a AtomicUsize);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The time a job of `application` waited in the queue, whatever became of it.
+pub(crate) fn queue_wait(application: &Arc<str>, waited: Duration) {
+    histogram!("foulwaf_queue_wait_seconds", "application" => Arc::clone(application))
+        .record(waited.as_secs_f64());
+}
+
+/// The time a load that compiled every application took, from the read of the config.
+pub(crate) fn ruleset_load(took: Duration) {
+    histogram!("foulwaf_ruleset_load_seconds").record(took.as_secs_f64());
+}
+
+/// The sizes the pool started with: they need a restart to change.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sizes {
+    pub(crate) workers: usize,
+    pub(crate) queue_capacity: usize,
+}
+
+/// Sets every gauge (D161): the build, the pool and the programs of `loaded`, the active ones. A gauge this does not
+/// set again, as the `ruleset_info` of a replaced program, is one the exporter prunes at its next scrape.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "a gauge; a queue depth is far below 2^52"
+    reason = "gauges; a count of threads, slots or rules is far below 2^52"
 )]
-fn set_depth(depth: usize) {
-    gauge!("foulwaf_queue_depth").set(depth as f64);
+pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
+    gauge!("foulwaf_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
+    gauge!("foulwaf_workers").set(sizes.workers as f64);
+    gauge!("foulwaf_queue_capacity").set(sizes.queue_capacity as f64);
+    gauge!("foulwaf_queue_depth").set(counters.queue_depth.load(Ordering::Relaxed) as f64);
+    gauge!("foulwaf_workers_busy").set(counters.busy.load(Ordering::Relaxed) as f64);
+    for application in &loaded.applications {
+        let name = &application.name;
+        gauge!(
+            "foulwaf_ruleset_info",
+            "application" => Arc::clone(name),
+            "sha256" => Arc::clone(&loaded.hex),
+        )
+        .set(1.0);
+        gauge!("foulwaf_rules", "application" => Arc::clone(name))
+            .set(application.program.request_ops() as f64);
+        let deferred: usize = loaded
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                Warning::PhasesNotEvaluated {
+                    application: of,
+                    rules,
+                } if **of == **name => Some(rules.len()),
+                _ => None,
+            })
+            .sum();
+        gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(deferred as f64);
+    }
 }
 
 /// The `result` label of `reload_total`.
@@ -297,18 +356,6 @@ fn severity(rule: &MatchedRule) -> &'static str {
     }
 }
 
-/// Sets `foulwaf_ruleset_info{application,sha256}` to `1` for the programs now active, and to `0` for the ones a
-/// reload replaced (D31, D32). A replaced hash's series stays at `0` (the `metrics` facade has no remove), so the
-/// series count grows with each reload until the process restarts; an exporter that prunes idle series trims it.
-pub(crate) fn ruleset_info(application: &str, sha256: &str, active: bool) {
-    gauge!(
-        "foulwaf_ruleset_info",
-        "application" => application.to_owned(),
-        "sha256" => sha256.to_owned(),
-    )
-    .set(if active { 1.0 } else { 0.0 });
-}
-
 /// Describes every metric, once, for an exporter that prints help text. Calling it twice is harmless.
 pub(crate) fn describe() {
     describe_counter!(
@@ -337,9 +384,34 @@ pub(crate) fn describe() {
         Unit::Seconds,
         "Engine time per phase."
     );
+    describe_histogram!(
+        "foulwaf_queue_wait_seconds",
+        Unit::Seconds,
+        "Time a job waited in the queue for an evaluation thread."
+    );
+    describe_histogram!(
+        "foulwaf_ruleset_load_seconds",
+        Unit::Seconds,
+        "Time a load that compiled every application took, at the start and at each reload that changed them."
+    );
     describe_gauge!(
         "foulwaf_ruleset_info",
-        "The program active for an application: 1 for the current hash, 0 for a replaced one."
+        "The program active for an application, by content hash: always 1, and gone once replaced."
+    );
+    describe_gauge!(
+        "foulwaf_rules",
+        "Rules of the active program that inspect a request: phases 1 and 2, a chain counting once."
+    );
+    describe_gauge!(
+        "foulwaf_ruleset_warnings",
+        "Rules of the active program that are compiled and never run: phases 3 and 4."
+    );
+    describe_gauge!("foulwaf_build_info", "The version of foulwaf: always 1.");
+    describe_gauge!("foulwaf_workers", "Evaluation threads.");
+    describe_gauge!("foulwaf_workers_busy", "Evaluation threads handling a job.");
+    describe_gauge!(
+        "foulwaf_queue_capacity",
+        "Jobs the queue holds before it rejects a request."
     );
     describe_gauge!(
         "foulwaf_queue_depth",
@@ -475,6 +547,22 @@ mod tests {
                 "foulwaf_handle_spoe_duration_seconds{application=\"main\",phase=\"request\",result=\"error\"}"
             ]
         );
+    }
+
+    /// `foulwaf_queue_depth` and `foulwaf_workers_busy` read what the pool counts (D161).
+    #[test]
+    fn the_depth_and_the_busy_workers_follow_the_pool() {
+        let counters = Counters::default();
+        let depth = || counters.queue_depth.load(Ordering::Relaxed);
+        let busy = || counters.busy.load(Ordering::Relaxed);
+        counters.queued();
+        counters.queued();
+        counters.dequeued();
+        assert_eq!(depth(), 1);
+        let guard = counters.busy();
+        assert_eq!(busy(), 1);
+        drop(guard);
+        assert_eq!(busy(), 0);
     }
 
     /// Suspicious is an allowed request with a score above 0 that the engine would not have denied.

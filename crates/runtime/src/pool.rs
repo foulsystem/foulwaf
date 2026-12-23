@@ -158,6 +158,7 @@ impl Worker {
             };
             let Ok(job) = job else { return };
             self.counters.dequeued();
+            let _busy = self.counters.busy();
             self.handle(job);
         }
     }
@@ -171,6 +172,7 @@ impl Worker {
             reply,
         } = job;
         let waited = arrived.elapsed();
+        telemetry::queue_wait(&selected.application, waited);
         let answer = if waited > timeout {
             let failure = Failure::Expired;
             self.counters

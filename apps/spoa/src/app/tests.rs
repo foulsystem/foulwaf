@@ -239,12 +239,89 @@ fn metrics_answers_each_exposition_in_its_own_format() {
     metrics::with_local_recorder(&recorder, || {
         metrics::counter!("foulwaf_requests_total").increment(1);
     });
+    let scrape = Scrape::new(handle.clone());
     assert_eq!(
-        render(&handle, Exposition::Text),
+        scrape.render(Exposition::Text),
         handle.render().into_bytes()
     );
     assert_eq!(
-        render(&handle, Exposition::Protobuf),
+        scrape.render(Exposition::Protobuf),
         handle.render_protobuf()
     );
+}
+
+/// The text scrapes of a runtime's gauges through `exporter`'s recorder, the first before and the second after `change`.
+fn scraped_around(change: impl FnOnce(&Path, &Runtime)) -> (String, String) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = write_config(&dir, "", &one_application());
+    let runtime = Runtime::start(ConfigFile::read(&path).expect("valid")).expect("compiles");
+    let recorder = exporter().expect("a valid exporter").build_recorder();
+    let scrape = Scrape::new(recorder.handle());
+    scrape.attach(runtime.gauges());
+    let text = |scrape: &Scrape| {
+        let body = metrics::with_local_recorder(&recorder, || scrape.render(Exposition::Text));
+        String::from_utf8(body).expect("UTF-8")
+    };
+    let before = text(&scrape);
+    change(&path, &runtime);
+    // The exporter prunes a gauge left as it was for longer than its idle timeout: any time at all.
+    std::thread::sleep(Duration::from_millis(5));
+    (before, text(&scrape))
+}
+
+/// The `foulwaf_ruleset_info` series of `text`.
+fn ruleset_info(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.starts_with("foulwaf_ruleset_info{"))
+        .collect()
+}
+
+/// D161: the `ruleset_info` of a replaced program is gone from the next scrape, not left at 0.
+#[test]
+fn a_scrape_after_a_reload_shows_only_the_new_program() {
+    let mut hashes = Vec::new();
+    let (before, after) = scraped_around(|path, runtime| {
+        hashes.push(runtime.sha256().to_string());
+        let changed = format!(
+            "{}\n# changed",
+            std::fs::read_to_string(path).expect("reads")
+        );
+        std::fs::write(path, changed).expect("writes");
+        let outcome = runtime.reload().expect("compiles");
+        assert!(outcome.changed);
+        hashes.push(outcome.sha256.to_string());
+    });
+    let [old, new] = hashes.as_slice() else {
+        panic!("two hashes, not {hashes:?}");
+    };
+    let series = |sha256: &str| {
+        format!("foulwaf_ruleset_info{{application=\"main\",sha256=\"{sha256}\"}} 1")
+    };
+    assert_eq!(ruleset_info(&before), [series(old)]);
+    assert_eq!(ruleset_info(&after), [series(new)]);
+}
+
+/// The gauges a scrape sets again stay, whatever the time since the last one.
+#[test]
+fn a_scrape_keeps_every_gauge_still_published() {
+    let (before, after) = scraped_around(|_, _| {});
+    let gauges = |text: &str| {
+        text.lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+            .map(|line| line.split(' ').next().unwrap_or(line).to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(gauges(&before), gauges(&after));
+    let version = env!("CARGO_PKG_VERSION");
+    for series in [
+        format!("foulwaf_build_info{{version=\"{version}\"}} 1"),
+        "foulwaf_workers ".to_owned(),
+        "foulwaf_workers_busy 0".to_owned(),
+        "foulwaf_queue_capacity 1024".to_owned(),
+        "foulwaf_queue_depth 0".to_owned(),
+        "foulwaf_rules{application=\"main\"} 1".to_owned(),
+        "foulwaf_ruleset_warnings{application=\"main\"} 0".to_owned(),
+    ] {
+        assert!(after.contains(&series), "{series} in {after}");
+    }
 }
