@@ -32,6 +32,9 @@ oneshot.workspace = true
 hyper = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+# D160: the tests record into the exporter's recorder and decode its protobuf exposition.
+metrics.workspace = true
+prost.workspace = true
 
 # D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.
 [target.'cfg(target_env = "musl")'.dependencies]

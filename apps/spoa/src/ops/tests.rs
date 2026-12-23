@@ -20,11 +20,38 @@ const LAX: Limits = Limits {
 
 const METRICS: &str = "metric 1\n";
 
+/// Stands in for the protobuf exposition: the endpoint passes the bytes through.
+const PROTOBUF_METRICS: &[u8] = b"\x00\xffprotobuf";
+
+/// What the tests' `render` returns in `exposition`.
+fn rendered(exposition: Exposition) -> Vec<u8> {
+    match exposition {
+        Exposition::Text => METRICS.as_bytes().to_vec(),
+        Exposition::Protobuf => PROTOBUF_METRICS.to_vec(),
+    }
+}
+
+/// What a Prometheus 3.16 that scrapes native histograms sends (`v3.16.0:scrape/scrape.go:794-810`).
+const PROMETHEUS_ACCEPT: &str = "application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;\
+    encoding=delimited;q=0.6,application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.5,\
+    application/openmetrics-text;version=0.0.1;q=0.4,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.3,\
+    text/plain;version=0.0.4;q=0.2,*/*;q=0.1";
+
 // ----------------------------------------------------------------------------------------------------- route
 
 fn answer(method: &Method, path: &str, ready: bool) -> (StatusCode, String) {
-    let answer = route(method, Version::HTTP_11, path, ready, || METRICS.to_owned());
-    (answer.status, answer.body)
+    let answer = route(
+        method,
+        Version::HTTP_11,
+        path,
+        ready,
+        Exposition::Text,
+        rendered,
+    );
+    (
+        answer.status,
+        String::from_utf8(answer.body).expect("UTF-8"),
+    )
 }
 
 #[test]
@@ -50,22 +77,96 @@ fn readyz_follows_the_flag() {
 }
 
 #[test]
-fn metrics_answers_what_render_returns_with_the_prometheus_content_type() {
-    let metrics = route(&Method::GET, Version::HTTP_11, "/metrics", false, || {
-        METRICS.to_owned()
-    });
-    assert_eq!(metrics.status, StatusCode::OK);
-    assert_eq!(metrics.body, METRICS);
-    assert_eq!(metrics.content_type, PROMETHEUS);
+fn metrics_answers_what_render_returns_in_each_exposition_with_its_content_type() {
+    let metrics = |exposition| {
+        route(
+            &Method::GET,
+            Version::HTTP_11,
+            "/metrics",
+            false,
+            exposition,
+            rendered,
+        )
+    };
+    let text = metrics(Exposition::Text);
+    assert_eq!(text.status, StatusCode::OK);
+    assert_eq!(text.body, METRICS.as_bytes());
+    assert_eq!(text.content_type, PROMETHEUS);
+    let protobuf = metrics(Exposition::Protobuf);
+    assert_eq!(protobuf.status, StatusCode::OK);
+    assert_eq!(protobuf.body, PROTOBUF_METRICS);
+    assert_eq!(protobuf.content_type, PROTOBUF);
 }
 
 #[test]
 fn only_metrics_renders() {
     for path in ["/healthz", "/readyz", "/nothing"] {
-        route(&Method::GET, Version::HTTP_11, path, true, || {
-            panic!("`{path}` renders nothing")
-        });
+        route(
+            &Method::GET,
+            Version::HTTP_11,
+            path,
+            true,
+            Exposition::Protobuf,
+            |_| panic!("`{path}` renders nothing"),
+        );
     }
+}
+
+// ------------------------------------------------------------------------------------------------- negotiate
+
+#[test]
+fn the_accept_header_of_a_prometheus_that_scrapes_native_histograms_gets_protobuf() {
+    assert_eq!(
+        Exposition::negotiate(PROMETHEUS_ACCEPT.as_bytes()),
+        Exposition::Protobuf
+    );
+    assert_eq!(
+        Exposition::negotiate(PROTOBUF.as_bytes()),
+        Exposition::Protobuf
+    );
+    for accept in [
+        "application/vnd.google.protobuf",
+        "APPLICATION/VND.GOOGLE.PROTOBUF; Proto=\"io.prometheus.client.MetricFamily\"; q=1",
+        "text/plain, application/vnd.google.protobuf;encoding=delimited;q=0.001",
+        "application/vnd.google.protobuf;charset=x",
+    ] {
+        assert_eq!(
+            Exposition::negotiate(accept.as_bytes()),
+            Exposition::Protobuf,
+            "{accept}"
+        );
+    }
+}
+
+#[test]
+fn any_other_accept_header_gets_text() {
+    for accept in [
+        "",
+        "*/*",
+        "text/plain;version=0.0.4",
+        "application/openmetrics-text;version=1.0.0",
+        // Prometheus without native histograms (`v3.16.0:config/config.go:68-72` without the protobuf).
+        "application/openmetrics-text;version=1.0.0;q=0.5,text/plain;version=0.0.4;q=0.4,*/*;q=0.3",
+        "application/vnd.google.protobuf;q=0",
+        "application/vnd.google.protobuf;q=0.000",
+        "application/vnd.google.protobuf;q=x",
+        "application/vnd.google.protobuf;encoding=text",
+        "application/vnd.google.protobuf;encoding=compact-text",
+        "application/vnd.google.protobuf;proto=io.prometheus.client.Other",
+        "application/vnd.google.protobuf-x",
+        "x-application/vnd.google.protobuf",
+    ] {
+        assert_eq!(
+            Exposition::negotiate(accept.as_bytes()),
+            Exposition::Text,
+            "{accept}"
+        );
+    }
+    assert_eq!(
+        Exposition::negotiate(b"application/vnd.google.protobuf\xff"),
+        Exposition::Text,
+        "not UTF-8"
+    );
 }
 
 #[test]
@@ -104,12 +205,26 @@ fn a_method_other_than_get_and_head_is_405_on_every_path() {
 fn a_version_older_than_http_1_1_is_505_before_anything_else() {
     for version in [Version::HTTP_09, Version::HTTP_10] {
         for method in [Method::GET, Method::POST] {
-            let answer = route(&method, version, "/healthz", true, String::new);
+            let answer = route(
+                &method,
+                version,
+                "/healthz",
+                true,
+                Exposition::Text,
+                rendered,
+            );
             assert_eq!(answer.status, StatusCode::HTTP_VERSION_NOT_SUPPORTED);
         }
     }
     for version in [Version::HTTP_11, Version::HTTP_2, Version::HTTP_3] {
-        let answer = route(&Method::GET, version, "/healthz", true, String::new);
+        let answer = route(
+            &Method::GET,
+            version,
+            "/healthz",
+            true,
+            Exposition::Text,
+            rendered,
+        );
         assert_eq!(answer.status, StatusCode::OK, "{version:?}");
     }
 }
@@ -122,7 +237,7 @@ async fn started(limits: Limits) -> (Ops, Arc<AtomicBool>) {
     let ops = Ops::start(
         (Ipv4Addr::LOCALHOST, 0).into(),
         Arc::clone(&ready),
-        || METRICS.to_owned(),
+        rendered,
         limits,
     )
     .await
@@ -200,6 +315,37 @@ async fn the_endpoint_says_what_a_scrape_is() {
         head.contains(&format!("content-type: {PROMETHEUS}")),
         "{head}"
     );
+    ops.stop().await;
+}
+
+#[tokio::test]
+async fn the_endpoint_serves_protobuf_to_a_scrape_that_accepts_it() {
+    let (ops, _) = started(LAX).await;
+    // The header may come in several lines: any of them asking for protobuf is enough.
+    let request = format!(
+        "GET /metrics HTTP/1.1\r\nHost: test\r\nAccept: text/plain\r\nAccept: {PROMETHEUS_ACCEPT}\r\n\
+         Connection: close\r\n\r\n"
+    );
+    let mut stream = connect(ops.addr()).await;
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("sends the request");
+    let mut bytes = Vec::new();
+    timeout(WAIT, stream.read_to_end(&mut bytes))
+        .await
+        .expect("the server closes the connection")
+        .expect("reads the answer");
+    let end = bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a head");
+    let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+    assert!(
+        head.contains(&format!("content-type: {}", PROTOBUF.to_ascii_lowercase())),
+        "{head}"
+    );
+    assert_eq!(&bytes[end + 4..], PROTOBUF_METRICS);
     ops.stop().await;
 }
 
@@ -422,7 +568,7 @@ async fn dropping_the_endpoint_stops_it_and_ends_the_connections() {
 async fn an_address_in_use_is_an_error_naming_it() {
     let (ops, _) = started(LAX).await;
     let taken = ops.addr();
-    let error = Ops::start(taken, Arc::new(AtomicBool::new(true)), String::new, LAX)
+    let error = Ops::start(taken, Arc::new(AtomicBool::new(true)), rendered, LAX)
         .await
         .expect_err("in use");
     let message = error.to_string();

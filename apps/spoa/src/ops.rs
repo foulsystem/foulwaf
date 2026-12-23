@@ -6,7 +6,8 @@
 //! `ReadHeaderTimeout` 5 s, `WriteTimeout` 10 s, `IdleTimeout` 60 s), as far as hyper has the knobs: a header read
 //! timeout, and, for what it has no timeout for (a write, an idle connection, an HTTP/2 preface), one lifetime for
 //! the whole connection. A scrape renders the metrics through a closure, which keeps the endpoint free of the global
-//! recorder.
+//! recorder, in the format its `Accept` header asks for: protobuf, which carries the native histograms, or text
+//! (D160).
 
 use std::convert::Infallible;
 use std::io;
@@ -18,7 +19,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
-use hyper::header::{ALLOW, CONTENT_TYPE, HeaderValue};
+use hyper::header::{ACCEPT, ALLOW, CONTENT_TYPE, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -35,6 +36,73 @@ const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The content type of a Prometheus scrape, text format 0.0.4.
 const PROMETHEUS: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+/// The media type of a Prometheus protobuf scrape, without its parameters.
+const PROTOBUF_TYPE: &str = "application/vnd.google.protobuf";
+
+/// The content type of a Prometheus protobuf scrape: length-delimited `MetricFamily` messages, the one protobuf
+/// encoding Prometheus asks for (`v3.16.0:config/config.go:597`).
+const PROTOBUF: &str =
+    "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited";
+
+/// The exposition formats `/metrics` serves (D160).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exposition {
+    /// The text format 0.0.4: every metric but the native histograms, which it cannot carry.
+    Text,
+    /// Length-delimited protobuf `MetricFamily` messages: every metric, the native histograms included.
+    Protobuf,
+}
+
+impl Exposition {
+    /// The format a scrape whose `Accept` header is `accept` gets: protobuf when a media range names it with a
+    /// non-zero weight, as a Prometheus that scrapes native histograms does (`v3.16.0:scrape/scrape.go:794-810`), and
+    /// text otherwise, a wildcard included. The weights do not rank protobuf against text: protobuf carries everything
+    /// text does, and more.
+    #[must_use]
+    pub fn negotiate(accept: &[u8]) -> Self {
+        let Ok(accept) = std::str::from_utf8(accept) else {
+            return Self::Text;
+        };
+        if accept.split(',').any(names_protobuf) {
+            Self::Protobuf
+        } else {
+            Self::Text
+        }
+    }
+
+    const fn content_type(self) -> &'static str {
+        match self {
+            Self::Text => PROMETHEUS,
+            Self::Protobuf => PROTOBUF,
+        }
+    }
+}
+
+/// Whether the media range `range` of an `Accept` header asks for the protobuf this endpoint serves: its type, any
+/// `proto` and `encoding` parameter naming what [`PROTOBUF`] does, and no zero weight (RFC 9110 § 12.4.2, 12.5.1).
+fn names_protobuf(range: &str) -> bool {
+    let mut parts = range.split(';').map(str::trim);
+    if !parts
+        .next()
+        .is_some_and(|essence| essence.eq_ignore_ascii_case(PROTOBUF_TYPE))
+    {
+        return false;
+    }
+    parts.all(|parameter| {
+        let (name, value) = parameter.split_once('=').unwrap_or((parameter, ""));
+        let (name, value) = (name.trim(), value.trim().trim_matches('"'));
+        if name.eq_ignore_ascii_case("proto") {
+            value == "io.prometheus.client.MetricFamily"
+        } else if name.eq_ignore_ascii_case("encoding") {
+            value == "delimited"
+        } else if name.eq_ignore_ascii_case("q") {
+            value.parse::<f64>().is_ok_and(|weight| weight > 0.0)
+        } else {
+            true
+        }
+    })
+}
 
 /// The methods the endpoint answers.
 const ALLOWED: &str = "GET, HEAD";
@@ -83,7 +151,7 @@ impl Default for Limits {
 struct Answer {
     status: StatusCode,
     content_type: &'static str,
-    body: String,
+    body: Vec<u8>,
 }
 
 impl Answer {
@@ -91,18 +159,20 @@ impl Answer {
         Self {
             status,
             content_type: TEXT,
-            body: body.to_owned(),
+            body: body.as_bytes().to_vec(),
         }
     }
 }
 
-/// The answer to `method` on `path`, asked in `version`; `render` produces the metrics, and only `/metrics` calls it.
+/// The answer to `method` on `path`, asked in `version`; `render` produces the metrics in `exposition`, and only
+/// `/metrics` calls it.
 fn route(
     method: &Method,
     version: Version,
     path: &str,
     ready: bool,
-    render: impl FnOnce() -> String,
+    exposition: Exposition,
+    render: impl FnOnce(Exposition) -> Vec<u8>,
 ) -> Answer {
     if version < Version::HTTP_11 {
         return Answer::text(
@@ -119,8 +189,8 @@ fn route(
         "/readyz" => Answer::text(StatusCode::SERVICE_UNAVAILABLE, "not ready\n"),
         "/metrics" => Answer {
             status: StatusCode::OK,
-            content_type: PROMETHEUS,
-            body: render(),
+            content_type: exposition.content_type(),
+            body: render(exposition),
         },
         _ => Answer::text(StatusCode::NOT_FOUND, "not found\n"),
     }
@@ -130,17 +200,25 @@ fn route(
 #[derive(Clone)]
 struct Probes {
     ready: Arc<AtomicBool>,
-    render: Arc<dyn Fn() -> String + Send + Sync>,
+    render: Arc<dyn Fn(Exposition) -> Vec<u8> + Send + Sync>,
 }
 
 impl Probes {
     fn respond(&self, request: &Request<Incoming>) -> Response<Full<Bytes>> {
+        let exposition = request
+            .headers()
+            .get_all(ACCEPT)
+            .iter()
+            .map(|accept| Exposition::negotiate(accept.as_bytes()))
+            .find(|exposition| *exposition == Exposition::Protobuf)
+            .unwrap_or(Exposition::Text);
         let answer = route(
             request.method(),
             request.version(),
             request.uri().path(),
             self.ready.load(Ordering::Acquire),
-            || (self.render)(),
+            exposition,
+            |exposition| (self.render)(exposition),
         );
         let mut response = Response::new(Full::new(Bytes::from(answer.body)));
         *response.status_mut() = answer.status;
@@ -166,7 +244,8 @@ pub struct Ops {
 
 impl Ops {
     /// Binds `addr` and serves on the current runtime: `/readyz` answers 200 while `ready` is set and 503 otherwise,
-    /// and `/metrics` answers what `render` returns. The endpoint is bound when this returns.
+    /// and `/metrics` answers what `render` returns in the [`Exposition`] the scrape asks for. The endpoint is bound
+    /// when this returns.
     ///
     /// # Errors
     ///
@@ -174,7 +253,7 @@ impl Ops {
     pub async fn start(
         addr: SocketAddr,
         ready: Arc<AtomicBool>,
-        render: impl Fn() -> String + Send + Sync + 'static,
+        render: impl Fn(Exposition) -> Vec<u8> + Send + Sync + 'static,
         limits: Limits,
     ) -> Result<Self, Error> {
         let bound = async {
