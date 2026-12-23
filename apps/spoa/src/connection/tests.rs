@@ -24,6 +24,8 @@ struct Fake(UnboundedSender<Sent>);
 
 impl Submit for Fake {
     fn submit(&self, request: Request) -> Reply {
+        // In the spans the runtime's work for the request is in.
+        tracing::debug!(id = %request.id, "submitted");
         let (reply, receiver) = oneshot::channel();
         self.0.send((request, reply)).expect("the test listens");
         receiver
@@ -680,6 +682,54 @@ async fn connection_ends_when_a_write_fails_while_the_peer_is_silent() {
         })
         .await;
     }
+}
+
+/// D170: a request is submitted in its span, `notify{id}`, in its connection's, and the span closes when its ACK
+/// is built; not one line at `info` or above (D32).
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_is_submitted_in_its_notify_span() {
+    // Down to `debug`, with a line at each span's close, which the agent's own subscriber does not write: here it
+    // shows how long each span lives.
+    let log = crate::testlog::Log::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_max_level(tracing::Level::DEBUG)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (result, ()) = with_agent(20, async |mut peer, mut requests| {
+        peer.handshake().await;
+        peer.send(&coraza_req(1, 1, "abc")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        assert!(
+            !log.text().contains("notify{id=abc}: close"),
+            "open while in flight"
+        );
+        reply.send(Ok(Summary::default())).expect("awaited");
+        peer.ack().await;
+    })
+    .await;
+    result.expect("closed by the peer");
+    let text = log.text();
+    assert!(
+        text.contains("spoe_connection{connection=7}:notify{id=abc}: foulwaf_spoa::connection::tests: submitted"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "spoe_connection{connection=7}:notify{id=abc}: foulwaf_spoa::connection: close"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("spoe_connection{connection=7}: foulwaf_spoa::connection: close"),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .all(|line| line.contains(" DEBUG ") || line.contains(" TRACE ")),
+        "{text}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

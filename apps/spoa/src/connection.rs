@@ -49,6 +49,7 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::codec::{Decoder, Encoder};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::ack::{self, Answer, FrameSize, FrameSizeTooSmall, Target};
 use crate::codec::{self, Codec, Refusal};
@@ -292,18 +293,31 @@ fn violation(error: codec::Error) -> io::Result<Violation> {
 /// A NOTIFY, read and submitted: its ACK is ready, or the runtime holds the request.
 enum Handled {
     Done(Ack),
-    Waiting { id: String, reply: Reply },
+    Waiting {
+        id: String,
+        reply: Reply,
+        span: tracing::Span,
+    },
 }
 
+/// Handles one NOTIFY in its span, `notify{id}`, which the runtime's spans of the request are children of (D170).
 fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target) -> Handled {
+    let span = tracing::debug_span!("notify", id = tracing::field::Empty);
+    let _entered = span.enter();
     match notify::request(messages, ids) {
-        Ok(Some(request)) => Handled::Waiting {
-            id: request.id.clone(),
-            reply: runtime.submit(request),
-        },
+        Ok(Some(request)) => {
+            // Recorded before the submission, so that a filter on the id reaches the runtime's spans.
+            span.record("id", tracing::field::display(&request.id));
+            Handled::Waiting {
+                id: request.id.clone(),
+                reply: runtime.submit(request),
+                span: span.clone(),
+            }
+        }
         Ok(None) => Handled::Done(ack::ack(target, Answer::Ignored)),
         Err(bad) => {
             let id = notify::id(messages, ids);
+            span.record("id", tracing::field::display(&id));
             tracing::debug!(connection = ids.connection, %id, %bad, "the NOTIFY is not a request");
             telemetry::error(telemetry::Error::BadNotify);
             Handled::Done(ack::ack(target, Answer::Bad { id: &id }))
@@ -513,12 +527,15 @@ where
         };
         match handle(self.runtime, messages, ids, target) {
             Handled::Done(ack) => self.writer.send(Box::new(ack)).await?,
-            Handled::Waiting { id, reply } => {
+            Handled::Waiting { id, reply, span } => {
                 let held = self.load.request();
-                self.tasks.spawn(async move {
-                    let _held = held;
-                    finish(id, reply, target).await
-                });
+                self.tasks.spawn(
+                    async move {
+                        let _held = held;
+                        finish(id, reply, target).await
+                    }
+                    .instrument(span),
+                );
             }
         }
         Ok(Flow::Go)
@@ -651,6 +668,7 @@ where
     IO: AsyncRead + AsyncWrite + Unpin,
     S: Submit,
 {
+    let span = tracing::debug_span!("spoe_connection", connection);
     quiet(
         run(
             io,
@@ -661,6 +679,7 @@ where
             shutdown,
             budget,
         )
+        .instrument(span)
         .await,
     )
 }

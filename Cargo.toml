@@ -47,8 +47,9 @@ sha2 = { version = "0.11", default-features = false }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 # The apps' own dependencies (D106): the log subscriber and the Prometheus recorder (D32), and the HTTP server of
-# `/healthz`, `/readyz` and `/metrics` (D84): hyper on tokio, HTTP/1.1 and HTTP/2 in cleartext.
-tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json"] }
+# `/healthz`, `/readyz` and `/metrics` (D84): hyper on tokio, HTTP/1.1 and HTTP/2 in cleartext. `env-filter` parses
+# `log_filter`, in the runtime's config too (D170).
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "env-filter"] }
 # `protobuf`: the exposition that carries native histograms (D160).
 metrics-exporter-prometheus = { version = "0.19.0", default-features = false, features = ["protobuf"] }
 # D161: the kind mask of the exporter's idle timeout; the exporter already depends on it.

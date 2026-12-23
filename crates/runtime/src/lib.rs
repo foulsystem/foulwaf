@@ -16,8 +16,8 @@ mod sync;
 mod telemetry;
 
 pub use config::{
-    Application, AuditLevel, AuditTarget, Bind, Config, ConfigError, ConfigFile, LogFormat,
-    LogLevel, OnTimeout,
+    Application, AuditLevel, AuditTarget, Bind, Config, ConfigError, ConfigFile, LogFilter,
+    LogFormat, LogLevel, OnTimeout,
 };
 /// The type of `Request::connection`, so that an integration builds a request without depending on the engine (D29).
 pub use foulwaf_engine::Connection;

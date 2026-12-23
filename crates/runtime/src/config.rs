@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::{self, IgnoredAny};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::Builder;
 
 use crate::disk::read_regular;
 
@@ -93,6 +95,41 @@ pub enum LogLevel {
     /// `error`, `fatal` or `panic`.
     #[serde(alias = "fatal", alias = "panic")]
     Error,
+}
+
+/// What the agent's own logs keep: `log_filter`, `tracing-subscriber` directives (`info,foulwaf_runtime=debug`) that
+/// take the place of `log_level` when set (D170).
+///
+/// It is checked when the config is parsed, so that a bad one fails a start, `--check` and a reload as any other key
+/// does. A field value in a directive matches the value as displayed: regular expressions are off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogFilter(String);
+
+impl LogFilter {
+    fn builder() -> Builder {
+        EnvFilter::builder().with_regex(false)
+    }
+
+    /// The filter for the app's subscriber.
+    #[must_use]
+    pub fn env_filter(&self) -> EnvFilter {
+        // Parsed once already: the lossy parse drops nothing.
+        Self::builder().parse_lossy(&self.0)
+    }
+
+    fn parse(text: String) -> Result<Self, Invalid> {
+        // An empty filter keeps nothing: `off` says so.
+        if text.trim().is_empty() {
+            return Err(Invalid::EmptyLogFilter);
+        }
+        match Self::builder().parse(&text) {
+            Ok(_) => Ok(Self(text)),
+            Err(error) => Err(Invalid::LogFilter {
+                value: text,
+                reason: error.to_string(),
+            }),
+        }
+    }
 }
 
 /// The format of the agent's own logs: `log_format`.
@@ -197,6 +234,8 @@ pub struct Config {
     pub bind: Bind,
     /// `log_level`; default `info`.
     pub log_level: LogLevel,
+    /// `log_filter`: when set, it filters the logs instead of `log_level` (D170).
+    pub log_filter: Option<LogFilter>,
     /// `log_format`; default `console`.
     pub log_format: LogFormat,
     /// `default_application`: the application a request that names no known one uses. It exists in `applications`.
@@ -379,6 +418,8 @@ struct RawConfig {
     bind: String,
     #[serde(default)]
     log_level: LogLevel,
+    #[serde(default, deserialize_with = "log_filter")]
+    log_filter: Option<LogFilter>,
     #[serde(default)]
     log_format: LogFormat,
     log_file: Option<IgnoredAny>,
@@ -506,6 +547,10 @@ enum Invalid {
     EmptyName,
     #[error("`max_in_flight` {0} is over {MAX_IN_FLIGHT_LIMIT}")]
     MaxInFlight(usize),
+    #[error("`log_filter` is empty: `off` keeps no log")]
+    EmptyLogFilter,
+    #[error("`log_filter` {value:?}: {reason}")]
+    LogFilter { value: String, reason: String },
 }
 
 /// The value of a `file` key: a path, or nothing if the key has no value or an empty one.
@@ -517,6 +562,14 @@ impl From<Option<PathBuf>> for FilePath {
     fn from(path: Option<PathBuf>) -> Self {
         Self(path.filter(|path| !path.as_os_str().is_empty()))
     }
+}
+
+/// Reads `log_filter`, which the error of a bad one locates.
+fn log_filter<'de, D: de::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LogFilter>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    LogFilter::parse(text).map(Some).map_err(de::Error::custom)
 }
 
 /// Reads a key that is present, null or not, as `Some`: only an absent key is `None`.
@@ -744,6 +797,7 @@ impl Config {
         Ok(Self {
             bind: parse_bind(&raw.bind)?,
             log_level: raw.log_level,
+            log_filter: raw.log_filter,
             log_format: raw.log_format,
             default_application: raw.default_application,
             applications,
@@ -866,6 +920,7 @@ mod tests {
         let config = parse("bind: 127.0.0.1:9000\n").unwrap();
         assert_eq!(config.bind, Bind::Tcp("127.0.0.1:9000".parse().unwrap()));
         assert_eq!(config.log_level, LogLevel::Info);
+        assert_eq!(config.log_filter, None);
         assert_eq!(config.log_format, LogFormat::Console);
         assert_eq!(config.queue_size.get(), 1024);
         assert_eq!(config.max_in_flight.get(), 20);
@@ -943,6 +998,26 @@ mod tests {
         );
         assert_eq!(config.metrics_bind, Some("127.0.0.1:9100".parse().unwrap()));
         assert_eq!(config.reload_check_interval, Some(Duration::from_secs(30)));
+    }
+
+    /// D170: `log_filter` is parsed with the config, and a bad one fails it with its line.
+    #[test]
+    fn log_filter_is_checked_when_the_config_is_parsed() {
+        let config =
+            parse("bind: 127.0.0.1:1\nlog_filter: \"warn,foulwaf_runtime[notify{id=a}]=trace\"\n")
+                .unwrap();
+        let filter = config.log_filter.expect("set");
+        assert_eq!(
+            filter.env_filter().to_string(),
+            "warn,foulwaf_runtime[notify{id=a}]=trace"
+        );
+        let bad = message("bind: 127.0.0.1:1\nlog_filter: foulwaf=loud\n");
+        assert!(bad.contains("`log_filter` \"foulwaf=loud\""), "{bad}");
+        assert!(bad.contains("line 2"), "{bad}");
+        assert!(
+            message("bind: 127.0.0.1:1\nlog_filter: \" \"\n").contains("`log_filter` is empty")
+        );
+        assert!(message("bind: 127.0.0.1:1\nlog_filter:\n").contains("log_filter"));
     }
 
     #[test]
@@ -1504,6 +1579,7 @@ mod properties {
         fn config()(
             bind in bind(),
             log_level in prop::sample::select(&[("trace", LogLevel::Trace), ("warning", LogLevel::Warn), ("panic", LogLevel::Error)][..]),
+            log_filter in prop::option::of(prop::sample::select(&["debug", "warn,foulwaf_runtime[evaluate{id=x}]=trace"][..])),
             log_format in prop::sample::select(&[("console", LogFormat::Console), ("json", LogFormat::Json)][..]),
             log_file in any::<bool>(),
             applications in applications(),
@@ -1531,6 +1607,9 @@ mod properties {
             };
             line(format!("bind: {}", quoted(&bind.0)));
             line(format!("log_level: {}", log_level.0));
+            if let Some(filter) = log_filter {
+                line(format!("log_filter: {}", quoted(filter)));
+            }
             line(format!("log_format: {}", log_format.0));
             let mut ignored = Vec::new();
             if log_file {
@@ -1586,6 +1665,7 @@ mod properties {
             let config = Config {
                 bind: bind.1,
                 log_level: log_level.1,
+                log_filter: log_filter.map(|filter| LogFilter(filter.to_owned())),
                 log_format: log_format.1,
                 default_application,
                 applications: applications

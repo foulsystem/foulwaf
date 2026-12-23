@@ -168,6 +168,8 @@ pub(crate) fn answer(verdict: &Verdict, on_timeout: OnTimeout) -> Result<Summary
 
 /// Runs `request` through one transaction of `program`, which stops at `deadline` (D85): headers, then the body
 /// unless the headers already interrupted or passed the deadline, then logging, which yields the verdict so far.
+/// Each phase that runs is a trace span of its own, in the span current on the thread, and says its time at its end
+/// (D170).
 pub(crate) fn evaluate(
     program: &Program,
     request: &Request,
@@ -175,6 +177,7 @@ pub(crate) fn evaluate(
 ) -> Result<Evaluation, Failure> {
     // Parsing the request line and the headers is engine time of this phase (D32).
     let started = Instant::now();
+    let phase = tracing::trace_span!("request_headers").entered();
     let mut transaction = program.transaction(request.connection, deadline);
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
@@ -182,9 +185,12 @@ pub(crate) fn evaluate(
     }
     let stopped = transaction.process_request_headers()? != Outcome::Continue;
     let request_headers = started.elapsed();
+    tracing::trace!(elapsed = ?request_headers, "phase done");
+    drop(phase);
 
     let started = Instant::now();
     if !stopped {
+        let _phase = tracing::trace_span!("request_body").entered();
         // A body over `SecRequestBodyLimit` under `Reject` interrupts the transaction itself, or records the 413 in a
         // transaction `ctl:ruleEngine` moved to `DetectionOnly` (D59, D92, D135): the verdict holds it, so the error
         // carries nothing more.
@@ -194,16 +200,20 @@ pub(crate) fn evaluate(
             let _ = transaction.request_body_truncated(sent);
         }
         let _ = transaction.process_request_body()?; // in the Verdict
+        tracing::trace!(elapsed = ?started.elapsed(), "phase done");
     }
     let request_body = started.elapsed();
 
     let started = Instant::now();
+    let _phase = tracing::trace_span!("logging").entered();
     let verdict = transaction.process_logging()?;
+    let logging = started.elapsed();
+    tracing::trace!(elapsed = ?logging, "phase done");
     Ok(Evaluation {
         verdict,
         request_headers,
         request_body,
-        logging: started.elapsed(),
+        logging,
     })
 }
 

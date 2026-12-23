@@ -24,14 +24,15 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# `log_filter` is parsed with the config, so that a bad one fails a start and a reload alike (D170); the apps install
+# the subscriber. The tests that read a log use it too (D106).
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 # go-ftw's rule-id regex over the audit line, as the HTTP check reads it (D109).
 regex.workspace = true
 tempfile.workspace = true
-# The tests that read a log (D106).
-tracing-subscriber.workspace = true
 
 # D72: the pool's and the audit writer's threads and queues in the tests of `just shuttle`.
 [target.'cfg(shuttle)'.dev-dependencies]

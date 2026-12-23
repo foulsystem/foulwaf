@@ -237,7 +237,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** a connection whose slots are all held by slow evaluations does not read HAProxy's DISCONNECT until one finishes; HAProxy's own timeouts cover it. A value of `max_in_flight` under HAProxy's 20 slows a pipelined connection. The key needs a restart (D31): the app reads it once, with `bind`, and applying a new value to live connections would need a bound that can change while a connection runs. `apps/spoa` depends on `tokio` with `io-util`, `macros` and `rt` (`select!` and the tests' `#[tokio::test]`; D106 adds the rest); `tokio` is already a cargo-vet exemption (D95) and `tokio-macros` joins it. D106 gives `serve` its shutdown signal.
 - **Revisit when:** a measurement shows the task per NOTIFY costs more than the evaluation.
 
-## D106: The process: arguments, signals, the drain, the endpoints (amends D14, D17, D83, D84, D103; amended by D160)
+## D106: The process: arguments, signals, the drain, the endpoints (amends D14, D17, D83, D84, D103; amended by D160, D170)
 
 - **Decision:** `foulwaf-spoa` (`apps/spoa/src/main.rs`, `app.rs`, `agent.rs`, `ops.rs`) is one process on a multi-thread tokio runtime.
   - **Arguments:** `--config <file>` (or `--config=<file>`), `--check`, `--version`, `--help`, parsed by hand (`cli.rs`, no `clap`; coraza-spoa has seven flags, `main.go:43-49` at `381ab07`, and this binary takes `--config` alone of them). `--version` and `--help` win over a usage error anywhere on the line; otherwise the first usage error is the one reported. `--check` is D83's, and it refuses a Unix `bind` as a start does (D14, below). `Runtime::check(&ConfigFile) -> Result<Vec<Warning>, LoadError>` is the runtime's half, and a start logs the same warnings.
