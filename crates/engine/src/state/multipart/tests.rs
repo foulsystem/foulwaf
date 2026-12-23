@@ -609,6 +609,37 @@ fn a_long_closing_delimiter_line_ending_in_a_bare_line_feed_is_flagged() {
     }
 }
 
+/// `boundaryCounter` counts the delimiters that do not overlap, with `bytes.Index` (D143 searches with an automaton, which
+/// must not miss one the dashes nearly made, nor count one twice).
+#[test]
+fn the_delimiters_of_a_long_boundary_are_counted_exactly() {
+    let delimiter = "-".repeat(40).into_bytes();
+    let near_miss = |filler: u8| {
+        let mut miss = delimiter[..39].to_vec();
+        miss.push(filler);
+        miss
+    };
+    let mut body = Vec::new();
+    for filler in *b"xy" {
+        body.extend_from_slice(&near_miss(filler));
+    }
+    body.extend_from_slice(&delimiter);
+    body.extend_from_slice(&near_miss(b'z'));
+    body.extend_from_slice(&delimiter);
+    body.extend_from_slice(&near_miss(b'x'));
+    assert_eq!(lines::count(&body, &delimiter), 2);
+    // Two delimiters run together are two, and a third that would overlap the second is none.
+    assert_eq!(
+        lines::count(
+            &[delimiter.clone(), delimiter[..20].to_vec()].concat(),
+            &delimiter
+        ),
+        1
+    );
+    assert_eq!(lines::count(b"aaaaa", b"aa"), 2);
+    assert_eq!(lines::count(b"", b"aa"), 0);
+}
+
 /// `Part.Header` keeps the keys of a part in a map, so that a key sent again is found at once. A part of 9998 distinct
 /// keys, the most one may hold, takes no more than the same lines in 100 parts of 99 (D143): a scan of the earlier
 /// keys at each line makes the first 60 times slower (1.06 s against 17 ms in a debug build). The least of three reads
@@ -643,4 +674,29 @@ fn a_part_of_many_header_keys_is_read_in_linear_time() {
         long_part < short_parts * 4,
         "one part of 9998 keys took {long_part:?}, 100 parts of 99 keys {short_parts:?}"
     );
+}
+
+/// A scan that gives neither bytes nor an error would make `partReader.Read` ask the window for more for ever, and one
+/// that gives a byte the window no longer holds would count it for ever. `scanUntilBoundary` gives neither, and the
+/// loop ends the part where a scan did, as a hang of the agent is no answer (D10): the mutants of `scan_until_boundary`
+/// that return `(0, None)` or `(1, None)` ended in a timeout without it.
+#[test]
+fn a_scan_that_takes_no_step_ends_the_part() {
+    use super::reader::{RawEnd, read_part_body};
+    use super::window::Window;
+
+    let nothing = |_: &[u8], _: usize, _: Option<RawEnd>| (0, None);
+    let body = read_part_body(&mut Window::new(b"abc"), nothing);
+    assert_eq!((body.bytes, body.end), (&b""[..], RawEnd::UnexpectedEof));
+
+    let one_more = |_: &[u8], _: usize, _: Option<RawEnd>| (1, None);
+    let body = read_part_body(&mut Window::new(b"abc"), one_more);
+    assert_eq!((body.bytes, body.end), (&b""[..], RawEnd::UnexpectedEof));
+    let body = read_part_body(&mut Window::new(b""), one_more);
+    assert_eq!((body.bytes, body.end), (&b""[..], RawEnd::UnexpectedEof));
+
+    // A window full of what the scan will not take: the read fails with `ErrBufferFull`, as Go's does.
+    let full = vec![b'a'; 5000];
+    let body = read_part_body(&mut Window::new(&full), nothing);
+    assert_eq!((body.bytes, body.end), (&b""[..], RawEnd::BufferFull));
 }

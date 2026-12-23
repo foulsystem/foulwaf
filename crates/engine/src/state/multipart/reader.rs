@@ -8,6 +8,8 @@
 //! runs `partReader.Read` to the end, as Coraza does for every part it opens, and gives the part's bytes as a slice
 //! of the body with the way the read ended.
 
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
+
 use super::header::{Header, HeaderFault, read_header};
 use super::window::{Fault, Window};
 use crate::state::gostr::quote;
@@ -80,6 +82,10 @@ pub(super) struct Reader<'a> {
     dash_boundary_dash: Vec<u8>,
     /// `nl`: the line end, `\r\n` until the first boundary line ends in `\n` alone.
     nl: &'static [u8],
+    /// `nlDashBoundary`: `"\r\n--boundary"` or `"\n--boundary"`, and the search for it in the window; both change
+    /// with [`Self::nl`], in [`Self::set_nl`].
+    nl_dash_boundary: Vec<u8>,
+    finder: Option<AhoCorasick>,
     parts_read: usize,
     /// How much of the body the window had taken in when the last `NextPart` returned, before the part's body was
     /// read: what the readers below the window had seen then.
@@ -92,14 +98,18 @@ impl<'a> Reader<'a> {
         dash_boundary.extend_from_slice(boundary);
         let mut dash_boundary_dash = dash_boundary.clone();
         dash_boundary_dash.extend_from_slice(b"--");
-        Self {
+        let mut reader = Self {
             window: Window::new(body),
             dash_boundary,
             dash_boundary_dash,
             nl: b"\r\n",
+            nl_dash_boundary: Vec::new(),
+            finder: None,
             parts_read: 0,
             pulled: 0,
-        }
+        };
+        reader.set_nl(b"\r\n");
+        reader
     }
 
     /// How much of the body the window had taken in when the last [`Self::next_part`] returned, before it read the
@@ -108,11 +118,11 @@ impl<'a> Reader<'a> {
         self.pulled
     }
 
-    /// `"\r\n--boundary"` or `"\n--boundary"`.
-    fn nl_dash_boundary(&self) -> Vec<u8> {
-        let mut joined = self.nl.to_vec();
-        joined.extend_from_slice(&self.dash_boundary);
-        joined
+    /// Ends the lines with `nl`, and searches for the boundary after it.
+    fn set_nl(&mut self, nl: &'static [u8]) {
+        self.nl = nl;
+        self.nl_dash_boundary = [nl, &self.dash_boundary].concat();
+        self.finder = finder(&self.nl_dash_boundary);
     }
 
     /// `isFinalBoundary`: `^--boundary--[ \t]*(\r\n)?$`.
@@ -132,7 +142,7 @@ impl<'a> Reader<'a> {
         };
         let rest = skip_lwsp(rest);
         if self.parts_read == 0 && rest == b"\n" {
-            self.nl = b"\n";
+            self.set_nl(b"\n");
         }
         rest == self.nl
     }
@@ -214,47 +224,74 @@ impl<'a> Reader<'a> {
 
     /// Runs `partReader.Read` until it gives its error, and returns what it gave.
     fn read_body(&mut self) -> RawBody<'a> {
-        let start = self.window.position();
-        let nl_dash_boundary = self.nl_dash_boundary();
-        let mut total = 0_usize;
-        let mut read_err: Option<RawEnd> = None;
-        let end = loop {
-            // `for p.n == 0 && p.err == nil`.
-            let (count, err) = loop {
-                let (count, err) = scan_until_boundary(
-                    self.window.held(),
-                    &self.dash_boundary,
-                    &nl_dash_boundary,
-                    total,
-                    read_err,
-                );
-                if count != 0 || err.is_some() {
-                    break (count, err);
-                }
-                // "Force buffered I/O to read more into buffer."
-                let wanted = self.window.buffered().saturating_add(1);
-                read_err = self.window.peek(wanted).1.map(|fault| match fault {
-                    Fault::Eof => RawEnd::UnexpectedEof,
-                    Fault::BufferFull => RawEnd::BufferFull,
-                });
-            };
-            self.window.consume(count);
-            total = total.saturating_add(count);
-            if let Some(end) = err {
-                break end;
-            }
-        };
-        RawBody {
-            bytes: self
-                .window_source()
-                .get(start..start.saturating_add(total))
-                .unwrap_or_default(),
-            end,
-        }
+        let Self {
+            window,
+            dash_boundary,
+            nl_dash_boundary,
+            finder,
+            ..
+        } = self;
+        read_part_body(window, |held, total, read_err| {
+            scan_until_boundary(
+                held,
+                dash_boundary,
+                nl_dash_boundary,
+                finder.as_ref(),
+                total,
+                read_err,
+            )
+        })
     }
+}
 
-    fn window_source(&self) -> &'a [u8] {
-        self.window.source()
+/// The loop of `partReader.Read` over the window, with `scan` for `scanUntilBoundary`: it takes what the window holds,
+/// how much of the body it has given, and the error the window's last read gave, and says how many bytes are body and
+/// what ends them.
+///
+/// Go's loop has no way out but the error of the scan, and a scan that gives neither bytes nor error, or more bytes
+/// than the window holds, takes no step. `scanUntilBoundary` never does; this loop ends the part with the error of
+/// the read in the first case, and with `UnexpectedEof` in the second, so that a scan that did would end it, not hang
+/// the agent (D10).
+pub(super) fn read_part_body<'a>(
+    window: &mut Window<'a>,
+    scan: impl Fn(&[u8], usize, Option<RawEnd>) -> (usize, Option<RawEnd>),
+) -> RawBody<'a> {
+    let start = window.position();
+    let mut total = 0_usize;
+    let mut read_err: Option<RawEnd> = None;
+    let end = loop {
+        // `for p.n == 0 && p.err == nil`.
+        let (count, err) = loop {
+            let (count, err) = scan(window.held(), total, read_err);
+            if count != 0 || err.is_some() {
+                break (count, err);
+            }
+            if let Some(end) = read_err {
+                break (0, Some(end));
+            }
+            // "Force buffered I/O to read more into buffer."
+            let wanted = window.buffered().saturating_add(1);
+            read_err = window.peek(wanted).1.map(|fault| match fault {
+                Fault::Eof => RawEnd::UnexpectedEof,
+                Fault::BufferFull => RawEnd::BufferFull,
+            });
+        };
+        let taken = count.min(window.buffered());
+        window.consume(taken);
+        total = total.saturating_add(taken);
+        if let Some(end) = err {
+            break end;
+        }
+        if taken == 0 {
+            break RawEnd::UnexpectedEof;
+        }
+    };
+    RawBody {
+        bytes: window
+            .source()
+            .get(start..start.saturating_add(total))
+            .unwrap_or_default(),
+        end,
     }
 }
 
@@ -317,6 +354,7 @@ fn scan_until_boundary(
     buf: &[u8],
     dash_boundary: &[u8],
     nl_dash_boundary: &[u8],
+    finder: Option<&AhoCorasick>,
     total: usize,
     read_err: Option<RawEnd>,
 ) -> (usize, Option<RawEnd>) {
@@ -333,7 +371,10 @@ fn scan_until_boundary(
             return (0, read_err);
         }
     }
-    if let Some(index) = find(buf, nl_dash_boundary) {
+    if let Some(index) = finder
+        .and_then(|finder| finder.find(buf))
+        .map(|found| found.start())
+    {
         let from = buf.get(index..).unwrap_or_default();
         match match_after_prefix(from, nl_dash_boundary.len(), read_err) {
             Match::No => return (index.saturating_add(nl_dash_boundary.len()), None),
@@ -355,12 +396,13 @@ fn scan_until_boundary(
     (buf.len(), read_err)
 }
 
-/// `bytes.Index`.
-pub(super) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+/// `bytes.Index`, as an automaton: a search of the body takes time linear in it however long `needle` is, where
+/// comparing at every byte takes the product of the two (D143). `None` when the automaton cannot be built, which
+/// only a needle of gigabytes does.
+pub(super) fn finder(needle: &[u8]) -> Option<AhoCorasick> {
+    AhoCorasick::builder()
+        .kind(Some(AhoCorasickKind::ContiguousNFA))
+        .match_kind(MatchKind::LeftmostFirst)
+        .build([needle])
+        .ok()
 }
