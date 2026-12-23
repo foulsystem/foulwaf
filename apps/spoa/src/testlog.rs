@@ -37,13 +37,12 @@ impl MakeWriter<'_> for Log {
     }
 }
 
-/// Captures the events of this thread, down to `debug`, which is every task of a `current_thread` test, until the guard drops.
+/// Captures the events of this thread, which is every task of a `current_thread` test, until the guard drops.
 pub(crate) fn capture() -> (Log, tracing::subscriber::DefaultGuard) {
     let log = Log::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
-        .with_max_level(tracing::Level::DEBUG)
         .finish();
     (log, tracing::subscriber::set_default(subscriber))
 }
