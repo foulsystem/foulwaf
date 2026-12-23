@@ -78,6 +78,39 @@ SecRule ARGS "@rx ^(\w+)=(\w+)$" "id:1,phase:1,pass,log,capture,chain"
     assert_eq!(ids(&verdict), [1]);
 }
 
+/// D140: a negated link with `capture` writes the groups of a value the operator matched, as Coraza's operator does
+/// before `!` turns its answer (`coraza v3.9.0:internal/corazawaf/transaction.go:538-547`, `rule.go:886-896`), though
+/// that value is no match: rule 1 does not match `xyz`, and rule 2 reads `TX:1`.
+#[test]
+fn a_negated_link_captures_the_groups_of_a_value_the_operator_matched() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS:a "!@rx ^(x)" "id:1,phase:1,pass,log,capture"
+SecRule TX:1 "@streq x" "id:2,phase:1,pass,log"
+"#;
+    assert_eq!(ids(&run(rules, "/?a=xyz")), [2]);
+    // The value the operator does not match is the link's match, and the earlier value's groups stay.
+    assert_eq!(ids(&run(rules, "/?a=xyz&a=q")), [1, 2]);
+    // Without `capture` nothing is written.
+    let plain = rules.replace(",capture", "");
+    assert_eq!(ids(&run(&plain, "/?a=xyz")), Vec::<u32>::new());
+}
+
+/// D140, the `multiMatch` path: the value as it is, which the operator does not match, is the link's match, and the
+/// lowercased one, which it matches, writes its groups.
+#[test]
+fn a_negated_multimatch_link_captures_the_groups_of_a_value_the_operator_matched() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule ARGS:a "!@rx ^(x)" "id:1,phase:1,pass,log,capture,t:lowercase,multiMatch"
+SecRule TX:1 "@streq x" "id:2,phase:1,pass,log"
+"#,
+        "/?a=XYZ",
+    );
+    assert_eq!(ids(&verdict), [1, 2]);
+}
+
 /// The parapet regression (`docs/research/prior-art.md`): actions run once per matched value, not once per rule
 /// (`coraza v3.9.0:internal/corazawaf/rule.go:332-355`, `matchVariable` is called for every match).
 #[test]

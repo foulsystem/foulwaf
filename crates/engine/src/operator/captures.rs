@@ -11,8 +11,9 @@ pub(crate) const CAPACITY: usize = 10;
 ///
 /// # The seam with the evaluator
 ///
-/// A link with the `capture` action passes one `Captures` to [`Bound::matches`]; after a `true` it holds what Coraza
-/// writes to the transaction collection (`rx.go:245-273`): for each index `i` in `0..len()`, `TX:i` is set to group
+/// A link with the `capture` action passes one `Captures` to [`Bound::matches`]; after a `true`, or after a `false`
+/// of a negated link whose operator matched (D140), it holds what Coraza writes to the transaction collection
+/// (`rx.go:245-273`): for each index `i` in `0..len()`, `TX:i` is set to group
 /// `i`, or to the empty string when the group did not take part in the match. `TX:i` for `i >= len()` is left as it
 /// was. [`Captures::iter`] yields exactly those values in index order.
 ///
@@ -22,8 +23,9 @@ pub(crate) const CAPACITY: usize = 10;
 /// the selection go, and then calls `Collections::set_capture` with the copies. That costs one allocation per
 /// group of a matched capturing rule, and nothing on the rules that do not match (D51).
 ///
-/// Coraza writes them whenever the regex matches, before `!` is applied, and so does [`Bound::matches`]. After a
-/// `false` the captures are unspecified: the evaluator reads them only after a `true`.
+/// Coraza writes them whenever the regex matches, before `!` is applied, and so does [`Bound::matches`]: a negated
+/// link whose operator matched answers `false` with the groups filled, and the evaluator writes them all the same
+/// (D140). After a `false` of an operator that did not match the value is empty.
 ///
 /// # Lifetimes
 ///
