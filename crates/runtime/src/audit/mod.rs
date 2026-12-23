@@ -167,16 +167,25 @@ mod tests {
         let (queue, writer) = spawn(Box::new(gate.clone()), 2, Arc::clone(&counters)).unwrap();
         // The writer takes line 0 and blocks in the sink; two more fill the channel; the other seven are dropped.
         queue.push(b"line 0\n".to_vec());
+        // Bounded, and the queue dropped before the panic, so that a writer that never gets the line fails the test
+        // rather than hangs it: unwinding drops the writer, which waits for its thread, which ends with the queue.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !gate.entered.load(Ordering::SeqCst) {
+            if std::time::Instant::now() > deadline {
+                drop(queue);
+                panic!("the writer took no line");
+            }
             thread::yield_now();
         }
         for index in 1..10 {
             queue.push(format!("line {index}\n").into_bytes());
         }
-        assert_eq!(counters.stats().audit_dropped, 7);
+        // Read now, asserted once the writer is released: a failed assertion with the gate shut would hang the test.
+        let dropped_while_full = counters.stats().audit_dropped;
         gate.release();
         drop(queue);
         drop(writer);
+        assert_eq!(dropped_while_full, 7);
         let written = String::from_utf8(gate.bytes.lock().unwrap().clone()).unwrap();
         assert_eq!(written, "line 0\nline 1\nline 2\n");
         assert_eq!(counters.stats().audit_dropped, 7);
@@ -201,5 +210,65 @@ mod tests {
         drop(queue);
         drop(writer);
         assert_eq!(counters.stats().audit_dropped, 3);
+    }
+
+    /// What `write_lines` logged, run on this thread over `lines` and a sink whose first `failures` writes fail.
+    fn logged(lines: &[&[u8]], failures: usize) -> String {
+        struct Flaky(usize);
+        impl Write for Flaky {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    Ok(buf.len())
+                } else {
+                    self.0 -= 1;
+                    Err(io::Error::other("disk full"))
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&log);
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || Captured(Arc::clone(&writer)))
+            .with_ansi(false)
+            .finish();
+        let (sender, receiver) = mpsc::sync_channel(lines.len());
+        for line in lines {
+            sender.send(line.to_vec()).unwrap();
+        }
+        drop(sender);
+        tracing::subscriber::with_default(subscriber, || {
+            write_lines(&receiver, Box::new(Flaky(failures)), &Counters::default());
+        });
+        String::from_utf8(log.lock().unwrap().clone()).unwrap()
+    }
+
+    /// A tracing writer into a shared buffer.
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The first failure and the first success after it are logged once each, not every line (D71).
+    #[test]
+    fn a_failing_sink_is_logged_when_it_fails_and_when_it_recovers() {
+        let lines: [&[u8]; 4] = [b"a\n", b"b\n", b"c\n", b"d\n"];
+        let text = logged(&lines, 2);
+        assert_eq!(
+            text.matches("cannot write the audit log").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(text.matches("writable again").count(), 1, "{text}");
+        assert_eq!(logged(&lines, 0), "");
     }
 }

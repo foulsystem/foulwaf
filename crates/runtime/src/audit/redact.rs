@@ -156,14 +156,17 @@ fn mask<'a>(text: &'a [u8], secrets: &[&[u8]]) -> Cow<'a, [u8]> {
         return Cow::Borrowed(text);
     }
     let mut shown = Vec::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
+    // The first byte past the secret last hidden; a loop over the bytes, so that it ends whatever the skip.
+    let mut next = 0;
+    for (at, byte) in text.iter().enumerate() {
+        if at < next {
+            continue;
+        }
         if let Some(secret) = found(at) {
             shown.extend_from_slice(REDACTED);
-            at += secret.len();
+            next = at + secret.len();
         } else {
-            shown.push(text[at]);
-            at += 1;
+            shown.push(*byte);
         }
     }
     Cow::Owned(shown)

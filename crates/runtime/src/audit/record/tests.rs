@@ -112,6 +112,11 @@ fn timestamps_are_utc_rfc3339() {
     assert_eq!(rfc3339(at(951_782_400, 5)), "2000-02-29T00:00:00.005Z");
     assert_eq!(rfc3339(at(1_700_000_000, 123)), "2023-11-14T22:13:20.123Z");
     assert_eq!(rfc3339(at(4_102_444_799, 999)), "2099-12-31T23:59:59.999Z");
+    // 2100 is not a leap year; 2400 is, and its 29 February is the last day of a 400-year era.
+    assert_eq!(rfc3339(at(4_107_456_000, 0)), "2100-02-28T00:00:00.000Z");
+    assert_eq!(rfc3339(at(4_107_542_400, 0)), "2100-03-01T00:00:00.000Z");
+    assert_eq!(rfc3339(at(13_574_563_200, 0)), "2400-02-29T00:00:00.000Z");
+    assert_eq!(rfc3339(at(13_574_649_600, 0)), "2400-03-01T00:00:00.000Z");
 }
 
 /// The test vectors of RFC 4648 § 10.
