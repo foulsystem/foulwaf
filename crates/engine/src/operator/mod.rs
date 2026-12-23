@@ -161,8 +161,9 @@ impl Bound<'_> {
     /// a negated link does not match it; that is the evaluator's, not this function's.
     ///
     /// `captures` is used only when the link captures, and an `@rx`, `@pm` or `@detectSQLi` fills it whenever it matches, even when
-    /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating. They borrow
-    /// `value`, so the evaluator copies what it needs on a match before the next value (see [`Captures`]).
+    /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating, and the
+    /// evaluator writes those groups too (D140). They borrow `value`, so the evaluator copies what it needs before the
+    /// next value (see [`Captures`]).
     ///
     /// An operator not implemented yet ([`Matcher::Deferred`]) never matches, `!` or not: a negated one that matched
     /// everything would fire every rule the profile guards with it before the operator exists to say otherwise.

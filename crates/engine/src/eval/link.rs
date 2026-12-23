@@ -14,10 +14,19 @@ use crate::state::{Collections, State};
 use crate::transaction::Error;
 use crate::transform::{TransformCache, Transformation, apply_chain, changed_steps};
 
-/// A value the operator matched, kept out of the selection so that the writes it calls for can borrow the
+/// What the operator's answer on a value calls for, kept out of the selection so that the writes can borrow the
 /// collections mutably (D57, D120).
 #[derive(Debug)]
-pub(super) struct Hit<'a> {
+pub(super) enum Hit<'a> {
+    /// The link matched the value.
+    Matched(Matched<'a>),
+    /// The link did not match the value, but its negated operator did, and wrote these groups first (D140).
+    Captured(Vec<Vec<u8>>),
+}
+
+/// A value the link matched.
+#[derive(Debug)]
+pub(super) struct Matched<'a> {
     /// The variable that matched and the key it matched at, which `MATCHED_VAR_NAME` joins: a borrow of the request or
     /// the program when the collections did not own the key, a pointer when many entries share it ([`Text::key`]).
     variable: Variable,
@@ -70,8 +79,13 @@ pub(super) fn eval<'a>(
         }
         collected?;
         for hit in hits.drain(..) {
-            matched = true;
-            replay(compiled, op, link, single, hit, state, flow, picked)?;
+            match hit {
+                Hit::Matched(found) => {
+                    matched = true;
+                    replay(compiled, op, link, single, found, state, flow, picked)?;
+                }
+                Hit::Captured(groups) => set_captures(state, groups),
+            }
             if flow.deadline.step(1) {
                 break;
             }
@@ -141,7 +155,8 @@ fn recycle<T, U>(buffer: Vec<T>) -> Vec<U> {
     buffer.into_iter().filter_map(|_| None).collect()
 }
 
-/// Runs the link's operator on each `selected` value, transformed, and pushes those it matches to `hits`.
+/// Runs the link's operator on each `selected` value, transformed, and pushes those it matches to `hits`, and the
+/// captures of those a negated operator matched (D140).
 #[expect(
     clippy::too_many_arguments,
     reason = "the pieces `collect` split out of the state and the flow around the borrowed selection"
@@ -204,19 +219,14 @@ fn inspect<'a>(
             );
             for candidate in candidates {
                 let mut captures = Captures::default();
-                if bound.matches(candidate.bytes(), &mut captures) {
-                    let captures = if link.capture {
-                        captures.owned()
-                    } else {
-                        Vec::new()
-                    };
-                    hits.push(Hit {
-                        variable: target.variable,
-                        key: matched_key(target, &value.key),
-                        value: candidate.kept(),
-                        captures,
-                    });
-                }
+                let found = bound.matches(candidate.bytes(), &mut captures);
+                let groups = captures.owned();
+                queue(hits, found, groups, || Matched {
+                    variable: target.variable,
+                    key: matched_key(target, &value.key),
+                    value: candidate.kept(),
+                    captures: Vec::new(),
+                });
             }
             continue;
         }
@@ -228,21 +238,38 @@ fn inspect<'a>(
             None => value.value.through(chain),
         };
         let mut captures = Captures::default();
-        if bound.matches(transformed.bytes(), &mut captures) {
-            let captures = if link.capture {
-                captures.owned()
-            } else {
-                Vec::new()
-            };
-            hits.push(Hit {
-                variable: target.variable,
-                key: matched_key(target, &value.key),
-                value: transformed.kept(),
-                captures,
-            });
-        }
+        let found = bound.matches(transformed.bytes(), &mut captures);
+        let groups = captures.owned();
+        queue(hits, found, groups, || Matched {
+            variable: target.variable,
+            key: matched_key(target, &value.key),
+            value: transformed.kept(),
+            captures: Vec::new(),
+        });
     }
     Ok(())
+}
+
+/// Queues what the operator's answer on one value calls for; `groups` are what it wrote, which is nothing unless the
+/// link captures. A value the link matched is a hit, with the groups. A value it did not match may still have its
+/// groups written: Coraza's operator captures before `!` turns its answer (`coraza
+/// v3.9.0:internal/corazawaf/transaction.go:538-547`, `rule.go:886-896`), so a negated `@rx` that matched the value, and
+/// so did not match the link, leaves `TX:n` all the same (D140). That is a hit with nothing but the groups, replayed in
+/// value order with the real ones.
+fn queue<'a>(
+    hits: &mut Vec<Hit<'a>>,
+    found: bool,
+    groups: Vec<Vec<u8>>,
+    matched: impl FnOnce() -> Matched<'a>,
+) {
+    if found {
+        hits.push(Hit::Matched(Matched {
+            captures: groups,
+            ..matched()
+        }));
+    } else if !groups.is_empty() {
+        hits.push(Hit::Captured(groups));
+    }
 }
 
 /// The selection of a target a `ctl` removed whole: no value, except that `&VARIABLE` still counts, and counts zero
@@ -273,17 +300,12 @@ fn replay<'a>(
     op: &Op,
     link: &Link,
     single: bool,
-    hit: Hit<'a>,
+    hit: Matched<'a>,
     state: &mut State<'a>,
     flow: &mut Flow,
     picked: &mut Picked,
 ) -> Result<(), Error> {
-    for (index, group) in hit.captures.into_iter().enumerate() {
-        match u8::try_from(index) {
-            Ok(index) => state.collections.set_capture(index, group),
-            Err(_) => break,
-        }
-    }
+    set_captures(state, hit.captures);
     state
         .collections
         .record_match(hit.variable, hit.key, hit.value);
@@ -292,6 +314,16 @@ fn replay<'a>(
         pick_message(compiled, op, state, flow, picked)?;
     }
     Ok(())
+}
+
+/// `TX:0`, `TX:1` and on, as the operator wrote them.
+fn set_captures(state: &mut State<'_>, groups: Vec<Vec<u8>>) {
+    for (index, group) in groups.into_iter().enumerate() {
+        match u8::try_from(index) {
+            Ok(index) => state.collections.set_capture(index, group),
+            Err(_) => break,
+        }
+    }
 }
 
 /// The key of a matched value as `MATCHED_VAR_NAME` shows it: a value of a collection has one, even empty; a count or
