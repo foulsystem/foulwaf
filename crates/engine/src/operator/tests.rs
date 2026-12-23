@@ -154,11 +154,37 @@ fn byte_range_matches_a_byte_outside_it() {
 }
 
 #[test]
-fn always_matches_and_the_deferred_operators_do_not_yet() {
+fn always_matches_and_the_deferred_operator_does_not_yet() {
     let tables = tables(vec![], &[]);
     let none = Stub::default();
     assert!(run(&Matcher::Always, b"", &tables, &none));
     assert!(!run(&Matcher::Deferred, b"\xff", &tables, &none));
+}
+
+/// D146: each matches a value that breaks its encoding, the way 920240 and 920250 read it.
+#[test]
+fn the_encoding_operators_match_a_badly_encoded_value() {
+    let tables = tables(vec![], &[]);
+    let none = Stub::default();
+    assert!(run(&Matcher::ValidateUrlEncoding, b"a=%zz", &tables, &none));
+    assert!(!run(
+        &Matcher::ValidateUrlEncoding,
+        b"a=%41",
+        &tables,
+        &none
+    ));
+    assert!(run(
+        &Matcher::ValidateUtf8Encoding,
+        b"/\xff/",
+        &tables,
+        &none
+    ));
+    assert!(!run(
+        &Matcher::ValidateUtf8Encoding,
+        "/é/".as_bytes(),
+        &tables,
+        &none
+    ));
 }
 
 /// `coraza v3.9.0:internal/operators/detect_sqli.go:64-70`: a match writes the fingerprint to `TX:0`; no match leaves

@@ -17,6 +17,7 @@
 
 mod byte_range;
 mod captures;
+mod encoding;
 mod expand;
 pub mod libinjection;
 mod number;
@@ -56,7 +57,7 @@ impl Matcher {
     /// With `captures`, an `@rx` or `@pm` that matches fills them and one that does not clears them, and a
     /// `@detectSQLi` that matches fills `TX:0` with the fingerprint; the other operators leave them alone. The result is the operator's own: `!` is not applied here, see [`Bound::matches`].
     ///
-    /// The operators of M1 not built yet ([`Matcher::Deferred`]) match nothing. So does an id the tables do not
+    /// An operator of M1 not built yet ([`Matcher::Deferred`]) matches nothing. So does an id the tables do not
     /// hold, which the compiler never produces.
     #[cfg(test)]
     pub(crate) fn evaluate<'v>(
@@ -84,6 +85,8 @@ impl Matcher {
             | Self::Pm(_)
             | Self::DetectSqli
             | Self::DetectXss
+            | Self::ValidateUrlEncoding
+            | Self::ValidateUtf8Encoding
             | Self::Deferred => None,
         }
     }
@@ -123,6 +126,8 @@ impl Matcher {
                 }
                 found
             }
+            Self::ValidateUrlEncoding => encoding::invalid_url_encoding(value),
+            Self::ValidateUtf8Encoding => encoding::invalid_utf8(value),
             Self::Deferred => false,
         }
     }

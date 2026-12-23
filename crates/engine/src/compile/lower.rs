@@ -259,9 +259,9 @@ impl Lowering<'_> {
             ),
             Operator::DetectSqli => Matcher::DetectSqli,
             Operator::DetectXss => Matcher::DetectXss,
-            Operator::IpMatch(_)
-            | Operator::ValidateUtf8Encoding
-            | Operator::ValidateUrlEncoding => Matcher::Deferred,
+            Operator::ValidateUrlEncoding => Matcher::ValidateUrlEncoding,
+            Operator::ValidateUtf8Encoding => Matcher::ValidateUtf8Encoding,
+            Operator::IpMatch(_) => Matcher::Deferred,
         })
     }
 

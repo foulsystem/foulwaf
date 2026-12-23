@@ -134,7 +134,11 @@ pub(crate) enum Matcher {
     DetectSqli,
     /// `@detectXSS`: libinjection on the value, a verdict only (D11).
     DetectXss,
-    /// An operator not built yet (`@ipMatch`, `@validateUtf8Encoding`, `@validateUrlEncoding`): it never matches.
+    /// `@validateUrlEncoding`: matches a value with a `%` not followed by two hex digits (D146).
+    ValidateUrlEncoding,
+    /// `@validateUtf8Encoding`: matches a value that is not valid UTF-8 (D146).
+    ValidateUtf8Encoding,
+    /// An operator not built yet (`@ipMatch`): it never matches.
     Deferred,
 }
 
