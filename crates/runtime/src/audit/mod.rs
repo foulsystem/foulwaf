@@ -71,9 +71,9 @@ pub(crate) fn spawn(
 }
 
 /// Writes every line it receives, flushing whenever the channel runs empty, and counts each line written. A failed
-/// write, or a failed flush after it, drops that line and counts it; the first failure and the first success after it are logged, not every line. A failure can leave a
-/// cut line in the sink, so the next write starts with a resync newline: the cut line stays alone on its line and
-/// every whole line stays parseable.
+/// write, or a failed flush after it, drops that line and counts it; the first failure and the first success after it
+/// are logged, not every line. A failure can leave a cut line in the sink, so the next write starts with a resync
+/// newline: the cut line stays alone on its line and every whole line stays parseable.
 fn write_lines(receiver: &Receiver<Vec<u8>>, mut sink: Box<dyn Write + Send>, counters: &Counters) {
     let mut failing = false;
     let mut resync = false;
@@ -234,20 +234,14 @@ mod tests {
     /// A line pushed once the writer thread is gone is lost to the writer, not to a full channel.
     #[test]
     fn a_line_for_a_dead_writer_counts_as_a_write_error() {
-        struct Panicking;
-        impl Write for Panicking {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                panic!("the sink panics")
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
         let counters = Arc::new(Counters::default());
-        let (queue, writer) = spawn(Box::new(Panicking), 8, Arc::clone(&counters)).unwrap();
-        queue.push(b"x\n".to_vec());
-        // The writer panics on its first line; dropping it waits for that.
-        drop(writer);
+        let (sender, receiver) = mpsc::sync_channel(8);
+        // The writer's end, gone as when its thread has ended; no thread to join, so no mutant of `push` can hang it.
+        drop(receiver);
+        let queue = AuditQueue {
+            sender,
+            counters: Arc::clone(&counters),
+        };
         queue.push(b"y\n".to_vec());
         let stats = counters.stats();
         assert_eq!(
