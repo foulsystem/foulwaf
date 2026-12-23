@@ -277,7 +277,7 @@ fuzz-cmin target: nightly-toolchain
 
 # The workspace's tests on a standard library built with its debug assertions and UB checks, under AddressSanitizer
 # (cargo-careful, pinned nightly, D72). On glibc Linux only: macOS cannot link the sanitized builds. Own target dir.
-# `args` select the tests, as `deep.yml`'s shards do (`just careful -p foulwaf-engine --lib`).
+# `args` select the tests, as `careful.yml`'s shards do (`just careful -p foulwaf-engine --lib`).
 # Ported from speculaire `justfile` at 397c06bd (D24).
 [positional-arguments]
 careful *args="--workspace": nightly-toolchain

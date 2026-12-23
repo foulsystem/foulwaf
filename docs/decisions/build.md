@@ -109,7 +109,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109, D144)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -292,3 +292,13 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** a release needs both runner architectures and Sigstore up. Deployments bump the version by hand. Installing cargo-auditable adds a build of it to a cold `just musl`. Nothing checks that the binary's version is the tag's.
 - **Measured (2026-12-22, aarch64, Docker Desktop):** `just musl aarch64-unknown-linux-musl build` passes its checks with the `cargo auditable` list; syft 1.58.0 reads 207 packages from it; the image runs `--version` as `65534:65534` and has no `/bin/sh`.
 - **Revisit when:** the agent makes an outbound TLS call (CA certificates), another target ships, or the shared workflows change their contract.
+
+## D144: `careful` and `mutants` are required (amends D72)
+
+- **Decision:** the `main` ruleset requires two more statuses besides `required`, each from a job of its own workflow that runs on every pull request, with no path filter, and fails unless what it needs succeeded:
+  - `careful`, from `careful.yml`: D72's `careful` job, moved out of `deep.yml`, whose other jobs stay informational and path-filtered.
+  - `mutants`, from `mutants.yml`, which loses its path filter: its plan must succeed, and its shards too unless the diff has no mutant, when they are skipped.
+  A missed mutant or a timeout in a pull request's diff blocks its merge, until a test catches the mutant or the code changes. A direct push still skips both (D72).
+- **Because:** the user chose it on 2026-12-23. An informational check can be merged past: a surviving mutant is a test that asserts nothing, and an AddressSanitizer finding is undefined behaviour. A required check must report on every pull request, or one that skips it never merges; a skipped job counts as passed, so each gate runs `always()` and reads the results itself.
+- **Cost:** a pull request waits for the slowest of careful's three shards, the engine's unit tests: 12.5 and 18 minutes on this change's two runs, where the other two took 5.5 to 9; and for its mutants: 1.4 to 2.1 minutes each against the workspace's tests (D96), in up to four shards, up to their 350-minute limit. A pull request with no Rust change pays a careful run and a mutant listing. An equivalent mutant has no test to catch it: the code is rewritten so the mutant no longer exists, as `crates/engine/src/state/entries.rs` lost its redundant early return on 2026-12-23. The pinned nightly can break careful on its own.
+- **Revisit when:** mutant runs keep pull requests waiting for hours (fewer mutants per diff, or more shards); an equivalent mutant cannot be written away (an exclusion in `.cargo/mutants.toml`, through a decision); careful finds nothing the stable tests miss for long.
