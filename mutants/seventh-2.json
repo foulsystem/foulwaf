@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-23",
+  "commit": "b29be2a5885a249fe70d469e981ac6af7984056a",
+  "run": "https://github.com/foulsystem/foulwaf/actions/runs/51265143759",
+  "total_mutants": 568,
+  "caught": 499,
+  "missed": 9,
+  "timeout": 0,
+  "unviable": 60
+}

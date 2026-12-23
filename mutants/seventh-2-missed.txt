@@ -1,0 +1,9 @@
+crates/engine/src/state/gostr.rs:107:29: replace < with <= in escape
+crates/engine/src/state/gostr.rs:109:28: replace < with <= in escape
+crates/engine/src/state/gostr.rs:109:28: replace < with == in escape
+crates/engine/src/state/gostr.rs:109:28: replace < with > in escape
+crates/engine/src/state/target.rs:255:49: replace match guard at > 0 with false in split_scheme
+crates/engine/src/state/target.rs:255:49: replace match guard at > 0 with true in split_scheme
+crates/engine/src/state/target.rs:255:52: replace > with < in split_scheme
+crates/engine/src/state/target.rs:255:52: replace > with == in split_scheme
+crates/engine/src/state/target.rs:255:52: replace > with >= in split_scheme
