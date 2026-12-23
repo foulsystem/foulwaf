@@ -4,7 +4,7 @@ Status: decided in D2, D3, D21, D34.
 
 There is one objective contract: the **CRS regression suite**.
 
-- It contains **5,328 test cases** at v4.31.0 (5,342 at `5623d6e4c`), counted
+- It contains **5,516 test cases** at v4.32.0 (5,342 at `5623d6e4c`), counted
   as the entries of each file's `tests:` list, under
   `coreruleset/tests/regression/tests`; 114 of them are response-side.
 - go-ftw runs it by sending HTTP requests and grepping the engine's error log
@@ -33,7 +33,7 @@ the score oracle (D22). The definition foulwaf adopts is D34.
 
 Measured on CRS `5623d6e4c` (4.32.0-dev), `rules/*.conf` only, with
 [`experiments/crs_inventory.py`](experiments/crs_inventory.py). The counts are uses.
-At the pin, v4.31.0, the features are the same and a few counts lower (D113).
+At the pin, v4.32.0, the features are the same and a few counts differ (D113, D145).
 
 **Size**
 - 707 `SecRule`, 7 `SecAction`, 79 chained links, 637 rule ids.

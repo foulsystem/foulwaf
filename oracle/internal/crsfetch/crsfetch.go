@@ -26,18 +26,18 @@ const (
 	Env = "FOULWAF_CRS_DIR"
 
 	// Version is the CRS tag the oracle tests against (D21).
-	Version = "v4.31.0"
+	Version = "v4.32.0"
 
-	// tarballURL is the release asset of CRS v4.31.0 without its tests, not
+	// tarballURL is the release asset of CRS v4.32.0 without its tests, not
 	// the auto-generated tag archive: an asset is a fixed file, an archive is
 	// rebuilt by GitHub on demand. Its rules/ and crs-setup.conf.example are
 	// the tag's (diffed against the tag archive).
-	tarballURL = "https://github.com/coreruleset/coreruleset/releases/download/" + Version + "/coreruleset-4.31.0-minimal.tar.gz"
+	tarballURL = "https://github.com/coreruleset/coreruleset/releases/download/" + Version + "/coreruleset-4.32.0-minimal.tar.gz"
 
 	// tarballSHA256 is the digest GitHub publishes for that asset
-	// (`gh release view v4.31.0 --repo coreruleset/coreruleset --json assets`).
+	// (`gh release view v4.32.0 --repo coreruleset/coreruleset --json assets`).
 	// A download that does not match is refused. Bump it with Version.
-	tarballSHA256 = "70e8c32ea5b57962a9081c74b738a498dcd299b1fc32099de6444b8ca5cdd8f5"
+	tarballSHA256 = "becbc0aee4c02ef34916127292805b6cc0fcb3f6335dbf1cfa82dbf8e0576f9c"
 
 	// ciEnv is set by CI runners: a missing CRS then fails the test.
 	ciEnv = "CI"

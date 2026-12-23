@@ -16,7 +16,7 @@ pub struct Exclusion {
     pub reason: &'static str,
 }
 
-/// The exclusions: the files `RESPONSE-950-*` to `RESPONSE-956-*`, `RESPONSE-959-*` and `RESPONSE-980-*` of CRS v4.31.0.
+/// The exclusions: the files `RESPONSE-950-*` to `RESPONSE-956-*`, `RESPONSE-959-*` and `RESPONSE-980-*` of CRS v4.32.0.
 pub const EXCLUSIONS: &[Exclusion] = &[
     Exclusion {
         rule_ids: 950_000..=956_999,

@@ -3,12 +3,12 @@
 use std::path::Path;
 use std::process::Command;
 
-/// The commit of the pinned CRS tag, v4.31.0 (`git ls-remote https://github.com/coreruleset/coreruleset.git
-/// 'refs/tags/v4.31.0^{}'`).
+/// The commit of the pinned CRS tag, v4.32.0 (`git ls-remote https://github.com/coreruleset/coreruleset.git
+/// 'refs/tags/v4.32.0^{}'`).
 ///
 /// Bumping the pin is a pull request that passes D34's three checks (D21): update the submodule, this hash, the
 /// counts the runner asserts, and `oracle/internal/crsfetch/crsfetch.go`, in that same change.
-const PINNED_COMMIT: &str = "af4996c059bb1bdfc269f685b5c816d33027f242";
+const PINNED_COMMIT: &str = "8721d76b6a308862871bf9ce7f00f4886a49da10";
 
 /// The submodule path, relative to the workspace root.
 const SUBMODULE: &str = "third_party/coreruleset";
@@ -35,6 +35,6 @@ fn crs_submodule_is_at_the_pinned_tag() {
     assert_eq!(
         head.trim(),
         PINNED_COMMIT,
-        "{SUBMODULE} drifted from the pinned v4.31.0: check out {PINNED_COMMIT}, or bump the pin (D21)"
+        "{SUBMODULE} drifted from the pinned v4.32.0: check out {PINNED_COMMIT}, or bump the pin (D21)"
     );
 }

@@ -29,7 +29,7 @@ testoverride:
     '^(920280-3|920430-[39])$': 'status: expects 400, Apache answering HTTP/0.9 and HTTP/0.8; HAProxy forwards them to the backend (coraza-overrides.yaml: 920280 test 3, 920430 tests 3 and 9)'
     '^920290-1$': 'status: expects 400, Apache answering an empty Host; HAProxy forwards it, 920290 matches, the backend answers 200'
     '^920430-5$': 'status: expect_error, a request line without a version that Apache reads as HTTP/0.9 and answers with a closed connection; HAProxy answers 400 (coraza-overrides.yaml: 920430 test 5)'
-    # HAProxy: what HAProxy does to the request before the agent sees it (15).
+    # HAProxy: what HAProxy does to the request before the agent sees it (20).
     '^920100-4$': 'HAProxy: a CONNECT authority unlike its Host header is rejected with 400 before SPOE (src/h1.c:136-145)'
     '^934120-(2[3-6]|39)$': 'HAProxy: a non-ASCII byte in the target is rejected with 400 before SPOE (src/h1.c:535-544)'
     '^920210-[23467]$': 'HAProxy: keep-alive and close are removed from Connection before SPOE (src/h1.c:222-268, :978-983)'
@@ -37,13 +37,18 @@ testoverride:
     '^920620-1$': 'HAProxy: two Content-Type headers stay two, where httpd concatenates them and 920620 does not match (coraza-overrides.yaml: 920620 test 1)'
     '^920100-16$': 'HAProxy: `pathq` of `GET http://localhost` is `/` (src/http_fetch.c:1085-1105, D108), a valid target, so 920100 does not match'
     '^920410-1$': 'HAProxy: the SPOE message carries the buffered part of the 64 KB body, at most tune.bufsize (D108), so FILES_COMBINED_SIZE stays under the limit'
+    '^(932220-20|932235-(78|81))$': 'HAProxy: the SPOE message carries the buffered part of the 19 to 24 KB body, at most tune.bufsize (D108), and the payload comes after it; the rule matches the whole body in process'
+    '^942570-1[01]$': 'HAProxy: the SPOE message carries the buffered part of the 50 and 120 KB bodies, at most tune.bufsize (D108), and `xp_cmdshell` or `user(` comes after it; 942570 matches the whole body in process'
     # setup: the test needs a threshold that CRS's rig does not set (2).
     '^920360-1$': 'setup: needs `tx.arg_name_length` below the rig''s default, which the profile keeps (coraza-overrides.yaml: 920360 test 1)'
     '^920380-1$': 'setup: needs `tx.max_num_args` below the rig''s default, which the profile keeps (coraza-overrides.yaml: 920380 test 1)'
     # multipart: the test expects 922130, which Coraza's multipart parser pre-empts with 200003, and so does the engine (3).
     '^922130-[127]$': 'multipart: the invalid part header matches 200003 (MULTIPART_STRICT_ERROR) first, as in Coraza (coraza-overrides.yaml: 922130 tests 1, 2 and 7)'
-    # log: the regex searches the text of ModSecurity's error log, which the JSON audit line does not hold (D52) (1).
+    # log: the regex searches the text of ModSecurity's error log, which the JSON audit line does not hold (D52) (42).
     '^922130-4$': 'log: `[id "922130"]` is ModSecurity''s error-log text; 922130 matches'
+    '^(932220-1[5-7]|932235-7[0-7]|941140-1[6-8]|941160-(19|2[0-6]|29|3[01])|941310-24)$': 'log: `Warning. ... [id "..."]` and `[msg "` are ModSecurity''s error-log text; the rule matches'
+    '^(933210-2[34]|934200-2[23]|941200-6|942260-3|942340-1[2-4]|942370-1[3-5])$': 'log: `[id "..."] ... [msg "` is ModSecurity''s error-log text; the rule matches'
+    '^(942133-19|942134-25|942521-32)$': 'log: `[id "..."]` and `[data "Matched Data: ..."]` are ModSecurity''s error-log text; the rule matches'
     # engine: the gaps the in-process runner fails too (conformance/baseline.json; D67) (7).
     '^920240-[156]$': 'engine: @validateUrlEncoding is deferred (D67)'
     '^920250-[1-4]$': 'engine: @validateUtf8Encoding is deferred (D67)'

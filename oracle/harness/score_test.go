@@ -11,7 +11,7 @@ import (
 )
 
 // regressionHeaders are the headers CRS's regression requests carry
-// (CRS v4.31.0 `tests/regression/tests/REQUEST-942-APPLICATION-ATTACK-SQLI/942100.yaml:12-15`).
+// (CRS v4.32.0 `tests/regression/tests/REQUEST-942-APPLICATION-ATTACK-SQLI/942100.yaml:12-15`).
 func regressionHeaders(extra ...protocol.Header) []protocol.Header {
 	return append([]protocol.Header{
 		protocol.NewHeader("Host", "localhost"),
@@ -39,7 +39,7 @@ func TestScoreBenignRequestIsZero(t *testing.T) {
 
 // CRS regression test 942100-1 expects rule 942100 for this request
 // (`tests/regression/tests/REQUEST-942-APPLICATION-ATTACK-SQLI/942100.yaml:8-23`,
-// CRS v4.31.0).
+// CRS v4.32.0).
 func TestScoreRegressionRequest(t *testing.T) {
 	h := New(crsfetch.Dir(t))
 	req := scoreRequest("POST", "/post",
@@ -70,7 +70,7 @@ func TestScoreRegressionRequest(t *testing.T) {
 
 func TestScoreParanoiaLevel4(t *testing.T) {
 	h := New(crsfetch.Dir(t))
-	// Rule 920273 is a paranoia level 4 rule (CRS v4.31.0
+	// Rule 920273 is a paranoia level 4 rule (CRS v4.32.0
 	// `rules/REQUEST-920-PROTOCOL-ENFORCEMENT.conf`): it fires only when
 	// the harness loads CRS at PL4.
 	resp, err := h.scorer.score(scoreRequest("GET", "/get?var=%3Cscript%3E", regressionHeaders(), ""))

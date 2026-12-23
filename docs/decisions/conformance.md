@@ -2,7 +2,7 @@
 
 What proves foulwaf is CRS-compatible, the oracles the code is checked against, and the performance bar. Evidence: `docs/research/crs-inventory.md`, `docs/research/prior-art.md`. The bar itself is D34.
 
-## D21: The CRS regression suite gates CI from the first commit of code (amended by D52, D88, D109)
+## D21: The CRS regression suite gates CI from the first commit of code (amended by D52, D88, D109, D145)
 
 - **Decision:** run CRS's regression suite (`coreruleset/tests/regression/tests`, 5,328 tests at v4.31.0) at `BLOCKING_PARANOIA: 4` and at the pinned CRS tag: the newest CRS v4 release, today v4.31.0. A bump to a newer tag is a pull request that passes D34's checks. Two modes:
   - **in-process** (`conformance/`): a Rust runner that feeds the YAML stages to the engine and compares the matched rule ids with the test's expectations, on every pull request; request-side tests only (5,214, D4);
@@ -44,7 +44,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Cost:** a known risk on memory: the regex experiment measured a 16 MB Rust heap after compiling CRS's patterns and one match pass, against 4.7 MB for Go after compiling (`docs/research/regex.md`). That already threatens the resident-memory target.
 - **Revisit when:** the first baseline exists: confirm or adjust the ratios once, then replace them with absolute numbers.
 
-## D34: "Compatible" means three checks at a pinned CRS tag (amended by D52, D67, D109, D116)
+## D34: "Compatible" means three checks at a pinned CRS tag (amended by D52, D67, D109, D116, D145)
 
 - **Decision:** foulwaf is CRS-compatible when three checks pass, each at D21's pinned CRS tag, which the binary embeds (D30), each with a reviewed skip list where every entry gives its reason:
   1. **Engine check** (every pull request, in-process, about 1 s, D21): the 5,214 request-side regression tests at PL4 pass, minus the tests the in-process runner cannot express (D52 lists them), with Coraza's own expectations where CRS records that Coraza differs (D52). The pass count never goes down. A *skip* is a test the runner cannot judge in process; an *override* is a Coraza expectation the runner does judge (D52 draws the line).
@@ -66,7 +66,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Because:** waf-checker judges only by status code and body phrases, so it cannot tell under-scoring from a match, counts D38's 400 and D37's 504 as bypasses, and changes its corpus every release. The same ideas against Coraza's score are a stronger oracle, inside checks we already run. Its GitHub Action cannot reach a local target and builds from `main` (`docs/research/waf-checker.md`).
 - **Revisit when:** the four checks are in place and production still finds bypasses they missed: then add waf-checker as a nightly, non-blocking `--compare` report against coraza-spoa.
 
-## D52: What passes in the in-process runner (amends D21, D34; amended by D88, D116)
+## D52: What passes in the in-process runner (amends D21, D34; amended by D88, D116, D145)
 
 - **Decision:** the runner (`conformance/`) builds the request of a stage as go-ftw v2.8.0 does (defaults, header completion, form encoding, `encoded_request`; `conformance/src/request.rs`) and feeds the engine API as bytes. The runner shares no request type with the engine. It parses the test files and the override file strictly: an unknown key fails the parse, so a CRS bump that changes the format is caught.
   - **Rule mode.** The profile sets `SecRuleEngine DetectionOnly` explicitly (`conformance/src/profile.rs`), the mode of CRS's own rig (`third_party/coreruleset/tests/docker-compose.yml:16,60`) and the default of `coraza.conf-recommended:11`. Interruptions do not stop the evaluation, so the runner feeds every phase. M0.8 keeps this mode: the rig's ids are those of a run that was never interrupted (D58).
@@ -144,7 +144,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Revisit when:** the milestone is planned; or an advisory turns out to apply to a behaviour we ported (fix it first, and record it as a deviation).
 
 
-## D109: The HTTP check: go-ftw through HAProxy 3.2 and the agent, reading the audit line (amends D21, D23, D34, D71, D72; amended by D110)
+## D109: The HTTP check: go-ftw through HAProxy 3.2 and the agent, reading the audit line (amends D21, D23, D34, D71, D72; amended by D110, D145)
 
 - **Decision:** D34's second check runs in `e2e/` with `just e2e`: go-ftw sends CRS's request-side regression tests to HAProxy 3.2, which asks the agent through SPOE, and judges each stage on the agent's audit log.
   - **The log go-ftw reads** is the D71 audit line, unchanged: no ModSecurity-format output (D13 holds). go-ftw finds a stage's lines between two marker requests carrying `X-CRS-Test`, which the agent logs through coraza-spoa's marker rule (id 999999, ported from `381ab07:ftw/coraza-spoa.yaml:39-45`, D24); a marker line holds the header's name and the marker once lowercased, which is all go-ftw v2.8.0 asks (`waflog/read.go:302-303`). It reads the rule ids with `custom_log_id_regex: '\{"id":(\d+)'` (`e2e/ftw.yml`): the `id` that opens each object of `rules`, never the request's `id`, a string, digits though it may be (go-ftw's default regexes would read it: `waflog/read.go:29`, `:35`). This makes `rules[].id`, written first in its object, part of the audit line's contract; `crates/runtime/tests/crs.rs` pins both (`a_marker_request_leaves_the_line_go_ftw_looks_for`, `go_ftw_reads_the_matched_rules_of_an_audit_line_and_no_other_id`), on the agent config the check runs.
@@ -255,3 +255,13 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 
   After the bump, `just check` passes with 1,013 tests and 30 parked, and `--run-ignored only` fails the 30.
 - **Revisit when:** an area finds that a parked test waits for another area (relabel its reason), or the branch drifts so far from `main` that rebasing it costs more than landing the areas on `main` one by one.
+
+## D145: The CRS pin moves to v4.32.0 (amends D21, D34, D52, D109)
+
+- **Decision:** the pinned CRS tag is v4.32.0 (`8721d76b`, 2026-12-22): the submodule `third_party/coreruleset`, the oracle's download (`oracle/internal/crsfetch/crsfetch.go`, the `-minimal` release asset and its sha256) and the citations of the current rules move to it; a citation that credits ported text (D24) keeps the version it was ported from. The regression suite holds **5,516 tests**, 5,402 of them request-side (D21, D34). The engine is unchanged: the rewritten rules use only what D2's profile and the engine already have.
+  - **Baseline lowered by hand** (D52): CRS deleted `942130.yaml` and `942131.yaml` with the rewrite of their rules, so their 19 passing tests (`942130-1` to `-11`, `942131-1` to `-8`) and their two file counts leave `conformance/baseline.json`; `--update-baseline` then raised it to the new passes.
+  - **HTTP check** (D109): the 46 new tests `just e2e` fails get an entry each in `e2e/ftw.yml`, 35 to 81 ignored. 41 expect only a `match_regex` on ModSecurity's error-log text (`log:`), and their rule is in the audit line. 5 (`932220-20`, `932235-78`, `932235-81`, `942570-10`, `942570-11`) put the payload after 19 to 120 KB of padding, past the buffered part of the body HAProxy sends (D108); in process, on the whole body, their rule matches.
+- **Because:** v4.32.0 fixes ten CRS advisories, among them GHSA-xgw6-x86j-693f: 942130 and 942131 compared the operands of the last matched variable only, so a later argument hid an earlier tautology. They are now collectors (`nolog`, no score) that store every pair in `TX`, and the new 942133 and 942134 score the pairs (`coreruleset v4.32.0:rules/REQUEST-942-APPLICATION-ATTACK-SQLI.conf:729-777`); their tests moved to `942133.yaml` and `942134.yaml`. What the new rules use, a macro in a `setvar` key (`tx.942130_pair_%{tx.942130_counter}_%{TX.1}`), a string append through `setvar`, a regex `TX` selector (`TX:/^942130_pair_\d*_/`) and `setvar` once per matched variable, the engine already does: every test of the new and rewritten rules passes or is pending, and the inventory script finds the features of v4.31.0 (D113).
+- **Cost:** behind HAProxy, a payload past the buffered part of the body is not inspected (D108); the five tests above show it, and their entries hide it from the HTTP check.
+- **Measured:** `just conformance`, v4.31.0 then v4.32.0: **5,160 of 5,214 to 5,296 of 5,402 passing** (confirmed 4,062 to 4,145, vacuous 1,098 to 1,151), the same 8 failures, pending 26 to 78 (new tests whose only log expectation is a `match_regex`, D52), 20 skipped, 14 tests judged by an override. New files: `942133.yaml` 18 passing, `942134.yaml` 24, `942570.yaml` 16 (942570 takes the `exec … xp_cmdshell` and `select … user(` checks of 942190, GHSA-r5qm-vwh2-5phm), `921290.yaml` 10. Score parity (D67) against Coraza v3.9.0: 38 differences in 5,522 regression requests and 253 in 7,229 mutated requests, each explained by a skip entry (D67). `crs_inventory.py` at v4.32.0: the same features; `SecRule` 706 to 711, `SecAction` 7 to 8, `chain` 77 to 78, `@rx` 335 to 339, `setvar` 700 to 717. `just e2e`, HAProxy 3.2: of 5,516 tests, 152 excluded, 81 ignored, the other 5,283 pass.
+- **Revisit when:** CRS publishes a newer v4 release (D21).
