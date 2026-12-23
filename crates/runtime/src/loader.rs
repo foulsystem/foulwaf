@@ -9,7 +9,8 @@ use std::time::Duration;
 use foulwaf_engine::{CompileError, Program, Resolver, Source};
 use sha2::{Digest, Sha256};
 
-use crate::config::{ConfigError, ConfigFile, OnTimeout};
+use crate::audit::Redaction;
+use crate::config::{AuditLevel, ConfigError, ConfigFile, OnTimeout};
 use crate::disk::read_regular;
 use crate::embedded;
 
@@ -171,6 +172,7 @@ pub(crate) struct LoadedApplication {
     pub(crate) program: Arc<Program>,
     pub(crate) evaluation_timeout: Duration,
     pub(crate) on_timeout: OnTimeout,
+    pub(crate) audit: Option<AuditLevel>,
 }
 
 /// Every program of a config, and the hash that identifies them.
@@ -179,6 +181,8 @@ pub(crate) struct Loaded {
     pub(crate) hash: ContentHash,
     pub(crate) hex: Arc<str>,
     pub(crate) applications: Vec<LoadedApplication>,
+    /// What the audit records hide, from `audit_redact` and `audit_redact_args` (D79, D151).
+    pub(crate) redaction: Arc<Redaction>,
     pub(crate) inputs: Vec<Input>,
     pub(crate) warnings: Vec<Warning>,
 }
@@ -249,6 +253,7 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
             program: Arc::new(program),
             evaluation_timeout: app.evaluation_timeout,
             on_timeout: app.on_timeout,
+            audit: app.audit,
         });
     }
     let inputs = resolver.into_inputs();
@@ -263,6 +268,10 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
         hash,
         hex: Arc::from(hash.to_string()),
         applications,
+        redaction: Arc::new(Redaction::new(
+            &file.config().audit_redact,
+            &file.config().audit_redact_args,
+        )),
         inputs,
         warnings,
     })

@@ -1,0 +1,272 @@
+//! A check of a JSON value against the audit record's JSON Schema, `crates/runtime/schema/audit-record-v1.json`.
+//!
+//! It knows the keywords of JSON Schema 2020-12 the schema uses, as the specification defines them
+//! (<https://json-schema.org/draft/2020-12/json-schema-validation>), and refuses a schema that uses any other: a
+//! keyword it would skip cannot pass a line it should fail.
+
+use std::net::IpAddr;
+
+use regex::Regex;
+use serde_json::{Map, Value};
+
+/// The schema, as published.
+pub(crate) const RECORD: &str = include_str!("../../schema/audit-record-v1.json");
+
+/// The keywords this check knows.
+const KNOWN: [&str; 20] = [
+    "$schema",
+    "$id",
+    "$defs",
+    "$ref",
+    "title",
+    "description",
+    "type",
+    "const",
+    "enum",
+    "minimum",
+    "maximum",
+    "pattern",
+    "format",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "minItems",
+    "maxItems",
+    "oneOf",
+];
+
+/// The places where `value` breaks the record's schema; empty when it holds to it.
+pub(crate) fn errors(value: &Value) -> Vec<String> {
+    let schema: Value = serde_json::from_str(RECORD).expect("the schema is JSON");
+    let mut errors = Vec::new();
+    check(&schema, &schema, value, "$", &mut errors);
+    errors
+}
+
+fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec<String>) {
+    let Some(schema) = schema.as_object() else {
+        errors.push(format!("{at}: the schema is not an object"));
+        return;
+    };
+    for keyword in schema.keys() {
+        assert!(
+            KNOWN.contains(&keyword.as_str()),
+            "{at}: the check does not know the keyword {keyword}"
+        );
+    }
+    if let Some(Value::String(reference)) = schema.get("$ref") {
+        let name = reference.strip_prefix("#/$defs/");
+        assert!(
+            name.is_some(),
+            "{at}: a reference out of $defs: {reference}"
+        );
+        check(
+            root,
+            &root["$defs"][name.unwrap_or_default()],
+            value,
+            at,
+            errors,
+        );
+    }
+    let mut fail = |message: String| errors.push(format!("{at}: {message}, got {value}"));
+    if let Some(expected) = schema.get("type").and_then(Value::as_str) {
+        let holds = match expected {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "boolean" => value.is_boolean(),
+            other => {
+                fail(format!("the check does not know the type {other}"));
+                return;
+            }
+        };
+        if !holds {
+            fail(format!("not of type {expected}"));
+            return;
+        }
+    }
+    check_scalar(schema, value, &mut fail);
+    if let Some(Value::Array(choices)) = schema.get("oneOf") {
+        let holding = choices
+            .iter()
+            .filter(|choice| {
+                let mut inner = Vec::new();
+                check(root, choice, value, at, &mut inner);
+                inner.is_empty()
+            })
+            .count();
+        if holding != 1 {
+            fail(format!("holds to {holding} of the oneOf choices, not one"));
+        }
+    }
+    if let Some(object) = value.as_object() {
+        check_object(root, schema, object, at, errors);
+    }
+    if let Some(items) = value.as_array() {
+        let length = items.len() as u64;
+        if schema
+            .get("minItems")
+            .and_then(Value::as_u64)
+            .is_some_and(|minimum| length < minimum)
+        {
+            errors.push(format!("{at}: fewer items than minItems"));
+        }
+        if schema
+            .get("maxItems")
+            .and_then(Value::as_u64)
+            .is_some_and(|maximum| length > maximum)
+        {
+            errors.push(format!("{at}: more items than maxItems"));
+        }
+        if let Some(item) = schema.get("items") {
+            for (index, value) in items.iter().enumerate() {
+                check(root, item, value, &format!("{at}[{index}]"), errors);
+            }
+        }
+    }
+}
+
+/// `const`, `enum`, `minimum`, `maximum`, `pattern` and `format`.
+fn check_scalar(schema: &Map<String, Value>, value: &Value, fail: &mut impl FnMut(String)) {
+    if let Some(expected) = schema.get("const")
+        && value != expected
+    {
+        fail(format!("not {expected}"));
+    }
+    if let Some(Value::Array(allowed)) = schema.get("enum")
+        && !allowed.contains(value)
+    {
+        fail(format!("not one of {allowed:?}"));
+    }
+    if let Some(number) = value.as_f64() {
+        if schema
+            .get("minimum")
+            .and_then(Value::as_f64)
+            .is_some_and(|minimum| number < minimum)
+        {
+            fail("below the minimum".to_owned());
+        }
+        if schema
+            .get("maximum")
+            .and_then(Value::as_f64)
+            .is_some_and(|maximum| number > maximum)
+        {
+            fail("above the maximum".to_owned());
+        }
+    }
+    if let Some(text) = value.as_str() {
+        if let Some(pattern) = schema.get("pattern").and_then(Value::as_str)
+            && !Regex::new(pattern)
+                .expect("the pattern compiles")
+                .is_match(text)
+        {
+            fail(format!("does not match {pattern}"));
+        }
+        match schema.get("format").and_then(Value::as_str) {
+            Some("ip") if text.parse::<IpAddr>().is_err() => fail("not an IP address".to_owned()),
+            Some("ip") | None => {}
+            Some(other) => fail(format!("the check does not know the format {other}")),
+        }
+    }
+}
+
+fn check_object(
+    root: &Value,
+    schema: &Map<String, Value>,
+    object: &Map<String, Value>,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let empty = Map::new();
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    for required in schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = required.as_str().expect("a required name is a string");
+        if !object.contains_key(name) {
+            errors.push(format!("{at}: {name} is missing"));
+        }
+    }
+    for (name, value) in object {
+        let place = format!("{at}.{name}");
+        match properties.get(name) {
+            Some(property) => check(root, property, value, &place, errors),
+            None if schema.get("additionalProperties") == Some(&Value::Bool(false)) => {
+                errors.push(format!("{place}: not a property the schema allows"));
+            }
+            None => {}
+        }
+    }
+}
+
+/// The check fails what breaks the schema, so it can pass what holds to it.
+#[test]
+fn the_check_fails_what_breaks_the_schema() {
+    let valid = serde_json::json!({
+        "v": 1,
+        "ts": "2023-11-14T22:13:20.001Z",
+        "sha256": "0".repeat(64),
+        "id": "a",
+        "application": "main",
+        "request": {
+            "client": {"address": "192.0.2.1", "port": 1},
+            "server": {"address": "::1", "port": 443},
+            "method": "GET",
+            "uri": {"base64": "Lz9xPf8i"},
+            "proto": "HTTP/1.1",
+            "headers": [["Host", "a"]],
+            "body_len": 0,
+        },
+        "verdict": {
+            "action": "pass",
+            "blocking_score": 0,
+            "detection_score": 0,
+            "rules": [{"id": 1, "severity": "CRITICAL", "msg": "", "data": "", "tags": [], "matches": [{"variable": "ARGS:a", "value": "b"}]}],
+        },
+        "queue_us": 0,
+        "eval_us": 0,
+    });
+    assert_eq!(errors(&valid), Vec::<String>::new());
+    for (pointer, broken) in [
+        ("/v", serde_json::json!(2)),
+        ("/ts", serde_json::json!("2023-11-14 22:13:20")),
+        ("/sha256", serde_json::json!("h")),
+        ("/request/client/address", serde_json::json!("localhost")),
+        ("/request/client/port", serde_json::json!(65_536)),
+        ("/request/uri", serde_json::json!({"base64": "%%%"})),
+        (
+            "/request/uri",
+            serde_json::json!({"base64": "Zg==", "text": "f"}),
+        ),
+        ("/request/headers/0", serde_json::json!(["Host"])),
+        ("/verdict/action", serde_json::json!("drop")),
+        ("/verdict/rules/0/id", serde_json::json!(-1)),
+        ("/verdict/rules/0/severity", serde_json::json!("critical")),
+        ("/verdict/rules/0/matches/0/value", serde_json::json!(1)),
+        ("/eval_us", serde_json::json!("1")),
+    ] {
+        let mut record = valid.clone();
+        *record.pointer_mut(pointer).expect("the place exists") = broken;
+        assert!(!errors(&record).is_empty(), "{pointer}");
+    }
+    for (object, extra) in [("", "route"), ("/request", "body"), ("/verdict", "reason")] {
+        let mut record = valid.clone();
+        record
+            .pointer_mut(object)
+            .and_then(Value::as_object_mut)
+            .expect("an object")
+            .insert(extra.to_owned(), Value::Null);
+        assert!(!errors(&record).is_empty(), "{object}/{extra}");
+    }
+    let mut record = valid;
+    record.as_object_mut().expect("an object").remove("verdict");
+    assert!(!errors(&record).is_empty(), "verdict is required");
+}

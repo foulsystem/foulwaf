@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use foulwaf_engine::Program;
 
-use crate::audit::{self, AuditQueue};
-use crate::config::OnTimeout;
+use crate::audit::{self, AuditQueue, Redaction};
+use crate::config::{AuditLevel, OnTimeout};
 use crate::request::{self, Evaluation, Failure, Request, Summary};
 use crate::sync::Mutex;
 use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -37,6 +37,10 @@ pub(crate) struct Selected {
     pub(crate) sha256: Arc<str>,
     pub(crate) evaluation_timeout: Duration,
     pub(crate) on_timeout: OnTimeout,
+    /// The application's audit level, if set (D79).
+    pub(crate) audit: Option<AuditLevel>,
+    /// What its records hide (D79, D151).
+    pub(crate) redaction: Arc<Redaction>,
 }
 
 struct Job {
@@ -214,20 +218,23 @@ impl Worker {
             let answer = request::answer(&evaluation.verdict, selected.on_timeout);
             // The line is built and pushed before any counter moves: a panic in either leaves the counters as they
             // were, so the panic arm below counts the request once.
-            if let Some(audit) = self
-                .audit
-                .as_ref()
-                .filter(|_| audit::is_logged(&evaluation.verdict))
-            {
-                audit.push(audit::line(
-                    SystemTime::now(),
-                    &selected.sha256,
+            if let Some(audit) = &self.audit {
+                let origin = audit::Origin {
+                    sha256: &selected.sha256,
                     application,
+                    level: selected.audit,
+                    redaction: &selected.redaction,
+                };
+                if let Some(record) = audit::record(
+                    SystemTime::now(),
+                    &origin,
                     request,
                     &evaluation,
                     &answer,
                     waited,
-                ));
+                ) {
+                    audit.push(record);
+                }
             }
             telemetry::transaction(&selected.application, &evaluation, &answer, waited);
             // An evaluation that passed its deadline counts whatever `on_timeout` answered, phase 5 included.
@@ -322,6 +329,7 @@ mod schedules {
                 client_addr: localhost,
             },
             client_port: 40_000,
+            server: ([127, 0, 0, 1], 80).into(),
             method: b"GET".to_vec(),
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),
@@ -373,6 +381,8 @@ mod schedules {
                     sha256: Arc::from("h"),
                     evaluation_timeout: Duration::from_secs(3600),
                     on_timeout: OnTimeout::Error,
+                    audit: None,
+                    redaction: Arc::default(),
                 };
                 let submitters: Vec<_> = (0..3)
                     .map(|submitter| {
@@ -538,6 +548,7 @@ mod properties {
                 client_addr: localhost,
             },
             client_port: 40_000,
+            server: ([127, 0, 0, 1], 80).into(),
             method: b"GET".to_vec(),
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),
@@ -618,6 +629,8 @@ mod properties {
                 sha256: Arc::from("h"),
                 evaluation_timeout: Duration::from_secs(3600),
                 on_timeout,
+                audit: None,
+                redaction: Arc::default(),
             };
             let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..submitters)

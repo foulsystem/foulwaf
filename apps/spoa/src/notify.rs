@@ -137,6 +137,8 @@ struct Parts<'a> {
     id: Option<&'a str>,
     src_ip: Option<IpAddr>,
     src_port: Option<u16>,
+    dst_ip: Option<IpAddr>,
+    dst_port: Option<u16>,
     method: Option<&'a [u8]>,
     url: Option<&'a [u8]>,
     path: Option<&'a [u8]>,
@@ -163,10 +165,10 @@ impl<'a> Parts<'a> {
             "app" => self.app = value.map(|value| string("app", value)).transpose()?,
             "id" => self.id = value.map(|value| string("id", value)).transpose()?,
             "src-ip" => self.src_ip = value.map(|value| address("src-ip", value)).transpose()?,
-            // Checked as before (D100), then dropped: the engine has no use for the server's end (D142).
-            "dst-ip" => drop(value.map(|value| address("dst-ip", value)).transpose()?),
+            // The engine has no use for the server's end (D142); the audit record holds it (D89).
+            "dst-ip" => self.dst_ip = value.map(|value| address("dst-ip", value)).transpose()?,
             "src-port" => self.src_port = value.map(|value| port("src-port", value)).transpose()?,
-            "dst-port" => drop(value.map(|value| port("dst-port", value)).transpose()?),
+            "dst-port" => self.dst_port = value.map(|value| port("dst-port", value)).transpose()?,
             "method" => self.method = value.map(|value| bytes("method", value)).transpose()?,
             "url" => self.url = value.map(|value| bytes("url", value)).transpose()?,
             "path" => self.path = value.map(|value| bytes("path", value)).transpose()?,
@@ -195,6 +197,11 @@ impl<'a> Parts<'a> {
                 client_addr: self.src_ip.unwrap_or(UNSPECIFIED),
             },
             client_port: self.src_port.unwrap_or_default(),
+            server: (
+                self.dst_ip.unwrap_or(UNSPECIFIED),
+                self.dst_port.unwrap_or_default(),
+            )
+                .into(),
             method: self.method.unwrap_or_default().to_vec(),
             uri: target(self.url, self.path, self.query),
             proto: match self.version {
@@ -388,6 +395,10 @@ mod tests {
             IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
         );
         assert_eq!(request.client_port, 51234);
+        assert_eq!(
+            request.server,
+            std::net::SocketAddr::from((Ipv6Addr::LOCALHOST, 443))
+        );
         assert_eq!(request.method, b"POST");
         assert_eq!(request.uri, b"/a?b=c");
         assert_eq!(request.proto, b"HTTP/1.1");

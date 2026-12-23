@@ -1,6 +1,7 @@
 //! What crosses the runtime's boundary: the request an integration submits, the summary it gets back, and the
 //! failures that answer a request with `error` set (D29, D40).
 
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use foulwaf_engine::{
@@ -19,8 +20,10 @@ pub struct Request {
     pub id: String,
     /// The client's address.
     pub connection: Connection,
-    /// The client's port: the engine does not read it (D142); the audit line records it.
+    /// The client's port: the engine does not read it (D142); the audit record holds it.
     pub client_port: u16,
+    /// The server's end the client reached: the engine does not read it (D142); the audit record holds it (D89).
+    pub server: SocketAddr,
     /// The method, as sent.
     pub method: Vec<u8>,
     /// The request target, as sent.
@@ -387,6 +390,7 @@ mod tests {
                 client_addr: std::net::Ipv4Addr::LOCALHOST.into(),
             },
             client_port: 1,
+            server: ([127, 0, 0, 1], 80).into(),
             method: b"GET".to_vec(),
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),

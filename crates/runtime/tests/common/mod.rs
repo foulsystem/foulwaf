@@ -43,6 +43,7 @@ pub(crate) fn request(id: &str, target: &str) -> Request {
             client_addr: localhost,
         },
         client_port: 40_000,
+        server: ([127, 0, 0, 1], 80).into(),
         method: b"GET".to_vec(),
         uri: target.as_bytes().to_vec(),
         proto: b"HTTP/1.1".to_vec(),

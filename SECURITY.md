@@ -11,7 +11,7 @@ In scope:
 - a request that Coraza with the same CRS version, configuration and paranoia level detects, and foulwaf does not: a decoding, parsing or evaluation difference is a bypass, except the documented differences (D4 response phases, D35 truncated bodies);
 - a request that crashes the agent, hangs it, or makes its memory or CPU use grow out of proportion to the request;
 - a rule file that loads without error but is not evaluated as written (D2 makes unsupported features a load error);
-- a way to read request data that the audit log or a capture should not contain: a value `audit_redact` covers, or a cookie, appearing unredacted where D79 and D80 say it is hidden;
+- a way to read request data that the audit log or a capture should not contain: a value `audit_redact` or `audit_redact_args` covers, or a cookie, appearing unredacted where D79, D80 and D151 say it is hidden;
 - a CrowdSec LAPI answer that crashes or hangs the agent, or grows its memory or CPU use: LAPI answers are untrusted input, like requests (D41).
 
 Out of scope: a payload that CRS itself misses, in Coraza and ModSecurity as well; report it to the [Core Rule Set](https://github.com/coreruleset/coreruleset/security).

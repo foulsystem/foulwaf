@@ -169,7 +169,7 @@ fn process_partial_inspects_the_body_up_to_the_limit_only() {
 }
 
 /// D135: under `DetectionOnly` a size that reaches the limit is processed partially, as Coraza v3.9.0 has it: nothing
-/// is denied or would be, so no rule and no `would_deny` puts a line in the audit log (D71, D89).
+/// is denied or would be: the line `all` writes under `DetectionOnly` holds no rule and no `would_deny` (D79, D89).
 #[test]
 fn under_detection_only_a_truncated_body_whose_size_reaches_the_limit_is_not_refused() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -191,5 +191,14 @@ fn under_detection_only_a_truncated_body_whose_size_reaches_the_limit_is_not_ref
     drop(runtime);
 
     let text = std::fs::read_to_string(&audit).expect("the audit log is opened");
-    assert_eq!(text, "");
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let verdict = &lines[0]["verdict"];
+    assert_eq!(verdict["action"], "pass", "{text}");
+    assert_eq!(verdict.get("would_deny"), None, "{text}");
+    assert_eq!(verdict["rules"], serde_json::json!([]), "{text}");
+    assert_eq!(lines[0]["request"]["body_truncated"], BODY_LIMIT, "{text}");
 }

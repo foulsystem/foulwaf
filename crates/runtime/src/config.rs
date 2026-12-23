@@ -130,6 +130,31 @@ pub enum OnTimeout {
     Deny,
 }
 
+/// What the audit log records of a transaction: `audit`, the application's or else the top-level one (D79).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditLevel {
+    /// A record when a rule that logs matched, when the transaction was or would have been interrupted, or when its
+    /// evaluation passed the deadline (D71, D85).
+    Relevant,
+    /// A record for every transaction.
+    All,
+    /// `all`, with the request headers and, in each rule, the values it matched.
+    Verbose,
+}
+
+/// The default `audit_redact` (D79, D151): headers that carry credentials.
+pub(crate) const DEFAULT_AUDIT_REDACT: [&str; 4] = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+];
+
+/// The default `audit_redact_args` (D151): what the name of an argument that holds a credential contains.
+pub(crate) const DEFAULT_AUDIT_REDACT_ARGS: [&str; 6] =
+    ["pass", "pwd", "secret", "token", "apikey", "api_key"];
+
 /// An application file, as read: its path, which is the entry's `file` joined to the config file's directory, and
 /// the bytes the hash covers (D31, D107).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +176,9 @@ pub struct Application {
     pub evaluation_timeout: Duration,
     /// `on_timeout`, the application's or else the top-level one; default `error`.
     pub on_timeout: OnTimeout,
+    /// `audit`, the application's or else the top-level one. Unset, each transaction takes `all` when it ran under
+    /// `DetectionOnly` and `relevant` otherwise (D79, D151).
+    pub audit: Option<AuditLevel>,
     /// The application file it was read from, or none for an application written in the config file (D107).
     pub(crate) file: Option<ApplicationFile>,
 }
@@ -183,6 +211,12 @@ pub struct Config {
     pub queue_timeout: Duration,
     /// `audit_log`: where the audit lines go (D13); unset, there is no audit log.
     pub audit_log: Option<AuditTarget>,
+    /// `audit_redact`: the request headers whose value the audit log hides, lower case (D79, D89); default
+    /// `authorization`, `proxy-authorization`, `cookie`, `set-cookie`.
+    pub audit_redact: Vec<String>,
+    /// `audit_redact_args`: an argument whose name holds one of these, in any case, has its value hidden (D151);
+    /// default `pass`, `pwd`, `secret`, `token`, `apikey`, `api_key`.
+    pub audit_redact_args: Vec<String>,
     /// `metrics.bind`: the Prometheus exporter's address (D32). The app serves it.
     pub metrics_bind: Option<SocketAddr>,
     /// `reload.check_interval`: how often the runtime recomputes the content hash (D31); unset, it never does.
@@ -354,7 +388,10 @@ struct RawConfig {
     queue_timeout: Option<Interval>,
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
+    audit: Option<AuditLevel>,
     audit_log: Option<PathBuf>,
+    audit_redact: Option<Names>,
+    audit_redact_args: Option<Names>,
     metrics: Option<RawMetrics>,
     reload: Option<RawReload>,
 }
@@ -371,6 +408,7 @@ struct RawApplication {
     directives: Option<String>,
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
+    audit: Option<AuditLevel>,
     response_check: Option<IgnoredAny>,
     transaction_ttl_ms: Option<IgnoredAny>,
     log_level: Option<IgnoredAny>,
@@ -388,6 +426,7 @@ struct RawApplicationFile {
     directives: Option<String>,
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
+    audit: Option<AuditLevel>,
     response_check: Option<IgnoredAny>,
     transaction_ttl_ms: Option<IgnoredAny>,
     log_level: Option<IgnoredAny>,
@@ -399,6 +438,32 @@ struct RawApplicationFile {
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 struct Name(String);
+
+/// A list of names compared in any case (`audit_redact`, `audit_redact_args`): none empty, kept in lower case.
+#[derive(Deserialize)]
+#[serde(try_from = "Vec<String>")]
+struct Names(Vec<String>);
+
+impl TryFrom<Vec<String>> for Names {
+    type Error = Invalid;
+
+    fn try_from(names: Vec<String>) -> Result<Self, Invalid> {
+        if names.iter().any(String::is_empty) {
+            return Err(Invalid::EmptyName);
+        }
+        Ok(Self(
+            names.iter().map(|name| name.to_ascii_lowercase()).collect(),
+        ))
+    }
+}
+
+/// `names`, or else `default`.
+fn names_or(names: Option<Names>, default: &[&str]) -> Vec<String> {
+    names.map_or_else(
+        || default.iter().map(|&name| name.to_owned()).collect(),
+        |names| names.0,
+    )
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -431,6 +496,8 @@ enum Invalid {
     UnknownDefault(String),
     #[error("`audit_log` is an empty path")]
     EmptyAuditLog,
+    #[error("a list of names holds an empty one")]
+    EmptyName,
     #[error("`max_in_flight` {0} is over {MAX_IN_FLIGHT_LIMIT}")]
     MaxInFlight(usize),
 }
@@ -469,6 +536,7 @@ struct Fields {
     directives: String,
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
+    audit: Option<AuditLevel>,
     /// The coraza-spoa keys it sets that mean nothing here (D30).
     ignored: Vec<&'static str>,
 }
@@ -482,12 +550,13 @@ fn set_keys(
 
 impl RawApplication {
     /// The keys that give the application its meaning.
-    fn own_keys(&self) -> [(&'static str, bool); 4] {
+    fn own_keys(&self) -> [(&'static str, bool); 5] {
         [
             ("name", self.name.is_some()),
             ("directives", self.directives.is_some()),
             ("evaluation_timeout", self.evaluation_timeout.is_some()),
             ("on_timeout", self.on_timeout.is_some()),
+            ("audit", self.audit.is_some()),
         ]
     }
 
@@ -531,6 +600,7 @@ impl Fields {
             directives: raw.directives.unwrap_or_default(),
             evaluation_timeout: raw.evaluation_timeout,
             on_timeout: raw.on_timeout,
+            audit: raw.audit,
             ignored,
         })
     }
@@ -544,6 +614,7 @@ impl From<RawApplicationFile> for Fields {
             directives: raw.directives.unwrap_or_default(),
             evaluation_timeout: raw.evaluation_timeout,
             on_timeout: raw.on_timeout,
+            audit: raw.audit,
             ignored,
         }
     }
@@ -642,6 +713,7 @@ impl Config {
                     .or(raw.evaluation_timeout)
                     .map_or(DEFAULT_EVALUATION_TIMEOUT, |interval| interval.0),
                 on_timeout: fields.on_timeout.or(raw.on_timeout).unwrap_or_default(),
+                audit: fields.audit.or(raw.audit),
                 file,
             });
         }
@@ -668,6 +740,8 @@ impl Config {
                 .queue_timeout
                 .map_or(DEFAULT_QUEUE_TIMEOUT, |interval| interval.0),
             audit_log,
+            audit_redact: names_or(raw.audit_redact, &DEFAULT_AUDIT_REDACT),
+            audit_redact_args: names_or(raw.audit_redact_args, &DEFAULT_AUDIT_REDACT_ARGS),
             metrics_bind: raw.metrics.and_then(|metrics| metrics.bind),
             reload_check_interval: raw
                 .reload
@@ -896,6 +970,36 @@ mod tests {
             (DEFAULT_EVALUATION_TIMEOUT, OnTimeout::Error)
         );
         assert!(message("bind: 127.0.0.1:1\non_timeout: drop\n").contains("on_timeout"));
+    }
+
+    /// D79: `audit` is set at the top level and per application, the application's winning; unset, the record's
+    /// builder picks it from the rule engine. D151: the redaction lists are lower-cased, and an empty name refused.
+    #[test]
+    fn audit_levels_and_redaction_lists_parse() {
+        let config = parse(
+            "bind: 127.0.0.1:1\n\
+             audit: all\n\
+             audit_redact: [Authorization, X-Api-Key]\n\
+             audit_redact_args: [PIN]\n\
+             applications:\n\
+             \x20 - name: own\n\
+             \x20   audit: verbose\n\
+             \x20 - name: inherited\n",
+        )
+        .unwrap();
+        assert_eq!(config.applications[0].audit, Some(AuditLevel::Verbose));
+        assert_eq!(config.applications[1].audit, Some(AuditLevel::All));
+        assert_eq!(config.audit_redact, ["authorization", "x-api-key"]);
+        assert_eq!(config.audit_redact_args, ["pin"]);
+        let defaults = parse("bind: 127.0.0.1:1\napplications:\n  - name: a\n").unwrap();
+        assert_eq!(defaults.applications[0].audit, None);
+        assert_eq!(defaults.audit_redact, DEFAULT_AUDIT_REDACT);
+        assert_eq!(defaults.audit_redact_args, DEFAULT_AUDIT_REDACT_ARGS);
+        let none = parse("bind: 127.0.0.1:1\naudit_redact: []\naudit_redact_args: []\n").unwrap();
+        assert!(none.audit_redact.is_empty() && none.audit_redact_args.is_empty());
+        assert!(message("bind: 127.0.0.1:1\naudit: everything\n").contains("everything"));
+        assert!(message("bind: 127.0.0.1:1\naudit_redact: ['']\n").contains("empty"));
+        assert!(message("bind: 127.0.0.1:1\naudit_redact_args: [a, '']\n").contains("empty"));
     }
 
     #[test]
@@ -1449,6 +1553,7 @@ mod properties {
                             .or_else(|| evaluation_timeout.clone())
                             .map_or(DEFAULT_EVALUATION_TIMEOUT, |(_, duration)| duration),
                         on_timeout: written.on_timeout.or(on_timeout).map_or(OnTimeout::Error, |(_, answer)| answer),
+                        audit: None,
                         file,
                     })
                     .collect(),
@@ -1463,6 +1568,8 @@ mod properties {
                 }),
                 metrics_bind,
                 reload_check_interval: reload.map(|(_, duration)| duration),
+                audit_redact: DEFAULT_AUDIT_REDACT.map(str::to_owned).to_vec(),
+                audit_redact_args: DEFAULT_AUDIT_REDACT_ARGS.map(str::to_owned).to_vec(),
                 ignored,
             };
             (text, files, config)

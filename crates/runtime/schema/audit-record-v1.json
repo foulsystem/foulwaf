@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/foulsystem/foulwaf/blob/main/crates/runtime/schema/audit-record-v1.json",
+  "title": "foulwaf audit record, version 1",
+  "description": "One line of the audit log (D89, D151). A new optional field keeps the version; a field that changes meaning or goes changes it.",
+  "type": "object",
+  "properties": {
+    "v": { "const": 1 },
+    "ts": {
+      "description": "When the record was built: UTC, millisecond precision.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "sha256": {
+      "description": "The content hash of the config the transaction ran under (D31).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "id": { "description": "The request id (D71).", "type": "string" },
+    "application": { "type": "string" },
+    "request": { "$ref": "#/$defs/request" },
+    "verdict": { "$ref": "#/$defs/verdict" },
+    "queue_us": { "description": "Microseconds the transaction waited for a worker.", "$ref": "#/$defs/u64" },
+    "eval_us": { "description": "Microseconds the engine spent on the transaction.", "$ref": "#/$defs/u64" }
+  },
+  "required": ["v", "ts", "sha256", "id", "application", "request", "verdict", "queue_us", "eval_us"],
+  "additionalProperties": false,
+  "$defs": {
+    "u16": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "u64": { "type": "integer", "minimum": 0 },
+    "bytes": {
+      "description": "Bytes as D88 writes them: a string when they are UTF-8, else their base64 (RFC 4648 § 4).",
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "properties": {
+            "base64": { "type": "string", "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$" }
+          },
+          "required": ["base64"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "peer": {
+      "type": "object",
+      "properties": {
+        "address": { "type": "string", "format": "ip" },
+        "port": { "$ref": "#/$defs/u16" }
+      },
+      "required": ["address", "port"],
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "client": { "$ref": "#/$defs/peer" },
+        "server": { "$ref": "#/$defs/peer" },
+        "method": { "$ref": "#/$defs/bytes" },
+        "uri": { "description": "With the values of the arguments audit_redact_args names hidden.", "$ref": "#/$defs/bytes" },
+        "proto": { "$ref": "#/$defs/bytes" },
+        "headers": {
+          "description": "At verbose only: name and value, in order, redacted as audit_redact says.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/bytes" },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "body_len": { "description": "The bytes of body the engine read.", "$ref": "#/$defs/u64" },
+        "body_truncated": { "description": "The size the client sent, when the body was cut (D92).", "$ref": "#/$defs/u64" }
+      },
+      "required": ["client", "server", "method", "uri", "proto", "body_len"],
+      "additionalProperties": false
+    },
+    "interruption": {
+      "type": "object",
+      "properties": {
+        "rule_id": { "$ref": "#/$defs/u32" },
+        "status": { "$ref": "#/$defs/u16" }
+      },
+      "required": ["rule_id", "status"],
+      "additionalProperties": false
+    },
+    "verdict": {
+      "type": "object",
+      "properties": {
+        "action": { "enum": ["pass", "deny", "error"] },
+        "status": { "description": "The status of a deny.", "$ref": "#/$defs/u16" },
+        "interrupted_by": { "description": "The rule that interrupted; 0 for the body limit (D92).", "$ref": "#/$defs/u32" },
+        "would_deny": { "description": "Under DetectionOnly, the interruption not enforced.", "$ref": "#/$defs/interruption" },
+        "timeout": { "description": "Present, true, when the evaluation passed its deadline (D85).", "const": true },
+        "blocking_score": { "$ref": "#/$defs/u32" },
+        "detection_score": { "$ref": "#/$defs/u32" },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
+      },
+      "required": ["action", "blocking_score", "detection_score", "rules"],
+      "additionalProperties": false
+    },
+    "rule": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/u32" },
+        "severity": { "enum": ["EMERGENCY", "ALERT", "CRITICAL", "ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"] },
+        "msg": { "$ref": "#/$defs/bytes" },
+        "data": { "$ref": "#/$defs/bytes" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "matches": {
+          "description": "At verbose only: what the rule matched (D150).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/match" }
+        }
+      },
+      "required": ["id", "msg", "data", "tags"],
+      "additionalProperties": false
+    },
+    "match": {
+      "type": "object",
+      "properties": {
+        "variable": { "description": "VARIABLE or VARIABLE:key.", "$ref": "#/$defs/bytes" },
+        "value": { "description": "After the rule's transformations, redacted as audit_redact_args says.", "$ref": "#/$defs/bytes" }
+      },
+      "required": ["variable", "value"],
+      "additionalProperties": false
+    }
+  }
+}

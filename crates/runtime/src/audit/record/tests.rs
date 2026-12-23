@@ -1,0 +1,492 @@
+use std::net::Ipv4Addr;
+
+use foulwaf_engine::{Connection, Phase};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::request::Denial;
+
+fn at(seconds: u64, millis: u32) -> SystemTime {
+    UNIX_EPOCH + Duration::new(seconds, millis * 1_000_000)
+}
+
+fn request() -> Request {
+    Request {
+        application: None,
+        id: "abc".to_owned(),
+        connection: Connection {
+            client_addr: Ipv4Addr::new(192, 0, 2, 1).into(),
+        },
+        client_port: 4242,
+        server: ([198, 51, 100, 7], 443).into(),
+        method: b"GET".to_vec(),
+        uri: b"/?q=\xff\"".to_vec(),
+        proto: b"HTTP/1.1".to_vec(),
+        headers: vec![
+            (b"Host".to_vec(), b"example.com".to_vec()),
+            (b"Authorization".to_vec(), b"Basic dXNlcjpwYXNz".to_vec()),
+        ],
+        body: b"a=1".to_vec(),
+        body_truncated: None,
+    }
+}
+
+fn verdict(rule_engine: RuleEngine, rules: Vec<MatchedRule>) -> Evaluation {
+    Evaluation {
+        verdict: Verdict {
+            rule_engine,
+            matched_rules: rules,
+            ..Verdict::default()
+        },
+        ..Evaluation::default()
+    }
+}
+
+fn rule(id: u32, matches: Vec<MatchedValue>) -> MatchedRule {
+    MatchedRule {
+        id,
+        severity: None,
+        tags: Vec::new(),
+        msg: Vec::new(),
+        log_data: Vec::new(),
+        matches,
+    }
+}
+
+/// The record of `evaluation`, at `level`, under the default redaction, as JSON; `None` when it is not logged.
+fn json_at(level: Option<AuditLevel>, request: &Request, evaluation: &Evaluation) -> Option<Value> {
+    json_with(
+        level,
+        &default_redaction(),
+        request,
+        evaluation,
+        &Ok(Summary::of(&evaluation.verdict)),
+    )
+}
+
+fn json_with(
+    level: Option<AuditLevel>,
+    redaction: &Redaction,
+    request: &Request,
+    evaluation: &Evaluation,
+    answer: &Result<Summary, Failure>,
+) -> Option<Value> {
+    let origin = Origin {
+        sha256: "h",
+        application: "app",
+        level,
+        redaction,
+    };
+    let bytes = record(
+        at(0, 0),
+        &origin,
+        request,
+        evaluation,
+        answer,
+        Duration::ZERO,
+    )?;
+    // One line: its only newline ends it.
+    assert_eq!(
+        bytes.iter().position(|byte| *byte == b'\n'),
+        Some(bytes.len() - 1)
+    );
+    Some(serde_json::from_slice(&bytes).unwrap())
+}
+
+fn default_redaction() -> Redaction {
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    Redaction::new(
+        &names(&crate::config::DEFAULT_AUDIT_REDACT),
+        &names(&crate::config::DEFAULT_AUDIT_REDACT_ARGS),
+    )
+}
+
+#[test]
+fn timestamps_are_utc_rfc3339() {
+    assert_eq!(rfc3339(at(0, 0)), "1970-01-01T00:00:00.000Z");
+    assert_eq!(rfc3339(at(951_782_400, 5)), "2000-02-29T00:00:00.005Z");
+    assert_eq!(rfc3339(at(1_700_000_000, 123)), "2023-11-14T22:13:20.123Z");
+    assert_eq!(rfc3339(at(4_102_444_799, 999)), "2099-12-31T23:59:59.999Z");
+}
+
+/// The test vectors of RFC 4648 § 10.
+#[test]
+fn base64_is_rfc4648() {
+    for (bytes, text) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+        ("fooba", "Zm9vYmE="),
+        ("foobar", "Zm9vYmFy"),
+    ] {
+        assert_eq!(base64(bytes.as_bytes()), text);
+    }
+    assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0xfc]), "//79/A==");
+}
+
+/// D88: a byte string is a JSON string when it is UTF-8, else an object that keeps every byte.
+#[test]
+fn bytes_are_a_string_when_utf8_else_base64() {
+    let json = |bytes: &[u8]| serde_json::to_value(Bytes(Cow::Borrowed(bytes))).unwrap();
+    assert_eq!(json(b"caf\xc3\xa9 \"q\""), json!("café \"q\""));
+    assert_eq!(json(b"/?q=\xff\""), json!({"base64": "Lz9xPf8i"}));
+}
+
+#[test]
+fn the_record_has_the_shape_of_d89() {
+    let evaluation = Evaluation {
+        verdict: Verdict {
+            interruption: Some(Interruption {
+                rule_id: 949_110,
+                status: 403,
+                phase: Phase::RequestBody,
+            }),
+            matched_rules: vec![MatchedRule {
+                id: 942_100,
+                severity: Some(Severity::Critical),
+                tags: vec!["attack-sqli".to_owned()],
+                msg: b"SQL \"injection\"".to_vec(),
+                log_data: b"Matched Data: 1' or '1'='1".to_vec(),
+                matches: Vec::new(),
+            }],
+            blocking_anomaly_score: 5,
+            detection_anomaly_score: 5,
+            ..Verdict::default()
+        },
+        request_headers: Duration::from_micros(10),
+        request_body: Duration::from_micros(20),
+        logging: Duration::from_micros(30),
+    };
+    let origin = Origin {
+        sha256: "deadbeef",
+        application: "app",
+        level: None,
+        redaction: &Redaction::default(),
+    };
+    let bytes = record(
+        at(1_700_000_000, 1),
+        &origin,
+        &request(),
+        &evaluation,
+        &Ok(Summary::of(&evaluation.verdict)),
+        Duration::from_micros(7),
+    )
+    .unwrap();
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        json,
+        json!({
+            "v": 1,
+            "ts": "2023-11-14T22:13:20.001Z",
+            "sha256": "deadbeef",
+            "id": "abc",
+            "application": "app",
+            "request": {
+                "client": {"address": "192.0.2.1", "port": 4242},
+                "server": {"address": "198.51.100.7", "port": 443},
+                "method": "GET",
+                "uri": {"base64": "Lz9xPf8i"},
+                "proto": "HTTP/1.1",
+                "body_len": 3,
+            },
+            "verdict": {
+                "action": "deny",
+                "status": 403,
+                "interrupted_by": 949_110,
+                "blocking_score": 5,
+                "detection_score": 5,
+                "rules": [{
+                    "id": 942_100,
+                    "severity": "CRITICAL",
+                    "msg": "SQL \"injection\"",
+                    "data": "Matched Data: 1' or '1'='1",
+                    "tags": ["attack-sqli"],
+                }],
+            },
+            "queue_us": 7,
+            "eval_us": 60,
+        })
+    );
+    // The HTTP check reads the ids of the matched rules as the `id`s that open an object (D109).
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(r#"{"id":942100,"#));
+}
+
+/// D79: `relevant` logs a transaction that matched, was or would have been interrupted, or timed out; `all` and
+/// `verbose` log every one.
+#[test]
+fn each_level_logs_what_d79_says() {
+    let clean = verdict(RuleEngine::On, Vec::new());
+    let matched = verdict(RuleEngine::On, vec![rule(1, Vec::new())]);
+    assert_eq!(
+        json_at(Some(AuditLevel::Relevant), &request(), &clean),
+        None
+    );
+    assert!(json_at(Some(AuditLevel::Relevant), &request(), &matched).is_some());
+    for level in [AuditLevel::All, AuditLevel::Verbose] {
+        assert!(json_at(Some(level), &request(), &clean).is_some());
+    }
+    for relevant in [
+        Verdict {
+            interruption: Some(Interruption {
+                rule_id: 1,
+                status: 403,
+                phase: Phase::RequestHeaders,
+            }),
+            ..Verdict::default()
+        },
+        Verdict {
+            would_interrupt: Some(Interruption {
+                rule_id: 1,
+                status: 403,
+                phase: Phase::RequestHeaders,
+            }),
+            ..Verdict::default()
+        },
+        Verdict {
+            deadline_exceeded: Some(Phase::RequestHeaders),
+            ..Verdict::default()
+        },
+    ] {
+        assert!(is_relevant(&relevant));
+    }
+    assert!(!is_relevant(&Verdict::default()));
+}
+
+/// D79: unset, the level is `all` for a transaction that ran under `DetectionOnly` and `relevant` otherwise.
+#[test]
+fn the_default_level_follows_the_rule_engine() {
+    let detection_only = verdict(RuleEngine::DetectionOnly, Vec::new());
+    assert!(json_at(None, &request(), &detection_only).is_some());
+    assert_eq!(
+        json_at(None, &request(), &verdict(RuleEngine::On, Vec::new())),
+        None
+    );
+    assert_eq!(
+        json_at(None, &request(), &verdict(RuleEngine::Off, Vec::new())),
+        None
+    );
+    assert_eq!(
+        json_at(Some(AuditLevel::Relevant), &request(), &detection_only),
+        None
+    );
+    assert_eq!(
+        level_of(Some(AuditLevel::Verbose), &detection_only.verdict),
+        AuditLevel::Verbose
+    );
+}
+
+/// D89: `relevant` and `all` leave out the headers and the matches; `verbose` holds them; no level holds the body.
+#[test]
+fn verbose_adds_the_headers_and_the_matches() {
+    let found = MatchedValue {
+        variable: "ARGS",
+        key: Some(b"q".to_vec()),
+        value: b"1' or 1=1".to_vec(),
+    };
+    let evaluation = verdict(RuleEngine::On, vec![rule(942_100, vec![found])]);
+    for level in [AuditLevel::Relevant, AuditLevel::All] {
+        let json = json_at(Some(level), &request(), &evaluation).unwrap();
+        assert_eq!(json["request"].get("headers"), None);
+        assert_eq!(json["verdict"]["rules"][0].get("matches"), None);
+        assert_eq!(json["request"].get("body"), None);
+    }
+    let json = json_at(Some(AuditLevel::Verbose), &request(), &evaluation).unwrap();
+    assert_eq!(
+        json["request"]["headers"],
+        json!([["Host", "example.com"], ["Authorization", "[redacted]"]])
+    );
+    assert_eq!(
+        json["verdict"]["rules"][0]["matches"],
+        json!([{"variable": "ARGS:q", "value": "1' or 1=1"}])
+    );
+    assert_eq!(json["request"].get("body"), None);
+    assert_eq!(json["request"]["body_len"], 3);
+}
+
+/// A variable with no key is named alone.
+#[test]
+fn a_match_without_a_key_is_named_by_its_variable() {
+    let found = MatchedValue {
+        variable: "REQUEST_METHOD",
+        key: None,
+        value: b"TRACE".to_vec(),
+    };
+    assert_eq!(variable_name(&found), b"REQUEST_METHOD");
+    let empty = MatchedValue {
+        key: Some(Vec::new()),
+        ..found
+    };
+    assert_eq!(variable_name(&empty), b"REQUEST_METHOD:");
+}
+
+/// D151: a hidden argument is hidden in the URI, in its matches, and in the `msg` and `logdata` built from it.
+#[test]
+fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
+    let found = MatchedValue {
+        variable: "ARGS",
+        key: Some(b"password".to_vec()),
+        value: b"hunter2".to_vec(),
+    };
+    let evaluation = verdict(
+        RuleEngine::On,
+        vec![MatchedRule {
+            msg: b"bad value hunter2".to_vec(),
+            log_data: b"Matched Data: hunter2 found within ARGS:password: hunter2".to_vec(),
+            ..rule(1, vec![found])
+        }],
+    );
+    let request = Request {
+        uri: b"/login?user=bob&password=hunter2".to_vec(),
+        ..request()
+    };
+    let json = json_at(Some(AuditLevel::Verbose), &request, &evaluation).unwrap();
+    assert_eq!(
+        json["request"]["uri"],
+        "/login?user=bob&password=[redacted]"
+    );
+    let rule = &json["verdict"]["rules"][0];
+    assert_eq!(rule["msg"], "bad value [redacted]");
+    assert_eq!(
+        rule["data"],
+        "Matched Data: [redacted] found within ARGS:password: [redacted]"
+    );
+    assert_eq!(
+        rule["matches"],
+        json!([{"variable": "ARGS:password", "value": "[redacted]"}])
+    );
+    let text = json.to_string();
+    assert!(!text.contains("hunter2"), "{text}");
+}
+
+/// An empty `audit_redact` and `audit_redact_args` hide nothing.
+#[test]
+fn an_empty_redaction_hides_nothing() {
+    let request = Request {
+        uri: b"/?password=x".to_vec(),
+        ..request()
+    };
+    let evaluation = verdict(RuleEngine::On, Vec::new());
+    let json = json_with(
+        Some(AuditLevel::Verbose),
+        &Redaction::default(),
+        &request,
+        &evaluation,
+        &Ok(Summary::default()),
+    )
+    .unwrap();
+    assert_eq!(json["request"]["uri"], "/?password=x");
+    assert_eq!(json["request"]["headers"][1][1], "Basic dXNlcjpwYXNz");
+}
+
+#[test]
+fn detection_only_record_says_what_would_have_happened() {
+    let evaluation = Evaluation {
+        verdict: Verdict {
+            would_interrupt: Some(Interruption {
+                rule_id: 949_110,
+                status: 403,
+                phase: Phase::RequestBody,
+            }),
+            ..Verdict::default()
+        },
+        ..Evaluation::default()
+    };
+    let json = json_at(None, &request(), &evaluation).unwrap();
+    assert_eq!(json["verdict"]["action"], "pass");
+    assert_eq!(
+        json["verdict"]["would_deny"],
+        json!({"rule_id": 949_110, "status": 403})
+    );
+    assert_eq!(json["verdict"].get("status"), None);
+}
+
+/// D92: in a transaction `ctl:ruleEngine` moved to `DetectionOnly` (D135) a body refused for its size is only
+/// recorded: the record passes and says the 413 of no rule would have denied.
+#[test]
+fn detection_only_record_holds_a_body_refused_for_its_size() {
+    let evaluation = Evaluation {
+        verdict: Verdict {
+            would_interrupt: Some(Interruption {
+                rule_id: 0,
+                status: 413,
+                phase: Phase::RequestBody,
+            }),
+            ..Verdict::default()
+        },
+        ..Evaluation::default()
+    };
+    let json = json_at(None, &request(), &evaluation).unwrap();
+    assert_eq!(json["verdict"]["action"], "pass");
+    assert_eq!(
+        json["verdict"]["would_deny"],
+        json!({"rule_id": 0, "status": 413})
+    );
+    assert_eq!(json["verdict"].get("status"), None);
+    assert_eq!(json["verdict"].get("interrupted_by"), None);
+}
+
+/// D92: a body refused for its size is a transaction no rule matched, and it is logged: `interrupted_by` is 0, the
+/// rule list is empty, and the size the client sent is in `body_truncated`.
+#[test]
+fn a_body_refused_for_its_size_is_logged_as_a_413_of_no_rule() {
+    let evaluation = Evaluation {
+        verdict: Verdict {
+            interruption: Some(Interruption {
+                rule_id: 0,
+                status: 413,
+                phase: Phase::RequestBody,
+            }),
+            ..Verdict::default()
+        },
+        ..Evaluation::default()
+    };
+    let request = Request {
+        body_truncated: Some(1_000_000),
+        ..request()
+    };
+    let json = json_at(None, &request, &evaluation).unwrap();
+    assert_eq!(json["verdict"]["action"], "deny");
+    assert_eq!(json["verdict"]["status"], 413);
+    assert_eq!(json["verdict"]["interrupted_by"], 0);
+    assert_eq!(json["verdict"]["rules"], json!([]));
+    assert_eq!(json["request"]["body_truncated"], 1_000_000);
+}
+
+/// A timeout is always logged, with the answer `on_timeout` gave as its action (D85).
+#[test]
+fn a_timeout_record_says_timeout_and_the_answer() {
+    let evaluation = Evaluation {
+        verdict: Verdict {
+            deadline_exceeded: Some(Phase::RequestBody),
+            ..Verdict::default()
+        },
+        ..Evaluation::default()
+    };
+    let redaction = Redaction::default();
+    let json = |answer| json_with(None, &redaction, &request(), &evaluation, answer).unwrap();
+    let error = json(&Err(Failure::Timeout));
+    assert_eq!(error["verdict"]["action"], "error");
+    assert_eq!(error["verdict"]["timeout"], true);
+    assert_eq!(error["verdict"].get("status"), None);
+    let denied = Summary {
+        denial: Some(Denial {
+            status: 403,
+            rule_id: 0,
+        }),
+        ..Summary::default()
+    };
+    let deny = json(&Ok(denied));
+    assert_eq!(deny["verdict"]["action"], "deny");
+    assert_eq!(deny["verdict"]["status"], 403);
+    assert_eq!(deny["verdict"].get("interrupted_by"), None);
+    let pass = json_at(Some(AuditLevel::All), &request(), &Evaluation::default()).unwrap();
+    assert_eq!(pass["verdict"].get("timeout"), None);
+}
