@@ -12,5 +12,6 @@ pub mod notify;
 pub mod ops;
 #[cfg(test)]
 mod spec;
+pub mod telemetry;
 #[cfg(test)]
 mod testlog;

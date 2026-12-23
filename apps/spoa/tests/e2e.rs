@@ -387,6 +387,16 @@ impl Haproxy {
     }
 }
 
+/// Each of `samples` is a line of the text exposition `metrics`.
+fn assert_samples(metrics: &str, samples: &[&str]) {
+    for sample in samples {
+        assert!(
+            metrics.lines().any(|line| line == *sample),
+            "{sample} in {metrics}"
+        );
+    }
+}
+
 fn var<'a>(ack: &'a spec::Ack, name: &str) -> Option<&'a Value> {
     ack.vars
         .iter()
@@ -421,9 +431,15 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
     );
     let (status, metrics) = get(agent.metrics, "/metrics").expect("answers");
     assert_eq!(status, 200);
-    assert!(
-        metrics.contains("foulwaf_requests_total{application=\"main\"} 1"),
-        "{metrics}"
+    // D162: the connection is open, and its one request answered.
+    assert_samples(
+        &metrics,
+        &[
+            "foulwaf_requests_total{application=\"main\"} 1",
+            "foulwaf_spoe_connections 1",
+            "foulwaf_spoe_connections_total 1",
+            "foulwaf_spoe_in_flight 0",
+        ],
     );
     assert!(get(agent.metrics, "/nothing").is_some_and(|(status, _)| status == 404));
 
@@ -456,10 +472,7 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
     });
     assert_eq!(var(&reloaded, "status"), None);
     let (_, metrics) = get(agent.metrics, "/metrics").expect("answers");
-    assert!(
-        metrics.contains("foulwaf_reload_total{result=\"reloaded\"} 1"),
-        "{metrics}"
-    );
+    assert_samples(&metrics, &["foulwaf_reload_total{result=\"reloaded\"} 1"]);
     // D161: the replaced program's `ruleset_info` is gone, not left at 0.
     let infos = metrics
         .lines()

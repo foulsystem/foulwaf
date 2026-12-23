@@ -11,6 +11,7 @@ use anyhow::{Context, anyhow, bail};
 use foulwaf_runtime::{ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, Runtime};
 use foulwaf_spoa::agent;
 use foulwaf_spoa::ops::{Exposition, Limits, Ops};
+use foulwaf_spoa::telemetry::{self, Load};
 use metrics_exporter_prometheus::{
     Matcher, NativeHistogramConfig, PrometheusBuilder, PrometheusHandle,
 };
@@ -129,13 +130,16 @@ fn install_metrics() -> anyhow::Result<PrometheusHandle> {
     Ok(handle)
 }
 
-/// The endpoint of `metrics.bind` (D84); `/readyz` follows `ready`. The recorder goes in first, so that the runtime's
-/// descriptions and first counts reach it; the runtime's gauges join the scrape once it has started.
+/// The endpoint of `metrics.bind` (D84); `/readyz` follows `ready`, and `load` is the SPOE layer's (D162). The
+/// recorder goes in first, so that the runtime's descriptions and first counts reach it; the runtime's gauges join
+/// the scrape once it has started.
 async fn start_ops(
     bind: SocketAddr,
     ready: &Arc<AtomicBool>,
+    load: Arc<Load>,
 ) -> anyhow::Result<(Ops, Arc<Scrape>)> {
-    let scrape = Arc::new(Scrape::new(install_metrics()?));
+    let scrape = Arc::new(Scrape::new(install_metrics()?, load));
+    telemetry::describe();
     let rendered = Arc::clone(&scrape);
     let ops = Ops::start(
         bind,
@@ -152,14 +156,16 @@ async fn start_ops(
 /// prunes a gauge another scrape has set and not rendered yet.
 struct Scrape {
     handle: PrometheusHandle,
+    load: Arc<Load>,
     gauges: OnceLock<Gauges>,
     serial: Mutex<()>,
 }
 
 impl Scrape {
-    fn new(handle: PrometheusHandle) -> Self {
+    fn new(handle: PrometheusHandle, load: Arc<Load>) -> Self {
         Self {
             handle,
+            load,
             gauges: OnceLock::new(),
             serial: Mutex::new(()),
         }
@@ -174,6 +180,7 @@ impl Scrape {
     /// What `/metrics` answers in `exposition`.
     fn render(&self, exposition: Exposition) -> Vec<u8> {
         let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+        self.load.publish();
         if let Some(gauges) = self.gauges.get() {
             gauges.publish();
         }
@@ -267,9 +274,10 @@ async fn serve(file: ConfigFile, addr: SocketAddr) -> anyhow::Result<()> {
     let config = file.config();
     let (max_in_flight, metrics_bind) = (config.max_in_flight, config.metrics_bind);
     let budget = agent::drain_budget(config);
+    let load = Arc::new(Load::default());
     let (ops, scrape) = match metrics_bind {
         Some(bind) => {
-            let (ops, scrape) = start_ops(bind, &ready).await?;
+            let (ops, scrape) = start_ops(bind, &ready, Arc::clone(&load)).await?;
             (Some(ops), Some(scrape))
         }
         None => (None, None),
@@ -289,6 +297,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr) -> anyhow::Result<()> {
     let mut agent = tokio::spawn(agent::run(
         listener,
         Arc::clone(&runtime),
+        load,
         max_in_flight,
         budget,
         shutdown.clone(),

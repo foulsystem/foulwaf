@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D160, D161)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D160, D161, D162)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -295,3 +295,20 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The exporter's histograms and counters keep no idle timeout: a counter that vanished would reset a `rate()`.
 - **Cost:** scrapes are serialised, and two Prometheus servers scraping one agent wait for each other's render. A gauge set outside `publish` disappears at the next scrape.
 - **Revisit when:** `metrics` gains a removal call, or a gauge has to move faster than the scrape interval.
+
+## D162: The SPOE layer counts its connections, its NOTIFYs in flight, its disconnects and its own errors (amends D32)
+
+- **Decision:**
+  - **New metrics, recorded in `apps/spoa` only (D29):** `foulwaf_spoe_connections` (gauge, the HAProxy connections open) and `foulwaf_spoe_connections_total` (counter, the connections accepted), health checks included in both; `foulwaf_spoe_in_flight` (gauge, the NOTIFYs submitted to the runtime and not answered yet, on every connection: a slot of D103's bound is taken until the request's task ends, its ACK built or the task aborted); `foulwaf_spoe_disconnects_total{side,status}` (counter, the DISCONNECT frame that ended a connection); `foulwaf_errors_total{kind="bad_notify"}` (a NOTIFY that is not a request, answered with `error` set, which was a debug log only) and `foulwaf_errors_total{kind="task_failed"}` (a request's task that ended without its ACK, which HAProxy times out).
+  - **`side`:** `agent` for an AGENT-DISCONNECT the agent sends first, a violation of the protocol (its status, `SPOE.txt:964-975`) or the end of the drain (`0`); `haproxy` for a HAPROXY-DISCONNECT, with HAProxy's status, `0` for a normal end, and SPOE's `99` (`unknown`) when the frame has none. The agent's answer to a HAPROXY-DISCONNECT is not counted again.
+  - **Bounded labels:** `status` is the number of one of the statuses SPOE assigns (spop `0.14.0:src/status.rs:39-72`, `0` to `13` and `99`), `other` for any other number HAProxy sends; `side` and `kind` take the values above only. No label carries a connection or a stream.
+  - **Gauges at scrape time (D161):** the accept loop and the connections hold a guard in a shared `Load` (`apps/spoa/src/telemetry.rs`) for each connection and each request in flight; `Load::publish` sets the two gauges before each render, with the runtime's.
+  - **Dependency (app only):** `metrics` 0.25.1, a dev-dependency of `apps/spoa` until now (D160), becomes a normal one; the lock gains no crate.
+  - **Unchanged:** the wire contract (D15), and the logs: a violation and HAProxy's non-zero status stay warnings, a NOTIFY that is not a request stays a debug line.
+  - **Tests:** `apps/spoa/src/telemetry/tests.rs` (`the_gauges_count_what_is_held`, `a_disconnect_is_counted_by_side_and_by_a_bounded_status`, `each_metric_of_the_spoe_layer_has_its_help`), `apps/spoa/src/connection/tests.rs` (`connection_refuses_a_first_frame_that_is_not_hello`, `connection_counts_haproxys_disconnect_and_warns_only_of_an_abnormal_one`, `a_failed_request_does_not_close_the_connection`, `connection_stops_reading_at_the_in_flight_bound_and_resumes`), `apps/spoa/src/agent/tests.rs` (`the_loop_counts_its_connections_what_is_in_flight_and_its_goodbyes`) and the e2e (the gauges and the counter after one request).
+- **Because:**
+  - Without them, a connection storm, a HAProxy that ends connections with an error, or a backend whose NOTIFYs are malformed shows only in the logs, and the debug log of a bad NOTIFY is off in production. coraza-spoa v0.9.2 publishes no metric of its SPOE layer's connections or frames (its metrics, `internal/metrics.go:13-51`, are the rule sets, the handling latency, the requests, the transactions, the rule matches, the anomaly score and the uncorrelated responses), so there is no name to keep.
+  - `foulwaf_errors_total` already counts the requests answered with an error by `kind` (D40); a bad NOTIFY is one, and a failed task is the one request with no answer at all, so both join it rather than a counter of their own.
+  - The number of HAProxy's status is read off the wire: a label that took any `u32` would let a peer grow the series without bound.
+- **Cost:** one atomic increment and decrement per connection and per request in flight; one counter per DISCONNECT and per error.
+- **Revisit when:** a status outside SPOE's list needs telling apart, or a connection-level latency (the handshake, the drain) is wanted.

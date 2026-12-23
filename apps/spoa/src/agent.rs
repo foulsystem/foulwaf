@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::connection::{self, DRAIN_MARGIN, Submit};
+use crate::telemetry::Load;
 
 /// How long the loop waits after a failed `accept` before it tries again: the failure is often the process being
 /// out of file descriptors, which a busy loop would only make worse.
@@ -89,10 +90,11 @@ async fn drain(connections: &mut JoinSet<()>, budget: Duration) -> usize {
 }
 
 /// Serves `listener` until `shutdown` is cancelled, then drains. Each connection gets a number from 1, in the order
-/// of the accepts (D100), and at most `max_in_flight` NOTIFYs in flight (D103).
+/// of the accepts (D100), and at most `max_in_flight` NOTIFYs in flight (D103); `load` counts both (D162).
 pub async fn run<S>(
     listener: TcpListener,
     runtime: Arc<S>,
+    load: Arc<Load>,
     max_in_flight: NonZeroUsize,
     budget: Duration,
     shutdown: CancellationToken,
@@ -108,10 +110,12 @@ pub async fn run<S>(
             () = shutdown.cancelled() => break,
             stream = accept(&listener) => {
                 number = number.wrapping_add(1);
-                let (runtime, shutdown) = (Arc::clone(&runtime), shutdown.clone());
+                let (runtime, load, shutdown) = (Arc::clone(&runtime), Arc::clone(&load), shutdown.clone());
+                let open = load.connection();
                 connections.spawn(async move {
+                    let _open = open;
                     if let Err(error) =
-                        connection::serve(stream, number, &*runtime, max_in_flight, &shutdown, budget)
+                        connection::serve(stream, number, &*runtime, &load, max_in_flight, &shutdown, budget)
                             .await
                     {
                         tracing::warn!(connection = number, %error, "a connection failed");
