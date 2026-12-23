@@ -75,6 +75,7 @@ fn json_with(
         sha256: "h",
         application: "app",
         level,
+        slow_threshold: None,
         redaction,
     };
     let bytes = record(
@@ -173,6 +174,7 @@ fn the_record_has_the_shape_of_d89() {
         sha256: "deadbeef",
         application: "app",
         level: None,
+        slow_threshold: None,
         redaction: &Redaction::default(),
     };
     let bytes = record(
@@ -193,6 +195,7 @@ fn the_record_has_the_shape_of_d89() {
             "sha256": "deadbeef",
             "id": "abc",
             "application": "app",
+            "reasons": ["relevant"],
             "request": {
                 "client": {"address": "192.0.2.1", "port": 4242},
                 "server": {"address": "198.51.100.7", "port": 443},
@@ -217,6 +220,7 @@ fn the_record_has_the_shape_of_d89() {
             },
             "queue_us": 7,
             "eval_us": 60,
+            "phases_us": {"request_headers": 10, "request_body": 20, "logging": 30},
         })
     );
     // The HTTP check reads the ids of the matched rules as the `id`s that open an object (D109).
@@ -494,4 +498,84 @@ fn a_timeout_record_says_timeout_and_the_answer() {
     assert_eq!(deny["verdict"].get("interrupted_by"), None);
     let pass = json_at(Some(AuditLevel::All), &request(), &Evaluation::default()).unwrap();
     assert_eq!(pass["verdict"].get("timeout"), None);
+}
+
+/// The record of `evaluation`, which took `took` in each phase, at `level` with `audit_slow_threshold` `threshold`.
+fn json_slow(
+    level: Option<AuditLevel>,
+    threshold: Option<Duration>,
+    evaluation: Evaluation,
+    took: Duration,
+) -> Option<Value> {
+    let evaluation = Evaluation {
+        request_headers: took,
+        request_body: took,
+        logging: took,
+        ..evaluation
+    };
+    let origin = Origin {
+        sha256: "h",
+        application: "app",
+        level,
+        slow_threshold: threshold,
+        redaction: &Redaction::default(),
+    };
+    let answer = Ok(Summary::of(&evaluation.verdict));
+    let bytes = record(
+        at(0, 0),
+        &origin,
+        &request(),
+        &evaluation,
+        &answer,
+        Duration::ZERO,
+    )?;
+    Some(serde_json::from_slice(&bytes).unwrap())
+}
+
+/// D152: an evaluation that takes `audit_slow_threshold` or longer is logged at `relevant` though nothing matched,
+/// with the reason `slow` and the time of each phase; a quicker one is not.
+#[test]
+fn a_slow_transaction_is_logged_whatever_its_level() {
+    let clean = || verdict(RuleEngine::On, Vec::new());
+    let relevant = Some(AuditLevel::Relevant);
+    let threshold = Some(Duration::from_micros(30));
+    let json = json_slow(relevant, threshold, clean(), Duration::from_micros(10)).unwrap();
+    assert_eq!(json["reasons"], json!(["slow"]));
+    assert_eq!(json["eval_us"], 30);
+    assert_eq!(
+        json["phases_us"],
+        json!({"request_headers": 10, "request_body": 10, "logging": 10})
+    );
+    assert_eq!(json["verdict"]["rules"], json!([]));
+    assert_eq!(json["request"].get("headers"), None);
+    let quick = Duration::from_micros(9);
+    assert_eq!(json_slow(relevant, threshold, clean(), quick), None);
+    assert_eq!(
+        json_slow(relevant, None, clean(), Duration::from_secs(1)),
+        None
+    );
+    let all = json_slow(Some(AuditLevel::All), threshold, clean(), quick).unwrap();
+    assert_eq!(all.get("reasons"), None);
+    let matched = verdict(RuleEngine::On, vec![rule(1, Vec::new())]);
+    let both = json_slow(relevant, threshold, matched, Duration::from_micros(10)).unwrap();
+    assert_eq!(both["reasons"], json!(["relevant", "slow"]));
+}
+
+/// D152: the threshold counts the engine time of the phases, not the wait in the queue.
+#[test]
+fn the_slow_threshold_counts_the_evaluation_only() {
+    let origin = Origin {
+        sha256: "h",
+        application: "app",
+        level: Some(AuditLevel::Relevant),
+        slow_threshold: Some(Duration::from_millis(1)),
+        redaction: &Redaction::default(),
+    };
+    let evaluation = verdict(RuleEngine::On, Vec::new());
+    let answer = Ok(Summary::default());
+    let waited = Duration::from_secs(1);
+    assert_eq!(
+        record(at(0, 0), &origin, &request(), &evaluation, &answer, waited),
+        None
+    );
 }

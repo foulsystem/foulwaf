@@ -41,8 +41,12 @@ pub struct Stats {
     pub timeout_errors: u64,
     /// Requests that named no known application and found no default.
     pub unknown_application: u64,
-    /// Audit lines dropped: the channel was full, or the sink failed.
-    pub audit_dropped: u64,
+    /// Audit lines written.
+    pub audit_lines: u64,
+    /// Audit lines dropped because the channel was full.
+    pub audit_dropped_full: u64,
+    /// Audit lines dropped because the sink failed.
+    pub audit_dropped_write_error: u64,
     /// Reloads that swapped in new programs.
     pub reloaded: u64,
     /// Reloads that found the hash unchanged.
@@ -62,7 +66,9 @@ pub(crate) struct Counters {
     timeouts: AtomicU64,
     timeout_errors: AtomicU64,
     unknown_application: AtomicU64,
-    audit_dropped: AtomicU64,
+    audit_lines: AtomicU64,
+    audit_dropped_full: AtomicU64,
+    audit_dropped_write_error: AtomicU64,
     reloaded: AtomicU64,
     reload_unchanged: AtomicU64,
     reload_failed: AtomicU64,
@@ -86,7 +92,9 @@ impl Counters {
             timeouts: get(&self.timeouts),
             timeout_errors: get(&self.timeout_errors),
             unknown_application: get(&self.unknown_application),
-            audit_dropped: get(&self.audit_dropped),
+            audit_lines: get(&self.audit_lines),
+            audit_dropped_full: get(&self.audit_dropped_full),
+            audit_dropped_write_error: get(&self.audit_dropped_write_error),
             reloaded: get(&self.reloaded),
             reload_unchanged: get(&self.reload_unchanged),
             reload_failed: get(&self.reload_failed),
@@ -154,9 +162,19 @@ impl Counters {
             .increment(1);
     }
 
-    pub(crate) fn audit_dropped(&self) {
-        bump(&self.audit_dropped);
-        counter!("foulwaf_audit_dropped_total").increment(1);
+    /// An audit line the writer wrote (D152).
+    pub(crate) fn audit_line(&self) {
+        bump(&self.audit_lines);
+        counter!("foulwaf_audit_lines_total").increment(1);
+    }
+
+    /// An audit line lost, and why (D40, D152).
+    pub(crate) fn audit_dropped(&self, reason: AuditDrop) {
+        bump(match reason {
+            AuditDrop::Full => &self.audit_dropped_full,
+            AuditDrop::WriteError => &self.audit_dropped_write_error,
+        });
+        counter!("foulwaf_audit_dropped_total", "reason" => reason.label()).increment(1);
     }
 
     pub(crate) fn reload(&self, result: ReloadResult) {
@@ -261,6 +279,24 @@ impl ReloadResult {
             Self::Reloaded => "reloaded",
             Self::Unchanged => "unchanged",
             Self::Error => "error",
+        }
+    }
+}
+
+/// The `reason` label of `audit_dropped_total` (D152).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AuditDrop {
+    /// The channel to the writer was full.
+    Full,
+    /// The sink refused the line, or the writer thread is gone.
+    WriteError,
+}
+
+impl AuditDrop {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::WriteError => "write_error",
         }
     }
 }
@@ -425,9 +461,10 @@ pub(crate) fn describe() {
         "foulwaf_reload_total",
         "Reloads by result: reloaded, unchanged or error."
     );
+    describe_counter!("foulwaf_audit_lines_total", "Audit lines written.");
     describe_counter!(
         "foulwaf_audit_dropped_total",
-        "Audit lines dropped because the channel was full or the sink failed."
+        "Audit lines dropped, by reason: full (the channel) or write_error (the sink)."
     );
     describe_counter!(
         "foulwaf_evaluation_timeout_total",
@@ -593,5 +630,32 @@ mod tests {
         assert_eq!(suspicious(3, None), [true]);
         assert_eq!(suspicious(0, None), [false]);
         assert_eq!(suspicious(3, Some(would)), [false]);
+    }
+
+    /// D152: an audit line is written or dropped, and a drop says why.
+    #[test]
+    fn audit_lines_and_drops_are_counted_by_reason() {
+        let counters = Counters::default();
+        assert_eq!(
+            registered("foulwaf_audit", || {
+                counters.audit_line();
+                counters.audit_dropped(AuditDrop::Full);
+                counters.audit_dropped(AuditDrop::WriteError);
+            }),
+            [
+                "foulwaf_audit_lines_total{}",
+                "foulwaf_audit_dropped_total{reason=\"full\"}",
+                "foulwaf_audit_dropped_total{reason=\"write_error\"}",
+            ]
+        );
+        let stats = counters.stats();
+        assert_eq!(
+            (
+                stats.audit_lines,
+                stats.audit_dropped_full,
+                stats.audit_dropped_write_error
+            ),
+            (1, 1, 1)
+        );
     }
 }

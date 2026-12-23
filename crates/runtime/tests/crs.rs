@@ -488,3 +488,55 @@ fn each_level_writes_records_that_hold_to_the_schema() {
         "{attack}"
     );
 }
+
+/// A transaction that takes `audit_slow_threshold` or longer is logged at `relevant` though no rule matched, with the
+/// reason `slow` and the time of each phase (D152). Five hundred arguments, each read by every rule of CRS that reads
+/// `ARGS`, take more than a millisecond on any host.
+#[test]
+fn a_slow_clean_request_is_logged_at_relevant() {
+    let sink = Sink::default();
+    let runtime = start(
+        "audit: relevant\naudit_slow_threshold: 1ms\n",
+        "",
+        Some(sink.clone()),
+    );
+    let mut slow = request("slow", "/form");
+    slow.method = b"POST".to_vec();
+    slow.body = (0..500)
+        .map(|index| format!("field{index}=hello"))
+        .collect::<Vec<_>>()
+        .join("&")
+        .into_bytes();
+    slow.headers.extend([
+        (
+            b"Content-Type".to_vec(),
+            b"application/x-www-form-urlencoded".to_vec(),
+        ),
+        (
+            b"Content-Length".to_vec(),
+            slow.body.len().to_string().into_bytes(),
+        ),
+    ]);
+    let summary = runtime
+        .submit(slow)
+        .recv_timeout(WAIT)
+        .expect("a reply comes")
+        .expect("the request is evaluated");
+    assert_eq!(summary.denial, None);
+    drop(runtime);
+    let text = sink.text();
+    let record: serde_json::Value = serde_json::from_str(text.trim_end()).expect("one JSON line");
+    assert_eq!(schema::errors(&record), Vec::<String>::new(), "{record}");
+    assert_eq!(record["reasons"], serde_json::json!(["slow"]), "{record}");
+    assert_eq!(
+        record["verdict"]["rules"],
+        serde_json::json!([]),
+        "{record}"
+    );
+    let phases = &record["phases_us"];
+    let sum: u64 = ["request_headers", "request_body", "logging"]
+        .iter()
+        .map(|phase| phases[phase].as_u64().expect("a number"))
+        .sum();
+    assert!(sum >= 1000 - 3, "{record}");
+}

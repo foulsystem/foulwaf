@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D160, D161, D162, D163)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -134,7 +134,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** each shadow application adds one evaluation per mirrored request. Shadow threads share the CPU with the enforcing ones: without priorities, a saturated host slows enforcing evaluations, which `shadow_sample` and `shadow_workers` bound. Twice the threads by default. The `Arc` holds each mirrored request until its last evaluation ends.
 - **Revisit when:** a profile shows shadow threads delaying enforcing ones (give them `SCHED_IDLE`, through a decision on the syscall, since `unsafe` is denied), or an operator needs an online disagreement count rather than joining audit lines.
 
-## D79: Audit levels (amends D71; amended by D89, D151)
+## D79: Audit levels (amends D71; amended by D89, D151, D152)
 
 - **Decision:** what the audit writer (D71) logs is an `audit` level, set at the top level of the config and overridden per application:
   - `relevant`: D71's rule, a line when a rule matched or the transaction was or would have been interrupted;
@@ -264,7 +264,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.
 
 
-## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142)
+## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152)
 
 - **Decision:** the audit log writes D89's record at D79's levels, with these choices where the two leave one open or cannot be built yet.
   - **Record:** `v` (1), `ts`, `sha256`, `id`, `application`, `request` (`client` and `server`, each `address` and `port`; `method`, `uri`, `proto`; `headers` at `verbose`, a list of `[name, value]` in order; `body_len`; `body_truncated`), `verdict` (`action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout`, `rules`, each `id`, `severity`, `msg`, `data`, `tags` and, at `verbose`, `matches`), `queue_us`, `eval_us`. A field with nothing to say is left out, never `null`.
@@ -289,6 +289,19 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - Redaction by name parts hides some values that are not credentials (`passenger`, `tokenizer`), and misses a credential whose name holds none of them. The masking of `msg` and `data` hides the transformed value a rule matched: a credential that a rule did not match, or that it read through another variable, is hidden in them only as a `name=value` pair.
   - A hidden argument value is not replayable from a `verbose` line (D88): its `[redacted]` is what the replay sends.
 - **Revisit when:** a deployment needs a credential in its log, or one the redaction misses; routes, shadow evaluation or captures are built (their fields); `foulwaf-format` exists (the type moves).
+
+## D152: A slow transaction is logged; audit lines are counted, drops by reason (amends D32, D40, D79, D151)
+
+- **Decision:**
+  - **Slow trigger:** `audit_slow_threshold`, a duration at the top level and per application, the application's winning, as `audit` (D79). A transaction whose evaluation took that long or longer (`eval_us`, the engine time of its phases) is logged whatever its level, `relevant` included; unset, none is logged for its time. Zero is refused, as every duration of the config. The wait in the queue does not count: it measures the load, which `queue_depth` and `handle_spoe_duration_seconds` already show, and counting it would add a line for every request exactly when the runtime is overloaded.
+  - **Record:** two fields, optional in the schema, so `v` stays 1 (D151):
+    - `reasons`: why the line is written besides its level, from `relevant` (D71's rule plus a deadline passed) and `slow`, in that order; left out when the level alone wrote it (`all` or `verbose` and neither holds).
+    - `phases_us`: the engine time of `request_headers`, `request_body` and `logging`, in whole microseconds, in every record. A slow record keeps its level's content: no headers or matches below `verbose`.
+  - **Metrics:** `foulwaf_audit_dropped_total` gains `reason`: `full` when the channel is full, `write_error` when the sink refuses the line or the writer thread is gone. `foulwaf_audit_lines_total` counts the lines written. Each line built is written or dropped once: `lines + dropped{full} + dropped{write_error}` is the lines built. Drop-and-count stays (D40, D71): no option blocks or keeps every line.
+  - **Destination and writer:** unchanged, `audit_log` (stdout in the deployment, which routes it) and the record's own JSON writer, not a `tracing` layer (D32).
+- **Because:** an evaluation that takes long and matches nothing is invisible at `relevant`, yet it is what a ReDoS, a pathological body or a slow rule look like; the per-phase times show which phase. Telling a full channel (the writer cannot keep up) from a failing sink (a disk or pipe gone) tells the operator what to fix, and the written-lines counter gives the drops a rate to compare with.
+- **Cost:** a threshold set below the usual evaluation time logs most requests; the line volume follows it, bounded by the channel, which drops. `phases_us` adds about 70 bytes to every record. `audit_dropped_total` without a label is gone: a query on it sums the reasons.
+- **Revisit when:** a deployment needs the queue wait in the trigger, or a slow record needs more than its level holds.
 
 ## D160: Latencies are native histograms, served in protobuf (amends D32, D106)
 

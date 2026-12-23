@@ -331,6 +331,7 @@ impl Runtime {
             evaluation_timeout: application.evaluation_timeout,
             on_timeout: application.on_timeout,
             audit: application.audit,
+            audit_slow_threshold: application.audit_slow_threshold,
             redaction: Arc::clone(&active.loaded.redaction),
         };
         self.pool.submit(selected, request, config.queue_timeout)

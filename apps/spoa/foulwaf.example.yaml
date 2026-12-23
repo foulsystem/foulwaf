@@ -22,6 +22,9 @@ audit_log: /dev/stdout
 # request) or `verbose` (`all`, with the headers and the values each rule matched). Unset, it is `all` under
 # `DetectionOnly` and `relevant` otherwise (D79); an application may set its own.
 audit: relevant
+# Log a transaction whose evaluation takes this long or longer, whatever its level, with the reason `slow` and the
+# time of each phase (D152); an application may set its own. Unset, none is logged for its time.
+audit_slow_threshold: 50ms
 # Headers whose value the record hides, each cookie's for `Cookie`, a value a rule matched aside (D89). The default:
 audit_redact: [authorization, proxy-authorization, cookie, set-cookie]
 # Arguments whose name holds one of these, in any case, have their value hidden everywhere in the record (D151).

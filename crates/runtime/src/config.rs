@@ -179,6 +179,9 @@ pub struct Application {
     /// `audit`, the application's or else the top-level one. Unset, each transaction takes `all` when it ran under
     /// `DetectionOnly` and `relevant` otherwise (D79, D151).
     pub audit: Option<AuditLevel>,
+    /// `audit_slow_threshold`, the application's or else the top-level one: a transaction whose evaluation takes
+    /// this long or longer is logged whatever its level (D152). Unset, none is logged for its time.
+    pub audit_slow_threshold: Option<Duration>,
     /// The application file it was read from, or none for an application written in the config file (D107).
     pub(crate) file: Option<ApplicationFile>,
 }
@@ -389,6 +392,7 @@ struct RawConfig {
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
     audit: Option<AuditLevel>,
+    audit_slow_threshold: Option<Interval>,
     audit_log: Option<PathBuf>,
     audit_redact: Option<Names>,
     audit_redact_args: Option<Names>,
@@ -409,6 +413,7 @@ struct RawApplication {
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
     audit: Option<AuditLevel>,
+    audit_slow_threshold: Option<Interval>,
     response_check: Option<IgnoredAny>,
     transaction_ttl_ms: Option<IgnoredAny>,
     log_level: Option<IgnoredAny>,
@@ -427,6 +432,7 @@ struct RawApplicationFile {
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
     audit: Option<AuditLevel>,
+    audit_slow_threshold: Option<Interval>,
     response_check: Option<IgnoredAny>,
     transaction_ttl_ms: Option<IgnoredAny>,
     log_level: Option<IgnoredAny>,
@@ -537,6 +543,7 @@ struct Fields {
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
     audit: Option<AuditLevel>,
+    audit_slow_threshold: Option<Interval>,
     /// The coraza-spoa keys it sets that mean nothing here (D30).
     ignored: Vec<&'static str>,
 }
@@ -550,13 +557,14 @@ fn set_keys(
 
 impl RawApplication {
     /// The keys that give the application its meaning.
-    fn own_keys(&self) -> [(&'static str, bool); 5] {
+    fn own_keys(&self) -> [(&'static str, bool); 6] {
         [
             ("name", self.name.is_some()),
             ("directives", self.directives.is_some()),
             ("evaluation_timeout", self.evaluation_timeout.is_some()),
             ("on_timeout", self.on_timeout.is_some()),
             ("audit", self.audit.is_some()),
+            ("audit_slow_threshold", self.audit_slow_threshold.is_some()),
         ]
     }
 
@@ -601,6 +609,7 @@ impl Fields {
             evaluation_timeout: raw.evaluation_timeout,
             on_timeout: raw.on_timeout,
             audit: raw.audit,
+            audit_slow_threshold: raw.audit_slow_threshold,
             ignored,
         })
     }
@@ -615,6 +624,7 @@ impl From<RawApplicationFile> for Fields {
             evaluation_timeout: raw.evaluation_timeout,
             on_timeout: raw.on_timeout,
             audit: raw.audit,
+            audit_slow_threshold: raw.audit_slow_threshold,
             ignored,
         }
     }
@@ -714,6 +724,10 @@ impl Config {
                     .map_or(DEFAULT_EVALUATION_TIMEOUT, |interval| interval.0),
                 on_timeout: fields.on_timeout.or(raw.on_timeout).unwrap_or_default(),
                 audit: fields.audit.or(raw.audit),
+                audit_slow_threshold: fields
+                    .audit_slow_threshold
+                    .or(raw.audit_slow_threshold)
+                    .map(|interval| interval.0),
                 file,
             });
         }
@@ -1000,6 +1014,38 @@ mod tests {
         assert!(message("bind: 127.0.0.1:1\naudit: everything\n").contains("everything"));
         assert!(message("bind: 127.0.0.1:1\naudit_redact: ['']\n").contains("empty"));
         assert!(message("bind: 127.0.0.1:1\naudit_redact_args: [a, '']\n").contains("empty"));
+    }
+
+    /// D152: `audit_slow_threshold` is set at the top level and per application, the application's winning; unset,
+    /// it is none; zero is refused, as every duration.
+    #[test]
+    fn the_slow_threshold_parses_at_both_levels() {
+        let config = parse(
+            "bind: 127.0.0.1:1\n\
+             audit_slow_threshold: 250ms\n\
+             applications:\n\
+             \x20 - name: own\n\
+             \x20   audit_slow_threshold: 2s\n\
+             \x20 - name: inherited\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.applications[0].audit_slow_threshold,
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            config.applications[1].audit_slow_threshold,
+            Some(Duration::from_millis(250))
+        );
+        let unset = parse("bind: 127.0.0.1:1\napplications:\n  - name: a\n").unwrap();
+        assert_eq!(unset.applications[0].audit_slow_threshold, None);
+        assert!(message("bind: 127.0.0.1:1\naudit_slow_threshold: 0ms\n").contains("zero"));
+        assert!(
+            message(
+                "bind: 127.0.0.1:1\napplications:\n  - file: a.yaml\n    audit_slow_threshold: 1s\n"
+            )
+            .contains("audit_slow_threshold")
+        );
     }
 
     #[test]
@@ -1554,6 +1600,7 @@ mod properties {
                             .map_or(DEFAULT_EVALUATION_TIMEOUT, |(_, duration)| duration),
                         on_timeout: written.on_timeout.or(on_timeout).map_or(OnTimeout::Error, |(_, answer)| answer),
                         audit: None,
+                        audit_slow_threshold: None,
                         file,
                     })
                     .collect(),
