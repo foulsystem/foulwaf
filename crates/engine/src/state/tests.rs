@@ -1067,6 +1067,7 @@ fn the_state_keeps_the_matched_rules_in_order() {
         tags: Vec::new(),
         msg: Vec::new(),
         log_data: Vec::new(),
+        matches: Vec::new(),
     };
     assert_eq!(state.take_matched_rules(), []);
     state.push_matched_rule(rule(942_100));

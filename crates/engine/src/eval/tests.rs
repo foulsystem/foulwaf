@@ -406,6 +406,65 @@ SecRule ARGS "@rx ^(a+)(b+)$" "id:7,phase:2,pass,capture,severity:CRITICAL,tag:'
     assert_eq!(rule.log_data, b"ARGS:Name=aabbb aabbb bbb");
 }
 
+/// The matches of the `index`th logged rule as text: variable, key, value.
+fn matches(verdict: &Verdict, index: usize) -> Vec<(&'static str, Option<String>, String)> {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    verdict.matched_rules[index]
+        .matches
+        .iter()
+        .map(|found| {
+            (
+                found.variable,
+                found.key.as_deref().map(text),
+                text(&found.value),
+            )
+        })
+        .collect()
+}
+
+/// D150: a logged rule keeps each value it matched, in match order: the variable, the key as the request spelled it
+/// (none for a scalar), and the value the operator saw, transformed (`coraza v3.9.0:internal/corazawaf/rule.go:332-338`).
+#[test]
+fn a_logged_rule_keeps_each_value_it_matched() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule ARGS|REQUEST_METHOD "@rx ^[a-z]+$" "id:1,phase:1,pass,log,t:lowercase"
+"#,
+        "/?Name=AB&n=1&b=CD",
+    );
+    assert_eq!(
+        matches(&verdict, 0),
+        [
+            ("ARGS", Some("Name".to_owned()), "ab".to_owned()),
+            ("ARGS", Some("b".to_owned()), "cd".to_owned()),
+            ("REQUEST_METHOD", None, "get".to_owned()),
+        ]
+    );
+}
+
+/// D150: a chain keeps the matches of every link (`coraza v3.9.0:internal/corazawaf/rule.go:429`), and a rule only its
+/// own: `MATCHED_VARS` is emptied before each rule.
+#[test]
+fn a_chain_keeps_the_matches_of_every_link_and_a_rule_only_its_own() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule ARGS:a "@rx ." "id:1,phase:1,pass,log,chain"
+    SecRule ARGS:b "@rx ." ""
+SecRule ARGS:b "@rx ." "id:2,phase:1,pass,log"
+"#,
+        "/?a=1&b=2",
+    );
+    assert_eq!(ids(&verdict), [1, 2]);
+    let b = ("ARGS", Some("b".to_owned()), "2".to_owned());
+    assert_eq!(
+        matches(&verdict, 0),
+        [("ARGS", Some("a".to_owned()), "1".to_owned()), b.clone()]
+    );
+    assert_eq!(matches(&verdict, 1), [b]);
+}
+
 /// A rule whose `msg` reads `TX` expands it when it matches, before a later setup `SecAction` runs: the setup
 /// pre-evaluation (D54) must not move that `SecAction` ahead of it (`coraza v3.9.0:internal/corazawaf/rule.go:346-353`).
 #[test]
