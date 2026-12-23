@@ -4,11 +4,12 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use common::{crs_directives, request, write_config};
+use common::{config_text, crs_directives, request, write_config};
 use foulwaf_runtime::{ConfigFile, Runtime, Warning};
 use metrics::{
     Counter, CounterFn, Gauge, GaugeFn, Histogram, HistogramFn, Key, KeyName, Metadata, Recorder,
@@ -144,7 +145,8 @@ fn the_runtime_records_the_metrics_of_d32() {
 
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("foulwaf.yaml");
-    write_config(&path, "workers: 1\nqueue_size: 8\n", &crs_directives(""));
+    // A second application, `bare`, has no rule of phases 3 and 4; the changing reload below removes it.
+    write_with_bare(&path);
     let file = ConfigFile::read(&path).expect("the config is valid");
     let deferred = deferred_rules(&file);
     let runtime = Runtime::start(file).expect("the CRS compiles");
@@ -223,14 +225,7 @@ fn the_runtime_records_the_metrics_of_d32() {
     assert_eq!(count("foulwaf_ruleset_load_seconds{}"), Some(2));
 
     assert_gauges(&levels, &sha256, deferred);
-    let infos = replaced
-        .keys()
-        .filter(|name| name.starts_with("foulwaf_ruleset_info"));
-    let new = reloaded.sha256.to_string();
-    assert_eq!(
-        infos.collect::<Vec<_>>(),
-        [&format!("foulwaf_ruleset_info{{{main},sha256=\"{new}\"}}")]
-    );
+    assert_replaced(&replaced, &reloaded.sha256.to_string());
 
     // An exporter prints help text only for what `describe` told it of.
     let described = tally.described();
@@ -244,6 +239,33 @@ fn the_runtime_records_the_metrics_of_d32() {
             "{name} is recorded, not described"
         );
     }
+}
+
+/// The CRS application `main`, and `bare`, one rule of phase 1.
+fn write_with_bare(path: &Path) {
+    let rule = r#"SecRule REQUEST_URI "@streq /never" "id:1,phase:1,pass,nolog""#;
+    let bare = format!("  - name: bare\n    directives: {rule:?}\n");
+    let text = config_text("workers: 1\nqueue_size: 8\n", &crs_directives("")) + &bare;
+    std::fs::write(path, text).expect("the config is written");
+}
+
+/// The gauges a publish set after a reload to `main` alone, of `sha256`: its `ruleset_info` only, and nothing of `bare`.
+fn assert_replaced(replaced: &BTreeMap<String, f64>, sha256: &str) {
+    let infos = replaced
+        .keys()
+        .filter(|name| name.starts_with("foulwaf_ruleset_info"));
+    assert_eq!(
+        infos.collect::<Vec<_>>(),
+        [&format!(
+            "foulwaf_ruleset_info{{application=\"main\",sha256=\"{sha256}\"}}"
+        )]
+    );
+    assert!(
+        replaced
+            .keys()
+            .all(|name| !name.contains("application=\"bare\"")),
+        "{replaced:?}"
+    );
 }
 
 /// The rules of phases 3 and 4 that `file` compiles and never runs (D4).
@@ -278,6 +300,12 @@ fn assert_gauges(levels: &BTreeMap<String, f64>, sha256: &str, deferred: usize) 
         "{levels:?}"
     );
     assert!(deferred > 0, "the CRS has rules in phases 3 and 4");
+    let bare = "application=\"bare\"";
+    assert_eq!(
+        level(&format!("foulwaf_ruleset_warnings{{{bare}}}")),
+        Some(0.0)
+    );
+    assert_eq!(level(&format!("foulwaf_rules{{{bare}}}")), Some(1.0));
     assert_eq!(
         level(&format!("foulwaf_ruleset_warnings{{{main}}}")),
         Some(f64::from(
