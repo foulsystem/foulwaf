@@ -209,3 +209,51 @@ fn escape(value: &str) -> String {
         .replace('"', r#"\""#)
         .replace('\n', r"\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use foulwaf_engine::{Resolver, Source};
+
+    use super::*;
+
+    struct NoIncludes;
+
+    impl Resolver for NoIncludes {
+        fn resolve(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    fn program() -> Arc<Program> {
+        let source = Source {
+            name: "empty.conf",
+            text: b"",
+        };
+        Arc::new(Program::compile(&[source], &NoIncludes).expect("an empty program compiles"))
+    }
+
+    fn kept(profiles: &Profiles) -> usize {
+        profiles
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    #[test]
+    fn a_thread_keeps_one_profile_per_application_and_live_program() {
+        let profiles = Profiles::default();
+        let (main, other): (Arc<str>, Arc<str>) = (Arc::from("main"), Arc::from("other"));
+        let old = program();
+        assert!(profiles.with(&main, &old, |profile| profile.is_some()));
+        profiles.with(&other, &old, |_| ());
+        profiles.with(&main, &old, |_| ());
+        assert_eq!(kept(&profiles), 2);
+
+        // The next evaluation drops the profiles of a program no request holds.
+        let new = program();
+        drop(old);
+        profiles.with(&main, &new, |_| ());
+        assert_eq!(kept(&profiles), 1);
+    }
+}

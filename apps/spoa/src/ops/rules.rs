@@ -90,7 +90,8 @@ fn decode(value: &str) -> Result<String, QueryError> {
             let (Some(high), Some(low)) = (digit(0), digit(1)) else {
                 return Err(QueryError::Encoding);
             };
-            bytes.push(high << 4 | low);
+            // Not `high << 4 | low`: its mutant `^` is the same value.
+            bytes.push(high * 16 + low);
             rest = after.get(2..).unwrap_or_default();
         } else {
             bytes.push(byte);
