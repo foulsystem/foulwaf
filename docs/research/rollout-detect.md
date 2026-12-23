@@ -1,6 +1,6 @@
 # Research: the detect-mode rollout
 
-Status: measurements for D139. The verdicts and latency of the trial will be added here.
+Status: measurements for D139. The verdicts of the trial will be added here.
 
 ## Sizing the sidecar
 
@@ -48,6 +48,66 @@ applications:
 - **`workers: 2`.**
 - **Memory:** 64 Mi request, 256 Mi limit. That leaves headroom over the 88 MiB peak seen with two workers.
 - **CPU:** 50m request and no limit. That covers 17.5 req/s of ordinary requests with room to spare.
+
+## Side by side with Coraza
+
+The question is what foulwaf costs against Coraza on the same requests, under the same rules.
+
+**Setup:** run on 2026-12-23. foulwaf is `ghcr.io/foulsystem/foulwaf:v0.1.0` (CRS v4.31.0) with `workers: 2`, as in
+[Sizing the sidecar](#sizing-the-sidecar). Coraza is `ghcr.io/corazawaf/coraza-spoa:0.9.2` (Coraza v3.9.0, CRS v4.32.0),
+with `SecAuditEngine Off` and `response_check: false`. Both get the same directives (`coraza.conf-recommended`,
+`DetectionOnly`, `crs-setup.conf.example`, the CRS), and HAProxy sends every request to both agents.
+
+- **Time:** each agent's `handle_spoe_duration_seconds` (sum over count). It is the time from receiving the frame to
+  writing the ACK.
+- **CPU:** the container's cgroup CPU time, divided by the requests.
+- **Requests:**
+  - `get-benign`: `GET /?page=1&sort=name&lang=en`.
+  - `get-attack`: a `GET` with XSS and SQLi in two arguments.
+  - `form-4k`: an urlencoded body of 4 arguments, 5.6 KB.
+  - `json-14k`: a JSON body of 85 objects, about 600 arguments, 13 KB.
+  - `json-100k`: the same body with 640 objects, 97 KB. `SecArgumentsLimit 1000` of `coraza.conf-recommended` stops
+    both engines at 1000 arguments.
+
+**In the staging pods** (two pods of D139's first release, amd64 nodes, `oha` at 20 req/s for 60 s per request type,
+about 1210 requests each):
+
+| Request | foulwaf time | Coraza time | foulwaf CPU | Coraza CPU |
+|---|---|---|---|---|
+| `get-benign` | 0.59 ms | 1.63 ms | 0.76 ms | 2.12 ms |
+| `get-attack` | 0.77 ms | 2.46 ms | 0.99 ms | 3.07 ms |
+| `form-4k` | 2.06 ms | 38.2 ms | 2.22 ms | 38.8 ms |
+| `json-14k` | 17.9 ms | 196 ms | 17.6 ms | 203 ms |
+
+**In a local copy of the pod** (Docker Desktop's VM, arm64, each container limited to 2 CPUs; `tune.bufsize 131072`;
+the timeouts of both agents and of HAProxy raised to 10 s, so that nothing is cut):
+
+| Request | foulwaf time | Coraza time | foulwaf CPU | Coraza CPU | Memory after, foulwaf / Coraza |
+|---|---|---|---|---|---|
+| `get-benign` | 0.15 ms | 0.49 ms | 0.21 ms | 0.60 ms | 35 / 67 MiB |
+| `get-attack` | 0.17 ms | 0.78 ms | 0.23 ms | 0.87 ms | 37 / 70 MiB |
+| `form-4k` | 1.15 ms | 20.9 ms | 1.25 ms | 21.2 ms | 40 / 71 MiB |
+| `json-14k` | 9.75 ms | 127 ms | 9.89 ms | 132 ms | 45 / 80 MiB |
+| `json-100k` | 16.9 ms | 234 ms | 17.1 ms | 243 ms | 44 / 99 MiB |
+
+Throughput of one agent alone on its 2 CPUs, 32 connections for 20 s:
+
+| Request | foulwaf | Coraza |
+|---|---|---|
+| `get-attack` | 8067 req/s, p99 28 ms | 2158 req/s, p99 54 ms |
+| `form-4k` | 2051 req/s, p99 26 ms | 79 req/s, p99 779 ms |
+| `json-14k` | 194 req/s, p99 205 ms | 15 req/s, p99 2995 ms |
+
+- **foulwaf takes 3 to 4 times less time than Coraza on a `GET`, and 11 to 18 times less on a body.** The
+  throughput of an agent on the same CPUs follows: 3.7 times on a `GET`, 13 to 26 times on a body.
+- **foulwaf uses about half Coraza's memory**, and its memory grows less with the body.
+- **A request takes 2 to 4 times longer on a staging node than in the local VM.**
+- **The cost of a body grows with its arguments, not its bytes.** Locally, foulwaf spends about 17 µs per JSON
+  argument: 9.75 ms for 600, 16.9 ms for 1000. That matches the 21 ms per 2000 urlencoded arguments of
+  [Sizing the sidecar](#sizing-the-sidecar). `SecArgumentsLimit` caps a body at 1000 arguments, an estimated 35 ms
+  on a staging node, under the agent's default `evaluation_timeout` of 50 ms.
+- **Coraza misses the 100 ms `timeout processing` on bodies.** It takes 196 ms on average on a JSON body of 13 KB, so
+  HAProxy logs most such requests with no reference verdict.
 
 ## Reading detect mode from the metrics
 
