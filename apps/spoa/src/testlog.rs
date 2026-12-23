@@ -1,9 +1,18 @@
 //! Captures what the tracing events of a test write, for the tests that read a log (D28).
 
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
+use tracing::Dispatch;
+use tracing::subscriber::NoSubscriber;
 use tracing_subscriber::fmt::MakeWriter;
+
+/// A dispatcher that lives as long as the process, so that a capture is never the only one registered.
+///
+/// With a single registered dispatcher, a callsite's interest is cached from the default of the thread that reaches it
+/// first (`tracing-core v0.1.37:src/callsite.rs:543-547`, `:563-565`): a test without a capture, on another thread,
+/// caches `never` and silences the callsite for the capture. With two, every callsite asks them all.
+static SECOND: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(NoSubscriber::default()));
 
 /// What the tracing events of a test wrote, one line each.
 #[derive(Clone, Default)]
@@ -39,10 +48,24 @@ impl MakeWriter<'_> for Log {
 
 /// Captures the events of this thread, which is every task of a `current_thread` test, until the guard drops.
 pub(crate) fn capture() -> (Log, tracing::subscriber::DefaultGuard) {
+    LazyLock::force(&SECOND);
     let log = Log::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
         .finish();
     (log, tracing::subscriber::set_default(subscriber))
+}
+
+/// A warning, at one callsite for the test below.
+fn warn() {
+    tracing::warn!("reached");
+}
+
+#[test]
+fn a_callsite_another_thread_reaches_first_still_writes_to_the_capture() {
+    let (log, _guard) = capture();
+    std::thread::spawn(warn).join().expect("the thread returns");
+    warn();
+    assert!(log.text().contains("reached"), "{}", log.text());
 }
