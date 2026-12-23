@@ -55,16 +55,17 @@ fn byte_escape(escape: &[u8]) -> Escape {
         }
     };
     match escape {
-        // `rx.go:342-353`: `\x{HH}`, read as `\xHH`; more than two digits are a code point, skipped whole.
-        [b'\\', b'x', b'{', digits @ ..] if escape.len() >= 6 => {
+        // `rx.go:342-353`: `\x{HH}`, read as `\xHH`; more than two digits are a code point, skipped whole. Go skips
+        // fewer than two one byte at a time, which comes to the same: `\x{` and at most one byte before `}` hold no
+        // escape; nor does Go's `len(sub) >= 6` change the answer, as a shorter braced escape has at most one digit.
+        [b'\\', b'x', b'{', digits @ ..] => {
             let Some(end) = digits.iter().position(|&b| b == b'}') else {
                 return Escape::Other(1);
             };
             match digits.get(..end) {
                 Some(&[high, low]) => hex(high, low)
                     .map_or(Escape::Other(1), |value| byte(value, end.saturating_add(4))),
-                Some(_) if end > 2 => Escape::Other(end.saturating_add(4)),
-                _ => Escape::Other(1),
+                _ => Escape::Other(end.saturating_add(4)),
             }
         }
         [b'\\', b'x', high, low, ..] => {

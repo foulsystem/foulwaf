@@ -74,6 +74,15 @@ fn an_alternation_of_single_characters_stands_in_its_loop() {
     assert!(counts(r"(?:ab|.)*"));
 }
 
+/// A `(?u)` group, which the byte-mode parser takes and Go's rejects, holds classes of characters; they read as Go's
+/// would: one reaching the last character counts, an ASCII one is passed over, another names a non-ASCII character.
+#[test]
+fn a_class_of_characters_reads_as_gos() {
+    assert!(counts(r"(?u:.)"));
+    assert!(counts(r".(?u:[a-z])"));
+    assert!(!counts(r".(?u:[à-é])"));
+}
+
 /// The byte-mode tree loses what Go's keeps of `{0,}`, `{1,}` and `{1}` (module documentation); neither CRS v4.32.0
 /// nor Coraza's tests write them on a class that takes a non-ASCII byte.
 #[test]
@@ -134,6 +143,10 @@ fn the_scan_keeps_gos_quirks() {
         "a code point is skipped whole"
     );
     assert!(names_a_high_byte(r"\x{123}\x{80}"));
+    assert!(
+        !names_a_high_byte(r"\x{1\x80}"),
+        "more than two bytes before the brace are skipped whole"
+    );
     assert!(!names_a_high_byte(r"\400 "), "above \\377 is no byte");
 }
 
