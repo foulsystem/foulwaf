@@ -335,6 +335,28 @@ fn a_reload_reports_the_settings_that_need_a_restart() {
     assert!(outcome.restart_required.contains(&"bind"));
 }
 
+/// D171: `tracing` needs a restart when any of its keys changes, `sample_ratio` alone included.
+#[test]
+fn a_reload_that_changes_the_sample_ratio_needs_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    let with_ratio = |ratio: &str| {
+        std::fs::write(
+            &path,
+            format!("bind: 127.0.0.1:9000\ntracing:\n  otlp_endpoint: http://a\n  sample_ratio: {ratio}\n{MAIN}"),
+        )
+        .unwrap();
+    };
+    with_ratio("0.5");
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+
+    with_ratio("0.25");
+    let outcome = runtime.reload().unwrap();
+    assert!(outcome.changed);
+    assert_eq!(outcome.restart_required, ["tracing"]);
+}
+
 #[test]
 fn the_poller_reloads_when_the_content_changes() {
     let dir = tempfile::tempdir().unwrap();

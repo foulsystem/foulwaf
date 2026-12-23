@@ -406,6 +406,7 @@ mod tests {
     fn kept(tracing: &Tracing, requests: impl FnOnce()) -> Vec<Vec<SpanData>> {
         let (kept, queue) = sync_channel(QUEUE);
         let tail = Tail::new(tracing, kept, dropped().0);
+        crate::testlog::ask_every_subscriber();
         let subscriber = tracing_subscriber::registry().with(layer_with(tail, resource()));
         tracing::subscriber::with_default(subscriber, requests);
         queue.try_iter().collect()
@@ -481,6 +482,22 @@ mod tests {
         drop(kept);
         assert_eq!(gather(&queue).map(|batch| batch.len()), Some(1));
         assert_eq!(gather(&queue).map(|batch| batch.len()), None);
+    }
+
+    /// D171: a batch takes the traces that come within `BATCH_DELAY` of its first one.
+    #[test]
+    fn a_batch_waits_for_the_traces_that_follow_its_first() {
+        let (kept, queue) = sync_channel(QUEUE);
+        kept.send(vec![span(1, 0, Duration::ZERO, vec![])])
+            .expect("queued");
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(BATCH_DELAY / 10);
+            kept.send(vec![span(2, 0, Duration::ZERO, vec![])])
+                .expect("queued");
+            kept
+        });
+        assert_eq!(gather(&queue).map(|batch| batch.len()), Some(2));
+        drop(later.join().expect("sent"));
     }
 
     /// D171: a request that succeeds fast is kept by its ratio alone, and a slow one whatever the ratio.
@@ -624,6 +641,7 @@ mod tests {
     fn the_export_posts_protobuf_to_the_endpoint() {
         let (address, posts) = collector(vec![200]);
         let tracing = tracing(&format!("http://{address}"), "  sample_ratio: 0\n");
+        crate::testlog::ask_every_subscriber();
         let subscriber =
             tracing_subscriber::registry().with(layer(&tracing).expect("the export starts"));
         tracing::subscriber::with_default(subscriber, || {
@@ -677,10 +695,10 @@ mod tests {
     }
 
     /// D171: a failed post drops its spans and counts them; the log says when the failures start and when they end,
-    /// not at each post.
+    /// not at each post nor at a success that follows a success.
     #[test]
     fn a_failed_post_is_counted_and_said_once() {
-        let (address, posts) = collector(vec![500, 503, 200, 500]);
+        let (address, posts) = collector(vec![200, 500, 503, 200, 500]);
         let tracing = tracing(&format!("http://{address}/otlp"), "");
         let (dropped, metrics) = dropped();
         let exporter = Exporter::new(&tracing, &resource(), dropped).expect("a URI");
@@ -689,21 +707,25 @@ mod tests {
             .build()
             .expect("a runtime");
         let log = Log::default();
+        crate::testlog::ask_every_subscriber();
         let dispatch =
             tracing::Dispatch::new(tracing_subscriber::fmt().with_writer(log.clone()).finish());
         let (kept, queue) = sync_channel(QUEUE);
-        let export = std::thread::spawn(move || {
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
             tracing::dispatcher::with_default(&dispatch, || exporter.run(&runtime, &queue));
+            ended.send(()).expect("the test waits");
         });
         // A full batch is posted at once.
         let batch = vec![span(1, 0, Duration::ZERO, vec![]); BATCH];
-        for _ in 0..4 {
+        for _ in 0..5 {
             kept.send(batch.clone()).expect("the export runs");
             let (head, _) = posts.recv_timeout(Duration::from_secs(10)).expect("a post");
             assert!(head.starts_with("POST /otlp HTTP/1.1\r\n"), "{head}");
         }
         drop(kept);
-        export.join().expect("the export ends with its queue");
+        end.recv_timeout(Duration::from_secs(10))
+            .expect("the export ends with its queue");
         assert_eq!(said(&metrics, "export_failed"), (3 * BATCH).to_string());
         let text = log.text();
         assert_eq!(

@@ -741,13 +741,7 @@ async fn a_request_is_submitted_in_its_notify_span() {
 /// D171: a failed request says why in its span's `error`, which keeps its trace.
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_request_says_why_in_its_notify_span() {
-    let log = crate::testlog::Log::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(log.clone())
-        .with_max_level(tracing::Level::DEBUG)
-        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (log, _guard) = capture_spans();
     let (result, ()) = with_agent(20, async |mut peer, mut requests| {
         peer.handshake().await;
         peer.send(&coraza_req(1, 1, "abc")).await;
