@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use tracing::Dispatch;
-use tracing::subscriber::NoSubscriber;
+use tracing::subscriber::{DefaultGuard, NoSubscriber};
 use tracing_subscriber::fmt::MakeWriter;
 
 /// A dispatcher that lives as long as the process, so that a capture is never the only one registered.
@@ -47,14 +47,19 @@ impl MakeWriter<'_> for Log {
 }
 
 /// Captures the events of this thread, which is every task of a `current_thread` test, until the guard drops.
-pub(crate) fn capture() -> (Log, tracing::subscriber::DefaultGuard) {
-    LazyLock::force(&SECOND);
+pub(crate) fn capture() -> (Log, DefaultGuard) {
+    ask_every_subscriber();
     let log = Log::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(log.clone())
         .with_ansi(false)
         .finish();
     (log, tracing::subscriber::set_default(subscriber))
+}
+
+/// Registers [`SECOND`]; a test that builds its own subscriber calls it first, as [`capture`] does.
+pub(crate) fn ask_every_subscriber() {
+    LazyLock::force(&SECOND);
 }
 
 /// A warning, at one callsite for the test below.
