@@ -9,7 +9,7 @@ use super::params::{
     Segments, cut_equals, find_param, has_backslash_before_closing_quote, unquote_if_quoted,
 };
 use crate::state::gostr::{trim_unicode, trim_unicode_start};
-use crate::transform::Transformation;
+use crate::transform::to_lower_bytes;
 
 /// `Part.FormName()` and [`origin`], from one parse of the disposition (D143).
 ///
@@ -59,7 +59,7 @@ fn has_filename_continuation(text: &[u8]) -> bool {
         };
         let name = trim_unicode(name);
         let name = name.strip_suffix(b"*").unwrap_or(name);
-        let lowered = Transformation::Lowercase.apply(name).value;
+        let lowered = to_lower_bytes(name);
         lowered
             .strip_prefix(b"filename*")
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
@@ -73,7 +73,7 @@ fn has_duplicate_param(text: &[u8]) -> bool {
         let Some((name, _)) = cut_equals(segment) else {
             return false;
         };
-        let lowered = Transformation::Lowercase.apply(trim_unicode(name)).value;
+        let lowered = to_lower_bytes(trim_unicode(name));
         !seen.insert(lowered.into_owned())
     })
 }
@@ -113,7 +113,7 @@ fn has_single_quote(text: &[u8]) -> bool {
         };
         // Three quotes are as many as the test tells apart.
         let quotes = value.iter().filter(|&&byte| byte == b'\'').take(3).count();
-        let lowered = Transformation::Lowercase.apply(trim_unicode(name)).value;
+        let lowered = to_lower_bytes(trim_unicode(name));
         let extended = lowered.starts_with(b"filename") && lowered.ends_with(b"*");
         let quotes = if quotes <= 2 && extended { 0 } else { quotes };
         quotes > 0 || name.contains(&b'\'')
@@ -220,16 +220,13 @@ fn percent_decode_lenient(text: &[u8]) -> (Vec<u8>, bool) {
 
 /// `isGoExtendedCharset`: a charset `mime.ParseMediaType` decodes a `filename*` in.
 fn is_go_extended_charset(charset: &[u8]) -> bool {
-    matches!(
-        &*Transformation::Lowercase.apply(charset).value,
-        b"utf-8" | b"us-ascii"
-    )
+    matches!(&*to_lower_bytes(charset), b"utf-8" | b"us-ascii")
 }
 
 /// `hasBytesOutsideCharset`: a decoded byte its charset does not allow, 0x80 and above in `us-ascii`, a C1 control
 /// in `iso-8859-1`.
 fn has_bytes_outside_charset(charset: &[u8], value: &[u8]) -> bool {
-    let range = match &*Transformation::Lowercase.apply(charset).value {
+    let range = match &*to_lower_bytes(charset) {
         b"us-ascii" => 0x80..=0xFF,
         b"iso-8859-1" => 0x80..=0x9F,
         _ => return false,
@@ -338,4 +335,20 @@ fn origin(content_disposition: &[u8], parsed: Result<media::Media, media::Error>
     found.filename = filename;
     found.charset = Some(charset.to_vec());
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Go's `ToLower` writes a `U+FFFD` per invalid byte (`multipart.go:978`), so these two names are both
+    /// `n��` and the parameter is a duplicate, where `from_utf8_lossy` made them differ; and `n\xF0\x9F`
+    /// is not `n\xF0`, which `from_utf8_lossy` made alike. The disposition does not parse either way (a parameter name
+    /// is a token), so only the duplicate flag tells the two readings apart.
+    #[test]
+    fn parameter_names_are_duplicates_as_go_lowers_their_invalid_bytes() {
+        let duplicate = |text: &[u8]| origin(text, media::parse(text)).duplicate_param;
+        assert!(duplicate(b"form-data; n\xF0\x9F=1; n\xFF\xFF=2"));
+        assert!(!duplicate(b"form-data; n\xF0\x9F=1; n\xF0=2"));
+    }
 }

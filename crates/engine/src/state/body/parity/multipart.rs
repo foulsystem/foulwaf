@@ -176,6 +176,12 @@ const DOCUMENTS: &[Document] = &[
     (b"multipart/form-data; boundary=\"B\\\"B\"", b"--B\"B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\"B--\r\n"),
     (b"multipart/form-data; Boundary=B", b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n"),
     (b"MULTIPART/FORM-DATA; BOUNDARY=B", b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n"),
+    // Go's `strings.ToLower` is Unicode: U+0130 lowers to `i`.
+    (b"multi\xc4\xb0part/form-data; boundary=B", b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n"),
+    (FORM, b"--B\r\nContent-Disposition: form-data; name=\"n\"\r\nContent-Type: multi\xc4\xb0part/mixed; boundary=C\r\n\r\nx\r\n--B--\r\n"),
+    (FORM, b"--B\r\nContent-Disposition: form-data; name=\"a\"; n\xf0\x9f=1; n\xff\xff=2\r\n\r\nx\r\n--B--\r\n"),
+    (FORM, b"--B\r\nContent-Disposition: form-data; name=\"a\"; n\xf0\x9f=1; n\xf0=2\r\n\r\nx\r\n--B--\r\n"),
+    (FORM, b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"; filename*=\"us-asc\xc4\xb0\xc4\xb0''\"\r\n\r\nx\r\n--B--\r\n"),
     (b"multipart/form-data;boundary=B", b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n"),
     (b"multipart/form-data ; boundary=B", b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n"),
     (b"multipart/form-data; charset=utf-8; boundary=B", b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B--\r\n"),
