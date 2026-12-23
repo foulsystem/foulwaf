@@ -327,7 +327,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "foulwaf-conformance"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "foulwaf-engine",
@@ -340,11 +340,11 @@ dependencies = [
 
 [[package]]
 name = "foulwaf-crowdsec"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "foulwaf-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "barbacane-libinjection",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "foulwaf-oracle-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "serde",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "foulwaf-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arc-swap",
  "foulwaf-engine",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "foulwaf-spoa"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytes",
