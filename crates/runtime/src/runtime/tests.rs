@@ -926,14 +926,32 @@ fn the_rule_profile_counts_each_rule_over_the_threads_and_starts_again_on_reload
     let document: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(document["application"], "main");
     assert_eq!(document["sha256"], runtime.sha256().to_string());
-    assert_eq!(document["rules"].as_array().map(Vec::len), Some(2));
-    let phase_1 = document["rules"]
-        .as_array()
-        .and_then(|rules| rules.iter().find(|rule| rule["rule_id"] == 2))
-        .expect("rule 2 ran");
+    let rules = document["rules"].as_array().expect("a list of rules");
+    for rule in rules {
+        let (seconds, mean_micros) = (rule["seconds"].as_f64(), rule["mean_micros"].as_f64());
+        let (Some(seconds), Some(mean_micros)) = (seconds, mean_micros) else {
+            panic!("{rule}");
+        };
+        assert!(seconds > 0.0, "{rule}");
+        assert!(
+            (mean_micros * 5.0 - seconds * 1e6).abs() <= seconds * 1e-3,
+            "{rule}"
+        );
+    }
+    let mut rules: Vec<_> = rules
+        .iter()
+        .map(|rule| {
+            (
+                rule["rule_id"].as_u64(),
+                rule["phase"].as_u64(),
+                rule["evaluations"].as_u64(),
+            )
+        })
+        .collect();
+    rules.sort_unstable();
     assert_eq!(
-        (phase_1["phase"].as_u64(), phase_1["evaluations"].as_u64()),
-        (Some(1), Some(5))
+        rules,
+        [(Some(1), Some(2), Some(5)), (Some(2), Some(1), Some(5))]
     );
     assert_eq!(costs.top_json("other", 10), None);
     let text = costs.prometheus();
