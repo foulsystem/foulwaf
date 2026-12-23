@@ -8,8 +8,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
-use foulwaf_runtime::{ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, Runtime};
+use foulwaf_runtime::{
+    ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, RuleCosts, RuleProfiling, Runtime,
+};
 use foulwaf_spoa::agent;
+use foulwaf_spoa::ops::rules::Rules;
 use foulwaf_spoa::ops::{Exposition, Limits, Ops};
 use foulwaf_spoa::telemetry::process::{self, Process};
 use foulwaf_spoa::telemetry::{self, Load};
@@ -131,22 +134,40 @@ fn install_metrics() -> anyhow::Result<PrometheusHandle> {
     Ok(handle)
 }
 
+/// The rule costs the runtime keeps when `metrics.rule_profile` is on (D190), set once the runtime has started: the
+/// endpoint, which serves them, starts first.
+type LateCosts = Arc<OnceLock<RuleCosts>>;
+
 /// The endpoint of `metrics.bind` (D84); `/readyz` follows `ready`, and `load` is the SPOE layer's (D162). The
 /// recorder goes in first, so that the runtime's descriptions and first counts reach it; the runtime's gauges join
-/// the scrape once it has started.
+/// the scrape once it has started. `profiling` says whether the rule costs go into `/metrics` and whether
+/// `/debug/rules` serves them (D190).
 async fn start_ops(
     bind: SocketAddr,
     ready: &Arc<AtomicBool>,
     load: Arc<Load>,
+    profiling: RuleProfiling,
+    costs: &LateCosts,
 ) -> anyhow::Result<(Ops, Arc<Scrape>)> {
-    let scrape = Arc::new(Scrape::new(install_metrics()?, load));
+    let scrape = Arc::new(Scrape::new(
+        install_metrics()?,
+        load,
+        profiling.prometheus.then(|| Arc::clone(costs)),
+    ));
     telemetry::describe();
     process::describe();
     let rendered = Arc::clone(&scrape);
+    let rules = profiling.endpoint.then(|| {
+        let costs = Arc::clone(costs);
+        let rules: Arc<Rules> =
+            Arc::new(move |application: &str, top: usize| costs.get()?.top_json(application, top));
+        rules
+    });
     let ops = Ops::start(
         bind,
         Arc::clone(ready),
         move |exposition| rendered.render(exposition),
+        rules,
         Limits::default(),
     )
     .await?;
@@ -162,17 +183,20 @@ struct Scrape {
     load: Arc<Load>,
     process: Process,
     gauges: OnceLock<Gauges>,
+    /// The rule costs, when `metrics.rule_profile.prometheus` puts them in `/metrics` (D190).
+    rule_costs: Option<LateCosts>,
     serial: Mutex<()>,
 }
 
 impl Scrape {
     /// The scrape of the async executor `new` is called on, if any.
-    fn new(handle: PrometheusHandle, load: Arc<Load>) -> Self {
+    fn new(handle: PrometheusHandle, load: Arc<Load>, rule_costs: Option<LateCosts>) -> Self {
         Self {
             handle,
             load,
             process: Process::current(),
             gauges: OnceLock::new(),
+            rule_costs,
             serial: Mutex::new(()),
         }
     }
@@ -192,7 +216,13 @@ impl Scrape {
             gauges.publish();
         }
         match exposition {
-            Exposition::Text => self.handle.render().into_bytes(),
+            Exposition::Text => {
+                let mut text = self.handle.render();
+                if let Some(costs) = self.rule_costs.as_ref().and_then(|costs| costs.get()) {
+                    text.push_str(&costs.prometheus());
+                }
+                text.into_bytes()
+            }
             Exposition::Protobuf => self.handle.render_protobuf(),
         }
     }
@@ -280,11 +310,13 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
     let ready = Arc::new(AtomicBool::new(false));
     let config = file.config();
     let (max_in_flight, metrics_bind) = (config.max_in_flight, config.metrics_bind);
+    let (rule_profiling, rule_costs) = (config.rule_profiling, LateCosts::default());
     let budget = agent::drain_budget(config);
     let load = Arc::new(Load::default());
     let (ops, scrape) = match metrics_bind {
         Some(bind) => {
-            let (ops, scrape) = start_ops(bind, &ready, Arc::clone(&load)).await?;
+            let (ops, scrape) =
+                start_ops(bind, &ready, Arc::clone(&load), rule_profiling, &rule_costs).await?;
             (Some(ops), Some(scrape))
         }
         None => (None, None),
@@ -293,6 +325,10 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
     let runtime = Arc::new(Runtime::start(file)?);
     if let Some(scrape) = scrape {
         scrape.attach(runtime.gauges());
+    }
+    if let Some(costs) = runtime.rule_costs() {
+        // Set once, here: the cell is new.
+        let _ = rule_costs.set(costs);
     }
     runtime.on_config(move |config| filter.apply(config));
     let listener = TcpListener::bind(addr)

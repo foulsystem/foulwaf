@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use foulwaf_engine::{Connection, Program};
+use foulwaf_engine::{Connection, RuleProfile};
 
 use super::*;
 use crate::config::{ConfigError, LogLevel};
@@ -64,8 +64,11 @@ impl Fake {
             started,
             release: Mutex::new(release),
         };
-        let evaluator: Arc<Evaluator> =
-            Arc::new(move |_: &Program, request: &Request, _: Option<Instant>| {
+        let evaluator: Arc<Evaluator> = Arc::new(
+            move |_: &Program,
+                  request: &Request,
+                  _: Option<Instant>,
+                  _: Option<&mut RuleProfile>| {
                 assert_ne!(request.id, "boom", "a panic the test asked for");
                 fake.started
                     .send(request.id.clone())
@@ -78,7 +81,8 @@ impl Fake {
                         .expect("the test releases");
                 }
                 Ok(Evaluation::default())
-            });
+            },
+        );
         (evaluator, started_rx, release_tx)
     }
 }
@@ -539,13 +543,14 @@ fn write_application_file(
 /// An evaluator that sends the request operations of the program that runs each request.
 fn counting() -> (Arc<Evaluator>, Receiver<usize>) {
     let (sender, receiver) = mpsc::channel();
-    let evaluator: Arc<Evaluator> =
-        Arc::new(move |program: &Program, _: &Request, _: Option<Instant>| {
+    let evaluator: Arc<Evaluator> = Arc::new(
+        move |program: &Program, _: &Request, _: Option<Instant>, _: Option<&mut RuleProfile>| {
             sender
                 .send(program.request_ops())
                 .expect("the test listens");
             Ok(Evaluation::default())
-        });
+        },
+    );
     (evaluator, receiver)
 }
 
@@ -864,4 +869,118 @@ fn check_compiles_the_application_files() {
             && error.to_string().contains("apps/main.yaml#directives:1"),
         "{error}"
     );
+}
+
+/// The config of `the_rule_profile_*`: `main` with a rule of phase 1 and one of phase 2, and the rule profile
+/// `on` or not (D190).
+fn write_profiled_config(path: &std::path::Path, on: bool, directives: &str) {
+    let profile = if on {
+        "metrics:\n  bind: 127.0.0.1:9100\n  rule_profile:\n    endpoint: true\n    prometheus: true\n"
+    } else {
+        ""
+    };
+    let directives = format!(
+        "{directives}\nSecRule REQUEST_METHOD \"@streq GET\" \"id:2,phase:1,pass,nolog\"\n{RULE}"
+    );
+    let text = format!(
+        "bind: 127.0.0.1:9000\nworkers: 2\n{profile}default_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+/// The rules of `application` that ran, by id, with their evaluations.
+fn evaluations(costs: &RuleCosts, application: &str) -> Vec<(u32, u64)> {
+    let mut evaluations: Vec<(u32, u64)> = costs
+        .top(application, usize::MAX)
+        .expect("a known application")
+        .iter()
+        .map(|cost| (cost.rule_id, cost.evaluations))
+        .collect();
+    evaluations.sort_unstable();
+    evaluations
+}
+
+#[test]
+fn the_rule_profile_counts_each_rule_over_the_threads_and_starts_again_on_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write_profiled_config(&path, true, "");
+    let evaluator: Arc<Evaluator> = Arc::new(request::evaluate);
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let costs = runtime.rule_costs().expect("the rule profile is on");
+    let serve = |count: usize| {
+        let replies: Vec<Reply> = (0..count)
+            .map(|index| runtime.submit(request(&index.to_string())))
+            .collect();
+        for reply in replies {
+            assert!(reply.recv_timeout(WAIT).unwrap().is_ok());
+        }
+    };
+
+    serve(5);
+    assert_eq!(evaluations(&costs, "main"), [(1, 5), (2, 5)]);
+    assert_eq!(costs.top("main", 1).map(|top| top.len()), Some(1));
+    assert_eq!(costs.top("main", 0), Some(Vec::new()));
+    assert_eq!(costs.top("other", 10), None);
+    let json = costs.top_json("main", 10).expect("a known application");
+    let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(document["application"], "main");
+    assert_eq!(document["sha256"], runtime.sha256().to_string());
+    assert_eq!(document["rules"].as_array().map(Vec::len), Some(2));
+    let phase_1 = document["rules"]
+        .as_array()
+        .and_then(|rules| rules.iter().find(|rule| rule["rule_id"] == 2))
+        .expect("rule 2 ran");
+    assert_eq!(
+        (phase_1["phase"].as_u64(), phase_1["evaluations"].as_u64()),
+        (Some(1), Some(5))
+    );
+    assert_eq!(costs.top_json("other", 10), None);
+    let text = costs.prometheus();
+    assert!(
+        text.contains("# TYPE foulwaf_rule_evaluation_seconds_total counter\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"1\"} 5\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"2\"} 5\n"),
+        "{text}"
+    );
+
+    // An unchanged reload keeps the counts; a new program starts them again.
+    assert!(!runtime.reload().unwrap().changed);
+    assert_eq!(evaluations(&costs, "main"), [(1, 5), (2, 5)]);
+    write_profiled_config(&path, true, "SecRuleEngine DetectionOnly");
+    assert!(runtime.reload().unwrap().changed);
+    assert_eq!(evaluations(&costs, "main"), []);
+    assert!(
+        costs
+            .prometheus()
+            .contains("foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"2\"} 0\n")
+    );
+    serve(1);
+    assert_eq!(evaluations(&costs, "main"), [(1, 1), (2, 1)]);
+
+    // Turning the rule profile off needs a restart.
+    write_profiled_config(&path, false, "SecRuleEngine DetectionOnly");
+    assert!(
+        runtime
+            .reload()
+            .unwrap()
+            .restart_required
+            .contains(&"metrics.rule_profile")
+    );
+}
+
+#[test]
+fn without_the_rule_profile_there_are_no_rule_costs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write_profiled_config(&path, false, "");
+    let evaluator: Arc<Evaluator> = Arc::new(request::evaluate);
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    assert!(runtime.rule_costs().is_none());
 }

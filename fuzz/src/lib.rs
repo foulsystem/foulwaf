@@ -70,7 +70,8 @@ targets!(
     spoa_headers,
     spoa_notify,
     spoa_codec,
-    spoa_accept
+    spoa_accept,
+    ops_rules_query
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -138,6 +139,17 @@ pub fn spoa_accept(data: &[u8]) {
 pub fn spoa_headers(data: &[u8]) {
     drop(foulwaf_spoa::headers::decode_binary(data));
     drop(foulwaf_spoa::headers::decode_text(data));
+}
+
+/// Arbitrary bytes as the query of the ops port's `/debug/rules` (D190): a query or an error, and never a panic
+/// (D10). They go through `from_utf8_lossy` first: hyper hands the request target over as a `str`.
+///
+/// The seeds (`seeds/ops_rules_query/`) are queries of the tests of `apps/spoa/src/ops/rules.rs`: whole, repeated,
+/// out of range, and percent-encoded well and badly.
+pub fn ops_rules_query(data: &[u8]) {
+    drop(foulwaf_spoa::ops::rules::Query::parse(
+        &String::from_utf8_lossy(data),
+    ));
 }
 
 /// Arbitrary bytes as a frame from HAProxy, through the agent's codec and, when it is a NOTIFY, the agent's reading of

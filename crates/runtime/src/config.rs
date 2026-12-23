@@ -302,6 +302,27 @@ pub(crate) const DEFAULT_AUDIT_REDACT: [&str; 4] = [
 pub(crate) const DEFAULT_AUDIT_REDACT_ARGS: [&str; 6] =
     ["pass", "pwd", "secret", "token", "apikey", "api_key"];
 
+/// What the rule profile (D190) feeds: `metrics.rule_profile`. Each is off by default; either turns the profile on.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RuleProfiling {
+    /// `endpoint`: the ops port serves `/debug/rules`.
+    #[serde(default)]
+    pub endpoint: bool,
+    /// `prometheus`: `/metrics` carries a time and an evaluation counter per rule and application.
+    #[serde(default)]
+    pub prometheus: bool,
+}
+
+impl RuleProfiling {
+    /// Whether the evaluation threads keep a profile.
+    #[must_use]
+    pub const fn is_on(self) -> bool {
+        self.endpoint || self.prometheus
+    }
+}
+
 /// An application file, as read: its path, which is the entry's `file` joined to the config file's directory, and
 /// the bytes the hash covers (D31, D107).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +392,8 @@ pub struct Config {
     pub audit_redact_args: Vec<String>,
     /// `metrics.bind`: the Prometheus exporter's address (D32). The app serves it.
     pub metrics_bind: Option<SocketAddr>,
+    /// `metrics.rule_profile`: what the rule profile feeds (D190); it needs `metrics.bind`.
+    pub rule_profiling: RuleProfiling,
     /// `reload.check_interval`: how often the runtime recomputes the content hash (D31); unset, it never does.
     pub reload_check_interval: Option<Duration>,
     /// `tracing`: the OpenTelemetry export of the requests' spans (D171); unset, none.
@@ -629,6 +652,8 @@ fn names_or(names: Option<Names>, default: &[&str]) -> Vec<String> {
 #[serde(deny_unknown_fields)]
 struct RawMetrics {
     bind: Option<SocketAddr>,
+    #[serde(default)]
+    rule_profile: RuleProfiling,
 }
 
 #[derive(Deserialize)]
@@ -668,6 +693,8 @@ enum Invalid {
     OtlpEndpoint { value: String, reason: String },
     #[error("`tracing.sample_ratio` {0} is not between 0 and 1")]
     SampleRatio(f64),
+    #[error("`metrics.rule_profile` is on without `metrics.bind`, which would serve it")]
+    RuleProfileUnserved,
 }
 
 /// The value of a `file` key: a path, or nothing if the key has no value or an empty one.
@@ -911,6 +938,14 @@ impl Config {
         if max_in_flight.get() > MAX_IN_FLIGHT_LIMIT {
             return Err(Invalid::MaxInFlight(max_in_flight.get()));
         }
+        let (metrics_bind, rule_profiling) = raw
+            .metrics
+            .map_or((None, RuleProfiling::default()), |metrics| {
+                (metrics.bind, metrics.rule_profile)
+            });
+        if rule_profiling.is_on() && metrics_bind.is_none() {
+            return Err(Invalid::RuleProfileUnserved);
+        }
         Ok(Self {
             bind: parse_bind(&raw.bind)?,
             log_level: raw.log_level,
@@ -927,7 +962,8 @@ impl Config {
             audit_log,
             audit_redact: names_or(raw.audit_redact, &DEFAULT_AUDIT_REDACT),
             audit_redact_args: names_or(raw.audit_redact_args, &DEFAULT_AUDIT_REDACT_ARGS),
-            metrics_bind: raw.metrics.and_then(|metrics| metrics.bind),
+            metrics_bind,
+            rule_profiling,
             reload_check_interval: raw
                 .reload
                 .and_then(|reload| reload.check_interval)
@@ -1047,8 +1083,38 @@ mod tests {
         assert_eq!(config.applications, Vec::new());
         assert_eq!(config.audit_log, None);
         assert_eq!(config.metrics_bind, None);
+        assert_eq!(config.rule_profiling, RuleProfiling::default());
+        assert!(!config.rule_profiling.is_on());
         assert_eq!(config.reload_check_interval, None);
         assert_eq!(config.ignored_keys(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_rule_profile_is_off_by_default_and_needs_metrics_bind() {
+        let on = |keys: &str| {
+            parse(&format!(
+                "bind: 127.0.0.1:1\nmetrics:\n  bind: 127.0.0.1:9100\n  rule_profile:\n{keys}"
+            ))
+            .map(|config| config.rule_profiling)
+        };
+        let endpoint = on("    endpoint: true\n").unwrap();
+        assert!(endpoint.endpoint && !endpoint.prometheus && endpoint.is_on());
+        let prometheus = on("    prometheus: true\n").unwrap();
+        assert!(!prometheus.endpoint && prometheus.prometheus && prometheus.is_on());
+        assert!(!on("    endpoint: false\n").unwrap().is_on());
+        assert!(
+            on("    bogus: true\n")
+                .unwrap_err()
+                .to_string()
+                .contains("bogus")
+        );
+        assert!(
+            message("bind: 127.0.0.1:1\nmetrics:\n  rule_profile:\n    endpoint: true\n")
+                .contains("metrics.bind")
+        );
+        let off =
+            parse("bind: 127.0.0.1:1\nmetrics:\n  rule_profile:\n    prometheus: false\n").unwrap();
+        assert!(!off.rule_profiling.is_on());
     }
 
     #[test]
@@ -1782,6 +1848,8 @@ mod properties {
                 "[^\0]{1,24}",
             ]),
             metrics_bind in prop::option::of(address()),
+            endpoint in any::<bool>(),
+            prometheus in any::<bool>(),
             reload in prop::option::of(interval()),
             tracing in prop::option::of((
                 prop::sample::select(&[("http://alloy:4318", "http://alloy:4318/v1/traces"), ("http://[::1]:4318/otlp", "http://[::1]:4318/otlp")][..]),
@@ -1848,7 +1916,13 @@ mod properties {
             }
             if let Some(address) = metrics_bind {
                 line(format!("metrics:\n  bind: {}", quoted(&address.to_string())));
+                line(format!("  rule_profile:\n    endpoint: {endpoint}\n    prometheus: {prometheus}"));
             }
+            // `metrics.rule_profile` is only written, and only allowed, with `metrics.bind`.
+            let rule_profiling = RuleProfiling {
+                endpoint: endpoint && metrics_bind.is_some(),
+                prometheus: prometheus && metrics_bind.is_some(),
+            };
             if let Some((interval, _)) = &reload {
                 line(format!("reload:\n  check_interval: {interval}"));
             }
@@ -1893,6 +1967,7 @@ mod properties {
                     _ => AuditTarget::File(path.into()),
                 }),
                 metrics_bind,
+                rule_profiling,
                 reload_check_interval: reload.map(|(_, duration)| duration),
                 audit_redact: DEFAULT_AUDIT_REDACT.map(str::to_owned).to_vec(),
                 audit_redact_args: DEFAULT_AUDIT_REDACT_ARGS.map(str::to_owned).to_vec(),

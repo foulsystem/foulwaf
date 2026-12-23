@@ -19,6 +19,7 @@ mod compile;
 mod deadline;
 mod eval;
 mod operator;
+mod profile;
 mod program;
 mod seclang;
 mod state;
@@ -31,6 +32,7 @@ pub mod transform;
 #[doc(hidden)]
 pub use operator::libinjection;
 
+pub use profile::{RuleCost, RuleProfile};
 pub use program::{CompileError, Program, Resolver, Source, Warning};
 // Public for the integrations that decode what Go code trims, as the agent's text headers (D102).
 pub use state::gostr::trim_unicode;

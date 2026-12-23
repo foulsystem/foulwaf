@@ -239,7 +239,7 @@ fn metrics_answers_each_exposition_in_its_own_format() {
     metrics::with_local_recorder(&recorder, || {
         metrics::counter!("foulwaf_requests_total").increment(1);
     });
-    let scrape = Scrape::new(handle.clone(), Arc::default());
+    let scrape = Scrape::new(handle.clone(), Arc::default(), None);
     assert_eq!(
         scrape.render(Exposition::Text),
         handle.render().into_bytes()
@@ -256,7 +256,7 @@ fn scraped_around(change: impl FnOnce(&Path, &Runtime)) -> (String, String) {
     let path = write_config(&dir, "", &one_application());
     let runtime = Runtime::start(ConfigFile::read(&path).expect("valid")).expect("compiles");
     let recorder = exporter().expect("a valid exporter").build_recorder();
-    let scrape = Scrape::new(recorder.handle(), Arc::default());
+    let scrape = Scrape::new(recorder.handle(), Arc::default(), None);
     scrape.attach(runtime.gauges());
     let text = |scrape: &Scrape| {
         let body = metrics::with_local_recorder(&recorder, || scrape.render(Exposition::Text));

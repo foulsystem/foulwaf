@@ -5,7 +5,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use foulwaf_engine::{
-    Connection, DEFAULT_DENY_STATUS, Error, Outcome, Phase, Program, RuleEngine, Verdict,
+    Connection, DEFAULT_DENY_STATUS, Error, Outcome, Phase, Program, RuleEngine, RuleProfile,
+    Verdict,
 };
 
 use crate::config::OnTimeout;
@@ -169,16 +170,20 @@ pub(crate) fn answer(verdict: &Verdict, on_timeout: OnTimeout) -> Result<Summary
 /// Runs `request` through one transaction of `program`, which stops at `deadline` (D85): headers, then the body
 /// unless the headers already interrupted or passed the deadline, then logging, which yields the verdict so far.
 /// Each phase that runs is a trace span of its own, in the span current on the thread, and says its time at its end
-/// (D170).
+/// (D170). The cost of each rule is added to `profile`, when there is one (D190).
 pub(crate) fn evaluate(
     program: &Program,
     request: &Request,
     deadline: Option<Instant>,
+    profile: Option<&mut RuleProfile>,
 ) -> Result<Evaluation, Failure> {
     // Parsing the request line and the headers is engine time of this phase (D32).
     let started = Instant::now();
     let phase = tracing::trace_span!("request_headers").entered();
-    let mut transaction = program.transaction(request.connection, deadline);
+    let mut transaction = match profile {
+        Some(profile) => program.profiled_transaction(request.connection, deadline, profile),
+        None => program.transaction(request.connection, deadline),
+    };
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
         transaction.request_header(name, value);
@@ -408,11 +413,20 @@ mod tests {
             body: Vec::new(),
             body_truncated: None,
         };
-        let late = evaluate(&program, &request, Some(Instant::now())).expect("a verdict");
+        let late = evaluate(&program, &request, Some(Instant::now()), None).expect("a verdict");
         assert_eq!(late.verdict.deadline_exceeded, Some(Phase::RequestHeaders));
         assert_eq!(late.verdict.interruption, None);
-        let in_time = evaluate(&program, &request, None).expect("a verdict");
+        let in_time = evaluate(&program, &request, None, None).expect("a verdict");
         assert_eq!(in_time.verdict.deadline_exceeded, None);
         assert!(in_time.verdict.interruption.is_some());
+        // A profile lent to the evaluation counts the rule it ran (D190).
+        let mut profile = program.rule_profile();
+        let profiled = evaluate(&program, &request, None, Some(&mut profile)).expect("a verdict");
+        assert!(profiled.verdict.interruption.is_some());
+        let evaluations: Vec<(u32, u64)> = profile
+            .costs()
+            .map(|cost| (cost.rule_id, cost.evaluations))
+            .collect();
+        assert_eq!(evaluations, [(1, 1)]);
     }
 }

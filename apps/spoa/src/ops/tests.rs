@@ -47,6 +47,7 @@ fn answer(method: &Method, path: &str, ready: bool) -> (StatusCode, String) {
         ready,
         Exposition::Text,
         rendered,
+        None,
     );
     (
         answer.status,
@@ -86,6 +87,7 @@ fn metrics_answers_what_render_returns_in_each_exposition_with_its_content_type(
             false,
             exposition,
             rendered,
+            None,
         )
     };
     let text = metrics(Exposition::Text);
@@ -108,6 +110,7 @@ fn only_metrics_renders() {
             true,
             Exposition::Protobuf,
             |_| panic!("`{path}` renders nothing"),
+            None,
         );
     }
 }
@@ -181,6 +184,46 @@ fn an_unknown_path_is_404() {
 }
 
 #[test]
+fn debug_rules_is_404_without_the_rule_profile_and_answers_its_query_with_it() {
+    assert_eq!(
+        answer(&Method::GET, "/debug/rules?application=main", true).0,
+        StatusCode::NOT_FOUND
+    );
+    let rules = |application: &str, top: usize| Some(format!("{application} {top}"));
+    let debug = |target: &str| {
+        route(
+            &Method::GET,
+            Version::HTTP_11,
+            target,
+            false,
+            Exposition::Text,
+            |_| panic!("no scrape"),
+            Some(&rules),
+        )
+    };
+    let answer = debug("/debug/rules?application=main&top=2");
+    assert_eq!(
+        (answer.status, answer.content_type, answer.body.as_slice()),
+        (StatusCode::OK, JSON, &b"main 2"[..])
+    );
+    assert_eq!(debug("/debug/rules").status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        debug("/debug/rules/?application=main").status,
+        StatusCode::NOT_FOUND
+    );
+    let post = route(
+        &Method::POST,
+        Version::HTTP_11,
+        "/debug/rules?application=main",
+        true,
+        Exposition::Text,
+        rendered,
+        Some(&rules),
+    );
+    assert_eq!(post.status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[test]
 fn head_is_answered_like_get() {
     assert_eq!(
         answer(&Method::HEAD, "/healthz", true),
@@ -212,6 +255,7 @@ fn a_version_older_than_http_1_1_is_505_before_anything_else() {
                 true,
                 Exposition::Text,
                 rendered,
+                None,
             );
             assert_eq!(answer.status, StatusCode::HTTP_VERSION_NOT_SUPPORTED);
         }
@@ -224,6 +268,7 @@ fn a_version_older_than_http_1_1_is_505_before_anything_else() {
             true,
             Exposition::Text,
             rendered,
+            None,
         );
         assert_eq!(answer.status, StatusCode::OK, "{version:?}");
     }
@@ -238,6 +283,9 @@ async fn started(limits: Limits) -> (Ops, Arc<AtomicBool>) {
         (Ipv4Addr::LOCALHOST, 0).into(),
         Arc::clone(&ready),
         rendered,
+        Some(Arc::new(|application: &str, top: usize| {
+            (application == "main").then(|| format!("{{\"top\":{top}}}"))
+        })),
         limits,
     )
     .await
@@ -302,6 +350,12 @@ async fn the_endpoint_answers_its_three_paths_and_follows_the_ready_flag() {
         "the query is not the path"
     );
     assert_eq!(get(addr, "/nothing").await.0, 404);
+    assert_eq!(
+        get(addr, "/debug/rules?application=main&top=3").await,
+        (200, "{\"top\":3}".to_owned())
+    );
+    assert_eq!(get(addr, "/debug/rules?application=other").await.0, 404);
+    assert_eq!(get(addr, "/debug/rules?top=3").await.0, 400);
     ops.stop().await;
 }
 
@@ -568,7 +622,7 @@ async fn dropping_the_endpoint_stops_it_and_ends_the_connections() {
 async fn an_address_in_use_is_an_error_naming_it() {
     let (ops, _) = started(LAX).await;
     let taken = ops.addr();
-    let error = Ops::start(taken, Arc::new(AtomicBool::new(true)), rendered, LAX)
+    let error = Ops::start(taken, Arc::new(AtomicBool::new(true)), rendered, None, LAX)
         .await
         .expect_err("in use");
     let message = error.to_string();

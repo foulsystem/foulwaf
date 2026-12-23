@@ -164,3 +164,10 @@ path = "fuzz_targets/spoa_accept.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ops_rules_query"
+path = "fuzz_targets/ops_rules_query.rs"
+test = false
+doc = false
+bench = false

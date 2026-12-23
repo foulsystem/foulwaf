@@ -482,6 +482,11 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
     );
     assert_process_metrics(&metrics);
     assert!(get(agent.metrics, "/nothing").is_some_and(|(status, _)| status == 404));
+    // Off by default (D190).
+    assert!(
+        get(agent.metrics, "/debug/rules?application=main")
+            .is_some_and(|(status, _)| status == 404)
+    );
 
     // A scrape that accepts protobuf gets the latencies as native histograms (D160).
     let (head, body) = exchange(
@@ -594,6 +599,39 @@ fn a_bad_rule_set_on_sighup_keeps_the_old_one_and_the_agent_up() {
     let stderr = agent.stderr();
     assert!(stderr.contains(" ERROR "), "text, not JSON: {stderr}");
     assert!(!stderr.contains('{'), "text, not JSON: {stderr}");
+}
+
+#[test]
+fn the_rule_profile_serves_the_costliest_rules_and_their_counters() {
+    // Under `metrics:`, which `agent_config` writes just before.
+    let profile = "  rule_profile:\n    endpoint: true\n    prometheus: true\n";
+    let mut agent = Agent::start(profile, DENY);
+    let ack = agent.connect().request();
+    assert_eq!(var(&ack, "ruleid"), Some(&Value::Int(1)));
+
+    let (status, rules) =
+        get(agent.metrics, "/debug/rules?application=main&top=5").expect("answers");
+    assert_eq!(status, 200, "{rules}");
+    assert!(
+        rules.contains("\"rule_id\":1,\"phase\":2,\"evaluations\":1,"),
+        "{rules}"
+    );
+    assert_eq!(
+        get(agent.metrics, "/debug/rules?application=other").map(|(status, _)| status),
+        Some(404)
+    );
+    let (_, metrics) = get(agent.metrics, "/metrics").expect("answers");
+    assert!(
+        metrics.contains("foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"1\"} 1\n"),
+        "{metrics}"
+    );
+    assert!(
+        metrics
+            .contains("foulwaf_rule_evaluation_seconds_total{application=\"main\",rule_id=\"1\"} "),
+        "{metrics}"
+    );
+    agent.signal("TERM");
+    assert_eq!(agent.exited().code(), Some(0));
 }
 
 #[test]
