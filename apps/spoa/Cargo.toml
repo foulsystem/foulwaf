@@ -42,8 +42,9 @@ prost.workspace = true
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc.workspace = true
 
-# D47: the prctl that turns transparent huge pages off.
+# D47: the prctl that turns transparent huge pages off. D163: the process metrics.
 [target.'cfg(target_os = "linux")'.dependencies]
+metrics-process.workspace = true
 rustix.workspace = true
 
 [lints]

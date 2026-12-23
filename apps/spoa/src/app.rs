@@ -11,6 +11,7 @@ use anyhow::{Context, anyhow, bail};
 use foulwaf_runtime::{ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, Runtime};
 use foulwaf_spoa::agent;
 use foulwaf_spoa::ops::{Exposition, Limits, Ops};
+use foulwaf_spoa::telemetry::process::{self, Process};
 use foulwaf_spoa::telemetry::{self, Load};
 use metrics_exporter_prometheus::{
     Matcher, NativeHistogramConfig, PrometheusBuilder, PrometheusHandle,
@@ -140,6 +141,7 @@ async fn start_ops(
 ) -> anyhow::Result<(Ops, Arc<Scrape>)> {
     let scrape = Arc::new(Scrape::new(install_metrics()?, load));
     telemetry::describe();
+    process::describe();
     let rendered = Arc::clone(&scrape);
     let ops = Ops::start(
         bind,
@@ -152,20 +154,24 @@ async fn start_ops(
     Ok((ops, scrape))
 }
 
-/// What `/metrics` renders: the gauges, set again, then the exposition (D161). One scrape at a time, so that no render
-/// prunes a gauge another scrape has set and not rendered yet.
+/// What `/metrics` renders: the gauges, set again, the process's and the async executor's included (D163), then the
+/// exposition (D161). One scrape at a time, so that no render prunes a gauge another scrape has set and not rendered
+/// yet.
 struct Scrape {
     handle: PrometheusHandle,
     load: Arc<Load>,
+    process: Process,
     gauges: OnceLock<Gauges>,
     serial: Mutex<()>,
 }
 
 impl Scrape {
+    /// The scrape of the async executor `new` is called on, if any.
     fn new(handle: PrometheusHandle, load: Arc<Load>) -> Self {
         Self {
             handle,
             load,
+            process: Process::current(),
             gauges: OnceLock::new(),
             serial: Mutex::new(()),
         }
@@ -181,6 +187,7 @@ impl Scrape {
     fn render(&self, exposition: Exposition) -> Vec<u8> {
         let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
         self.load.publish();
+        self.process.publish();
         if let Some(gauges) = self.gauges.get() {
             gauges.publish();
         }
