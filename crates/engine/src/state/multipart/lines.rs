@@ -9,7 +9,7 @@
 //! line check's, which it reads after each part's header: [`header_line_too_long`] gives where in the body its
 //! answer turns, and the caller compares that with how far the reader had read.
 
-use super::reader::find;
+use super::reader::finder;
 
 /// `maxPartHeaderLine`: the length, line end included, from which a part header line is flagged.
 const MAX_PART_HEADER_LINE: usize = 4096;
@@ -38,15 +38,7 @@ pub(super) fn count(body: &[u8], marker: &[u8]) -> usize {
     if marker.is_empty() {
         return 0;
     }
-    let mut found = 0_usize;
-    let mut rest = body;
-    while let Some(at) = find(rest, marker) {
-        found = found.saturating_add(1);
-        rest = rest
-            .get(at.saturating_add(marker.len())..)
-            .unwrap_or_default();
-    }
-    found
+    finder(marker).map_or(0, |finder| finder.find_iter(body).count())
 }
 
 /// `closingDelimiterWatcher.seen`: a line is `delimiter` (`--boundary--`) followed by white space, of which only

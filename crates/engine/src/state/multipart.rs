@@ -121,7 +121,15 @@ fn is_nested_multipart(key: &[u8], value: &[u8]) -> bool {
         return false;
     }
     let lowered = Transformation::Lowercase.apply(value).value;
-    reader::find(&lowered, b"multipart/").is_some() && reader::find(&lowered, b"boundary").is_some()
+    contains(&lowered, b"multipart/") && contains(&lowered, b"boundary")
+}
+
+/// `bytes.Contains`, for a needle of a few bytes; an empty one is in every haystack.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty()
+        || haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// The fields of the body, counted against `SecArgumentsLimit` (`addCountedField`, `multipart.go:87-97`).
