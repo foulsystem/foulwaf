@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use crate::compile::{self, Compiled};
+use crate::profile::RuleProfile;
 use crate::seclang;
 use crate::transaction::{Connection, Transaction};
 
@@ -183,6 +184,29 @@ impl Program {
         conn: Connection,
         deadline: Option<Instant>,
     ) -> Transaction<'p, 'r> {
-        Transaction::new(self, conn, deadline)
+        Transaction::new(self, conn, deadline, None)
+    }
+
+    /// Like [`transaction`](Self::transaction), and the transaction adds the time and the evaluations of each op it
+    /// runs to `profile` (D190). A profile built for another program is rebuilt for this one first, which allocates
+    /// and drops what it held: keep one profile per program.
+    #[must_use]
+    pub fn profiled_transaction<'p: 'r, 'r>(
+        &'p self,
+        conn: Connection,
+        deadline: Option<Instant>,
+        profile: &'r mut RuleProfile,
+    ) -> Transaction<'p, 'r> {
+        if !profile.fits(&self.compiled) {
+            *profile = self.rule_profile();
+        }
+        Transaction::new(self, conn, deadline, Some(profile))
+    }
+
+    /// An empty [`RuleProfile`] for this program, to lend to its [`profiled_transaction`](Self::profiled_transaction)s
+    /// (D190).
+    #[must_use]
+    pub fn rule_profile(&self) -> RuleProfile {
+        RuleProfile::of(&self.compiled)
     }
 }

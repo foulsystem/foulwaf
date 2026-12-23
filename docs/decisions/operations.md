@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171, D190)
 
 - **Decision:** the agent reads one YAML file, given by `--config`, and the application files it names (D107). It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -63,7 +63,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.
 
-## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170)
+## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170, D190)
 
 - **Decision:** `foulwaf-runtime` is a library with one handle, `Runtime`; the apps own the process, the signals and the sockets.
   - **API:** `Runtime::start(ConfigFile)`, `submit(Request) -> oneshot::Receiver<Result<Summary, Failure>>`, `reload()`, `poll()`, `sha256()`, `stats()`. A `Request` is the engine's terms (method, target, headers, body, connection) plus the application name and the integration's id. A `Summary` is the denial (status, rule id), the attack-rule ids coraza-spoa exports (`internal/application.go:672-726`) and the blocking score. A `Failure` is what the integration answers with `error` set (D37): `QueueFull`, `Expired`, `Panicked`, `UnknownApplication`, `Engine`, `Stopped`.
@@ -202,7 +202,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
 - **Revisit when:** a check needs the remote lists.
 
-## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143)
+## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143, D190)
 
 - **Decision:** an evaluation stops at a deadline.
   - **Settings:** `evaluation_timeout` (default 50 ms) and `on_timeout` (`error`, the default, `pass` or `deny`), at the top level of the config and overridden per application. `queue_timeout` keeps its meaning, the wait before evaluation (D40); the two are separate budgets, and their defaults, 50 ms each, sum to 100 ms, within the 200 ms of D37's `timeout processing`.
@@ -413,3 +413,18 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - With `tracing` set, every request records its three to five spans in the SDK (allocations, a mutex of the processor), whatever is kept; unset, the subscriber has no export layer.
   - A child that ended after its root would be lost; none does today.
 - **Revisit when:** HAProxy propagates a trace context over SPOE, a collector does the tail sampling, the collector needs TLS, or the cost with `tracing` set shows in `bench/`.
+
+## D190: The rule profile: what each rule costs (amends D30, D32, D69, D85, D106)
+
+- **Decision:** the engine measures what each rule costs, into a *rule profile* its caller owns; the runtime keeps one per evaluation thread and application, and serves it on demand.
+  - **Engine:** `RuleProfile` (`crates/engine/src/profile.rs`) holds, per op of phases 1, 2 and 5, its rule id (a chain's first), the evaluations and the nanoseconds. `Program::rule_profile()` builds one, which is the only allocation; `Program::profiled_transaction(connection, deadline, &mut profile)` lends it to a transaction, which adds to it, and rebuilds a profile made for another program first. `Program::transaction` is unchanged and lends none. `RuleProfile::{costs, add, reset}` read, sum and empty it.
+  - **Clock:** the evaluator reads the clock before each op for the deadline (D85); that reading is reused, and the time between two readings is charged to the op that ran between them. The op that ends a phase, by its end, an interruption, the deadline or an error, runs to one more reading when the phase ends. Without a deadline, a profiled transaction reads the clock itself; an unprofiled one reads it no more than before. A removed op (`ctl:ruleRemove*`) and an op a `skipAfter` jumps over are not evaluations.
+  - **Zero cost without a profile:** the phase loop is generic over a `Meter`; `()` does nothing, so a transaction lent no profile runs its own copy of the loop, with `eval_op` inlined into each copy as it was into the only one before.
+  - **What a rule is charged:** what it cost in that transaction. A transformation the per-transaction cache already holds (D55) is charged to the first rule that needed it; the body processor, before the first op of phase 2, to none.
+  - **Runtime:** with the profile on, each evaluation thread keeps a `RuleProfile` per application, built when the thread first evaluates with the application's program and dropped once a reload replaced that program: the costs start again from zero at each reload that changes the program. `Runtime::rule_costs()` gives a `RuleCosts` handle, which sums the threads' profiles of each active program when read, holding each thread's lock for the copy only.
+  - **Config:** `metrics.rule_profile.endpoint` and `metrics.rule_profile.prometheus`, booleans, both off by default; either turns the profile on, both need `metrics.bind`. A change needs a restart.
+  - **Endpoint:** `endpoint: true` serves `GET /debug/rules?application=<name>&top=<n>` on the ops port (D106): a JSON document `{"application", "sha256", "rules": [{"rule_id", "phase", "evaluations", "seconds", "mean_micros"}]}`, the `top` rules (default 20, at most 10,000) by total time, those never evaluated left out. A missing or repeated parameter, an unknown one or a bad `top` answer 400; an unknown application 404; the endpoint answers 404 when off. Only `application` is percent-decoded.
+  - **Metrics:** `prometheus: true` adds two counters to `/metrics`, `foulwaf_rule_evaluation_seconds_total{application,rule_id}` and `foulwaf_rule_evaluations_total{application,rule_id}`, one series each per rule of each active program, rendered from the profiles at the scrape rather than through the `metrics` facade. A reload that changes the program resets them, which Prometheus reads as a counter reset.
+- **Because:** tuning a CRS deployment and finding a pathological rule both need the cost of each rule on real traffic, which the phase histograms (D32) do not give. A plain profile the caller owns keeps `metrics` and `tracing` out of the engine (D32, D12), its state out of globals and its allocation off the request path (D7, D10). Reusing the deadline's reading keeps a profiled evaluation at one clock read per op, the cost D85 already accepted. One profile per thread needs no lock contention on the request path. The endpoint and the series are opt-in because the series multiply by the rules (several hundred per CRS application) and the endpoint discloses the rule set's hot spots.
+- **Cost:** a profiled evaluation of `evaluate.clean_pl1` costs about 2 % more instructions under gungraun (D112), and two clock reads per op without a deadline. The per-op time includes what the cache shifted to it, so a rule's cost depends on the rules before it. Each thread's lock is held for a whole evaluation, so a read of `/debug/rules` or a scrape waits for the evaluations in progress. The profile lives in memory: a restart and a reload lose it.
+- **Revisit when:** per-request rule costs are wanted in the audit line (`slowest_rules`, `docs/TODECIDE.md`), or the scrape's wait on the threads' locks shows in its latency.

@@ -16,6 +16,11 @@ log_format: console
 # served only in protobuf: Prometheus needs `scrape_native_histograms: true` to see them (D160).
 metrics:
   bind: 127.0.0.1:9100
+  # What each rule costs (D190), both off by default: `endpoint` serves `/debug/rules?application=main&top=20`,
+  # `prometheus` adds two counters per rule to `/metrics`.
+  # rule_profile:
+  #   endpoint: true
+  #   prometheus: false
 
 # The spans of the requests, exported over OTLP/HTTP (D171). Leave it out to export nothing. A trace is kept when the
 # request fails, takes `slow` or more, or falls in `sample_ratio`; changing it needs a restart.

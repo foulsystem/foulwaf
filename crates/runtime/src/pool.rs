@@ -10,10 +10,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use foulwaf_engine::Program;
+use foulwaf_engine::{Program, RuleProfile};
 
 use crate::audit::{self, AuditQueue, Redaction};
 use crate::config::{AuditLevel, OnTimeout};
+use crate::profile::Profiles;
 use crate::request::{self, Evaluation, Failure, Request, Summary};
 use crate::sync::Mutex;
 use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -23,10 +24,12 @@ use crate::telemetry::{self, Counters};
 /// What a submitted request comes back through. It can be awaited by any executor or blocked on (`recv`).
 pub type Reply = oneshot::Receiver<Result<Summary, Failure>>;
 
-/// How the pool runs one request on one program, up to a deadline (D85). [`evaluate`](crate::request::evaluate) in
-/// production; a test puts its own to hold a thread or to panic.
-pub(crate) type Evaluator =
-    dyn Fn(&Program, &Request, Option<Instant>) -> Result<Evaluation, Failure> + Send + Sync;
+/// How the pool runs one request on one program, up to a deadline (D85), adding the cost of each rule to the
+/// thread's profile when there is one (D190). [`evaluate`](crate::request::evaluate) in production; a test puts its
+/// own to hold a thread or to panic.
+pub(crate) type Evaluator = dyn Fn(&Program, &Request, Option<Instant>, Option<&mut RuleProfile>) -> Result<Evaluation, Failure>
+    + Send
+    + Sync;
 
 /// The program a request was assigned at submission, what identifies it, and its application's evaluation
 /// budget (D85).
@@ -85,6 +88,7 @@ impl Pool {
         evaluator: &Arc<Evaluator>,
         audit: Option<&AuditQueue>,
         counters: Arc<Counters>,
+        profiles: &[Arc<Profiles>],
     ) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(queue_size);
         let receiver = Arc::new(Mutex::new(receiver));
@@ -95,6 +99,8 @@ impl Pool {
                 evaluator: Arc::clone(evaluator),
                 audit: audit.cloned(),
                 counters: Arc::clone(&counters),
+                // Worker `index` keeps the profiles at `index`, when the rule profile is on (D190).
+                profiles: profiles.get(index).cloned(),
             };
             handles.push(
                 thread::Builder::new()
@@ -157,6 +163,7 @@ struct Worker {
     evaluator: Arc<Evaluator>,
     audit: Option<AuditQueue>,
     counters: Arc<Counters>,
+    profiles: Option<Arc<Profiles>>,
 }
 
 impl Worker {
@@ -215,7 +222,14 @@ impl Worker {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             // The deadline starts when the worker takes the job (D85).
             let deadline = deadline_in(selected.evaluation_timeout);
-            let evaluation = match (self.evaluator)(&selected.program, request, deadline) {
+            let evaluate = |profile: Option<&mut RuleProfile>| {
+                (self.evaluator)(&selected.program, request, deadline, profile)
+            };
+            let evaluated = match &self.profiles {
+                Some(profiles) => profiles.with(&selected.application, &selected.program, evaluate),
+                None => evaluate(None),
+            };
+            let evaluation = match evaluated {
                 Ok(evaluation) => evaluation,
                 Err(failure) => {
                     self.counters.failed_transaction(
@@ -367,8 +381,8 @@ mod schedules {
             Arc::new(Program::compile(&[source], &NoIncludes).expect("an empty program compiles"));
         shuttle::check_random(
             move || {
-                let evaluator: Arc<Evaluator> =
-                    Arc::new(|_: &Program, _: &Request, _: Option<Instant>| {
+                let evaluator: Arc<Evaluator> = Arc::new(
+                    |_: &Program, _: &Request, _: Option<Instant>, _: Option<&mut RuleProfile>| {
                         Ok(Evaluation {
                             verdict: Verdict {
                                 would_interrupt: Some(Interruption {
@@ -380,14 +394,15 @@ mod schedules {
                             },
                             ..Evaluation::default()
                         })
-                    });
+                    },
+                );
                 let counters = Arc::new(Counters::default());
                 let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
                 let (queue, writer) =
                     audit::spawn(Box::new(Kept(Arc::clone(&kept))), 2, Arc::clone(&counters))
                         .expect("the writer starts");
                 let pool = Arc::new(
-                    Pool::start(2, 2, &evaluator, Some(&queue), Arc::clone(&counters))
+                    Pool::start(2, 2, &evaluator, Some(&queue), Arc::clone(&counters), &[])
                         .expect("the pool starts"),
                 );
                 let selected = Selected {
@@ -607,7 +622,7 @@ mod properties {
             let outcomes = Arc::new(outcomes);
             let evaluator: Arc<Evaluator> = {
                 let (gate, outcomes) = (Arc::clone(&gate), Arc::clone(&outcomes));
-                Arc::new(move |_: &Program, request: &Request, _: Option<Instant>| {
+                Arc::new(move |_: &Program, request: &Request, _: Option<Instant>, _: Option<&mut RuleProfile>| {
                     gate.wait();
                     let index: usize = request.id.parse().expect("an index");
                     let would_interrupt = Some(Interruption { rule_id: 949_110, status: 403, phase: Phase::RequestHeaders });
@@ -637,7 +652,7 @@ mod properties {
             let trail = audit::spawn(Box::new(Kept(Arc::clone(&kept))), audit_size, Arc::clone(&counters))
                 .expect("the writer starts");
             let (queue, _) = &trail;
-            let pool = Pool::start(workers, queue_size, &evaluator, Some(queue), Arc::clone(&counters))
+            let pool = Pool::start(workers, queue_size, &evaluator, Some(queue), Arc::clone(&counters), &[])
                 .expect("the pool starts");
             let selected = Selected {
                 application: Arc::from("main"),

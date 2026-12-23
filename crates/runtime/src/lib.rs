@@ -10,6 +10,7 @@ mod disk;
 mod embedded;
 mod loader;
 mod pool;
+mod profile;
 mod request;
 mod runtime;
 mod sync;
@@ -19,12 +20,13 @@ mod testlog;
 
 pub use config::{
     Application, AuditLevel, AuditTarget, Bind, Config, ConfigError, ConfigFile, LogFilter,
-    LogFormat, LogLevel, OnTimeout, OtlpEndpoint, SampleRatio, Tracing,
+    LogFormat, LogLevel, OnTimeout, OtlpEndpoint, RuleProfiling, SampleRatio, Tracing,
 };
 /// The type of `Request::connection`, so that an integration builds a request without depending on the engine (D29).
 pub use foulwaf_engine::Connection;
 pub use loader::{ContentHash, LoadError, Warning};
 pub use pool::Reply;
+pub use profile::RuleCosts;
 pub use request::{Denial, Failure, Request, Summary};
 pub use runtime::{Gauges, ReloadOutcome, Runtime, StartError};
 pub use telemetry::{ANOMALY_SCORE_BUCKETS, Stats};

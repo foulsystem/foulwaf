@@ -1,4 +1,5 @@
-//! The operations endpoint on `metrics.bind` (D84, D106): `/healthz`, `/readyz` and `/metrics`, over plain HTTP.
+//! The operations endpoint on `metrics.bind` (D84, D106): `/healthz`, `/readyz` and `/metrics`, over plain HTTP, and
+//! `/debug/rules` when the rule profile is on (D190).
 //!
 //! The exporter's own listener cannot answer the two probes, so the app serves all three: hyper, on the agent's
 //! tokio runtime, HTTP/1.1 and HTTP/2 in cleartext (`hyper-util`'s auto connection); a request older than HTTP/1.1 is
@@ -20,6 +21,7 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{ACCEPT, ALLOW, CONTENT_TYPE, HeaderValue};
+use hyper::http::uri::PathAndQuery;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -30,6 +32,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
+
+pub mod rules;
+
+use rules::Rules;
 
 /// The content type of the probes.
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -104,6 +110,9 @@ fn names_protobuf(range: &str) -> bool {
     })
 }
 
+/// The content type of `/debug/rules`.
+const JSON: &str = "application/json";
+
 /// The methods the endpoint answers.
 const ALLOWED: &str = "GET, HEAD";
 
@@ -164,16 +173,18 @@ impl Answer {
     }
 }
 
-/// The answer to `method` on `path`, asked in `version`; `render` produces the metrics in `exposition`, and only
-/// `/metrics` calls it.
+/// The answer to `method` on `target`, the path and query, asked in `version`; `render` produces the metrics in
+/// `exposition`, and only `/metrics` calls it; `rules`, when the rule profile is on, answers `/debug/rules`.
 fn route(
     method: &Method,
     version: Version,
-    path: &str,
+    target: &str,
     ready: bool,
     exposition: Exposition,
     render: impl FnOnce(Exposition) -> Vec<u8>,
+    rules: Option<&Rules>,
 ) -> Answer {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if version < Version::HTTP_11 {
         return Answer::text(
             StatusCode::HTTP_VERSION_NOT_SUPPORTED,
@@ -192,6 +203,7 @@ fn route(
             content_type: exposition.content_type(),
             body: render(exposition),
         },
+        "/debug/rules" if let Some(rules) = rules => rules::answer(rules, query),
         _ => Answer::text(StatusCode::NOT_FOUND, "not found\n"),
     }
 }
@@ -201,6 +213,7 @@ fn route(
 struct Probes {
     ready: Arc<AtomicBool>,
     render: Arc<dyn Fn(Exposition) -> Vec<u8> + Send + Sync>,
+    rules: Option<Arc<Rules>>,
 }
 
 impl Probes {
@@ -215,10 +228,14 @@ impl Probes {
         let answer = route(
             request.method(),
             request.version(),
-            request.uri().path(),
+            request
+                .uri()
+                .path_and_query()
+                .map_or("/", PathAndQuery::as_str),
             self.ready.load(Ordering::Acquire),
             exposition,
             |exposition| (self.render)(exposition),
+            self.rules.as_deref(),
         );
         let mut response = Response::new(Full::new(Bytes::from(answer.body)));
         *response.status_mut() = answer.status;
@@ -244,8 +261,8 @@ pub struct Ops {
 
 impl Ops {
     /// Binds `addr` and serves on the current runtime: `/readyz` answers 200 while `ready` is set and 503 otherwise,
-    /// and `/metrics` answers what `render` returns in the [`Exposition`] the scrape asks for. The endpoint is bound
-    /// when this returns.
+    /// `/metrics` answers what `render` returns in the [`Exposition`] the scrape asks for, and `/debug/rules` what
+    /// `rules` does, when there is one, and 404 otherwise. The endpoint is bound when this returns.
     ///
     /// # Errors
     ///
@@ -254,6 +271,7 @@ impl Ops {
         addr: SocketAddr,
         ready: Arc<AtomicBool>,
         render: impl Fn(Exposition) -> Vec<u8> + Send + Sync + 'static,
+        rules: Option<Arc<Rules>>,
         limits: Limits,
     ) -> Result<Self, Error> {
         let bound = async {
@@ -265,6 +283,7 @@ impl Ops {
         let probes = Probes {
             ready,
             render: Arc::new(render),
+            rules,
         };
         let task = tokio::spawn(accept_loop(listener, probes, limits, stop.clone()));
         Ok(Self {

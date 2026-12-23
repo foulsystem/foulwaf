@@ -9,11 +9,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use foulwaf_engine::Program;
 
 use crate::audit::{self, AuditWriter};
-use crate::config::{AuditTarget, Bind, Config, ConfigFile, Tracing};
+use crate::config::{AuditTarget, Bind, Config, ConfigFile, RuleProfiling, Tracing};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
+use crate::profile::{Profiles, RuleCosts};
 use crate::request::{self, Failure, Request};
 use crate::telemetry::{self, Counters, ReloadResult, Sizes, Stats};
 
@@ -57,6 +59,7 @@ struct Startup {
     queue_size: usize,
     max_in_flight: usize,
     metrics_bind: Option<std::net::SocketAddr>,
+    rule_profiling: RuleProfiling,
     audit_log: Option<AuditTarget>,
     reload_check_interval: Option<Duration>,
     tracing: Option<Tracing>,
@@ -70,6 +73,7 @@ impl Startup {
             queue_size: config.queue_size.get(),
             max_in_flight: config.max_in_flight.get(),
             metrics_bind: config.metrics_bind,
+            rule_profiling: config.rule_profiling,
             audit_log: config.audit_log.clone(),
             reload_check_interval: config.reload_check_interval,
             tracing: config.tracing.clone(),
@@ -83,6 +87,10 @@ impl Startup {
             ("queue_size", self.queue_size != new.queue_size),
             ("max_in_flight", self.max_in_flight != new.max_in_flight),
             ("metrics.bind", self.metrics_bind != new.metrics_bind),
+            (
+                "metrics.rule_profile",
+                self.rule_profiling != new.rule_profiling,
+            ),
             ("audit_log", self.audit_log != new.audit_log),
             (
                 "reload.check_interval",
@@ -107,7 +115,10 @@ struct Active {
 /// What [`Runtime::on_config`] calls with each config that becomes active.
 type Observer = dyn Fn(&Config) + Send + Sync;
 
-struct State {
+/// Each application's name and program.
+pub(crate) type Programs = Vec<(Arc<str>, Arc<Program>)>;
+
+pub(crate) struct State {
     active: ArcSwap<Active>,
     /// Held for the whole of a reload, which it serialises, it holds the observers the reload calls.
     reloading: Mutex<Vec<Box<Observer>>>,
@@ -125,6 +136,23 @@ impl std::fmt::Debug for State {
 }
 
 impl State {
+    /// The content hash of the active programs, and each application's program.
+    pub(crate) fn programs(&self) -> (Arc<str>, Programs) {
+        let active = self.active.load();
+        let programs = active
+            .loaded
+            .applications
+            .iter()
+            .map(|application| {
+                (
+                    Arc::clone(&application.name),
+                    Arc::clone(&application.program),
+                )
+            })
+            .collect();
+        (Arc::clone(&active.loaded.hex), programs)
+    }
+
     fn reload(&self) -> Result<ReloadOutcome, LoadError> {
         let observers = self
             .reloading
@@ -222,6 +250,7 @@ pub struct Runtime {
     _poller: Option<Poller>,
     pool: Pool,
     _audit: Option<AuditWriter>,
+    rule_costs: Option<RuleCosts>,
 }
 
 impl Runtime {
@@ -273,12 +302,19 @@ impl Runtime {
             }
             None => (None, None),
         };
+        // One set of profiles per evaluation thread, when the rule profile is on (D190).
+        let profiles: Arc<[Arc<Profiles>]> = if config.rule_profiling.is_on() {
+            (0..config.workers.get()).map(|_| Arc::default()).collect()
+        } else {
+            Arc::new([])
+        };
         let pool = Pool::start(
             config.workers.get(),
             queue_size,
             evaluator,
             queue.as_ref(),
             Arc::clone(&counters),
+            &profiles,
         );
         // The local sender must die before an early return: `writer`'s drop joins the audit thread, which only
         // ends once every sender is gone, and `writer` (bound later in the tuple) drops before `queue`.
@@ -298,11 +334,16 @@ impl Runtime {
         let poller = interval
             .map(|interval| Poller::start(Arc::clone(&state), interval))
             .transpose()?;
+        let rule_costs = (!profiles.is_empty()).then(|| RuleCosts {
+            state: Arc::clone(&state),
+            threads: profiles,
+        });
         Ok(Self {
             state,
             _poller: poller,
             pool,
             _audit: writer,
+            rule_costs,
         })
     }
 
@@ -410,6 +451,13 @@ impl Runtime {
     #[must_use]
     pub fn stats(&self) -> Stats {
         self.state.counters.stats()
+    }
+
+    /// The cost of each rule of the active programs, which the evaluation threads keep when `metrics.rule_profile`
+    /// turns it on (D190): a handle that stays valid as programs are reloaded.
+    #[must_use]
+    pub fn rule_costs(&self) -> Option<RuleCosts> {
+        self.rule_costs.clone()
     }
 
     /// What sets the runtime's gauges. It outlives the runtime, whose threads it does not hold.

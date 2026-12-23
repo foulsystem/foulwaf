@@ -3,6 +3,7 @@
 //! - `compile`: CRS's compile, the profile of the regression tests (D21) blocking at paranoia level 1 or 4.
 //! - `evaluate`: a clean request and an attack, both requests of CRS's regression tests, through every phase of a
 //!   transaction of that compile, as the conformance runner sends them.
+//! - `evaluate_profiled`: the same, with a rule profile to fill (D190), which costs what `evaluate` does not.
 //!
 //! What is not measured is in the setup: reading the rule set, compiling it for `evaluate`, building the request, and
 //! one evaluation of the same request first, which checks what it matches and leaves the engine as a running agent's
@@ -17,7 +18,7 @@ use foulwaf_conformance::check::{self, Failure};
 use foulwaf_conformance::profile::{Paranoia, Profile, RulesDir};
 use foulwaf_conformance::request::{self, RawRequest};
 use foulwaf_conformance::schema;
-use foulwaf_engine::{CompileError, Program, Source, Verdict};
+use foulwaf_engine::{CompileError, Program, RuleProfile, Source, Verdict};
 use gungraun::Dhat;
 use gungraun::prelude::*;
 
@@ -129,7 +130,37 @@ fn evaluate(case: &'static Case) -> Result<Verdict, Failure> {
     ))
 }
 
-library_benchmark_group!(name = crs, benchmarks = [compile, evaluate]);
+/// A case and the profile its evaluations fill.
+#[derive(Debug)]
+struct Profiled {
+    case: &'static Case,
+    profile: RuleProfile,
+}
+
+/// The case of `paranoia` and `fixture`, and a profile of its program that one evaluation already filled.
+fn profiled(paranoia: Paranoia, fixture: &Fixture) -> &'static mut Profiled {
+    let case = case(paranoia, fixture);
+    let mut profile = case.program.rule_profile();
+    check::evaluate_profiled(&case.program, &case.request, &mut profile)
+        .expect("the request is evaluated");
+    Box::leak(Box::new(Profiled { case, profile }))
+}
+
+#[library_benchmark(setup = profiled)]
+#[bench::clean_pl1(Paranoia::Pl1, &CLEAN)]
+#[bench::attack_pl1(Paranoia::Pl1, &ATTACK)]
+fn evaluate_profiled(profiled: &'static mut Profiled) -> Result<Verdict, Failure> {
+    black_box(check::evaluate_profiled(
+        black_box(&profiled.case.program),
+        black_box(&profiled.case.request),
+        &mut profiled.profile,
+    ))
+}
+
+library_benchmark_group!(
+    name = crs,
+    benchmarks = [compile, evaluate, evaluate_profiled]
+);
 
 main!(
     config = LibraryBenchmarkConfig::default().tool(Dhat::default()),

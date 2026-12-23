@@ -6,6 +6,7 @@ use std::time::Instant;
 use crate::deadline::Deadline;
 use crate::eval::{self, Flow, PhaseSlot};
 use crate::operator::atoi;
+use crate::profile::RuleProfile;
 use crate::program::Program;
 use crate::seclang::Variable;
 use crate::state::{Partial, State};
@@ -188,10 +189,18 @@ pub struct Transaction<'p: 'r, 'r> {
     last_phase: Option<Phase>,
     /// The first phase the deadline stopped.
     deadline_exceeded: Option<Phase>,
+    /// What the ops this transaction runs cost is added to, when the caller lent one (D190).
+    profile: Option<&'r mut RuleProfile>,
 }
 
 impl<'p: 'r, 'r> Transaction<'p, 'r> {
-    pub(crate) fn new(program: &'p Program, conn: Connection, deadline: Option<Instant>) -> Self {
+    /// `profile`, when given, fits `program`.
+    pub(crate) fn new(
+        program: &'p Program,
+        conn: Connection,
+        deadline: Option<Instant>,
+        profile: Option<&'r mut RuleProfile>,
+    ) -> Self {
         let compiled = program.compiled();
         Self {
             program,
@@ -204,6 +213,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
             flow: Flow::new(compiled.settings.rule_engine, Deadline::new(deadline)),
             last_phase: None,
             deadline_exceeded: None,
+            profile,
         }
     }
 
@@ -392,11 +402,17 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
                 return Ok(Outcome::DeadlineExceeded);
             }
         }
-        eval::run_phase(
-            self.program.compiled(),
-            phase,
-            &mut self.state,
-            &mut self.flow,
-        )
+        let compiled = self.program.compiled();
+        match self.profile.as_deref_mut() {
+            // Monomorphised apart: an unprofiled transaction runs the loop it ran before profiles existed.
+            None => eval::run_phase(compiled, phase, &mut self.state, &mut self.flow, &mut ()),
+            Some(profile) => eval::run_phase(
+                compiled,
+                phase,
+                &mut self.state,
+                &mut self.flow,
+                &mut profile.stopwatch(phase),
+            ),
+        }
     }
 }

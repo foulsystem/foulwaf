@@ -3,7 +3,7 @@
 //! A test is independent of every other: [`run_test`] takes a shared [`Program`] and one test, so a later change can
 //! spread the tests over threads without touching this module.
 
-use foulwaf_engine::{BodyError, Connection, Error, Program, Transaction, Verdict};
+use foulwaf_engine::{BodyError, Connection, Error, Program, RuleProfile, Transaction, Verdict};
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::corpus::TestRef;
@@ -196,6 +196,22 @@ fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
 /// Returns the engine's refusal of the body or its failure of the transaction.
 pub fn evaluate(program: &Program, request: &RawRequest) -> Result<Verdict, Failure> {
     let mut transaction = program.transaction(CLIENT, None);
+    drive(&mut transaction, request)?;
+    Ok(transaction.process_logging()?)
+}
+
+/// Like [`evaluate`], and adds the cost of each rule to `profile` (D190), for the benchmarks to measure what the
+/// profile costs (D112).
+///
+/// # Errors
+///
+/// Returns the engine's refusal of the body or its failure of the transaction.
+pub fn evaluate_profiled(
+    program: &Program,
+    request: &RawRequest,
+    profile: &mut RuleProfile,
+) -> Result<Verdict, Failure> {
+    let mut transaction = program.profiled_transaction(CLIENT, None, profile);
     drive(&mut transaction, request)?;
     Ok(transaction.process_logging()?)
 }

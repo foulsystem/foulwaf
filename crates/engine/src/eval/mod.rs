@@ -57,6 +57,7 @@ use crate::compile::Compiled;
 use crate::compile::ir::{Disposition, Op};
 use crate::deadline::Deadline;
 use crate::operator::{MacroSource, Scratch};
+use crate::profile::Meter;
 use crate::seclang::{RuleEngine, Template};
 use crate::state::State;
 use crate::state::select::Selected;
@@ -75,7 +76,7 @@ pub(crate) enum PhaseSlot {
 }
 
 impl PhaseSlot {
-    const fn index(self) -> usize {
+    pub(crate) const fn index(self) -> usize {
         match self {
             Self::RequestHeaders => 0,
             Self::RequestBody => 1,
@@ -207,7 +208,8 @@ impl Flow {
 }
 
 /// Runs the ops of `phase`: the [`Outcome::DeadlineExceeded`] when the deadline passed before or inside an
-/// operation (D85), the interruption or [`Outcome::Continue`] otherwise.
+/// operation (D85), the interruption or [`Outcome::Continue`] otherwise. `meter` is told of each op and of each read
+/// of the clock (D190).
 ///
 /// # Errors
 ///
@@ -217,8 +219,12 @@ pub(crate) fn run_phase<'a>(
     phase: PhaseSlot,
     state: &mut State<'a>,
     flow: &mut Flow,
+    meter: &mut impl Meter,
 ) -> Result<Outcome, Error> {
-    match run_ops(compiled, phase, state, flow) {
+    let ran = run_ops(compiled, phase, state, flow, meter);
+    // The op the loop ended in, by its end, an interruption, the deadline or an error, ends here.
+    meter.lap(None);
+    match ran {
         Ok(()) => Ok(flow.outcome()),
         Err(Stop::DeadlineExceeded) => Ok(Outcome::DeadlineExceeded),
         Err(Stop::Failed(error)) => Err(error),
@@ -230,6 +236,7 @@ fn run_ops<'a>(
     phase: PhaseSlot,
     state: &mut State<'a>,
     flow: &mut Flow,
+    meter: &mut impl Meter,
 ) -> Result<(), Stop> {
     let ops = compiled
         .phases
@@ -241,7 +248,8 @@ fn run_ops<'a>(
         if flow.interruption.is_some() && phase != PhaseSlot::Logging {
             break;
         }
-        if flow.deadline.check() {
+        meter.lap(flow.deadline.read());
+        if flow.deadline.passed() {
             return Err(Stop::DeadlineExceeded);
         }
         // `rulegroup.go:303-318`: a removed rule is skipped before anything of it runs, so it does not empty
@@ -250,6 +258,7 @@ fn run_ops<'a>(
             next = next.saturating_add(1);
             continue;
         }
+        meter.begin(next);
         state.collections.reset_matched_vars();
         let skip = eval_op(compiled, phase, op, state, flow)?;
         if flow.rule_engine == RuleEngine::Off {
@@ -269,6 +278,14 @@ struct Picked {
 }
 
 /// Evaluates one op. Returns how many ops to advance when the whole chain matched and the rule says `skipAfter`.
+///
+/// Inlined into each [`Meter`]'s [`run_ops`] as it was into the only one before rule profiles: called from two, it
+/// was not, and an unprofiled evaluation of `evaluate.clean_pl1` cost 1.3 % more instructions (D112, D190).
+#[expect(
+    clippy::inline_always,
+    reason = "the unprofiled evaluation costs what it did before profiles"
+)]
+#[inline(always)]
 fn eval_op<'a>(
     compiled: &'a Compiled,
     phase: PhaseSlot,
