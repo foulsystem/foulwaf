@@ -383,9 +383,9 @@ impl Runtime {
             self.state.counters.failure(&failure);
             return pool::failed(failure);
         };
-        self.state.counters.request(&application.name);
+        self.state.counters.request(&application.meters);
         let selected = Selected {
-            application: Arc::clone(&application.name),
+            meters: Arc::clone(&application.meters),
             program: Arc::clone(&application.program),
             sha256: Arc::clone(&active.loaded.hex),
             evaluation_timeout: application.evaluation_timeout,

@@ -33,6 +33,15 @@ proptest.workspace = true
 # go-ftw's rule-id regex over the audit line, as the HTTP check reads it (D109).
 regex.workspace = true
 tempfile.workspace = true
+# D205: the instructions and allocations of a request through the runtime, under gungraun (D112), with a recorder
+# that keeps its series as the agent's exporter does.
+gungraun.workspace = true
+metrics-util = { workspace = true, features = ["registry"] }
+
+# D205: under gungraun, `just gungraun`.
+[[bench]]
+name = "request"
+harness = false
 
 # D72: the pool's and the audit writer's threads and queues in the tests of `just shuttle`.
 [target.'cfg(shuttle)'.dev-dependencies]

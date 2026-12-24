@@ -348,8 +348,9 @@ valgrind:
     mkdir -p target/valgrind/dhat
     valgrind --tool=dhat --dhat-out-file=target/valgrind/dhat/conformance.json target/valgrind/release/foulwaf-conformance
 
-# The instruction counts (Callgrind) and heap allocations (DHAT) of the benchmarks of conformance/benches/engine.rs,
-# under gungraun (D112). Results in target/gungraun/results. Arguments go to gungraun: just gungraun --save-baseline=a
+# The instruction counts (Callgrind) and heap allocations (DHAT) of the benchmarks of conformance/benches/engine.rs and
+# crates/runtime/benches/request.rs, under gungraun (D112, D205). Results in target/gungraun/results. Arguments go to gungraun:
+# just gungraun --save-baseline=a
 [positional-arguments]
 gungraun *args:
     {{ just_executable() }} _gungraun . head "$@"
@@ -370,7 +371,7 @@ gungraun-diff base="origin/main":
     git -C "$crs" cat-file -e "$pin^{commit}" 2>/dev/null || git -C "$crs" fetch --quiet --depth 1 origin "$pin"
     git -C "$crs" archive "$pin" | tar -x -m -C "$tree/$crs"
     baseline=
-    if [[ -f "$tree/conformance/benches/engine.rs" ]]; then
+    if [[ -f "$tree/conformance/benches/engine.rs" || -f "$tree/crates/runtime/benches/request.rs" ]]; then
         {{ just_executable() }} _gungraun "$tree" base --save-baseline=base >&2
         baseline=--baseline=base
     fi
@@ -402,11 +403,13 @@ _gungraun tree build *args:
     COPY --from=valgrind /usr/libexec/valgrind /usr/libexec/valgrind
     RUN cargo install --locked "gungraun-runner@${RUNNER}" && rm -rf /usr/local/cargo/registry
     EOF
+    # package:bench:file. A tree without a benchmark, as a base from before it was added, runs the others.
+    benches="foulwaf-conformance:engine:conformance/benches/engine.rs foulwaf-runtime:request:crates/runtime/benches/request.rs"
     mkdir -p target/gungraun/results
     docker run --rm --security-opt seccomp=unconfined -v "$(cd "{{ tree }}" && pwd):/src:ro" -w /src -v "$(pwd)/target/gungraun/results:/results" \
         -v foulwaf-registry:/usr/local/cargo/registry -v "foulwaf-gungraun-{{ arch() }}-{{ build }}:/target" \
         -e CARGO_TARGET_DIR=/target -e RUSTUP_TOOLCHAIN="{{ channel }}" -e GUNGRAUN_HOME=/results \
-        foulwaf-gungraun cargo bench --locked -p foulwaf-conformance --bench engine -- "$@"
+        foulwaf-gungraun bash -euc 'for bench in $0; do IFS=: read -r package name file <<<"$bench"; [[ -f $file ]] || continue; cargo bench --locked -p "$package" --bench "$name" -- "${@}"; done' "$benches" "$@"
 
 # Mutation testing (D72) in a worktree of HEAD at target/mutants/tree, so that the checkout stays free to edit; results
 # in target/mutants/mutants.out. Arguments go to cargo-mutants: just mutants -f crates/engine/src/transform/mod.rs

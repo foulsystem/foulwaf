@@ -114,6 +114,11 @@ impl Redaction {
     /// `text` with the value of each `name=value` pair whose name hides it hidden. A pair ends at `&`, `?`, `;` or
     /// white space, so a URI, a body and a message built from either are read alike.
     pub(crate) fn pairs<'a>(&self, text: &'a [u8]) -> Cow<'a, [u8]> {
+        // A pair is hidden only when it holds a `=` (`hidden` below returns early without one), and a pair is a part
+        // of `text`: no `=` in `text`, nothing to hide.
+        if !text.contains(&b'=') {
+            return Cow::Borrowed(text);
+        }
         let is_end = |byte: &u8| matches!(byte, b'&' | b'?' | b';') || byte.is_ascii_whitespace();
         let hidden = |pair: &[u8]| {
             let body = &pair[..pair.len() - usize::from(pair.last().is_some_and(is_end))];
@@ -145,6 +150,10 @@ impl Redaction {
 
 /// `text` with each occurrence of each of `secrets` hidden, the longest first where two start at the same byte.
 fn mask<'a>(text: &'a [u8], secrets: &[&[u8]]) -> Cow<'a, [u8]> {
+    // An empty secret is never looked for (the filter below): with only those, nothing is found.
+    if secrets.iter().all(|secret| secret.is_empty()) {
+        return Cow::Borrowed(text);
+    }
     let mut secrets: Vec<&[u8]> = secrets
         .iter()
         .copied()

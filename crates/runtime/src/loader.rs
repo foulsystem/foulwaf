@@ -13,6 +13,7 @@ use crate::audit::Redaction;
 use crate::config::{AuditLevel, ConfigError, ConfigFile, OnTimeout};
 use crate::disk::read_regular;
 use crate::embedded;
+use crate::telemetry::Meters;
 
 /// The prefix of the source name of an application's inline directives: `config:<application>`. A relative
 /// `Include` in them is read from the config file's directory.
@@ -169,6 +170,8 @@ fn listing_digest(names: &[String]) -> [u8; 32] {
 #[derive(Debug)]
 pub(crate) struct LoadedApplication {
     pub(crate) name: Arc<str>,
+    /// The handles of its metrics (D205), new with each load.
+    pub(crate) meters: Arc<Meters>,
     pub(crate) program: Arc<Program>,
     pub(crate) evaluation_timeout: Duration,
     pub(crate) on_timeout: OnTimeout,
@@ -249,8 +252,10 @@ pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
                 rules,
             });
         }
+        let application: Arc<str> = Arc::from(app.name.as_str());
         applications.push(LoadedApplication {
-            name: Arc::from(app.name.as_str()),
+            name: Arc::clone(&application),
+            meters: Arc::new(Meters::new(application)),
             program: Arc::new(program),
             evaluation_timeout: app.evaluation_timeout,
             on_timeout: app.on_timeout,
