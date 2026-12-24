@@ -105,8 +105,9 @@ pub fn request(messages: &[Message], ids: Ids) -> Result<Option<Request>, BadMes
 }
 
 /// The id the agent has for a NOTIFY: the last `id` of its `coraza-req` message when that is a non-empty STRING, else
-/// the default of [`Ids`] (D100). It is the id of [`request`]'s `Request`, and the one the ACK of a NOTIFY that is not
-/// a request carries (D101), so that HAProxy's log has an id for the requests worth tracing.
+/// the default of [`Ids`] (D100). It is the id of [`request`]'s `Request`, the one the NOTIFY's span has before the
+/// request is read (D170), and the one the ACK of a NOTIFY that is not a request carries (D101), so that HAProxy's log
+/// has an id for the requests worth tracing.
 #[must_use]
 pub fn id(messages: &[Message], ids: Ids) -> String {
     let id = request_message(messages).and_then(|message| {

@@ -162,11 +162,8 @@ mod tests {
         let (subscriber, _filter) = subscriber(&config(keys), log.clone(), None);
         tracing::subscriber::with_default(subscriber, || {
             for id in ["7-1-10", "7-1-1", "7-1-100", "7-1-2", "7", ""] {
-                // `id` recorded as `connection::handle` records it, then the span entered as the pool's worker enters
-                // it: `EnvFilter` reads the fields of a span when it is entered.
-                let span = tracing::debug_span!("notify", id = tracing::field::Empty);
-                span.record("id", tracing::field::display(&id.to_owned()));
-                span.in_scope(|| tracing::trace!("evaluated"));
+                // The span created with its id, as `connection::handle` creates it.
+                tracing::debug_span!("notify", %id).in_scope(|| tracing::trace!("evaluated"));
             }
         });
         let text = log.text();
