@@ -217,8 +217,10 @@ fn a_reload_changes_the_verdict_and_the_hash_in_the_audit_line() {
 }
 
 /// An evaluation past its deadline is answered as its application's `on_timeout` says, the top-level budget applying
-/// where the application sets none, and leaves an audit line that says so (D85). The body is the quadratic JSON of
-/// `docs/TODECIDE.md`, which no host walks within a millisecond.
+/// where the application sets none, and leaves an audit line that says so (D85). The body is a thousand arguments of a
+/// kilobyte, each read by every rule of CRS that reads `ARGS`: about 100 ms of a release build on a fast laptop, a
+/// hundred times the budget. A body that only its processor reads is too fast: a megabyte of `[` fails at the JSON
+/// depth limit in one pass (D127), well within the millisecond on an idle host.
 #[test]
 fn an_evaluation_past_its_deadline_is_answered_by_on_timeout() {
     let directives = format!("{:?}", crs_directives(""));
@@ -232,21 +234,27 @@ fn an_evaluation_past_its_deadline_is_answered_by_on_timeout() {
     let sink = Sink::default();
     let runtime =
         Runtime::start_with_audit_sink(file, Box::new(sink.clone())).expect("the CRS compiles");
-    let nested = |application: &str| {
-        let mut request = request(application, "/api");
+    let slow = |application: &str| {
+        let mut request = request(application, "/form");
         request.application = Some(application.to_owned());
         request.method = b"POST".to_vec();
-        request
-            .headers
-            .push((b"Content-Type".to_vec(), b"application/json".to_vec()));
-        request.body = vec![b'['; 1024 * 1024];
+        request.headers.push((
+            b"Content-Type".to_vec(),
+            b"application/x-www-form-urlencoded".to_vec(),
+        ));
+        let value = "a".repeat(1024);
+        request.body = (0..1000)
+            .map(|index| format!("field{index}={value}"))
+            .collect::<Vec<_>>()
+            .join("&")
+            .into_bytes();
         runtime
             .submit(request)
             .recv_timeout(WAIT)
             .expect("a reply comes")
     };
-    assert!(matches!(nested("main"), Err(Failure::Timeout)));
-    let denial = nested("strict").expect("an answer").denial.expect("a deny");
+    assert!(matches!(slow("main"), Err(Failure::Timeout)));
+    let denial = slow("strict").expect("an answer").denial.expect("a deny");
     assert_eq!((denial.status, denial.rule_id), (403, 0));
     let stats = runtime.stats();
     assert_eq!((stats.timeouts, stats.timeout_errors), (2, 1));
