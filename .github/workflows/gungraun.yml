@@ -56,6 +56,7 @@ jobs:
             api.github.com:443
             auth.docker.io:443
             deb.debian.org:80
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
             ghcr.io:443
             github.com:443
             index.crates.io:443
