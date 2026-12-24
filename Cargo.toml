@@ -5,7 +5,7 @@ members = ["apps/spoa", "conformance", "crates/crowdsec", "crates/engine", "crat
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 # The minor version of rust-toolchain.toml's pinned stable (D39, D72); at least the highest MSRV of a dependency.
 rust-version = "1.100"
