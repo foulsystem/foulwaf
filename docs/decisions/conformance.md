@@ -170,7 +170,7 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Measured:** the 5,328 tests of v4.31.0, less the 114 of the response files and the 38 of `999999.yml`: of 5,176, **5,141 pass, 0 fail, 35 ignored** (5,140 and 36 before D110 fixed `920100-3`), in 6.9 s of go-ftw (an Apple M-series host, Docker Desktop, aarch64); `just e2e` takes about 12 s with a warm musl build. A run with `ignore` emptied fails exactly the 35, and with `custom_log_id_regex` changed to read nothing, nearly every test with an expected id fails. Of the 5,141 passes, **4,063 are confirmed** (a stage expected a rule id or a `match_regex`, and the agent's line holds it), **15 judge only a status** (the agent's verdict is not in the test) and **1,063 are vacuous** (only absences: they pass if the agent logs nothing). The vacuous ones are no weaker than in process (D52); only the marker lines the agent must write around each stage keep an agent that logs nothing from passing. No failure came from the agent, the runtime or the engine beyond the 7 known gaps.
 - **Revisit when:** a go-ftw or HAProxy bump, or a CRS bump, changes the failing set; D71's line changes shape; M3 adds the newest HAProxy and n42-gateway's templates.
 
-## D112: Instruction counts and allocations of each change, under gungraun (amends D33, D105)
+## D112: Instruction counts and allocations of each change, under gungraun (amends D33, D105; amended by D204)
 
 - **Decision:**
   - **The tool** is gungraun 0.20 (formerly iai-callgrind), a dev-dependency of `foulwaf-conformance`: no build ships it, so it is no engine dependency (D12). It runs each benchmark once under Callgrind, for the instructions, and once under DHAT, for the bytes and blocks allocated, with address randomisation off. Its runner, `gungraun-runner`, is installed at the version `Cargo.lock` gives the library, which must match it.
@@ -265,3 +265,23 @@ What proves foulwaf is CRS-compatible, the oracles the code is checked against, 
 - **Cost:** behind HAProxy, a payload past the buffered part of the body is not inspected (D108); the five tests above show it, and their entries hide it from the HTTP check.
 - **Measured:** `just conformance`, v4.31.0 then v4.32.0: **5,160 of 5,214 to 5,296 of 5,402 passing** (confirmed 4,062 to 4,145, vacuous 1,098 to 1,151), the same 8 failures, pending 26 to 78 (new tests whose only log expectation is a `match_regex`, D52), 20 skipped, 14 tests judged by an override. New files: `942133.yaml` 18 passing, `942134.yaml` 24, `942570.yaml` 16 (942570 takes the `exec … xp_cmdshell` and `select … user(` checks of 942190, GHSA-r5qm-vwh2-5phm), `921290.yaml` 10. Score parity (D67) against Coraza v3.9.0: 38 differences in 5,522 regression requests and 253 in 7,229 mutated requests, each explained by a skip entry (D67). `crs_inventory.py` at v4.32.0: the same features; `SecRule` 706 to 711, `SecAction` 7 to 8, `chain` 77 to 78, `@rx` 335 to 339, `setvar` 700 to 717. `just e2e`, HAProxy 3.2: of 5,516 tests, 152 excluded, 81 ignored, the other 5,283 pass.
 - **Revisit when:** CRS publishes a newer v4 release (D21).
+
+## D204: The gungraun benchmarks include a JSON body, a form and a non-ASCII form (amends D112)
+
+- **Decision:** `conformance/benches/engine.rs` gains three `evaluate` cases at paranoia level 1, next to `clean` and `attack` (which are CRS tests, D112): `evaluate.json_pl1`, `evaluate.form_pl1` and `evaluate.form_utf8_pl1`. Each is a `POST /post` whose body the bench builds in code, with no randomness, so that a count changes only when the engine does. The run goes through the same `check::evaluate` path as D112's cases.
+  - **`json`:** `{"items":[…]}`, 85 objects of `id`, `sku`, `name`, `description`, `price`, `stock` and `category`: 595 arguments in 15.7 KB, the shape of `json-14k` in `docs/research/rollout-detect.md`.
+  - **`form`:** `application/x-www-form-urlencoded`, 4 arguments of English prose, 5.6 KB, the `form-4k` of the same note.
+  - **`form_utf8`:** an urlencoded form of 32 arguments, 3.8 KB, whose values hold accented letters, Japanese text and, in every fourth argument, full-width characters, percent-encoded as a browser sends them, so that the character classes D148 rewrites run on non-ASCII text.
+  - **Expected matches:** the profile sets `tx.arg_length=400` and `tx.total_arg_length=6400` as CRS's test setup does (`conformance/src/profile.rs`), so `json` matches 920390 and `form` 920370, each with 949110 and 980170: a limit, not content. The bench checks the matched rules before it counts; `form_utf8` matches none.
+- **Because:** the four cases of D112 have no body, so the cost of reading a JSON or a form body into arguments, and of running the rules over 600 arguments or over non-ASCII text, showed in no pull request. These cases are what the pull requests that cut that cost are measured by.
+- **Cost:** a case compiles the rule set in its setup, under Callgrind and again under DHAT, about 100 seconds each on the loaded Apple M-series host of **Measured**, so the three cases add about 5 minutes to a run. Only paranoia level 1 is measured: the bodies are what changes, and level 4's extra rules would add a compile per case without a new signal. A case matched by a limit rule measures also the scoring of 949110 and 980170; the counts of D112's six `evaluate` cases moved by -1.65 % to +0.54 % between a build of the bench binary without the cases and one with them, allocations unchanged, with no change to the engine: a base to head diff of a pull request that does not add a case is unaffected, since both sides are built from the same source.
+- **Measured:** aarch64, Docker Desktop, Valgrind 3.28.1, CRS v4.32.0, glibc allocator:
+
+  | Case | Instructions | Bytes allocated | Blocks allocated |
+  | --- | ---: | ---: | ---: |
+  | `evaluate.json_pl1` | 167,412,315 | 4,453,954 | 24,100 |
+  | `evaluate.form_pl1` | 16,349,252 | 278,824 | 892 |
+  | `evaluate.form_utf8_pl1` | 20,493,808 | 462,171 | 7,743 |
+
+  Two runs of a case differ by 0.06 % at most in instructions (`json` 167,412,315 and 167,478,832). `just gungraun`: 431 s before and 755 s after, on a host that other jobs shared (load average 6 to 10), with a warm build (D112 gives 2 minutes 10 seconds on an idle one).
+- **Revisit when:** a body shape that these three do not exercise costs something (multipart, XML, deeper JSON), or a run passes the time a pull request can wait for (D112).
