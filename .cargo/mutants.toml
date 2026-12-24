@@ -6,3 +6,7 @@
 test_workspace = true
 # nextest, as `just test` (D75): each test in a process of its own, about twice as fast as `cargo test` here.
 test_tool = "nextest"
+
+# The host that runs cargo-mutants does not compile the musl-only module of the purge delay, so its mutants would
+# always survive (D202).
+exclude_globs = ["apps/spoa/src/purge.rs"]

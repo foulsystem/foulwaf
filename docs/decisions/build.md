@@ -79,7 +79,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** pedantic lints and checked indexing make parser code longer. The MSRV follows the newest dependency rather than the users' toolchains.
 - **Revisit when:** a dependency raises its MSRV past the pin, or a lint costs more than it catches.
 
-## D47: Release profile and allocator (amended by D195)
+## D47: Release profile and allocator (amended by D195, D202)
 
 - **Decision:**
   - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = "unwind"`.
@@ -335,3 +335,40 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** Docker Hub sends a blob download to that S3 host instead of its CloudFront host at random: e2e passed with the CloudFront host alone until a run of pull request #104 failed with exit 125 on it (fixed by `cae66e3`). Every other job pulling from Docker Hub fails the same way on some run, a release included, so waiting for each to fail only spreads the same failure over time. The host is the registry's own, already trusted through it.
 - **Cost:** a job may list a host it does not reach on a given run.
 - **Revisit when:** Docker Hub stops redirecting to that host, or the jobs stop pulling from Docker Hub.
+
+## D202: The agent sets mimalloc's purge delay to 0 (amends D47)
+
+- **Decision:**
+  - On the musl builds, at the start of `main`, before D47's `prctl` and before the agent starts a thread, `apps/spoa/src/purge.rs` calls `mi_option_set_default(mi_option_purge_delay, 0)` through `libmimalloc-sys`: freed memory goes back to the kernel at once, where mimalloc waits 1000 ms. The release tarballs and the image behave the same, and the `Containerfile` is unchanged.
+  - A valid `MIMALLOC_PURGE_DELAY` in the environment still wins (an invalid one, `10ms` for example, does not set the option, so the agent's 0 applies; mimalloc's warning for it is off by default): `mi_option_set_default` leaves an option the environment initialised alone (`options.c:314-321`; mimalloc reads the environment in `_mi_options_init`, before `main`, so the call comes after and only a default can be set).
+  - `libmimalloc-sys` is a direct dependency of `apps/spoa` on the musl targets, at the version `mimalloc` 0.1.52 resolves to (0.1.49), with its `extended` feature, which exports the option API and adds `cty` 0.2.2, audited by embark-studios (imported in `supply-chain/imports.lock`). `mi_option_purge_delay` has no constant in that crate's v3 build: `purge.rs` holds its index (15), and a test reads the option back, so a bump that moves it fails.
+  - The workspace's `unsafe_code = "deny"` stays. `purge_at_once` is an `unsafe fn` whose `# Safety` section says no other thread may run, and its one call, the first statement of `main`, carries the argument in a `// SAFETY:` comment: mimalloc's constructor starts no thread, and tokio, the evaluation pool and the logs start after the command line is parsed. Both sites have `#[expect(unsafe_code, reason = …)]`; the engine, the runtime and the libraries are unchanged (D10).
+  - `MIMALLOC_ALLOW_THP=0` is not set: mimalloc applies it before it maps its first arena, so no code in `main` can. D47's `prctl` stays the only switch, and what it leaves is accepted: about 1.9 MB at idle and 2 MB under load (an earlier route that set `ALLOW_THP=0` too, through a second start of the agent, measured 51.1 MB at idle and 69–70 MB after load).
+  - Tests: `purge::tests` runs the probe test again in a process of its own, because mimalloc reads its options before `main` and a test cannot set the environment (`set_var` is `unsafe`): the delay is 0 without a variable, and 1000 and 777 with `MIMALLOC_PURGE_DELAY` at those values (777 shows the index is the purge delay's). `just musl` runs them. `just musl` also runs `cargo clippy -p foulwaf-spoa --all-targets -- -D warnings` in its test mode, because `just clippy` runs on the host, where the module is not compiled: the lints of `unsafe` (`undocumented_unsafe_blocks`) apply to it, and a deleted call in `main` leaves `purge_at_once` unused, which fails as dead code. cargo-mutants runs on the host too, so `.cargo/mutants.toml` excludes the file (`exclude_globs`); with the call emptied, the first test fails (`left: "1000"`).
+- **Because:**
+  - `MIMALLOC_PURGE_DELAY=0` takes 10 MB off the idle memory and about 20 MB off the memory under load, for about 2% more CPU (Measured, below).
+  - `libmimalloc-sys` 0.1.49 (mimalloc 3.3.2) has no build-time default for it: `src/options.c:140` holds the literal 1000, and only some options have a `MI_DEFAULT_*` macro. The `mimalloc` crate has no option API. An `ENV` in the `Containerfile` does not reach a binary run outside the image.
+- **Rejected:**
+  - the agent running `/proc/self/exe` again with the variables set: no `unsafe`, but a second start (+2–3 ms), the variables in `/proc/<pid>/environ`, a failure under a seccomp profile that kills `execve`, and a process that behaves differently from the one that was started;
+  - a `build.rs` that compiles a C constructor setting the default: `cc` as a direct dependency, and C of our own to audit;
+  - a patched `libmimalloc-sys` (`[patch]`): a fork of a vendored C library to rebase at each bump.
+- **Cost:**
+  - one `unsafe` call, of a C function that does not lock: it is sound only because `main` is single-threaded at that point;
+  - a new crate, `cty`, in the dependency tree of the musl builds (a tiny crate of C type aliases), and a feature of `libmimalloc-sys` to keep in step with `mimalloc`;
+  - about 2% more CPU under load, from the page faults of memory mimalloc gives back and takes again (the last rows of the table);
+  - `MIMALLOC_VERBOSE=1` lists `purge_delay` as 1000 even though the agent sets 0: mimalloc prints its options before `main`. The tests show the value in use.
+- **Measured (2026-12-24, aarch64 musl, Docker Desktop on a machine shared with other jobs, `--cpus 2`, `workers: 2`; v0.4.0 against this change, no environment variable set):**
+
+  | | v0.4.0 | this change |
+  |---|---|---|
+  | idle `VmHWM`, median of 4 starts | 63.6 MB | 53.0 MB |
+  | idle, `MIMALLOC_PURGE_DELAY=1000` | 63.6 MB | 63.5 MB |
+  | idle, `MIMALLOC_PURGE_DELAY=0` | 53.1 MB | 52.9 MB |
+  | `VmHWM` after 3 rounds of 5,900 mixed requests, 4 runs | 88.9–93.7 MB | 71.1–72.3 MB |
+  | `VmRSS` after the 3 rounds | 86.5–93.7 MB | 65.8–66.0 MB |
+  | CPU (user + sys) of the 3 rounds, 4 pairs run side by side | 140.6 s | 143.8 s (+2.2%; +1.9% to +2.7% by pair) |
+  | system CPU per round | 0.30–0.41 s | 0.49–0.85 s |
+  | minor page faults per round | 5k–15k | 226k–386k |
+
+  - The pairs ran side by side because the machine's load made an unpaired round vary from 7 to 15 s of CPU for the same requests.
+- **Revisit when:** `libmimalloc-sys` gets a build-time default for `purge_delay` (a define in `.cargo/config.toml` replaces the `unsafe` call), or mimalloc applies `allow_thp` after `main` (then it can join), or `libmimalloc-sys` exports the purge delay's constant.
