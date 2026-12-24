@@ -9,8 +9,10 @@
 //! they match are lowercased and the pattern holds a capital (`coraza v3.9.0:internal/corazawaf/rule.go:695-710`,
 //! `:788-793`, `internal/actions/ctl.go:437-439`, D7, D129).
 //!
-//! An `@rx` pattern that has a class taking every non-ASCII byte (`.`, `[^=]`, `\W`) gets a second regex, which reads
-//! characters, built from the byte regex's syntax tree (`runes.rs`, D148); the table holds both.
+//! An `@rx` pattern that has a class taking every non-ASCII byte (`.`, `[^=]`, `\W`) reads characters by running its
+//! byte regex on a folded copy of the value (`operator/fold.rs`, D203). One whose syntax tree also names a non-ASCII
+//! character (`é`, `\x{2019}`) or has a Unicode class (`(?u:.)`) gets a second regex, which reads characters, built
+//! from the byte regex's syntax tree (`runes.rs`, D148); the table holds both. CRS has no such pattern.
 //!
 //! Compile-time code: it allocates freely, it is not the request path (D51).
 
@@ -20,7 +22,7 @@ use std::collections::HashMap;
 use regex::bytes::{Regex, RegexBuilder};
 use regex_syntax::ParserBuilder;
 
-use super::ir::{Reading, RegexId, Rx, Site};
+use super::ir::{Characters, Reading, RegexId, Rx, Site};
 use super::runes;
 use crate::program::CompileError;
 use crate::transform::to_lower;
@@ -70,13 +72,13 @@ impl Regexes {
         Ok(id)
     }
 
-    /// The `@rx` operand `pattern`: its byte regex and, when it reads characters, the regex that does (D148),
-    /// compiled the first time.
+    /// The `@rx` operand `pattern`: its byte regex and how it reads characters (D148, D203), compiled the first time.
+    /// A pattern that names a non-ASCII character gets the regex that reads them.
     ///
     /// # Errors
     ///
     /// [`CompileError::Invalid`] at `site` when the `regex` crate rejects the pattern, or the regex that reads its
-    /// characters, which a pattern that names no byte of 0x80 or above always gives.
+    /// characters, which only a pattern that names a non-ASCII character has.
     pub(crate) fn intern_rx(&mut self, pattern: &str, site: &Site) -> Result<Rx, CompileError> {
         let bytes = self.intern(pattern, Flavor::Operator, site)?;
         if let Some(&reading) = self.readings.get(&bytes) {
@@ -89,15 +91,20 @@ impl Regexes {
         };
         let reading = match tree(pattern) {
             Some(tree) => {
-                let characters = Regex::new(&tree.characters.to_string()).map_err(|error| {
-                    invalid(format!("regex {pattern:?}, read as characters: {error}"))
-                })?;
-                let id = RegexId(self.compiled.len());
-                self.compiled.push(characters);
-                if tree.counts {
-                    Reading::CharactersThenBytes(id)
+                let characters = if tree.names_a_character {
+                    let twin = Regex::new(&tree.characters.to_string()).map_err(|error| {
+                        invalid(format!("regex {pattern:?}, read as characters: {error}"))
+                    })?;
+                    let id = RegexId(self.compiled.len());
+                    self.compiled.push(twin);
+                    Characters::Twin(id)
                 } else {
-                    Reading::Characters(id)
+                    Characters::Folded
+                };
+                if tree.counts {
+                    Reading::CharactersThenBytes(characters)
+                } else {
+                    Reading::Characters(characters)
                 }
             }
             None => Reading::Bytes,
@@ -162,12 +169,22 @@ pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error
     builder.build()
 }
 
+/// The regex that reads the characters of `pattern`, whether or not the pattern needs one: what D148 built for every
+/// such pattern, and what the differential test of D203 compares the folded byte regex with.
+#[cfg(test)]
+pub(crate) fn twin(pattern: &str) -> Option<Regex> {
+    Regex::new(&tree(pattern)?.characters.to_string()).ok()
+}
+
 /// What an `@rx` pattern that reads characters reads them with (D148).
 struct Tree {
     /// The syntax tree of the regex that reads characters.
     characters: regex_syntax::hir::Hir,
     /// Whether the pattern counts characters, so Coraza retries it on the bytes.
     counts: bool,
+    /// Whether the syntax tree, not the text, names a non-ASCII character or has a Unicode class: the pattern then
+    /// cannot read characters on the folded copy of a value.
+    names_a_character: bool,
 }
 
 /// The tree of `pattern`'s regex that reads characters, or `None` when the byte regex reads them as Coraza does: the
@@ -186,9 +203,11 @@ fn tree(pattern: &str) -> Option<Tree> {
         .build()
         .parse(&rewrite_escapes(pattern, false))
         .ok()?;
+    let analysis = runes::analyse(&hir);
     Some(Tree {
         characters: runes::characters(&hir)?,
-        counts: runes::counts_characters(&hir),
+        counts: analysis.counts,
+        names_a_character: analysis.names_a_character,
     })
 }
 

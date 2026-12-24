@@ -311,14 +311,16 @@ fn a_negated_link_matches_each_value_the_operator_rejects() {
     let mut captures = Captures::default();
     for (value, within) in [(&b"GET"[..], true), (b"PUT", false), (b"", true)] {
         assert_eq!(
-            plain.bind(&env, &mut scratch).matches(value, &mut captures),
+            plain
+                .bind(&env, &mut scratch)
+                .matches(value, None, &mut captures),
             within,
             "{value:?}"
         );
         assert_eq!(
             negated
                 .bind(&env, &mut scratch)
-                .matches(value, &mut captures),
+                .matches(value, None, &mut captures),
             !within,
             "!{value:?}"
         );
@@ -353,7 +355,7 @@ fn negation_applies_to_every_operator() {
         assert_eq!(
             negated
                 .bind(&env, &mut scratch)
-                .matches(value, &mut captures),
+                .matches(value, None, &mut captures),
             !matched,
             "{negated:?} on {value:?}"
         );
@@ -389,7 +391,7 @@ fn a_negated_pm_matches_the_values_without_a_phrase() {
         assert_eq!(
             negated
                 .bind(&env, &mut scratch)
-                .matches(value, &mut captures),
+                .matches(value, None, &mut captures),
             matched,
             "{value:?}"
         );
@@ -407,18 +409,18 @@ fn pm_captures_the_first_match_as_written_in_the_value() {
     };
     let capturing = link(pm("select union"), false, true);
     let mut captures = Captures::default();
-    assert!(
-        capturing
-            .bind(&env, &mut Scratch::default())
-            .matches(b"1 UNION SELECT 2", &mut captures)
-    );
+    assert!(capturing.bind(&env, &mut Scratch::default()).matches(
+        b"1 UNION SELECT 2",
+        None,
+        &mut captures
+    ));
     assert_eq!(captures.owned(), [b"UNION".to_vec()]);
     let negated = link(pm("select union"), true, true);
-    assert!(
-        !negated
-            .bind(&env, &mut Scratch::default())
-            .matches(b"1 union 2", &mut captures)
-    );
+    assert!(!negated.bind(&env, &mut Scratch::default()).matches(
+        b"1 union 2",
+        None,
+        &mut captures
+    ));
     assert_eq!(captures.owned(), [b"union".to_vec()]);
 }
 
@@ -436,7 +438,7 @@ fn a_negated_rx_that_matches_still_captures() {
     assert!(
         !negated
             .bind(&env, &mut Scratch::default())
-            .matches(b"abc", &mut captures)
+            .matches(b"abc", None, &mut captures)
     );
     let got: Vec<&[u8]> = captures.iter().collect();
     assert_eq!(got, [&b"b"[..], b"b"]);
@@ -455,7 +457,7 @@ fn a_link_without_the_capture_action_does_not_capture() {
     assert!(
         plain
             .bind(&env, &mut Scratch::default())
-            .matches(b"abc", &mut captures)
+            .matches(b"abc", None, &mut captures)
     );
     assert!(captures.is_empty());
 }
@@ -490,13 +492,13 @@ fn a_new_match_replaces_the_previous_groups() {
     assert!(
         capturing
             .bind(&env, &mut scratch)
-            .matches(b"a1", &mut captures)
+            .matches(b"a1", None, &mut captures)
     );
     assert_eq!(captures.get(1), Some(&b"1"[..]));
     assert!(
         capturing
             .bind(&env, &mut scratch)
-            .matches(b"b2", &mut captures)
+            .matches(b"b2", None, &mut captures)
     );
     assert_eq!(captures.get(1), Some(&b"2"[..]));
 }

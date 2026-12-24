@@ -6,7 +6,7 @@ use super::overlay::View;
 use super::{Buffers, Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
 use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
-use crate::operator::{Captures, Env};
+use crate::operator::{Captures, Env, FoldKey};
 use crate::seclang::Variable;
 use crate::state::matched::Key;
 use crate::state::select::{Selected, Text};
@@ -180,7 +180,7 @@ fn inspect<'a>(
     // The cache needs `&mut`, so every value goes through it before any is read (D55). A value with no identity (a
     // count, a size) has nothing to key on and is transformed where it stands.
     let Buffers {
-        operand, cached, ..
+        scratch, cached, ..
     } = &mut flow.buffers;
     cached.clear();
     for value in selected {
@@ -203,7 +203,7 @@ fn inspect<'a>(
         tables,
         macros: collections,
     };
-    let bound = link.bind(&env, operand);
+    let mut bound = link.bind(&env, scratch);
     for (value, idx) in selected.iter().zip(cached.iter().copied()) {
         if flow.deadline.step(1) {
             return Err(Stop::DeadlineExceeded);
@@ -219,7 +219,7 @@ fn inspect<'a>(
             );
             for candidate in candidates {
                 let mut captures = Captures::default();
-                let found = bound.matches(candidate.bytes(), &mut captures);
+                let found = bound.matches(candidate.bytes(), None, &mut captures);
                 let groups = captures.owned();
                 queue(hits, found, groups, || Matched {
                     variable: target.variable,
@@ -238,7 +238,15 @@ fn inspect<'a>(
             None => value.value.through(chain),
         };
         let mut captures = Captures::default();
-        let found = bound.matches(transformed.bytes(), &mut captures);
+        // The pair the transform cache keys on (D55) names the bytes the chain made of the value, so an `@rx` that
+        // folds them reads the copy another link made; a chain that left the value alone names the value itself (D203).
+        let fold = value.id.map(|value| FoldKey {
+            chain: idx
+                .and_then(|idx| cache.changed(idx))
+                .map(|_| link.transformations),
+            value,
+        });
+        let found = bound.matches(transformed.bytes(), fold, &mut captures);
         let groups = captures.owned();
         queue(hits, found, groups, || Matched {
             variable: target.variable,

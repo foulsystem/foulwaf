@@ -10,6 +10,8 @@ use super::{Compiled, Op, PHASES, Stats};
 use crate::program::{CompileError, Program, Resolver, Source, Warning};
 use crate::seclang::{Severity, Variable};
 
+mod fold;
+
 /// A resolver over a directory: source names are paths relative to it, and `expand` joins them to the including
 /// file's directory.
 struct Dir(PathBuf);

@@ -128,8 +128,8 @@ impl From<Error> for Stop {
 /// Where macros are expanded to, and the scratch a link works in.
 #[derive(Debug, Default)]
 struct Buffers {
-    /// The operand of the operator.
-    operand: Scratch,
+    /// The operand of the operator, and the folded copies of the values `@rx` reads as characters (D203).
+    scratch: Scratch,
     /// The key of a `setvar`.
     key: Vec<u8>,
     /// The value of a `setvar`, and a message.

@@ -19,6 +19,7 @@ mod byte_range;
 mod captures;
 mod encoding;
 mod expand;
+mod fold;
 pub mod libinjection;
 mod number;
 mod pm;
@@ -28,6 +29,7 @@ mod text;
 pub(crate) use byte_range::ByteRange;
 pub(crate) use captures::Captures;
 pub(crate) use expand::{MacroSource, expand, literal};
+pub(crate) use fold::{FoldKey, Folds};
 pub(crate) use number::{atoi, relative_change};
 pub(crate) use pm::PhraseSet;
 
@@ -44,9 +46,15 @@ pub(crate) struct Env<'a> {
     pub(crate) macros: &'a dyn MacroSource,
 }
 
-/// The scratch space an evaluation expands operands into; keep one per transaction and it stops allocating.
+/// The scratch space an evaluation expands operands into and folds values into; keep one per transaction and it
+/// stops allocating (D51).
 #[derive(Debug, Default)]
-pub(crate) struct Scratch(Vec<u8>);
+pub(crate) struct Scratch {
+    /// The operand of `@eq`, `@streq` and the like, macros expanded.
+    operand: Vec<u8>,
+    /// The folded copies of the values `@rx` reads as characters (D203).
+    folds: Folds,
+}
 
 impl Matcher {
     /// Whether the operator matches `value`, the value as the link's transformations left it.
@@ -67,17 +75,18 @@ impl Matcher {
         scratch: &mut Scratch,
         captures: Option<&mut Captures<'v>>,
     ) -> bool {
-        let operand = self.operand(env, scratch);
-        self.run(value, env.tables, operand, captures)
+        let Scratch { operand, folds } = scratch;
+        let operand = self.operand(env, operand);
+        self.run(value, None, env.tables, operand, folds, captures)
     }
 
     /// The operand of `@eq`, `@streq` and the like, macros expanded; `None` for the operators with none, and for an
     /// id the tables do not hold.
-    fn operand<'o>(&self, env: &'o Env<'_>, scratch: &'o mut Scratch) -> Option<&'o [u8]> {
+    fn operand<'o>(&self, env: &'o Env<'_>, buffer: &'o mut Vec<u8>) -> Option<&'o [u8]> {
         match self {
             Self::Numeric { operand, .. } | Self::Text { operand, .. } => {
                 let template = env.tables.templates.get(operand.0)?;
-                Some(expand::expand(template, env.macros, &mut scratch.0))
+                Some(expand::expand(template, env.macros, buffer))
             }
             Self::Rx { .. }
             | Self::ByteRange(_)
@@ -91,15 +100,18 @@ impl Matcher {
         }
     }
 
+    /// `fold` names `value` for the fold cache: `None` when nothing identifies it.
     fn run<'v>(
         &self,
         value: &'v [u8],
+        fold: Option<FoldKey>,
         tables: &TableParts,
         operand: Option<&[u8]>,
+        folds: &mut Folds,
         captures: Option<&mut Captures<'v>>,
     ) -> bool {
         match self {
-            Self::Rx { rx, .. } => rx.matches(&tables.regexes, value, captures),
+            Self::Rx { rx, .. } => rx.matches(&tables.regexes, value, folds, fold, captures),
             Self::Numeric { operator, .. } => {
                 operand.is_some_and(|operand| number::compare(*operator, value, operand))
             }
@@ -141,16 +153,19 @@ pub(crate) struct Bound<'o> {
     link: &'o Link,
     tables: &'o TableParts,
     operand: Option<&'o [u8]>,
+    folds: &'o mut Folds,
 }
 
 impl Link {
     /// Expands the operand once, for every value the link will inspect. `env` and `scratch` stay borrowed while the
     /// result is alive.
     pub(crate) fn bind<'o>(&'o self, env: &'o Env<'_>, scratch: &'o mut Scratch) -> Bound<'o> {
+        let Scratch { operand, folds } = scratch;
         Bound {
             link: self,
             tables: env.tables,
-            operand: self.matcher.operand(env, scratch),
+            operand: self.matcher.operand(env, operand),
+            folds,
         }
     }
 }
@@ -169,14 +184,22 @@ impl Bound<'_> {
     ///
     /// An operator not implemented yet ([`Matcher::Deferred`]) never matches, `!` or not: a negated one that matched
     /// everything would fire every rule the profile guards with it before the operator exists to say otherwise.
-    pub(crate) fn matches<'v>(&self, value: &'v [u8], captures: &mut Captures<'v>) -> bool {
+    ///
+    /// `fold` names `value` for the fold cache of an `@rx` that reads characters (D203); `None` when nothing
+    /// identifies it: a value computed for the selection, a candidate of `multiMatch`.
+    pub(crate) fn matches<'v>(
+        &mut self,
+        value: &'v [u8],
+        fold: Option<FoldKey>,
+        captures: &mut Captures<'v>,
+    ) -> bool {
         if matches!(self.link.matcher, Matcher::Deferred) {
             return false;
         }
         let captures = self.link.capture.then_some(captures);
         self.link
             .matcher
-            .run(value, self.tables, self.operand, captures)
+            .run(value, fold, self.tables, self.operand, self.folds, captures)
             != self.link.negated
     }
 }
