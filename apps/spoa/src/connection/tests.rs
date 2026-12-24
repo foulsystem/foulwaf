@@ -761,6 +761,54 @@ async fn a_failed_request_says_why_in_its_notify_span() {
     );
 }
 
+/// D170: a directive on the id keeps what the agent says in the span of a NOTIFY before it reads the request, a NOTIFY
+/// that is not a request included, and nothing of another id: `EnvFilter` reads the fields of a span when it is entered
+/// (`tracing-subscriber-0.3.24:tracing-subscriber/src/filter/env/mod.rs:584-594`), so the span has its id from the start.
+#[tokio::test(flavor = "current_thread")]
+async fn a_directive_on_the_id_keeps_what_the_notify_span_says_before_its_request_is_read() {
+    crate::testlog::ask_every_subscriber();
+    let log = crate::testlog::Log::default();
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_regex(false)
+        .parse("warn,[notify{id=bad}]=debug")
+        .expect("a valid filter");
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    // A `coraza-req` with no `headers` is not a request (D99).
+    let without_headers = |frame, id: &str| {
+        spec::notify(
+            1,
+            frame,
+            &[Spec {
+                name: "coraza-req",
+                args: vec![("id", Data::String(id.as_bytes()))],
+            }],
+        )
+    };
+    let (result, ()) = with_agent(20, async |mut peer, _requests| {
+        peer.handshake().await;
+        for (frame, id) in [(1, "other"), (2, "bad")] {
+            peer.send(&without_headers(frame, id)).await;
+            peer.ack().await;
+        }
+    })
+    .await;
+    result.expect("closed by the peer");
+    let text = log.text();
+    let said: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("the NOTIFY is not a request"))
+        .collect();
+    assert!(
+        matches!(said.as_slice(), [line] if line.contains("notify{id=bad ")),
+        "{text}"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn pipelined_acks_come_back_out_of_order() {
     let (result, ()) = with_agent(20, async |mut peer, mut requests| {

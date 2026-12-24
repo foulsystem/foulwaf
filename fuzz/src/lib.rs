@@ -144,7 +144,8 @@ pub fn spoa_headers(data: &[u8]) {
 /// the `coraza-req` message into a request: a request or a `BadMessage`, and never a panic (D10, D15, D100). Then the
 /// ACKs the agent would send for it, with the id the frame gives and the frame's own stream and frame ids, and a
 /// verdict whose `rule_ids` are the input's bytes: each must encode within the negotiated `max-frame-size`, at its
-/// smallest, 256, and at 16380, the default (D98, D101).
+/// smallest, 256, and at 16380, the default (D98, D101). The id the frame gives is the request's: the agent names the
+/// span and the ACK of a request with it (`connection::handle`).
 ///
 /// The frame is read through the codec with a limit of 16380, HAProxy's default `max-frame-size`, where `spop`'s own
 /// default is 1 MiB (`spop 0.14.0:src/lib.rs:66`): a longer frame is refused, and no ACK follows.
@@ -155,7 +156,8 @@ pub fn spoa_headers(data: &[u8]) {
 ///
 /// # Panics
 ///
-/// When an ACK does not encode within the frame size: that is the finding.
+/// When an ACK does not encode within the frame size, or a request's id is not the one the frame gives: that is the
+/// finding.
 pub fn spoa_notify(data: &[u8]) {
     let mut buf = BytesMut::from(data);
     let Ok(default_size) = FrameSize::try_from(16380) else {
@@ -173,6 +175,12 @@ pub fn spoa_notify(data: &[u8]) {
         };
         let id = foulwaf_spoa::notify::id(messages, ids);
         let answered = foulwaf_spoa::notify::request(messages, ids);
+        if let Ok(Some(request)) = &answered {
+            assert_eq!(
+                request.id, id,
+                "the request's id is the one the frame gives"
+            );
+        }
         let failure = Failure::Timeout;
         let summary = Summary {
             denial: Some(Denial {

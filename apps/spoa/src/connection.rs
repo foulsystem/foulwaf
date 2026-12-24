@@ -303,26 +303,21 @@ enum Handled {
 /// Handles one NOTIFY in its span, `notify{id}`, which the runtime's spans of the request are children of (D170).
 /// The span's `error` is why the request failed, which keeps its trace (D171).
 fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target) -> Handled {
-    let span = tracing::debug_span!(
-        "notify",
-        id = tracing::field::Empty,
-        error = tracing::field::Empty
-    );
+    // The id before the span: `EnvFilter` reads the fields of a span when it is entered
+    // (`tracing-subscriber-0.3.24:tracing-subscriber/src/filter/env/mod.rs:584-594`), so a filter on the id reaches
+    // every event of the NOTIFY and the runtime's spans only if the span has it from the start.
+    let id = notify::id(messages, ids);
+    let span = tracing::debug_span!("notify", %id, error = tracing::field::Empty);
     let _entered = span.enter();
     match notify::request(messages, ids) {
-        Ok(Some(request)) => {
-            // Recorded before the submission, so that a filter on the id reaches the runtime's spans.
-            span.record("id", tracing::field::display(&request.id));
-            Handled::Waiting {
-                id: request.id.clone(),
-                reply: runtime.submit(request),
-                span: span.clone(),
-            }
-        }
+        // `notify::id` is the request's id; the fuzz target `spoa_notify` checks it.
+        Ok(Some(request)) => Handled::Waiting {
+            id,
+            reply: runtime.submit(request),
+            span: span.clone(),
+        },
         Ok(None) => Handled::Done(ack::ack(target, Answer::Ignored)),
         Err(bad) => {
-            let id = notify::id(messages, ids);
-            span.record("id", tracing::field::display(&id));
             span.record("error", tracing::field::display(&bad));
             tracing::debug!(connection = ids.connection, %id, %bad, "the NOTIFY is not a request");
             telemetry::error(telemetry::Error::BadNotify);
