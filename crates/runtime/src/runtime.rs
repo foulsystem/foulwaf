@@ -162,11 +162,12 @@ impl State {
         for observer in observers.iter() {
             observer(file.config());
         }
+        // Counted before the swap: whoever sees the new programs answer sees the reload counted too.
+        self.counters.reload(ReloadResult::Reloaded);
         self.active.store(Arc::new(Active {
             file: Arc::new(file),
             loaded,
         }));
-        self.counters.reload(ReloadResult::Reloaded);
         tracing::info!(%sha256, previous = %current.loaded.hash, "reload: new programs are active");
         Ok(ReloadOutcome {
             sha256,
