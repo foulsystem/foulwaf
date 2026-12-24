@@ -29,8 +29,21 @@ metrics:
 #   sample_ratio: 0.01
 #   slow: 25ms
 
-# What `SIGTERM` waits for: the drain takes at most `queue_timeout` plus the longest `evaluation_timeout` (D106).
-queue_timeout: 1s
+# How long a request may wait for a worker, before its evaluation (default 200ms, D206); `evaluation_timeout`, at
+# the top level or in an application, bounds the evaluation apart (default 50ms, D85). HAProxy's `timeout processing`
+# (`haproxy/spoe.cfg`, 500ms) must stay above the queue timeout plus the longest evaluation timeout, and the drain on
+# `SIGTERM` takes at most their sum plus 250ms (D106).
+#
+# Size `workers` and `queue_timeout` for the bodies you serve, not the requests per second. A worker evaluates one
+# request at a time, and a body costs milliseconds (14 KB of JSON or 2,000 arguments: about 8 to 10 ms under
+# `coraza.conf-recommended` and CRS at paranoia level 1, 15 to 20 ms at level 4). A burst of `n` such requests on `w`
+# workers makes the last one wait about `(n - w) * evaluation time / w` before a worker takes it: 16 JSON bodies at
+# once on 2 workers wait about 60 ms, past a `queue_timeout` of 50ms. A job older than `queue_timeout` is not
+# evaluated: it is answered with `error`, which the reference HAProxy config denies with 504 (counted by
+# `foulwaf_errors_total{kind="expired"}`). Raise `queue_timeout` to the longest wait a burst should survive, with
+# `timeout processing` above it, and raise `workers` only as far as the CPUs: more workers than CPUs stretch every
+# evaluation and bring the evaluation timeouts back (D206).
+queue_timeout: 200ms
 
 # The audit log: one JSON record per line (D89, D151), in the shape of `crates/runtime/schema/audit-record-v1.json`.
 audit_log: /dev/stdout
@@ -50,7 +63,7 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 default_application: main
 applications:
   - name: main
-    evaluation_timeout: 2s
+    evaluation_timeout: 100ms
     audit: verbose
     directives: |
       SecRuleEngine On

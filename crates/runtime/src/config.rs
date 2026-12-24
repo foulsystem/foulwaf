@@ -19,8 +19,8 @@ use tracing_subscriber::filter::Builder;
 
 use crate::disk::read_regular;
 
-/// The default `queue_timeout`; with `DEFAULT_EVALUATION_TIMEOUT` it fits D37's `timeout processing` (D85).
-const DEFAULT_QUEUE_TIMEOUT: Duration = Duration::from_millis(50);
+/// The default `queue_timeout`; with `DEFAULT_EVALUATION_TIMEOUT` it fits the reference `timeout processing` (D206).
+const DEFAULT_QUEUE_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The default `evaluation_timeout` (D85).
 const DEFAULT_EVALUATION_TIMEOUT: Duration = Duration::from_millis(50);

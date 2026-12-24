@@ -51,6 +51,44 @@ fn the_budget_of_a_config_without_application_is_the_queue_timeout_plus_the_marg
     assert_eq!(drain_budget(&config), Duration::from_secs(3) + DRAIN_MARGIN);
 }
 
+/// `timeout processing` of `haproxy/spoe.cfg` must exceed the longest the agent takes to answer, `queue_timeout`
+/// plus the longest `evaluation_timeout` (D37, D206): past it, HAProxy denies the request itself, with no cause in
+/// the agent's metrics.
+#[test]
+fn haproxy_waits_for_the_longest_answer_of_the_defaults_and_of_the_e2e_profile() {
+    let spoe = include_str!("../../haproxy/spoe.cfg");
+    let value = spoe
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("timeout processing "))
+        .expect("`timeout processing` in spoe.cfg");
+    let processing = match (value.strip_suffix("ms"), value.strip_suffix('s')) {
+        (Some(ms), _) => Duration::from_millis(ms.parse().expect("milliseconds")),
+        (None, Some(s)) => Duration::from_secs(s.parse().expect("seconds")),
+        (None, None) => panic!("`{value}` is neither seconds nor milliseconds"),
+    };
+
+    let e2e = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../e2e/foulwaf.yaml"
+    ))
+    .expect("e2e/foulwaf.yaml is read");
+    let profile = Config::from_yaml(&e2e, Path::new("e2e/foulwaf.yaml")).expect("a valid config");
+    let defaults = yaml("applications:\n  - name: a\n    directives: ''\n");
+    for (name, config) in [("the defaults", defaults), ("the e2e profile", profile)] {
+        let evaluation = config
+            .applications
+            .iter()
+            .map(|application| application.evaluation_timeout)
+            .max()
+            .expect("an application");
+        let slowest = config.queue_timeout + evaluation;
+        assert!(
+            slowest < processing,
+            "{name}: the agent may take {slowest:?}, HAProxy waits {processing:?}"
+        );
+    }
+}
+
 /// A listener on an ephemeral loopback port, and a client connected to it.
 async fn pair() -> (TcpListener, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
