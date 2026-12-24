@@ -7,7 +7,8 @@ bind: 127.0.0.1:9000
 
 log_level: info
 # `tracing-subscriber` directives that take the place of `log_level`, applied by a reload (D170): one module, or one
-# request by its id, down to the spans of its phases.
+# request by its id, down to the spans of its phases. `tracing-subscriber` 0.3.24 also keeps every id that the given
+# one starts with: `id=7-1-10` keeps `7-1-1` and `7` too (docs/TODECIDE.md).
 # log_filter: "info,[notify{id=abc}]=trace"
 log_format: console
 

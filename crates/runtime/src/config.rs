@@ -101,7 +101,9 @@ pub enum LogLevel {
 /// take the place of `log_level` when set (D170).
 ///
 /// It is checked when the config is parsed, so that a bad one fails a start, `--check` and a reload as any other key
-/// does. A field value in a directive matches the value as displayed: regular expressions are off.
+/// does. A field value in a directive matches the value as displayed: regular expressions are off. It also matches
+/// every value it starts with, under `tracing-subscriber` 0.3.24: `id=7-1-10` matches `7-1-1` and `7` too
+/// (`docs/TODECIDE.md`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogFilter(String);
 

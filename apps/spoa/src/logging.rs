@@ -150,4 +150,31 @@ mod tests {
         assert!(text.contains("notify{id=b}: "), "{text}");
         assert!(text.contains("evaluated"), "{text}");
     }
+
+    /// D170, `docs/TODECIDE.md`: without regular expressions, `tracing-subscriber` 0.3.24 matches a field value by
+    /// comparing what it writes with the start of the directive's value, and never checks that all of it was written
+    /// (`tracing-subscriber-0.3.24:tracing-subscriber/src/filter/env/field.rs:361-405`), so an id that is a prefix of
+    /// the directive's matches too. Pinned: a fix upstream fails this test.
+    #[test]
+    fn a_directive_on_a_field_also_keeps_the_values_that_start_it() {
+        let log = Log::default();
+        let keys = "log_filter: \"warn,[notify{id=7-1-10}]=trace\"\n";
+        let (subscriber, _filter) = subscriber(&config(keys), log.clone(), None);
+        tracing::subscriber::with_default(subscriber, || {
+            for id in ["7-1-10", "7-1-1", "7-1-100", "7-1-2", "7", ""] {
+                // `id` recorded as `connection::handle` records it, then the span entered as the pool's worker enters
+                // it: `EnvFilter` reads the fields of a span when it is entered.
+                let span = tracing::debug_span!("notify", id = tracing::field::Empty);
+                span.record("id", tracing::field::display(&id.to_owned()));
+                span.in_scope(|| tracing::trace!("evaluated"));
+            }
+        });
+        let text = log.text();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once("notify{id=")?.1.split_once('}'))
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(kept, ["7-1-10", "7-1-1", "7", ""], "{text}");
+    }
 }
