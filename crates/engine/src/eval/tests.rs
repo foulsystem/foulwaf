@@ -498,6 +498,59 @@ SecRule ARGS "@streq abc" "id:1,phase:1,pass,t:lowercase,t:urlDecodeUni,msg:'%{m
     );
 }
 
+/// D203: an `@rx` that reads characters of a non-ASCII value folds it once for each chain that changes it, and a rule
+/// reads the copy of its own chain: `É A` is `Éa` for rules 1 and 4, `ÉA` for rule 2, and rule 3, with no chain, reads
+/// the value itself, which the other copies must not stand in for. The rules run in both orders.
+#[test]
+fn rules_with_different_chains_read_their_own_fold_of_a_non_ascii_value() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS:x "@rx ^.a$" "id:1,phase:1,pass,log,t:lowercase,t:removeWhitespace"
+SecRule ARGS:x "@rx ^.a$" "id:2,phase:1,pass,log,t:removeWhitespace"
+SecRule ARGS:x "@rx ^.a$" "id:3,phase:1,pass,log"
+SecRule ARGS:x "@rx ^.a$" "id:4,phase:1,pass,log,t:lowercase,t:removeWhitespace"
+"#;
+    assert_eq!(ids(&run(rules, "/?x=%C3%89A")), [1, 4]);
+    let reversed = r#"
+SecRuleEngine On
+SecRule ARGS:x "@rx ^.a$" "id:3,phase:1,pass,log"
+SecRule ARGS:x "@rx ^.a$" "id:2,phase:1,pass,log,t:removeWhitespace"
+SecRule ARGS:x "@rx ^.a$" "id:1,phase:1,pass,log,t:lowercase,t:removeWhitespace"
+"#;
+    assert_eq!(ids(&run(reversed, "/?x=%C3%89A")), [1]);
+}
+
+/// D203: a chain that leaves the value as it is, here `t:lowercase` on `éa`, shares the copy of the value itself
+/// with a rule that has no chain, and both read it right.
+#[test]
+fn a_chain_that_leaves_a_non_ascii_value_alone_reads_it_as_the_value() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS:x "@rx ^.a$" "id:1,phase:1,pass,log,t:lowercase"
+SecRule ARGS:x "@rx ^.a$" "id:2,phase:1,pass,log"
+SecRule ARGS:x "@rx ^.$" "id:3,phase:1,pass,log,t:lowercase"
+"#;
+    assert_eq!(ids(&run(rules, "/?x=%C3%A9a")), [1, 2]);
+}
+
+/// D203: a `setvar` that rewrites a non-ASCII `TX` value gives it a new identity, so the next rule reads the new
+/// value, not the copy of the old one.
+#[test]
+fn a_rewritten_non_ascii_tx_value_is_folded_again() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_METHOD "@rx ." "id:1,phase:1,pass,nolog,setvar:'tx.v=é'"
+SecRule TX:v "@rx ^.$" "id:2,phase:1,pass,log"
+SecRule REQUEST_METHOD "@rx ." "id:3,phase:1,pass,nolog,setvar:'tx.v=éé'"
+SecRule TX:v "@rx ^..$" "id:4,phase:1,pass,log"
+SecRule TX:v "@rx ^.$" "id:5,phase:1,pass,log"
+"#,
+        "/",
+    );
+    assert_eq!(ids(&verdict), [2, 4]);
+}
+
 /// `setvar` reads macros, adds, subtracts and deletes (`setvar.go:156-283`).
 #[test]
 fn setvar_sets_adds_subtracts_and_deletes() {

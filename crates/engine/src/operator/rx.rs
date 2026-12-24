@@ -1,4 +1,4 @@
-//! `@rx` on the regexes the compiler built (D8, D54, D148).
+//! `@rx` on the regexes the compiler built (D8, D54, D148, D203).
 //!
 //! The regexes are `regex::bytes`, compiled once at load with `(?s)` and `\x{HH}` rewritten (`compile/regexes.rs`,
 //! D122); case-insensitivity comes only from a `(?i)` in the pattern, and folds ASCII only, as Coraza's does
@@ -6,10 +6,13 @@
 //! (`coraza v3.9.0:internal/operators/rx.go:209-273`) matches, and, when the rule captures, hands the groups to the
 //! transaction.
 //!
-//! Go reads characters: a pattern with a class that takes every non-ASCII byte (`.`, `[^=]`, `\W`) also has a regex
-//! that reads them, and a value that is not ASCII goes to it first ([`Rx::matches`], D148). The parity is exact on
-//! ASCII and on valid UTF-8. A value that is not valid UTF-8, which Go reads with each invalid byte as U+FFFD, is read
-//! by both regexes, without a copy; D148 gives the rare patterns where that differs from Coraza.
+//! Go reads characters: a pattern with a class that takes every non-ASCII byte (`.`, `[^=]`, `\W`) reads a value that
+//! is not ASCII as characters ([`Rx::matches`], D148). The byte regex does it on a folded copy of the value, one
+//! byte per character (`fold.rs`, D203); a pattern that names a non-ASCII character has a regex of its own for that.
+//! The parity is exact on ASCII, on valid UTF-8 and, for a pattern read on the folded copy, on a value that is not
+//! valid UTF-8, where the copy has one byte for each invalid byte, as Go reads one U+FFFD. A pattern that names a
+//! non-ASCII character reads such a value with its regex of characters, which skips the invalid bytes, after the byte
+//! regex (D148).
 //!
 //! Not ported: Coraza's exact-match bypass. With `SecRxPreFilter On` only (`rx.go:171-181`; off by default,
 //! `internal/corazawaf/rxprefilter_default.go:11`, and set `Off` by `coraza.conf-recommended:22`), a pattern that is
@@ -19,7 +22,8 @@
 use regex::bytes::Regex;
 
 use super::captures::Captures;
-use crate::compile::ir::{Reading, Rx};
+use super::fold::{self, FoldKey, Folds};
+use crate::compile::ir::{Characters, Reading, Rx};
 
 impl Rx {
     /// Whether the operand matches `value`, reading it as Coraza does (`coraza v3.9.0:internal/operators/rx.go:234-240`,
@@ -27,20 +31,26 @@ impl Rx {
     /// Coraza hands back the original bytes of a match it found on them (`rx.go:261-263`).
     ///
     /// - An ASCII value, or any value of a pattern that reads bytes: the byte regex, which reads it as Go does.
-    /// - A value that is not UTF-8: the byte regex, then the regex that reads characters. Every class of the byte
-    ///   regex takes all the bytes from 0x80 to 0xFF or none, as Go's takes U+FFFD, which it reads for an invalid
-    ///   byte, or not; so the bytes read a value with no valid multi-byte character as Go does, groups included, and
-    ///   the characters add what Go's runes see past such a character.
-    /// - Otherwise the regex that reads characters first; when it does not match, the byte regex if the pattern
-    ///   counts characters, as Coraza retries it on the bytes (`rx.go:169`, `:237-239`; a negated `@rx` does not,
-    ///   [`Rx::negated`]).
+    /// - A value that is not UTF-8, and a pattern that names a non-ASCII character: the byte regex, then the regex of
+    ///   characters (D148). That one skips an invalid byte where Go reads U+FFFD, which the byte regex reads.
+    /// - Otherwise the characters first, the value UTF-8 or not, as the folded copy has one byte for each invalid byte
+    ///   as Go has one rune; when they do not match, the byte regex if the pattern counts characters, as Coraza
+    ///   retries it on the bytes (`rx.go:169`, `:237-239`; a negated `@rx` does not, [`Rx::negated`]).
     ///
-    /// The only cost on an ASCII value is the scan [`<[u8]>::is_ascii`] makes, on another value a UTF-8 check.
-    /// Neither allocates.
+    /// The characters are read by the byte regex on the folded copy of `value`, which `folds` keeps for `key`, the
+    /// value's identity, so that each `@rx` that reads the value takes the copy the first one made (D203); a value
+    /// with no `key` is folded into a buffer the next one overwrites. The groups of a match on the copy are mapped
+    /// back to `value` ([`fold::unfold`]). A pattern that names a non-ASCII character reads them with its own regex
+    /// instead (D148).
+    ///
+    /// The cost on an ASCII value is the scan [`<[u8]>::is_ascii`] makes; on another value, the first time, the fold,
+    /// which allocates what `folds` has not grown to hold (`fold.rs`).
     pub(crate) fn matches<'v>(
         &self,
         regexes: &[Regex],
         value: &'v [u8],
+        folds: &mut Folds,
+        key: Option<FoldKey>,
         mut captures: Option<&mut Captures<'v>>,
     ) -> bool {
         let bytes = |captures| {
@@ -56,12 +66,17 @@ impl Rx {
         if value.is_ascii() {
             return bytes(captures);
         }
-        let characters = |captures| {
-            regexes
-                .get(characters.0)
-                .is_some_and(|regex| matches(regex, value, captures))
+        let twinned = matches!(characters, Characters::Twin(_));
+        let mut characters = |captures| match characters {
+            Characters::Folded => regexes
+                .get(self.bytes.0)
+                .is_some_and(|regex| matches_folded(regex, value, folds.of(key, value), captures)),
+            Characters::Twin(twin) => regexes
+                .get(twin.0)
+                .is_some_and(|regex| matches(regex, value, captures)),
         };
-        if std::str::from_utf8(value).is_err() {
+        // The twin reads a value that is not UTF-8 without its invalid bytes, so the byte regex goes first (D148).
+        if twinned && std::str::from_utf8(value).is_err() {
             return bytes(captures.as_deref_mut()) || characters(captures);
         }
         characters(captures.as_deref_mut()) || (retried && bytes(captures))
@@ -77,22 +92,53 @@ pub(crate) fn matches<'v>(
     value: &'v [u8],
     captures: Option<&mut Captures<'v>>,
 ) -> bool {
+    search(regex, value, value, |offset| offset, captures)
+}
+
+/// Whether `regex` matches `folded`, the folded copy of `value`; the groups are those of `value` ([`matches`]).
+fn matches_folded<'v>(
+    regex: &Regex,
+    value: &'v [u8],
+    folded: &[u8],
+    captures: Option<&mut Captures<'v>>,
+) -> bool {
+    search(
+        regex,
+        folded,
+        value,
+        |offset| fold::unfold(value, offset),
+        captures,
+    )
+}
+
+/// [`matches`] on `haystack`, whose offsets `in_value` maps to those of `value`, which the groups slice.
+fn search<'v>(
+    regex: &Regex,
+    haystack: &[u8],
+    value: &'v [u8],
+    in_value: impl Fn(usize) -> usize,
+    captures: Option<&mut Captures<'v>>,
+) -> bool {
     let Some(captures) = captures else {
-        return regex.is_match(value);
+        return regex.is_match(haystack);
     };
     let found = regex
-        .is_match(value)
+        .is_match(haystack)
         .then(|| {
             let mut locations = regex.capture_locations();
             regex
-                .captures_read(&mut locations, value)
+                .captures_read(&mut locations, haystack)
                 .map(|_| locations)
         })
         .flatten();
     let Some(locations) = found else {
         return false;
     };
-    captures.fill(value, locations.len(), |index| locations.get(index));
+    captures.fill(value, locations.len(), |index| {
+        locations
+            .get(index)
+            .map(|(start, end)| (in_value(start), in_value(end)))
+    });
     true
 }
 
@@ -101,6 +147,7 @@ mod tests {
     use super::*;
     use crate::compile::ir::Site;
     use crate::compile::regexes::Regexes;
+    use crate::transform::ValueId;
 
     /// `pattern` as the compiler builds the operand of an `@rx`, or of a `!@rx` when `negated`.
     fn compile(pattern: &str, negated: bool) -> (Regexes, Rx) {
@@ -116,7 +163,7 @@ mod tests {
     /// Whether the operator, before any `!`, matches `value`.
     fn run_as(pattern: &str, value: &[u8], negated: bool) -> bool {
         let (regexes, rx) = compile(pattern, negated);
-        rx.matches(regexes.all(), value, None)
+        rx.matches(regexes.all(), value, &mut Folds::default(), None, None)
     }
 
     fn run(pattern: &str, value: &[u8]) -> bool {
@@ -126,8 +173,14 @@ mod tests {
     fn groups(pattern: &str, value: &[u8]) -> Option<Vec<Vec<u8>>> {
         let (regexes, rx) = compile(pattern, false);
         let mut captures = Captures::default();
-        rx.matches(regexes.all(), value, Some(&mut captures))
-            .then(|| captures.iter().map(<[u8]>::to_vec).collect())
+        rx.matches(
+            regexes.all(),
+            value,
+            &mut Folds::default(),
+            None,
+            Some(&mut captures),
+        )
+        .then(|| captures.iter().map(<[u8]>::to_vec).collect())
     }
 
     /// The `SpiderLabs` rows of `coraza v3.9.0:internal/operators/testdata/rx.json`: (value, pattern, expected).
@@ -176,6 +229,18 @@ mod tests {
     fn utf8_patterns_match_their_bytes() {
         assert!(run("ハロー", "ハローワールド".as_bytes()));
         assert!(!run("ハロー", "グッバイワールド".as_bytes()));
+    }
+
+    /// D203: a pattern that names a character by an escape, which is ASCII text, or by a Unicode class, keeps its regex
+    /// of characters: the folded copy has lost the character. Coraza v3.9.0's `newRX` matches the first three rows;
+    /// it rejects `(?u:`, which the engine accepts.
+    #[test]
+    fn a_pattern_that_names_a_character_by_escape_is_read_as_characters() {
+        assert!(run(r"^\x{00e9}.$", "éa".as_bytes()));
+        assert!(run(r"^\x{2019}.*x$", "’ x".as_bytes()));
+        assert!(run(r"\x{FF02}.", "＂a".as_bytes()));
+        assert!(run("(?u:.)x", "éx".as_bytes()));
+        assert!(!run(r"^\x{00e9}.$", "èa".as_bytes()));
     }
 
     /// D148: a `.` takes one character, as Go's does. 942330's branch ``^(?:.?["'`]$`` matches a quote after a
@@ -247,24 +312,39 @@ mod tests {
         );
     }
 
-    /// D148: a value that is not UTF-8 is read by both regexes, where Go reads each invalid byte as U+FFFD. The engine
-    /// matches less: `^..$` on `é` and an invalid byte is two characters in Go; neither regex matches it. Under
-    /// `!@rx`, the bytes match `^.{3}$` where Go's two characters do not, so the negated rule does not fire.
+    /// D203: a value that is not UTF-8 is read as characters first, where Go reads each invalid byte as U+FFFD and the
+    /// folded copy has one byte for it. `^..$` on `é` and an invalid byte is two characters, and matches as in Coraza
+    /// (D148 did not). `^.{3}$` is three bytes: it matches, by the retry on the bytes; under `!@rx` there is none and
+    /// the two characters do not match, so the negated rule fires, as in Coraza (D148 read the bytes first and it did
+    /// not). The test that pinned the bytes-first order here changed with D203.
     #[test]
-    fn a_value_that_is_not_utf8_is_read_by_both_regexes() {
+    fn a_value_that_is_not_utf8_is_read_as_characters_first() {
         assert!(run("^.{2}$", b"a\xff"));
-        assert!(!run("^..$", b"\xc3\xa9\xff"));
+        assert!(run("^..$", b"\xc3\xa9\xff"));
+        assert!(run("^.{3}$", b"\xc3\xa9\xff"), "the retry on the bytes");
         assert!(run_as("^.$", b"\xff", true));
-        assert!(run_as("^.{3}$", b"\xc3\xa9\xff", true));
+        assert!(
+            !run_as("^.{3}$", b"\xc3\xa9\xff", true),
+            "two characters, and no retry under `!@rx`"
+        );
         assert!(
             run("a.b", b"\xffa\xe2\x82\xacb"),
             "the characters, past the invalid byte"
         );
     }
 
-    /// D148: the bytes read an invalid byte as Go reads U+FFFD, so they come first on a value that is not UTF-8:
+    /// D148: a pattern that names a non-ASCII character reads a value that is not UTF-8 with the byte regex first,
+    /// which reads an invalid byte as Go reads U+FFFD; its regex of characters would stop `.*` at the 0xA0.
+    #[test]
+    fn a_pattern_naming_a_character_reads_a_value_that_is_not_utf8_by_its_bytes_first() {
+        assert_eq!(
+            groups("é(.*)", b"\xc3\xa9\xa0x"),
+            Some(vec![b"\xc3\xa9\xa0x".to_vec(), b"\xa0x".to_vec()])
+        );
+    }
+
     /// 942570's `.*` takes the rest of `exec`, a lone 0xA0 included, and its chained rule finds `xp_cmdshell` in the
-    /// group, as in Coraza (942190-24 with its space made `%a0`). The characters would stop at the 0xA0.
+    /// group, as in Coraza (942190-24 with its space made `%a0`): the 0xA0 is one character of the folded copy.
     #[test]
     fn the_groups_of_a_value_that_is_not_utf8_cross_its_invalid_bytes() {
         assert_eq!(
@@ -274,6 +354,27 @@ mod tests {
             ),
             Some(vec![b"exec\xa0master..xp_cmdshell\n".to_vec()])
         );
+    }
+
+    /// D203: each `@rx` that reads a value as characters takes the folded copy of it the first made, and a value
+    /// with no key is folded over the last one.
+    #[test]
+    fn a_key_shares_the_fold_and_no_key_overwrites_it() {
+        let (regexes, rx) = compile("^(.)(.)$", false);
+        let mut folds = Folds::default();
+        let key = Some(FoldKey {
+            chain: None,
+            value: ValueId(1),
+        });
+        let mut captures = Captures::default();
+        let first = "é€".as_bytes();
+        assert!(rx.matches(regexes.all(), first, &mut folds, key, Some(&mut captures)));
+        assert_eq!(captures.iter().last(), Some("€".as_bytes()));
+        // The key names the value: a second read takes the fold it made, whatever bytes the caller passes with it.
+        assert!(rx.matches(regexes.all(), first, &mut folds, key, None));
+        assert!(rx.matches(regexes.all(), "€é".as_bytes(), &mut folds, None, None));
+        assert!(rx.matches(regexes.all(), "é€".as_bytes(), &mut folds, None, None));
+        assert!(!rx.matches(regexes.all(), "é€é".as_bytes(), &mut folds, None, None));
     }
 
     /// `rx_test.go:43-52`: raw byte escapes, which Coraza sends to `binaryregexp`.

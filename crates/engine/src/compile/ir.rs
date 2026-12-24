@@ -107,18 +107,28 @@ pub(crate) struct Rx {
     pub(crate) reading: Reading,
 }
 
-/// How an `@rx` reads a value that is not ASCII (D148); an ASCII value is always read by the byte regex, which reads
-/// it as Go does.
+/// How an `@rx` reads a value that is not ASCII (D148, D203); an ASCII value is always read by the byte regex, which
+/// reads it as Go does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reading {
     /// By the byte regex: the pattern has no class that takes a non-ASCII byte, so bytes and characters read the
     /// same, or it names a byte of 0x80 or above and Coraza reads it as bytes too.
     Bytes,
-    /// By this regex, which reads characters; then by the byte regex when the value is not valid UTF-8.
-    Characters(RegexId),
+    /// By characters; after the byte regex when the value is not valid UTF-8.
+    Characters(Characters),
     /// As [`Reading::Characters`], then by the byte regex when the characters do not match: the pattern counts
     /// characters, and Coraza retries it on the bytes.
-    CharactersThenBytes(RegexId),
+    CharactersThenBytes(Characters),
+}
+
+/// What reads the characters of a value (D203).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Characters {
+    /// The byte regex, on the folded copy of the value (`operator/fold.rs`): the pattern names no non-ASCII character.
+    Folded,
+    /// This regex, built from the byte regex's syntax tree (D148): the pattern names a non-ASCII character, which the
+    /// folded copy has lost.
+    Twin(RegexId),
 }
 
 impl Rx {

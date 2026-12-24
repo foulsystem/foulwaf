@@ -101,18 +101,31 @@ fn hex(high: u8, low: u8) -> Option<u32> {
     Some(digit(high)?.saturating_mul(16).saturating_add(digit(low)?))
 }
 
-/// Whether `hir`, a pattern parsed in byte mode, counts characters: a class that takes every non-ASCII byte (`.`,
-/// `[^=]`, `\W`) stands outside a `*` or `+` loop, and the pattern names no non-ASCII character
-/// (`rx_bytes.go:14-48`). Coraza retries such a pattern on the bytes when the characters do not match.
+/// What [`analyse`] answers about a pattern.
+pub(super) struct Analysis {
+    /// The pattern counts characters: a class that takes every non-ASCII byte (`.`, `[^=]`, `\W`) stands outside a `*`
+    /// or `+` loop, and the pattern names no non-ASCII character (`rx_bytes.go:14-48`). Coraza retries such a pattern
+    /// on the bytes when the characters do not match.
+    pub(super) counts: bool,
+    /// The pattern names a non-ASCII character, in a literal (`\x{2019}` is one, though ASCII text) or in a class that
+    /// takes some non-ASCII bytes, or has a Unicode class that takes every character (`(?u:.)`), which the byte regex
+    /// reads as UTF-8. A folded copy of the value, with one 0xFF per character, cannot be read as characters then.
+    pub(super) names_a_character: bool,
+}
+
+/// Reads `hir`, a pattern parsed in byte mode.
 ///
 /// Go walks its own parse tree, and the byte-mode tree differs from it where neither CRS v4.32.0 nor Coraza's tests
 /// go: `x{0,}` and `x{1,}` read here as `*` and `+`, and a class in `x{1}` as the class alone. An alternation of
 /// single characters, which Go's parser merges into one class (`regexp/syntax` `parse.go`, `factor`), takes the loop
 /// it stands in.
-pub(super) fn counts_characters(hir: &Hir) -> bool {
+pub(super) fn analyse(hir: &Hir) -> Analysis {
     let mut found = Found::default();
     walk(hir, false, &mut found);
-    found.counted && !found.named
+    Analysis {
+        counts: found.counted && !found.named,
+        names_a_character: found.named || found.unicode,
+    }
 }
 
 /// What [`walk`] has seen so far.
@@ -122,6 +135,8 @@ struct Found {
     counted: bool,
     /// A non-ASCII character, in a literal or a class that takes some non-ASCII bytes.
     named: bool,
+    /// A Unicode class that takes every character: the byte-mode parser builds one only from a `(?u:` group.
+    unicode: bool,
 }
 
 /// `rx_bytes.go:24-45`: a node's children stand in a loop when the node is `*` or `+`.
@@ -129,7 +144,10 @@ fn walk(hir: &Hir, in_loop: bool, found: &mut Found) {
     match hir.kind() {
         HirKind::Class(class) => match width(class) {
             Width::Ascii => {}
-            Width::Every => found.counted |= !in_loop,
+            Width::Every => {
+                found.counted |= !in_loop;
+                found.unicode |= matches!(class, Class::Unicode(_));
+            }
             Width::Some => found.named = true,
         },
         HirKind::Literal(Literal(bytes)) => found.named |= !bytes.is_ascii(),
@@ -188,7 +206,7 @@ fn width(class: &Class) -> Width {
                 Width::Some
             }
         }
-        // The byte-mode parser builds none; read as Go reads its classes.
+        // Only a `(?u:` group builds one in byte mode; read as Go reads its classes.
         Class::Unicode(class) => match class.ranges().last() {
             Some(last) if last.end() == char::MAX => Width::Every,
             _ if class.is_ascii() => Width::Ascii,

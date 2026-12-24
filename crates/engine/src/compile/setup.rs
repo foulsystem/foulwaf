@@ -31,7 +31,7 @@ use super::ir::{
 };
 use super::lower::Placed;
 use super::tables::Tables;
-use crate::operator::{atoi, relative_change};
+use crate::operator::{Folds, atoi, relative_change};
 use crate::seclang::{Macro, RulePhase, Segment, Template, Variable};
 use crate::transform::to_lower;
 
@@ -214,7 +214,13 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
     }
     let found = match &link.matcher {
         Matcher::Always => true,
-        Matcher::Rx { rx, .. } => rx.matches(tables.regexes.all(), value.as_bytes(), None),
+        Matcher::Rx { rx, .. } => rx.matches(
+            tables.regexes.all(),
+            value.as_bytes(),
+            &mut Folds::default(),
+            None,
+            None,
+        ),
         Matcher::Numeric { operator, operand } => {
             let operand = number(&expand(tables.template_of(*operand)?, tx)?)?;
             let value = number(value)?;

@@ -18,7 +18,7 @@ fn parse(pattern: &str) -> Option<Hir> {
 }
 
 fn counts(pattern: &str) -> bool {
-    parse(pattern).is_some_and(|hir| counts_characters(&hir))
+    parse(pattern).is_some_and(|hir| analyse(&hir).counts)
 }
 
 /// The regex that reads `pattern`'s characters, compiled as `compile/regexes.rs` compiles it.
@@ -206,4 +206,21 @@ fn captures_are_kept() {
         Some("c€".as_bytes())
     );
     assert_eq!(found.len(), 4);
+}
+
+/// A pattern that names a character, by an escape (ASCII text) or a literal, or has a Unicode class of every character,
+/// cannot be read on a folded copy, where each character is one 0xFF.
+#[test]
+fn a_pattern_names_a_character_in_its_tree_not_its_text() {
+    let names = |pattern: &str| parse(pattern).is_some_and(|hir| analyse(&hir).names_a_character);
+    assert!(names(r"^\x{00e9}.$"), "an escape names é");
+    assert!(names(r"^\x{2019}.*x$"));
+    assert!(names(r"\x{FF02}."));
+    assert!(names("é."), "a literal");
+    assert!(names(r"[\xe9-\xfc]."), "a class of some high bytes");
+    assert!(names("(?u:[é-ü])."), "a Unicode class of some characters");
+    assert!(names(r"(?u:.)x"), "a Unicode class of every character");
+    assert!(!names(r"^.\x41\x{41}$"), "an ASCII escape names none");
+    assert!(!names(r"^\W{4}$"));
+    assert!(!names(r"^[^=]+\x7f$"));
 }
