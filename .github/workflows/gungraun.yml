@@ -1,16 +1,17 @@
 name: gungraun
 
-# The engine's instruction counts and heap allocations (D112): `just gungraun-diff` runs gungraun's benchmarks of the
-# base, then of the head, in one job on one runner, and writes the table of their difference to the job's summary. On
-# a pull request the base is the tip of the base branch that the merge commit is built on; on main, the commit before
-# the push; on demand, main. On a change to what the benchmarks build or measure. Informational: outside `required`,
-# and the job never fails the run. Wall-clock times are `bench/`'s (D33).
+# The engine's and the runtime's instruction counts and heap allocations (D112, D205): `just gungraun-diff` runs
+# gungraun's benchmarks of the base, then of the head, in one job on one runner, and writes the table of their
+# difference to the job's summary. On a pull request the base is the tip of the base branch that the merge commit is
+# built on; on main, the commit before the push; on demand, main. On a change to what the benchmarks build or measure.
+# Informational: outside `required`, and the job never fails the run. Wall-clock times are `bench/`'s (D33).
 on:
   push:
     branches:
       - main
     paths:
       - "crates/engine/**"
+      - "crates/runtime/**"
       - "conformance/**"
       - third_party/**
       - Cargo.toml
@@ -23,6 +24,7 @@ on:
     # As `push`'s; `deep.yml` holds Valgrind's pin (D105).
     paths:
       - "crates/engine/**"
+      - "crates/runtime/**"
       - "conformance/**"
       - third_party/**
       - Cargo.toml

@@ -109,15 +109,36 @@ fn default_redaction() -> Redaction {
 
 #[test]
 fn timestamps_are_utc_rfc3339() {
-    assert_eq!(rfc3339(at(0, 0)), "1970-01-01T00:00:00.000Z");
-    assert_eq!(rfc3339(at(951_782_400, 5)), "2000-02-29T00:00:00.005Z");
-    assert_eq!(rfc3339(at(1_700_000_000, 123)), "2023-11-14T22:13:20.123Z");
-    assert_eq!(rfc3339(at(4_102_444_799, 999)), "2099-12-31T23:59:59.999Z");
+    assert_eq!(Rfc3339(at(0, 0)).to_string(), "1970-01-01T00:00:00.000Z");
+    assert_eq!(
+        Rfc3339(at(951_782_400, 5)).to_string(),
+        "2000-02-29T00:00:00.005Z"
+    );
+    assert_eq!(
+        Rfc3339(at(1_700_000_000, 123)).to_string(),
+        "2023-11-14T22:13:20.123Z"
+    );
+    assert_eq!(
+        Rfc3339(at(4_102_444_799, 999)).to_string(),
+        "2099-12-31T23:59:59.999Z"
+    );
     // 2100 is not a leap year; 2400 is, and its 29 February is the last day of a 400-year era.
-    assert_eq!(rfc3339(at(4_107_456_000, 0)), "2100-02-28T00:00:00.000Z");
-    assert_eq!(rfc3339(at(4_107_542_400, 0)), "2100-03-01T00:00:00.000Z");
-    assert_eq!(rfc3339(at(13_574_563_200, 0)), "2400-02-29T00:00:00.000Z");
-    assert_eq!(rfc3339(at(13_574_649_600, 0)), "2400-03-01T00:00:00.000Z");
+    assert_eq!(
+        Rfc3339(at(4_107_456_000, 0)).to_string(),
+        "2100-02-28T00:00:00.000Z"
+    );
+    assert_eq!(
+        Rfc3339(at(4_107_542_400, 0)).to_string(),
+        "2100-03-01T00:00:00.000Z"
+    );
+    assert_eq!(
+        Rfc3339(at(13_574_563_200, 0)).to_string(),
+        "2400-02-29T00:00:00.000Z"
+    );
+    assert_eq!(
+        Rfc3339(at(13_574_649_600, 0)).to_string(),
+        "2400-03-01T00:00:00.000Z"
+    );
 }
 
 /// The test vectors of RFC 4648 § 10.
@@ -373,6 +394,101 @@ fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
     );
     let text = json.to_string();
     assert!(!text.contains("hunter2"), "{text}");
+}
+
+/// D151: a header, a cookie or an argument that `audit_redact` and `audit_redact_args` name is hidden whatever the
+/// case of its name in the request, at each level that shows it, and no byte of its value is in the line at any level.
+#[test]
+fn what_the_lists_name_is_hidden_in_any_case_at_each_level() {
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let redaction = Redaction::new(&names(&["X-Api-Key", "cookie"]), &names(&["Token"]));
+    let found = |variable, key: &[u8], value: &[u8]| MatchedValue {
+        variable,
+        key: Some(key.to_vec()),
+        value: value.to_vec(),
+    };
+    let evaluation = verdict(
+        RuleEngine::On,
+        vec![MatchedRule {
+            msg: b"bad api_token=argsecret and ARGSVALUE".to_vec(),
+            log_data: b"ARGSVALUE".to_vec(),
+            ..rule(
+                1,
+                vec![
+                    found("ARGS", b"ApiToken", b"ARGSVALUE"),
+                    found("REQUEST_HEADERS", b"Host", b"example.com"),
+                ],
+            )
+        }],
+    );
+    let secrets = [
+        "keysecret",
+        "cookiesecret",
+        "uriSecret",
+        "argsecret",
+        "ARGSVALUE",
+    ];
+    for (header, cookie) in [
+        ("x-api-key", "cookie"),
+        ("X-API-KEY", "COOKIE"),
+        ("X-Api-Key", "Cookie"),
+    ] {
+        let request = Request {
+            uri: b"/p?ok=1&API_TOKEN=uriSecret&x=2".to_vec(),
+            headers: vec![
+                (b"Host".to_vec(), b"example.com".to_vec()),
+                (header.as_bytes().to_vec(), b"keysecret".to_vec()),
+                (
+                    cookie.as_bytes().to_vec(),
+                    b"theme=dark; sid=cookiesecret".to_vec(),
+                ),
+            ],
+            ..self::request()
+        };
+        for level in [AuditLevel::Relevant, AuditLevel::All, AuditLevel::Verbose] {
+            let json = json_with(
+                Some(level),
+                &redaction,
+                &request,
+                &evaluation,
+                &Ok(Summary::of(&evaluation.verdict)),
+            )
+            .unwrap();
+            let text = json.to_string();
+            for secret in secrets {
+                assert!(!text.contains(secret), "{level:?} {header}: {text}");
+            }
+            assert_eq!(json["request"]["uri"], "/p?ok=1&API_TOKEN=[redacted]&x=2");
+            assert_eq!(
+                json["verdict"]["rules"][0]["msg"],
+                "bad api_token=[redacted] and [redacted]"
+            );
+            if level == AuditLevel::Verbose {
+                assert_eq!(
+                    json["request"]["headers"],
+                    json!([
+                        ["Host", "example.com"],
+                        [header, "[redacted]"],
+                        [cookie, "theme=[redacted]; sid=[redacted]"],
+                    ])
+                );
+                assert_eq!(
+                    json["verdict"]["rules"][0]["matches"],
+                    json!([
+                        {"variable": "ARGS:ApiToken", "value": "[redacted]"},
+                        {"variable": "REQUEST_HEADERS:Host", "value": "example.com"},
+                    ])
+                );
+            } else {
+                assert_eq!(json["request"].get("headers"), None);
+            }
+        }
+    }
 }
 
 /// An empty `audit_redact` and `audit_redact_args` hide nothing.

@@ -19,7 +19,7 @@ use crate::request::{self, Evaluation, Failure, Request, Summary};
 use crate::sync::Mutex;
 use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use crate::sync::thread::{self, JoinHandle};
-use crate::telemetry::{self, Counters};
+use crate::telemetry::{self, Counters, Meters};
 
 /// What a submitted request comes back through. It can be awaited by any executor or blocked on (`recv`).
 pub type Reply = oneshot::Receiver<Result<Summary, Failure>>;
@@ -35,7 +35,8 @@ pub(crate) type Evaluator = dyn Fn(&Program, &Request, Option<Instant>, Option<&
 /// budget (D85).
 #[derive(Clone, Debug)]
 pub(crate) struct Selected {
-    pub(crate) application: Arc<str>,
+    /// The handles of its metrics (D205), which hold the application's name.
+    pub(crate) meters: Arc<Meters>,
     pub(crate) program: Arc<Program>,
     pub(crate) sha256: Arc<str>,
     pub(crate) evaluation_timeout: Duration,
@@ -46,6 +47,13 @@ pub(crate) struct Selected {
     pub(crate) audit_slow_threshold: Option<Duration>,
     /// What its records hide (D79, D151).
     pub(crate) redaction: Arc<Redaction>,
+}
+
+impl Selected {
+    /// The application's name.
+    pub(crate) fn application(&self) -> &Arc<str> {
+        self.meters.application()
+    }
 }
 
 struct Job {
@@ -117,7 +125,7 @@ impl Pool {
 
     /// Queues the request, or answers it at once when the queue is full.
     pub(crate) fn submit(&self, selected: Selected, request: Request, timeout: Duration) -> Reply {
-        let application = Arc::clone(&selected.application);
+        let application = Arc::clone(selected.application());
         let Some(sender) = &self.sender else {
             return failed(Failure::Stopped);
         };
@@ -190,11 +198,11 @@ impl Worker {
             reply,
         } = job;
         let waited = arrived.elapsed();
-        telemetry::queue_wait(&selected.application, waited);
+        telemetry::queue_wait(&selected.meters, waited);
         let answer = if waited > timeout {
             let failure = Failure::Expired;
             self.counters
-                .failed_transaction(&failure, &selected.application, waited);
+                .failed_transaction(&failure, selected.application(), waited);
             Err(failure)
         } else {
             self.evaluate(&selected, &request, &parent, waited)
@@ -210,7 +218,7 @@ impl Worker {
         parent: &tracing::Span,
         waited: Duration,
     ) -> Result<Summary, Failure> {
-        let application: &str = &selected.application;
+        let application: &str = selected.application();
         let started = Instant::now();
         // The span of the request on the integration's thread is entered here too: the evaluation's spans are its
         // children, and a filter on its fields reaches them (D170).
@@ -226,7 +234,9 @@ impl Worker {
                 (self.evaluator)(&selected.program, request, deadline, profile)
             };
             let evaluated = match &self.profiles {
-                Some(profiles) => profiles.with(&selected.application, &selected.program, evaluate),
+                Some(profiles) => {
+                    profiles.with(selected.application(), &selected.program, evaluate)
+                }
                 None => evaluate(None),
             };
             let evaluation = match evaluated {
@@ -234,7 +244,7 @@ impl Worker {
                 Err(failure) => {
                     self.counters.failed_transaction(
                         &failure,
-                        &selected.application,
+                        selected.application(),
                         waited + started.elapsed(),
                     );
                     return Err(failure);
@@ -262,10 +272,10 @@ impl Worker {
                     audit.push(record);
                 }
             }
-            telemetry::transaction(&selected.application, &evaluation, &answer, waited);
+            telemetry::transaction(&selected.meters, &evaluation, &answer, waited);
             // An evaluation that passed its deadline counts whatever `on_timeout` answered, phase 5 included.
             if evaluation.verdict.deadline_exceeded.is_some() {
-                self.counters.timeout(&selected.application);
+                self.counters.timeout(selected.application());
             }
             if let Err(failure) = &answer {
                 // The transaction is counted above, with the answer as its outcome.
@@ -282,7 +292,7 @@ impl Worker {
                 let failure = Failure::Panicked;
                 self.counters.failed_transaction(
                     &failure,
-                    &selected.application,
+                    selected.application(),
                     waited + started.elapsed(),
                 );
                 tracing::error!(
@@ -406,7 +416,7 @@ mod schedules {
                         .expect("the pool starts"),
                 );
                 let selected = Selected {
-                    application: Arc::from("main"),
+                    meters: Arc::new(Meters::new(Arc::from("main"))),
                     program: Arc::clone(&program),
                     sha256: Arc::from("h"),
                     evaluation_timeout: Duration::from_secs(3600),
@@ -655,7 +665,7 @@ mod properties {
             let pool = Pool::start(workers, queue_size, &evaluator, Some(queue), Arc::clone(&counters), &[])
                 .expect("the pool starts");
             let selected = Selected {
-                application: Arc::from("main"),
+                meters: Arc::new(Meters::new(Arc::from("main"))),
                 program,
                 sha256: Arc::from("h"),
                 evaluation_timeout: Duration::from_secs(3600),

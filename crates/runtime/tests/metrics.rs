@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{config_text, crs_directives, request, write_config};
-use foulwaf_runtime::{ConfigFile, Runtime, Warning};
+use foulwaf_runtime::{ConfigFile, Request, Runtime, Warning};
 use metrics::{
     Counter, CounterFn, Gauge, GaugeFn, Histogram, HistogramFn, Key, KeyName, Metadata, Recorder,
     SharedString, Unit,
@@ -151,16 +151,14 @@ fn the_runtime_records_the_metrics_of_d32() {
     let deferred = deferred_rules(&file);
     let runtime = Runtime::start(file).expect("the CRS compiles");
     let gauges = runtime.gauges();
-    let wait = Duration::from_secs(60);
     let sha256 = runtime.sha256().to_string();
 
     for target in ["/index.html", "/search?q=1%27%20OR%20%271%27%3D%271"] {
-        runtime
-            .submit(request("m", target))
-            .recv_timeout(wait)
-            .expect("a reply comes")
-            .expect("evaluated");
+        evaluate(&runtime, request("m", target));
     }
+    let mut to_bare = request("b", "/index.html");
+    to_bare.application = Some("bare".to_owned());
+    evaluate(&runtime, to_bare);
     let _ = runtime.reload().expect("nothing changed");
     gauges.publish();
     let levels = tally.take_levels();
@@ -173,6 +171,12 @@ fn the_runtime_records_the_metrics_of_d32() {
     );
     let reloaded = runtime.reload().expect("the CRS compiles");
     assert!(reloaded.changed);
+    // D205: the handles of `main` follow the reload. A request that names `bare`, now removed, goes to the default
+    // application, `main`, and records nothing under `bare`.
+    evaluate(&runtime, request("m", "/index.html"));
+    let mut to_removed = request("r", "/index.html");
+    to_removed.application = Some("bare".to_owned());
+    evaluate(&runtime, to_removed);
     gauges.publish();
     let replaced = tally.take_levels();
     drop(runtime);
@@ -180,12 +184,17 @@ fn the_runtime_records_the_metrics_of_d32() {
     let seen = tally.snapshot();
     let count = |name: &str| seen.get(name).copied();
     let main = "application=\"main\"";
-    assert_eq!(count(&format!("foulwaf_requests_total{{{main}}}")), Some(2));
+    assert_eq!(count(&format!("foulwaf_requests_total{{{main}}}")), Some(4));
+    assert_eq!(
+        count("foulwaf_requests_total{application=\"bare\"}"),
+        Some(1),
+        "the removed application records nothing more"
+    );
     assert_eq!(
         count(&format!(
             "foulwaf_transactions_total{{{main},mode=\"enforce\",outcome=\"allow\",suspicious=\"false\"}}"
         )),
-        Some(1)
+        Some(3)
     );
     assert_eq!(
         count(&format!(
@@ -201,13 +210,13 @@ fn the_runtime_records_the_metrics_of_d32() {
     );
     assert_eq!(
         count(&format!("foulwaf_inbound_anomaly_score{{{main}}}")),
-        Some(2)
+        Some(4)
     );
     assert_eq!(
         count(&format!(
             "foulwaf_evaluation_duration_seconds{{{main},phase=\"request_headers\"}}"
         )),
-        Some(2)
+        Some(4)
     );
     assert_eq!(
         count(&format!(
@@ -217,7 +226,7 @@ fn the_runtime_records_the_metrics_of_d32() {
     );
     assert_eq!(
         count(&format!("foulwaf_queue_wait_seconds{{{main}}}")),
-        Some(2)
+        Some(4)
     );
     assert_eq!(count("foulwaf_reload_total{result=\"unchanged\"}"), Some(1));
     assert_eq!(count("foulwaf_reload_total{result=\"reloaded\"}"), Some(1));
@@ -239,6 +248,15 @@ fn the_runtime_records_the_metrics_of_d32() {
             "{name} is recorded, not described"
         );
     }
+}
+
+/// The reply to `request`, which must come and say the evaluation went well.
+fn evaluate(runtime: &Runtime, request: Request) {
+    runtime
+        .submit(request)
+        .recv_timeout(Duration::from_secs(60))
+        .expect("a reply comes")
+        .expect("evaluated");
 }
 
 /// The CRS application `main`, and `bare`, one rule of phase 1.

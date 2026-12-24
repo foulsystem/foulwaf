@@ -2,6 +2,7 @@
 //! of `crates/runtime/schema/audit-record-v1.json`.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,10 @@ use crate::request::{Evaluation, Failure, Request, Summary};
 
 /// `v`: it changes when a field changes meaning or goes; a new optional field keeps it (D151).
 const VERSION: u8 = 1;
+
+/// The room a line starts with: a line of a simple request fits, a longer one grows the buffer once or twice, where
+/// `serde_json::to_vec` starts at 128 bytes and grows it three times for a line of that size.
+const LINE: usize = 1024;
 
 /// Where a transaction ran, and how its application audits.
 #[derive(Debug)]
@@ -74,7 +79,7 @@ pub(crate) fn record(
     let denial = answer.as_ref().ok().and_then(|summary| summary.denial);
     let record = Record {
         v: VERSION,
-        ts: rfc3339(now),
+        ts: Rfc3339(now),
         sha256: origin.sha256,
         id: &request.id,
         application: origin.application,
@@ -134,11 +139,16 @@ pub(crate) fn record(
             logging: micros(evaluation.logging),
         },
     };
-    let mut bytes = serde_json::to_vec(&record).unwrap_or_else(|error| {
+    let mut bytes = Vec::with_capacity(LINE);
+    if let Err(error) = serde_json::to_writer(&mut bytes, &record) {
         // Every field is a string, a number or a list or map of them: serialisation cannot fail. Keep the line
         // parseable if that ever changes.
-        format!(r#"{{"v":{VERSION},"error":"audit record not serialised: {error}"}}"#).into_bytes()
-    });
+        bytes.clear();
+        bytes.extend_from_slice(
+            format!(r#"{{"v":{VERSION},"error":"audit record not serialised: {error}"}}"#)
+                .as_bytes(),
+        );
+    }
     bytes.push(b'\n');
     Some(bytes)
 }
@@ -146,7 +156,7 @@ pub(crate) fn record(
 #[derive(Serialize)]
 struct Record<'a> {
     v: u8,
-    ts: String,
+    ts: Rfc3339,
     sha256: &'a str,
     id: &'a str,
     application: &'a str,
@@ -355,30 +365,43 @@ fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+/// A time as `2023-11-14T22:13:20.123Z`, written into the record without a `String` of its own.
+#[derive(Clone, Copy)]
+struct Rfc3339(SystemTime);
+
+impl Serialize for Rfc3339 {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// `2023-11-14T22:13:20.123Z`: UTC, millisecond precision, from the days-to-civil algorithm of Howard Hinnant
 /// (<https://howardhinnant.github.io/date_algorithms.html#civil_from_days>), which the standard library lacks.
-fn rfc3339(time: SystemTime) -> String {
-    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = since.as_secs();
-    let (hour, minute, second) = (seconds % 86_400 / 3600, seconds % 3600 / 60, seconds % 60);
-    let shifted = seconds / 86_400 + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted % 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
-        since.subsec_millis()
-    )
+impl fmt::Display for Rfc3339 {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let since = self.0.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let seconds = since.as_secs();
+        let (hour, minute, second) = (seconds % 86_400 / 3600, seconds % 3600 / 60, seconds % 60);
+        let shifted = seconds / 86_400 + 719_468;
+        let era = shifted / 146_097;
+        let day_of_era = shifted % 146_097;
+        let year_of_era =
+            (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_index = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+        let month = if month_index < 10 {
+            month_index + 3
+        } else {
+            month_index - 9
+        };
+        let year = year_of_era + era * 400 + u64::from(month <= 2);
+        write!(
+            out,
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+            since.subsec_millis()
+        )
+    }
 }
 
 #[cfg(test)]

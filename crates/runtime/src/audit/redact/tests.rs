@@ -169,6 +169,35 @@ fn mask_hides_each_secret() {
     );
     assert_eq!(text(&mask(b"abcd", &[b"ab", b"abc"])), "[redacted]d");
     assert!(matches!(mask(b"abcd", &[b"", b"x"]), Cow::Borrowed(_)));
+    // One secret that is not empty is enough to take the full pass.
+    assert_eq!(text(&mask(b"axb", &[b"", b"x"])), "a[redacted]b");
+    // Nothing to look for: the text, whatever it holds.
+    assert!(matches!(mask(b"abcd", &[]), Cow::Borrowed(_)));
+    assert!(matches!(mask(b"", &[b"", b""]), Cow::Borrowed(_)));
+    assert_eq!(text(&mask(b"[redacted]", &[b""])), "[redacted]");
+}
+
+/// Without a `=` there is no pair to hide, however the text reads: a hidden argument's name with no value, a value
+/// where a name should be, a lone separator.
+#[test]
+fn a_text_without_an_equals_sign_is_returned_as_it_is() {
+    let redaction = redaction();
+    for given in [
+        &b""[..],
+        b"password",
+        b"/login?password&token;secret ",
+        b"the password is hunter2",
+        b"&&??;;",
+    ] {
+        assert!(matches!(redaction.pairs(given), Cow::Borrowed(same) if same == given));
+        assert!(matches!(redaction.text(given, &[]), Cow::Borrowed(same) if same == given));
+    }
+    // One `=` is enough to take the full pass: a hidden name loses its value, a name that is not hidden keeps it.
+    assert_eq!(
+        text(&redaction.pairs(b"/l?password=x")),
+        "/l?password=[redacted]"
+    );
+    assert_eq!(text(&redaction.pairs(b"/l?user=x")), "/l?user=x");
 }
 
 proptest! {
@@ -186,6 +215,12 @@ proptest! {
             prop_assert_eq!(shown.as_ref(), text.as_slice());
         }
         prop_assert!(!holds(&shown));
+    }
+
+    /// A text with no `=` is returned whole, whatever else it holds.
+    #[test]
+    fn pairs_leave_a_text_without_an_equals_sign_whole(given in "[a-zA-Z0-9/?&;_ -]{0,32}") {
+        prop_assert!(matches!(redaction().pairs(given.as_bytes()), Cow::Borrowed(same) if same == given.as_bytes()));
     }
 
     /// No value of a hidden argument survives `pairs`.

@@ -5,13 +5,14 @@
 //! Counters and histograms are recorded as things happen; gauges only by [`publish`], which an app calls before each
 //! scrape (D161).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use foulwaf_engine::{MatchedRule, RuleEngine, Severity};
 use metrics::{
-    Unit, counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram,
+    Counter, Histogram, Unit, counter, describe_counter, describe_gauge, describe_histogram, gauge,
+    histogram,
 };
 
 use crate::loader::{Loaded, Warning};
@@ -53,6 +54,94 @@ pub struct Stats {
     pub reload_unchanged: u64,
     /// Reloads that failed and kept the old programs.
     pub reload_failed: u64,
+}
+
+/// How a finished transaction answered, which `outcome` and `result` label.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    Deny,
+    Allow,
+    /// Allowed with a positive score the engine would not have denied (`suspicious`).
+    Suspicious,
+    Error,
+}
+
+impl Answer {
+    /// The place of the answer in a table of handles.
+    const fn index(self) -> usize {
+        match self {
+            Self::Deny => 0,
+            Self::Allow => 1,
+            Self::Suspicious => 2,
+            Self::Error => 3,
+        }
+    }
+
+    /// The `suspicious` label of `transactions_total`.
+    const fn suspicious(self) -> bool {
+        matches!(self, Self::Suspicious)
+    }
+
+    /// The `outcome` of `transactions_total`.
+    const fn outcome(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Allow | Self::Suspicious => "allow",
+            Self::Error => "error",
+        }
+    }
+
+    /// The `result` of `handle_spoe_duration_seconds`, as coraza-spoa labels it.
+    const fn result(self) -> &'static str {
+        match self {
+            Self::Deny => "interrupted",
+            Self::Allow | Self::Suspicious => "success",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// The handles of the metrics every request of one application records, so that a request builds no key, hashes none
+/// and looks none up in the recorder (D205). A loaded application owns its `Meters`: a reload that changes the
+/// programs builds new ones, and the old ones drop with the last request that holds them, so an application added,
+/// removed or renamed has handles under its own name and no other.
+///
+/// A handle is registered when it is first recorded, as the macros would, so a series appears no sooner than it
+/// did and none appears that no request recorded. It is registered with the recorder installed at that moment: an app
+/// installs its exporter before it starts the runtime. Only the series of a fixed label set live here;
+/// `rule_matches_total`, with a label per rule, and the failures stay lookups.
+#[derive(Debug)]
+pub(crate) struct Meters {
+    application: Arc<str>,
+    requests: OnceLock<Counter>,
+    queue_wait: OnceLock<Histogram>,
+    anomaly_score: OnceLock<Histogram>,
+    /// By phase: request headers, request body, logging.
+    phases: [OnceLock<Histogram>; 3],
+    /// By [`Answer::index`].
+    handled: [OnceLock<Histogram>; 4],
+    /// By mode (`DetectionOnly` or not), then by [`Answer::index`].
+    transactions: [[OnceLock<Counter>; 4]; 2],
+}
+
+impl Meters {
+    /// The handles of `application`, none registered yet.
+    pub(crate) fn new(application: Arc<str>) -> Self {
+        Self {
+            application,
+            requests: OnceLock::new(),
+            queue_wait: OnceLock::new(),
+            anomaly_score: OnceLock::new(),
+            phases: Default::default(),
+            handled: Default::default(),
+            transactions: Default::default(),
+        }
+    }
+
+    /// The application the handles belong to.
+    pub(crate) fn application(&self) -> &Arc<str> {
+        &self.application
+    }
 }
 
 /// The atomics behind [`Stats`], shared by the submit path, the workers, the audit writer and the reloads.
@@ -101,9 +190,14 @@ impl Counters {
         }
     }
 
-    pub(crate) fn request(&self, application: &Arc<str>) {
+    pub(crate) fn request(&self, meters: &Meters) {
         bump(&self.requests);
-        counter!("foulwaf_requests_total", "application" => Arc::clone(application)).increment(1);
+        meters
+            .requests
+            .get_or_init(|| {
+                counter!("foulwaf_requests_total", "application" => Arc::clone(&meters.application))
+            })
+            .increment(1);
     }
 
     /// A failure that answers a request with `error` set (D40), counted in `errors_total` and its own counter. A
@@ -210,9 +304,13 @@ impl Drop for Busy<'_> {
     }
 }
 
-/// The time a job of `application` waited in the queue, whatever became of it.
-pub(crate) fn queue_wait(application: &Arc<str>, waited: Duration) {
-    histogram!("foulwaf_queue_wait_seconds", "application" => Arc::clone(application))
+/// The time a job of the application waited in the queue, whatever became of it.
+pub(crate) fn queue_wait(meters: &Meters, waited: Duration) {
+    meters
+        .queue_wait
+        .get_or_init(|| {
+            histogram!("foulwaf_queue_wait_seconds", "application" => Arc::clone(&meters.application))
+        })
         .record(waited.as_secs_f64());
 }
 
@@ -311,36 +409,35 @@ impl AuditDrop {
 /// an allowed request with a positive score the engine would not have denied: the engine does not expose CRS's
 /// threshold.
 pub(crate) fn transaction(
-    application: &Arc<str>,
+    meters: &Meters,
     evaluation: &Evaluation,
     answer: &Result<Summary, Failure>,
     waited: Duration,
 ) {
+    let application = &meters.application;
     let verdict = &evaluation.verdict;
-    let (outcome, result, suspicious) = match answer {
+    let answer = match answer {
         Ok(Summary {
             denial: Some(_), ..
-        }) => ("deny", "interrupted", false),
-        Ok(_) => (
-            "allow",
-            "success",
-            verdict.blocking_anomaly_score > 0 && verdict.would_interrupt.is_none(),
-        ),
-        Err(_) => ("error", "error", false),
+        }) => Answer::Deny,
+        Ok(_) if verdict.blocking_anomaly_score > 0 && verdict.would_interrupt.is_none() => {
+            Answer::Suspicious
+        }
+        Ok(_) => Answer::Allow,
+        Err(_) => Answer::Error,
     };
-    let mode = if verdict.rule_engine == RuleEngine::DetectionOnly {
-        "detect_only"
-    } else {
-        "enforce"
-    };
-    counter!(
-        "foulwaf_transactions_total",
-        "application" => Arc::clone(application),
-        "mode" => mode,
-        "outcome" => outcome,
-        "suspicious" => if suspicious { "true" } else { "false" },
-    )
-    .increment(1);
+    let detecting = verdict.rule_engine == RuleEngine::DetectionOnly;
+    meters.transactions[usize::from(detecting)][answer.index()]
+        .get_or_init(|| {
+            counter!(
+                "foulwaf_transactions_total",
+                "application" => Arc::clone(application),
+                "mode" => if detecting { "detect_only" } else { "enforce" },
+                "outcome" => answer.outcome(),
+                "suspicious" => if answer.suspicious() { "true" } else { "false" },
+            )
+        })
+        .increment(1);
     for rule in &verdict.matched_rules {
         counter!(
             "foulwaf_rule_matches_total",
@@ -353,27 +450,38 @@ pub(crate) fn transaction(
     // Recorded for every transaction, score 0 included. coraza-spoa records it only when `TX` holds a parseable
     // `blocking_inbound_anomaly_score` (`internal/metrics.go:103-107`); the engine's verdict always carries one,
     // so skipping would only hide the zeros.
-    histogram!("foulwaf_inbound_anomaly_score", "application" => Arc::clone(application))
+    meters
+        .anomaly_score
+        .get_or_init(|| {
+            histogram!("foulwaf_inbound_anomaly_score", "application" => Arc::clone(application))
+        })
         .record(f64::from(verdict.blocking_anomaly_score));
-    for (phase, took) in [
+    let phases = [
         ("request_headers", evaluation.request_headers),
         ("request_body", evaluation.request_body),
         ("logging", evaluation.logging),
-    ] {
-        histogram!(
-            "foulwaf_evaluation_duration_seconds",
-            "application" => Arc::clone(application),
-            "phase" => phase,
-        )
-        .record(took.as_secs_f64());
+    ];
+    for (handle, (phase, took)) in meters.phases.iter().zip(phases) {
+        handle
+            .get_or_init(|| {
+                histogram!(
+                    "foulwaf_evaluation_duration_seconds",
+                    "application" => Arc::clone(application),
+                    "phase" => phase,
+                )
+            })
+            .record(took.as_secs_f64());
     }
-    histogram!(
-        "foulwaf_handle_spoe_duration_seconds",
-        "application" => Arc::clone(application),
-        "phase" => "request",
-        "result" => result,
-    )
-    .record((waited + evaluation.total()).as_secs_f64());
+    meters.handled[answer.index()]
+        .get_or_init(|| {
+            histogram!(
+                "foulwaf_handle_spoe_duration_seconds",
+                "application" => Arc::clone(application),
+                "phase" => "request",
+                "result" => answer.result(),
+            )
+        })
+        .record((waited + evaluation.total()).as_secs_f64());
 }
 
 /// The severity as coraza-spoa labels it: Go's `RuleSeverity.String()` (coraza v3.8.1, `types/severity.go:52-72`),
@@ -479,11 +587,11 @@ pub(crate) fn describe() {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::Mutex;
 
     use foulwaf_engine::{Interruption, Phase, Verdict};
     use metrics::{
-        Counter, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString,
-        with_local_recorder,
+        Gauge, HistogramFn, Key, KeyName, Metadata, Recorder, SharedString, with_local_recorder,
     };
 
     use super::*;
@@ -491,7 +599,19 @@ mod tests {
     /// The counters a closure registers, as `name{label="value",…}` with the labels sorted. The recorder is local to
     /// the thread, so tests in one process do not see each other's.
     #[derive(Default)]
-    struct Spy(RefCell<Vec<String>>);
+    struct Spy(RefCell<Vec<String>>, Arc<Mutex<Vec<(String, f64)>>>);
+
+    /// A histogram that tells its spy the series it belongs to and what it records.
+    struct Sample(String, Arc<Mutex<Vec<(String, f64)>>>);
+
+    impl HistogramFn for Sample {
+        fn record(&self, value: f64) {
+            self.1
+                .lock()
+                .expect("the lock is not poisoned")
+                .push((self.0.clone(), value));
+        }
+    }
 
     impl Recorder for Spy {
         fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
@@ -522,10 +642,9 @@ mod tests {
                 .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
                 .collect();
             labels.sort();
-            self.0
-                .borrow_mut()
-                .push(format!("{}{{{}}}", key.name(), labels.join(",")));
-            Histogram::noop()
+            let series = format!("{}{{{}}}", key.name(), labels.join(","));
+            self.0.borrow_mut().push(series.clone());
+            Histogram::from_arc(Arc::new(Sample(series, Arc::clone(&self.1))))
         }
     }
 
@@ -537,6 +656,17 @@ mod tests {
             .into_inner()
             .into_iter()
             .filter(|name| name.starts_with(prefix))
+            .collect()
+    }
+
+    /// What `record` records in the histograms whose name starts with `prefix`, in order, by series.
+    fn samples(prefix: &str, record: impl FnOnce()) -> Vec<(String, f64)> {
+        let spy = Spy::default();
+        with_local_recorder(&spy, record);
+        let samples = spy.1.lock().expect("the lock is not poisoned").clone();
+        samples
+            .into_iter()
+            .filter(|(name, _)| name.starts_with(prefix))
             .collect()
     }
 
@@ -617,7 +747,8 @@ mod tests {
                 verdict,
                 ..Evaluation::default()
             };
-            transactions(|| transaction(&main, &evaluation, &answer, Duration::ZERO))
+            let meters = Meters::new(Arc::clone(&main));
+            transactions(|| transaction(&meters, &evaluation, &answer, Duration::ZERO))
                 .iter()
                 .map(|name| name.contains("suspicious=\"true\""))
                 .collect::<Vec<_>>()
@@ -630,6 +761,208 @@ mod tests {
         assert_eq!(suspicious(3, None), [true]);
         assert_eq!(suspicious(0, None), [false]);
         assert_eq!(suspicious(3, Some(would)), [false]);
+    }
+
+    /// The handles of an application carry the labels the macros gave each request: its name, the mode, the answer
+    /// as `outcome` and as `result`, and the phase.
+    #[test]
+    fn the_handles_carry_the_labels_of_the_transaction() {
+        let denial = Interruption {
+            rule_id: 949_110,
+            status: 403,
+            phase: Phase::RequestHeaders,
+        };
+        let verdict = |rule_engine, interruption| Verdict {
+            rule_engine,
+            interruption,
+            ..Verdict::default()
+        };
+        let handled = |engine, interruption, error: bool| {
+            let verdict = verdict(engine, interruption);
+            let answer = if error {
+                Err(Failure::Timeout)
+            } else {
+                Ok(Summary::of(&verdict))
+            };
+            let evaluation = Evaluation {
+                verdict,
+                ..Evaluation::default()
+            };
+            let meters = Meters::new(Arc::from("shop"));
+            registered("foulwaf_", || {
+                transaction(&meters, &evaluation, &answer, Duration::ZERO);
+            })
+            .into_iter()
+            .filter(|name| {
+                name.starts_with("foulwaf_transactions_total")
+                    || name.starts_with("foulwaf_handle_spoe_duration_seconds")
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            handled(RuleEngine::On, None, false),
+            [
+                "foulwaf_transactions_total{application=\"shop\",mode=\"enforce\",outcome=\"allow\",suspicious=\"false\"}",
+                "foulwaf_handle_spoe_duration_seconds{application=\"shop\",phase=\"request\",result=\"success\"}",
+            ]
+        );
+        assert_eq!(
+            handled(RuleEngine::On, Some(denial), false),
+            [
+                "foulwaf_transactions_total{application=\"shop\",mode=\"enforce\",outcome=\"deny\",suspicious=\"false\"}",
+                "foulwaf_handle_spoe_duration_seconds{application=\"shop\",phase=\"request\",result=\"interrupted\"}",
+            ]
+        );
+        assert_eq!(
+            handled(RuleEngine::DetectionOnly, None, true),
+            [
+                "foulwaf_transactions_total{application=\"shop\",mode=\"detect_only\",outcome=\"error\",suspicious=\"false\"}",
+                "foulwaf_handle_spoe_duration_seconds{application=\"shop\",phase=\"request\",result=\"error\"}",
+            ]
+        );
+    }
+
+    /// One application's handles serve every request it gets: each mode, answer and `suspicious` has a series of its
+    /// own, whichever came first, as `ctl:ruleEngine=DetectionOnly` and the scores mix them in one program.
+    #[test]
+    fn one_application_keeps_the_labels_of_its_answers_apart() {
+        let denial = Interruption {
+            rule_id: 949_110,
+            status: 403,
+            phase: Phase::RequestHeaders,
+        };
+        let meters = Meters::new(Arc::from("shop"));
+        let mut cases = Vec::new();
+        for rule_engine in [RuleEngine::On, RuleEngine::DetectionOnly] {
+            for (score, interruption, error) in [
+                (0, None, false),
+                (3, None, false),
+                (0, Some(denial), false),
+                (0, None, true),
+            ] {
+                cases.push((rule_engine, score, interruption, error));
+            }
+        }
+        let recorded = registered("foulwaf_", || {
+            for (rule_engine, score, interruption, error) in cases {
+                let verdict = Verdict {
+                    rule_engine,
+                    blocking_anomaly_score: score,
+                    interruption,
+                    ..Verdict::default()
+                };
+                let answer = if error {
+                    Err(Failure::Timeout)
+                } else {
+                    Ok(Summary::of(&verdict))
+                };
+                let evaluation = Evaluation {
+                    verdict,
+                    ..Evaluation::default()
+                };
+                transaction(&meters, &evaluation, &answer, Duration::ZERO);
+            }
+        });
+        let series = |prefix: &str| {
+            let mut series: Vec<String> = recorded
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+                .cloned()
+                .collect();
+            series.sort();
+            // `Allow` and `Suspicious` hold two handles to one series, which the recorder keeps once.
+            series.dedup();
+            series
+        };
+        let mut transactions = Vec::new();
+        for mode in ["detect_only", "enforce"] {
+            for (outcome, suspicious) in [
+                ("allow", "false"),
+                ("allow", "true"),
+                ("deny", "false"),
+                ("error", "false"),
+            ] {
+                transactions.push(format!(
+                    "foulwaf_transactions_total{{application=\"shop\",mode=\"{mode}\",outcome=\"{outcome}\",suspicious=\"{suspicious}\"}}"
+                ));
+            }
+        }
+        transactions.sort();
+        assert_eq!(series("foulwaf_transactions_total"), transactions);
+        assert_eq!(
+            series("foulwaf_handle_spoe_duration_seconds"),
+            ["error", "interrupted", "success"].map(|result| format!(
+                "foulwaf_handle_spoe_duration_seconds{{application=\"shop\",phase=\"request\",result=\"{result}\"}}"
+            ))
+        );
+    }
+
+    /// Each phase's time goes to the series of its own phase.
+    #[test]
+    fn each_phase_records_its_own_time() {
+        let meters = Meters::new(Arc::from("shop"));
+        let evaluation = Evaluation {
+            request_headers: Duration::from_secs(1),
+            request_body: Duration::from_secs(2),
+            logging: Duration::from_secs(4),
+            ..Evaluation::default()
+        };
+        let answer = Ok(Summary::of(&evaluation.verdict));
+        let recorded = samples("foulwaf_evaluation_duration_seconds", || {
+            transaction(&meters, &evaluation, &answer, Duration::ZERO);
+        });
+        let phase = |phase: &str, seconds: f64| {
+            (
+                format!(
+                    "foulwaf_evaluation_duration_seconds{{application=\"shop\",phase=\"{phase}\"}}"
+                ),
+                seconds,
+            )
+        };
+        assert_eq!(
+            recorded,
+            [
+                phase("request_headers", 1.0),
+                phase("request_body", 2.0),
+                phase("logging", 4.0)
+            ]
+        );
+    }
+
+    /// A request records through its application's handles, registered once: the second request of an application
+    /// registers nothing, and one that is new, as after a reload that adds or renames it, registers its own series.
+    #[test]
+    fn the_handles_are_registered_once_per_application() {
+        let counters = Counters::default();
+        let evaluation = Evaluation::default();
+        let answer = Ok(Summary::of(&evaluation.verdict));
+        let request = |meters: &Meters| {
+            counters.request(meters);
+            queue_wait(meters, Duration::ZERO);
+            transaction(meters, &evaluation, &answer, Duration::ZERO);
+        };
+        let named = |name: &str| Meters::new(Arc::from(name));
+        let (old, new) = (named("old"), named("new"));
+        let first = registered("foulwaf_", || request(&old));
+        assert_eq!(first.len(), 8, "{first:?}");
+        assert!(
+            first
+                .iter()
+                .all(|series| series.contains("application=\"old\"")),
+            "{first:?}"
+        );
+        assert_eq!(
+            registered("foulwaf_", || request(&old)),
+            Vec::<String>::new()
+        );
+        let renamed = registered("foulwaf_", || request(&new));
+        assert_eq!(renamed.len(), first.len());
+        assert!(
+            renamed
+                .iter()
+                .all(|series| series.contains("application=\"new\"")),
+            "{renamed:?}"
+        );
     }
 
     /// D152: an audit line is written or dropped, and a drop says why.
