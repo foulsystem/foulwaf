@@ -7,6 +7,7 @@ pub mod ack;
 pub mod agent;
 pub mod codec;
 pub mod connection;
+pub mod exposition;
 pub mod headers;
 pub mod notify;
 pub mod ops;

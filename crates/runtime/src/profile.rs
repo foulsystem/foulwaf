@@ -7,7 +7,6 @@
 //! a program the reload replaced goes once no request holds that program.
 
 use std::cmp::Reverse;
-use std::fmt::Write as _;
 use std::sync::{Arc, PoisonError, Weak};
 
 use foulwaf_engine::{Phase, Program, RuleCost, RuleProfile};
@@ -137,48 +136,18 @@ impl RuleCosts {
         .ok()
     }
 
-    /// `foulwaf_rule_evaluation_seconds_total` and `foulwaf_rule_evaluations_total`, labelled `application` and
-    /// `rule_id`, for every rule of every active program, in Prometheus' text format 0.0.4: what a scrape appends to
-    /// the exporter's own.
+    /// What every rule of every active program cost, those never evaluated included: application by application, in
+    /// the config's order, each in the order of [`RuleProfile::costs`]. What the app renders into `/metrics`.
     #[must_use]
-    pub fn prometheus(&self) -> String {
+    pub fn all(&self) -> Vec<(Arc<str>, Vec<RuleCost>)> {
         let (_, programs) = self.state.programs();
-        let sums: Vec<(&str, RuleProfile)> = programs
+        programs
             .iter()
-            .map(|(application, program)| (&**application, self.sum(application, program)))
-            .collect();
-        let mut text = String::new();
-        text.push_str(
-            "# HELP foulwaf_rule_evaluation_seconds_total The time the evaluation of a rule took since the program \
-             was loaded (D190).\n# TYPE foulwaf_rule_evaluation_seconds_total counter\n",
-        );
-        for (application, sum) in &sums {
-            for cost in sum.costs() {
-                let _ = writeln!(
-                    text,
-                    "foulwaf_rule_evaluation_seconds_total{{application=\"{}\",rule_id=\"{}\"}} {}",
-                    escape(application),
-                    cost.rule_id,
-                    cost.time.as_secs_f64()
-                );
-            }
-        }
-        text.push_str(
-            "# HELP foulwaf_rule_evaluations_total The evaluations of a rule since the program was loaded (D190).\n\
-             # TYPE foulwaf_rule_evaluations_total counter\n",
-        );
-        for (application, sum) in &sums {
-            for cost in sum.costs() {
-                let _ = writeln!(
-                    text,
-                    "foulwaf_rule_evaluations_total{{application=\"{}\",rule_id=\"{}\"}} {}",
-                    escape(application),
-                    cost.rule_id,
-                    cost.evaluations
-                );
-            }
-        }
-        text
+            .map(|(application, program)| {
+                let costs = self.sum(application, program).costs().collect();
+                (Arc::clone(application), costs)
+            })
+            .collect()
     }
 }
 
@@ -200,14 +169,6 @@ const fn phase_number(phase: Phase) -> u8 {
         Phase::RequestBody => 2,
         _ => 5,
     }
-}
-
-/// A label value in Prometheus' text format: `\`, `"` and line feeds escaped.
-fn escape(value: &str) -> String {
-    value
-        .replace('\\', r"\\")
-        .replace('"', r#"\""#)
-        .replace('\n', r"\n")
 }
 
 #[cfg(test)]

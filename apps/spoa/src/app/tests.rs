@@ -2,8 +2,10 @@
 
 use std::path::PathBuf;
 
+use foulwaf_spoa::exposition;
+
 use super::*;
-use crate::exposition;
+use crate::scraped;
 
 const RULE: &str = r#"SecRuleEngine On
 SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403""#;
@@ -179,7 +181,7 @@ fn exposed(record: impl FnOnce()) -> (Vec<exposition::Family>, String) {
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, record);
     let protobuf = handle.render_protobuf();
-    (exposition::decode(&protobuf), handle.render())
+    (scraped::decode(&protobuf), handle.render())
 }
 
 #[test]
@@ -196,18 +198,18 @@ fn the_latency_histograms_are_native_in_the_protobuf_exposition() {
         }
     });
     for name in latencies {
-        let family = exposition::family(&families, name).expect("the family is exposed");
+        let family = scraped::family(&families, name).expect("the family is exposed");
         assert_eq!(family.kind, Some(exposition::HISTOGRAM), "{name}");
         let [metric] = family.metric.as_slice() else {
             panic!("{name}: one series, not {}", family.metric.len());
         };
-        assert_eq!(metric.label("application"), Some("main"));
+        assert_eq!(scraped::label(metric, "application"), Some("main"));
         let histogram = metric.histogram.as_ref().expect("a histogram");
-        assert!(histogram.is_native(), "{name}: {histogram:?}");
+        assert!(scraped::is_native(histogram), "{name}: {histogram:?}");
         assert_eq!(histogram.schema, Some(3), "{name}: factor 1.1");
         assert_eq!(histogram.zero_threshold, Some(ZERO_THRESHOLD));
         assert_eq!(histogram.sample_count, Some(2));
-        assert_eq!(histogram.positive_count(), 2);
+        assert_eq!(scraped::positive_count(histogram), 2);
         // The text format cannot carry a native histogram: a text scrape has none of it (D160).
         assert!(!text.contains(name), "{text}");
     }
@@ -218,9 +220,9 @@ fn the_anomaly_score_keeps_coraza_spoa_s_classic_buckets() {
     let (families, text) = exposed(|| {
         metrics::histogram!("foulwaf_inbound_anomaly_score", "application" => "main").record(5.0);
     });
-    let family = exposition::family(&families, "foulwaf_inbound_anomaly_score").expect("exposed");
+    let family = scraped::family(&families, "foulwaf_inbound_anomaly_score").expect("exposed");
     let histogram = family.metric[0].histogram.as_ref().expect("a histogram");
-    assert!(!histogram.is_native(), "{histogram:?}");
+    assert!(!scraped::is_native(histogram), "{histogram:?}");
     assert_eq!(
         histogram.bucket.len(),
         ANOMALY_SCORE_BUCKETS.len() + 1,
@@ -247,6 +249,80 @@ fn metrics_answers_each_exposition_in_its_own_format() {
     assert_eq!(
         scrape.render(Exposition::Protobuf),
         handle.render_protobuf()
+    );
+}
+
+/// D191: a text and a protobuf scrape carry the same rule samples, the protobuf ones as counters; none without
+/// `metrics.rule_profile.prometheus`.
+#[test]
+fn the_rule_metrics_are_alike_in_both_expositions() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let profile = "metrics:\n  bind: 127.0.0.1:9100\n  rule_profile:\n    prometheus: true\n";
+    let path = write_config(&dir, profile, &one_application());
+    let runtime = Runtime::start(ConfigFile::read(&path).expect("valid")).expect("compiles");
+    let request = foulwaf_runtime::Request {
+        application: None,
+        id: "1".to_owned(),
+        connection: foulwaf_runtime::Connection {
+            client_addr: [127, 0, 0, 1].into(),
+        },
+        client_port: 40_000,
+        server: ([127, 0, 0, 1], 80).into(),
+        method: b"GET".to_vec(),
+        uri: b"/?x=bad".to_vec(),
+        proto: b"HTTP/1.1".to_vec(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        body_truncated: None,
+    };
+    let summary = runtime
+        .submit(request)
+        .recv_timeout(Duration::from_secs(10))
+        .expect("answered")
+        .expect("evaluated");
+    assert!(summary.denial.is_some(), "rule 1 ran");
+    let recorder = exporter().expect("a valid exporter").build_recorder();
+    let costs = runtime.rule_costs().expect("the rule profile is on");
+    let scrape = Scrape::new(
+        recorder.handle(),
+        Arc::default(),
+        Some(Arc::new(OnceLock::from(costs))),
+    );
+
+    let text = String::from_utf8(scrape.render(Exposition::Text)).expect("UTF-8");
+    let families = scraped::decode(&scrape.render(Exposition::Protobuf));
+    let text_samples: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("foulwaf_rule_evaluation"))
+        .collect();
+    assert_eq!(
+        scraped::counter_samples(&families, "foulwaf_rule_evaluation"),
+        text_samples
+    );
+    assert!(
+        text_samples
+            .contains(&"foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"1\"} 1"),
+        "{text}"
+    );
+    let seconds =
+        scraped::family(&families, "foulwaf_rule_evaluation_seconds_total").expect("exposed");
+    assert_eq!(seconds.kind, Some(exposition::COUNTER));
+    assert!(
+        seconds.metric[0]
+            .counter
+            .as_ref()
+            .and_then(|counter| counter.value)
+            .is_some_and(|value| value > 0.0),
+        "{seconds:?}"
+    );
+
+    let off = Scrape::new(recorder.handle(), Arc::default(), None);
+    let text = String::from_utf8(off.render(Exposition::Text)).expect("UTF-8");
+    assert!(!text.contains("foulwaf_rule_evaluation"), "{text}");
+    let families = scraped::decode(&off.render(Exposition::Protobuf));
+    assert_eq!(
+        scraped::counter_samples(&families, "foulwaf_rule_evaluation"),
+        Vec::<String>::new()
     );
 }
 

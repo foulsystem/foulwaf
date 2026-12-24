@@ -900,6 +900,22 @@ fn evaluations(costs: &RuleCosts, application: &str) -> Vec<(u32, u64)> {
     evaluations
 }
 
+/// Every rule of every application, those never evaluated included, by id with its evaluations, in the order of
+/// [`RuleCosts::all`].
+fn every(costs: &RuleCosts) -> Vec<(String, Vec<(u32, u64)>)> {
+    costs
+        .all()
+        .into_iter()
+        .map(|(application, costs)| {
+            let costs = costs
+                .iter()
+                .map(|cost| (cost.rule_id, cost.evaluations))
+                .collect();
+            (application.to_string(), costs)
+        })
+        .collect()
+}
+
 #[test]
 fn the_rule_profile_counts_each_rule_over_the_threads_and_starts_again_on_reload() {
     let dir = tempfile::tempdir().unwrap();
@@ -954,19 +970,7 @@ fn the_rule_profile_counts_each_rule_over_the_threads_and_starts_again_on_reload
         [(Some(1), Some(2), Some(5)), (Some(2), Some(1), Some(5))]
     );
     assert_eq!(costs.top_json("other", 10), None);
-    let text = costs.prometheus();
-    assert!(
-        text.contains("# TYPE foulwaf_rule_evaluation_seconds_total counter\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"1\"} 5\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"2\"} 5\n"),
-        "{text}"
-    );
+    assert_eq!(every(&costs), [("main".to_owned(), vec![(2, 5), (1, 5)])]);
 
     // An unchanged reload keeps the counts; a new program starts them again.
     assert!(!runtime.reload().unwrap().changed);
@@ -974,11 +978,7 @@ fn the_rule_profile_counts_each_rule_over_the_threads_and_starts_again_on_reload
     write_profiled_config(&path, true, "SecRuleEngine DetectionOnly");
     assert!(runtime.reload().unwrap().changed);
     assert_eq!(evaluations(&costs, "main"), []);
-    assert!(
-        costs
-            .prometheus()
-            .contains("foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"2\"} 0\n")
-    );
+    assert_eq!(every(&costs), [("main".to_owned(), vec![(2, 0), (1, 0)])]);
     serve(1);
     assert_eq!(evaluations(&costs, "main"), [(1, 1), (2, 1)]);
 
