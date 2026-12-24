@@ -215,7 +215,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the `foulsystem` organisation has one member and the `main` ruleset requires neither an approval nor a code owner's review (D76), so the file enforced nothing. It only made GitHub request the maintainer's review on every pull request someone else opens, Renovate's included. An outside contributor's pull request still notifies the maintainer, who administers and watches the repository.
 - **Revisit when:** a second maintainer, and with it a ruleset that requires a code owner's review.
 
-## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138)
+## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138, D201)
 
 - **Decision:**
   - The shared workflows come from `foulsystem/.github` at `@main`, no longer from `spnngl/.github` (D27's stage 1). `commit-check.yml`, `lint-workflows.yml`, `betterleaks.yml` and `renovate-config.yml` call the reusable workflow of their name; the first, second and fourth were `commit.yml`, `lint.yml` and `renovate.yml`. `.github/zizmor.yml` lets `foulsystem/*` through at a branch ref.
@@ -328,3 +328,10 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** a test can catch a mutant only if it runs the mutated code, so the tests of a package that cannot reach it are time with no possible catch. The engine's tests alone, its Coraza parity tests first, run past the 300-second test timeout under the runner's load, so every mutant of another package that the first pass missed came back as a timeout instead of a missed mutant: on #96's first run (`51414127501`, 2026-12-23), the two missed `foulwaf-runtime` mutants each took 300 seconds and stopped at 639 of 1213 tests, with the engine's parity tests the slowest running. A dev-dependency of a member does not make the code reach that member's dependents, so the closure follows normal and build edges only and adds the dev edges once.
 - **Cost:** one test set for the whole second pass of a shard: the union over its mutants' packages, so a shard mixing an engine mutant and a `foulwaf-crowdsec` one tests both sets for each. A mutant in the engine, or one whose dependents' tests are slow, can still time out: that is D104's and D144's to handle.
 - **Revisit when:** a mutant is caught only by a package outside its dependents (a test that runs a binary or reads files instead of linking the code), or cargo-mutants chooses the tests per mutant from the dependency graph itself.
+
+## D201: An endpoint a registry redirects to at random goes to every job using that registry (amends D94)
+
+- **Decision:** once one run shows a job blocked on a host that a registry or its CDN redirects some downloads to, not every one, the host joins the `allowed-endpoints` of every job that pulls from that registry, not only the job that failed. Docker Hub's `docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443` is so listed in `e2e.yml`, `gungraun.yml`, `haproxy.yml` and `release.yml`'s `release` job, beside `auth.docker.io`, `production.cloudfront.docker.com` and `registry-1.docker.io`. Amends D94, under which a job got an endpoint only after a run of that job showed it blocked.
+- **Because:** Docker Hub sends a blob download to that S3 host instead of its CloudFront host at random: e2e passed with the CloudFront host alone until a run of pull request #104 failed with exit 125 on it (fixed by `cae66e3`). Every other job pulling from Docker Hub fails the same way on some run, a release included, so waiting for each to fail only spreads the same failure over time. The host is the registry's own, already trusted through it.
+- **Cost:** a job may list a host it does not reach on a given run.
+- **Revisit when:** Docker Hub stops redirecting to that host, or the jobs stop pulling from Docker Hub.

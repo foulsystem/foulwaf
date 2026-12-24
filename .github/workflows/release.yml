@@ -40,8 +40,9 @@ jobs:
       debug-info: true
       publish: ${{ github.event_name == 'push' }}
       # Set, it blocks the builds' egress to release-rust.yml's own endpoints and these: Alpine's packages, which the
-      # musl build adds, and Docker Hub, the fallback of the mirrors of the build's Rust image.
-      allowed-endpoints: cdn.alpinelinux.org:443 auth.docker.io:443 production.cloudfront.docker.com:443 registry-1.docker.io:443
+      # musl build adds, and Docker Hub, the fallback of the mirrors of the build's Rust image, with its S3 blob host
+      # (D201).
+      allowed-endpoints: cdn.alpinelinux.org:443 auth.docker.io:443 docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443 production.cloudfront.docker.com:443 registry-1.docker.io:443
 
   image:
     needs: release
