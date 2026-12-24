@@ -1,0 +1,11 @@
+crates/engine/src/state/xml.rs:1169:31: replace && with || in Decoder<'a>::directive_comment
+crates/engine/src/state/xml.rs:1212:34: replace || with && in Decoder<'a>::start_tag
+crates/engine/src/state/xml.rs:1269:17: replace < with <= in Decoder<'a>::read_name
+crates/engine/src/state/xml.rs:1275:21: replace < with <= in Decoder<'a>::read_name
+crates/engine/src/state/xml.rs:933:28: replace match guard frame.is_element() with true in Decoder<'a>::pop_element
+crates/engine/src/state/xml.rs:989:32: replace match guard equal_fold(end.local(self.input), local) with true in Decoder<'a>::auto_close
+crates/engine/src/transform/escape_seq_decode.rs:38:5: replace escape -> usize with 0
+crates/engine/src/transform/escape_seq_decode.rs:38:5: replace escape -> usize with 1
+crates/engine/src/transform/go.rs:32:9: replace Rune::end -> usize with 0
+crates/engine/src/transform/go.rs:32:9: replace Rune::end -> usize with 1
+crates/engine/src/transform/go.rs:77:5: replace decode -> Option<(char, usize)> with Some((Default::default(), 0))

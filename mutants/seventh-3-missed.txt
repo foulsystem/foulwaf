@@ -1,0 +1,73 @@
+crates/engine/src/state/xml.rs:1410:38: replace && with || in Decoder<'a>::check_characters
+crates/engine/src/state/xml.rs:1449:9: delete match arm b"lt" in entity
+crates/engine/src/state/xml.rs:1450:9: delete match arm b"gt" in entity
+crates/engine/src/state/xml.rs:1451:9: delete match arm b"amp" in entity
+crates/engine/src/state/xml.rs:1453:9: delete match arm b"quot" in entity
+crates/engine/src/state/xml.rs:1494:17: replace && with || in in_table
+crates/engine/src/state/xml.rs:1531:17: replace < with <= in proc_inst
+crates/engine/src/transform/base64_decode.rs:31:28: replace | with ^ in base64_decode
+crates/engine/src/transform/cmd_line.rs:81:5: replace needs_transform -> bool with true
+crates/engine/src/transform/css_decode.rs:59:51: replace | with ^ in escape
+crates/engine/src/transform/escape_seq_decode.rs:50:9: delete match arm b'\\' | b'?' | b'\'' | b'"' in escape
+crates/engine/src/transform/escape_seq_decode.rs:62:48: replace | with ^ in escape
+crates/engine/src/transform/go_case.rs:158:22: delete -
+crates/engine/src/transform/go_case.rs:161:22: delete -
+crates/engine/src/transform/go_case.rs:163:22: delete -
+crates/engine/src/transform/go_case.rs:193:22: delete -
+crates/engine/src/transform/go_case.rs:199:22: delete -
+crates/engine/src/transform/go_case.rs:202:22: delete -
+crates/engine/src/transform/go_case.rs:204:22: delete -
+crates/engine/src/transform/go_case.rs:206:22: delete -
+crates/engine/src/transform/go_case.rs:208:22: delete -
+crates/engine/src/transform/go_case.rs:210:22: delete -
+crates/engine/src/transform/go_case.rs:215:22: delete -
+crates/engine/src/transform/go_case.rs:216:22: delete -
+crates/engine/src/transform/go_case.rs:217:22: delete -
+crates/engine/src/transform/go_case.rs:218:22: delete -
+crates/engine/src/transform/go_case.rs:220:22: delete -
+crates/engine/src/transform/go_case.rs:228:22: delete -
+crates/engine/src/transform/go_case.rs:230:22: delete -
+crates/engine/src/transform/go_case.rs:232:22: delete -
+crates/engine/src/transform/go_case.rs:235:22: delete -
+crates/engine/src/transform/go_case.rs:236:22: delete -
+crates/engine/src/transform/go_case.rs:237:22: delete -
+crates/engine/src/transform/go_case.rs:240:22: delete -
+crates/engine/src/transform/go_case.rs:241:22: delete -
+crates/engine/src/transform/go_case.rs:243:22: delete -
+crates/engine/src/transform/go_case.rs:244:22: delete -
+crates/engine/src/transform/go_case.rs:247:22: delete -
+crates/engine/src/transform/go_case.rs:248:22: delete -
+crates/engine/src/transform/go_case.rs:249:22: delete -
+crates/engine/src/transform/go_case.rs:251:22: delete -
+crates/engine/src/transform/go_case.rs:252:22: delete -
+crates/engine/src/transform/go_case.rs:253:22: delete -
+crates/engine/src/transform/go_case.rs:254:22: delete -
+crates/engine/src/transform/go_case.rs:256:22: delete -
+crates/engine/src/transform/go_case.rs:25:22: delete -
+crates/engine/src/transform/go_case.rs:267:22: delete -
+crates/engine/src/transform/go_case.rs:268:22: delete -
+crates/engine/src/transform/go_case.rs:269:22: delete -
+crates/engine/src/transform/go_case.rs:273:22: delete -
+crates/engine/src/transform/go_case.rs:274:22: delete -
+crates/engine/src/transform/go_case.rs:275:22: delete -
+crates/engine/src/transform/go_case.rs:276:22: delete -
+crates/engine/src/transform/go_case.rs:279:22: delete -
+crates/engine/src/transform/go_case.rs:291:22: delete -
+crates/engine/src/transform/go_case.rs:294:22: delete -
+crates/engine/src/transform/go_case.rs:298:22: delete -
+crates/engine/src/transform/go_case.rs:299:22: delete -
+crates/engine/src/transform/go_case.rs:300:22: delete -
+crates/engine/src/transform/go_case.rs:301:22: delete -
+crates/engine/src/transform/go_case.rs:302:22: delete -
+crates/engine/src/transform/go_case.rs:303:22: delete -
+crates/engine/src/transform/go_case.rs:304:22: delete -
+crates/engine/src/transform/go_case.rs:305:22: delete -
+crates/engine/src/transform/go_case.rs:308:22: delete -
+crates/engine/src/transform/go_case.rs:309:22: delete -
+crates/engine/src/transform/go_case.rs:310:22: delete -
+crates/engine/src/transform/go_case.rs:79:22: delete -
+crates/engine/src/transform/go_case.rs:80:22: delete -
+crates/engine/src/transform/go_case.rs:82:22: delete -
+crates/engine/src/transform/go_case.rs:86:22: delete -
+crates/engine/src/transform/go_case.rs:90:22: delete -
+crates/engine/src/transform/normalise_path.rs:45:33: replace match guard data.get(len) == Some(&b'/') with true in with_slash
