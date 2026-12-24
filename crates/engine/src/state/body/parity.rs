@@ -293,8 +293,10 @@ struct Ours {
 
 /// Runs `case` through a [`Transaction`] of a program with the limit and the action of the case, as the integration
 /// would: the headers, each chunk, then phase 2. A chunk that is refused ends the writes, as the oracle's do. For a
-/// case that [`Case::kept`], the one chunk is the prefix, and the call that reports the whole length follows it.
-fn ours(case: &Case) -> Ours {
+/// case that [`Case::kept`], the one chunk is the prefix, and the call that reports the whole length follows it. Each
+/// program is compiled once and kept in `programs` under its directives: the cases share a few, and a compile per case
+/// outlasted the test's timeout under coverage once `@rx` built its twins (D148).
+fn ours(case: &Case, programs: &mut BTreeMap<String, Program>) -> Ours {
     let limit = case.limit.map_or_else(String::new, |limit| {
         format!("SecRequestBodyLimit {limit}\n")
     });
@@ -316,11 +318,13 @@ fn ours(case: &Case) -> Ours {
     let text = format!(
         "SecRuleEngine On\nSecRequestBodyAccess On\n{limit}SecRequestBodyLimitAction {action}\n{arguments}{depth}{mode}{RULES}"
     );
-    let sources = [Source {
-        name: "body.conf",
-        text: text.as_bytes(),
-    }];
-    let program = Program::compile(&sources, &NoFiles).expect("the directives compile");
+    let program = programs.entry(text).or_insert_with_key(|text| {
+        let sources = [Source {
+            name: "body.conf",
+            text: text.as_bytes(),
+        }];
+        Program::compile(&sources, &NoFiles).expect("the directives compile")
+    });
     let mut transaction = program.transaction(
         Connection {
             client_addr: "192.0.2.1".parse().expect("an address"),
@@ -434,8 +438,12 @@ fn processor_error_derives(theirs: &BodyOutcome, processor: &str) -> bool {
 }
 
 /// The differences between this engine and the oracle on `case`; empty when there are none.
-fn differences(case: &Case, theirs: &BodyOutcome) -> Vec<String> {
-    let ours = ours(case);
+fn differences(
+    case: &Case,
+    theirs: &BodyOutcome,
+    programs: &mut BTreeMap<String, Program>,
+) -> Vec<String> {
+    let ours = ours(case, programs);
     let mut found = Vec::new();
     let mut check = |what: &str, same: bool, ours: String, theirs: String| {
         if !same {
@@ -624,6 +632,7 @@ fn compare(cases: impl IntoIterator<Item = Case>) -> usize {
     let Some(mut oracle) = shared() else {
         return 0;
     };
+    let mut programs = BTreeMap::new();
     let mut count = 0;
     for case in cases {
         let theirs = match oracle.body(&case.to_request()) {
@@ -633,7 +642,7 @@ fn compare(cases: impl IntoIterator<Item = Case>) -> usize {
             }
             Err(error) => panic!("oracle body on {:?}: {error}", case.body),
         };
-        let found = differences(&case, &theirs);
+        let found = differences(&case, &theirs, &mut programs);
         assert!(
             found.is_empty(),
             "body {:?} with headers {:?}, limit {:?} {:?}, split {:?}, kept {:?}, detection only {}:\n{}",
