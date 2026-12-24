@@ -474,48 +474,14 @@ fn wildcard(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Write};
-    use std::sync::Mutex;
-
-    use tracing_subscriber::fmt::MakeWriter;
-
     use super::*;
-
-    /// What the tracing events of a test wrote, one line each.
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .expect("not poisoned")
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl MakeWriter<'_> for Log {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self {
-            self.clone()
-        }
-    }
+    use crate::testlog::capture;
 
     /// The text `warning.log()` writes.
     fn logged(warning: &Warning) -> String {
-        let log = Log::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(log.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, || warning.log());
-        String::from_utf8_lossy(&log.0.lock().expect("not poisoned")).into_owned()
+        let (log, _guard) = capture();
+        warning.log();
+        log.text()
     }
 
     #[test]

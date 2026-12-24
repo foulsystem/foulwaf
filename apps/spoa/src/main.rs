@@ -13,9 +13,9 @@ mod cli;
 mod exposition;
 mod logging;
 mod otlp;
-// The library's log capture, compiled again: the library's own is private to it.
+// The runtime's log capture, compiled here: it is private to the runtime's tests.
 #[cfg(test)]
-#[path = "testlog.rs"]
+#[path = "../../../crates/runtime/src/testlog.rs"]
 mod testlog;
 
 /// The allocator of the musl release build (D47); other targets keep the system one.
