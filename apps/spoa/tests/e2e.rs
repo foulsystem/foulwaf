@@ -55,8 +55,8 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_foulwaf-spoa"))
 }
 
-/// A loopback port nobody listens on, for the config. Another process could take it before the agent does; the
-/// window is as short as asking the kernel allows.
+/// A loopback port nobody listens on, for the config. Another process can take it before the agent binds it, as
+/// another test's `free_addr` can return it once it is released: [`Agent::start`] then starts again on other ports.
 fn free_addr() -> SocketAddr {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
@@ -226,8 +226,24 @@ struct Agent {
 }
 
 impl Agent {
-    /// Starts it on free ports with `log` (lines of config) and `rule`, and returns once `/readyz` says 200.
+    /// Starts it on free ports with `log` (lines of config) and `rule`, and returns once `/readyz` says 200. An agent
+    /// that exits because one of its ports was taken is started again on others, up to `ATTEMPTS` times.
     fn start(log: &str, rule: &str) -> Self {
+        const ATTEMPTS: usize = 5;
+        let mut attempt = 1;
+        loop {
+            match Self::try_start(log, rule) {
+                Ok(agent) => return agent,
+                Err(stderr) if attempt < ATTEMPTS && stderr.contains("Address already in use") => {
+                    attempt += 1;
+                }
+                Err(stderr) => panic!("the agent exited early:\n{stderr}"),
+            }
+        }
+    }
+
+    /// Starts it on free ports, and returns once `/readyz` says 200, or with its stderr once it has exited.
+    fn try_start(log: &str, rule: &str) -> Result<Self, String> {
         let dir = tempfile::tempdir().expect("a directory");
         let (bind, metrics) = (free_addr(), free_addr());
         let config = config_in(&dir, &agent_config(bind, metrics, log, rule));
@@ -245,16 +261,21 @@ impl Agent {
             bind,
             metrics,
         };
-        eventually("/readyz to say 200", || {
-            let exited = agent.child.try_wait().expect("polls the child");
-            assert!(
-                exited.is_none(),
-                "the agent exited early with {exited:?}:\n{}",
-                agent.stderr()
-            );
-            (get(agent.metrics, "/readyz").map(|(status, _)| status) == Some(200)).then_some(())
+        // A 200 can come from another test's agent that took the metrics port, while this one is exiting: the agent is
+        // ready only once its SPOE port is taken too, which it binds after its metrics port.
+        let ready = eventually("/readyz to say 200", || {
+            if agent.child.try_wait().expect("polls the child").is_some() {
+                return Some(false);
+            }
+            (get(agent.metrics, "/readyz").map(|(status, _)| status) == Some(200)
+                && TcpListener::bind(agent.bind).is_err())
+            .then_some(true)
         });
-        agent
+        if ready {
+            Ok(agent)
+        } else {
+            Err(agent.stderr())
+        }
     }
 
     fn stderr(&self) -> String {
