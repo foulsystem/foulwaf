@@ -48,4 +48,4 @@ jobs:
       - run: just haproxy-check
         env:
           # renovate: datasource=docker depName=haproxy
-          HAPROXY_VERSION: "3.2.29@sha256:7ca1206ab426e3da79398784ed520cf498da336778f7e35d29ec9cc706ee36af"
+          HAPROXY_VERSION: "3.2.29@sha256:c7c13243c8cc6793365e823506234e8d03857faa12eef4bedc1ae0cfc0da81a8"
