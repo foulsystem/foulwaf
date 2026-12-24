@@ -42,8 +42,10 @@ oneshot.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 
-# D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator.
+# D47: mimalloc on the musl builds only; the host and tool builds keep the system allocator. D202: its option API,
+# through `libmimalloc-sys`, the crate `mimalloc` builds on.
 [target.'cfg(target_env = "musl")'.dependencies]
+libmimalloc-sys.workspace = true
 mimalloc.workspace = true
 
 # D47: the prctl that turns transparent huge pages off. D163: the process metrics.

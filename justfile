@@ -151,7 +151,8 @@ musl-build target: (musl target "build")
 # foulwaf-registry and foulwaf-musl-<arch> keep the registry and the build. The recipe fails unless the binary is
 # static-pie, has no INTERP and no NEEDED entry, uses mimalloc (D47), carries no path of the build machine, and runs.
 # `cargo auditable` embeds the dependency list the release's SBOMs are read from (D138); the volume keeps the tool,
-# under /target/tools. `mode` `build` skips the tests, for `just e2e` and `just musl-build`. The `profiling` profile
+# under /target/tools. `mode` `build` skips the tests and the lint of foulwaf-spoa, for `just e2e` and
+# `just musl-build`. The `profiling` profile
 # builds it with its line tables, which go to foulwaf-spoa.debug, the debug info the release publishes beside the
 # stripped binary, both with the same GNU build ID (D195).
 # Build the binary into target/musl/<target>/foulwaf-spoa: just musl aarch64-unknown-linux-musl
@@ -178,7 +179,12 @@ musl target mode="test":
             # `git` call in the container (the CRS pin test) fails with "detected dubious ownership". From `/`: in a
             # worktree, whose `.git` points outside the mount, git run in `/src` fails before it reads the option.
             git -C / config --global --add safe.directory "*"
-            if [ "$MODE" = test ]; then cargo test --workspace --locked; fi
+            if [ "$MODE" = test ]; then
+                cargo test --workspace --locked
+                # The musl-only code of the agent (D202) is not built on the host, where `just clippy` runs.
+                rustup --quiet component add clippy
+                cargo clippy -p foulwaf-spoa --all-targets --locked -- -D warnings
+            fi
             cargo install --locked --quiet --root /target/tools "cargo-auditable@$CARGO_AUDITABLE"
             PATH="/target/tools/bin:$PATH" cargo auditable build --profile profiling --locked -p foulwaf-spoa
             bin=/out/foulwaf-spoa

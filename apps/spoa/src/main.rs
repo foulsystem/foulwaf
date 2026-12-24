@@ -11,6 +11,9 @@ mod app;
 mod cli;
 mod logging;
 mod otlp;
+// With the allocator whose option it sets (D202).
+#[cfg(target_env = "musl")]
+mod purge;
 #[cfg(test)]
 mod scraped;
 // The runtime's log capture, compiled here: it is private to the runtime's tests.
@@ -36,6 +39,17 @@ fn huge_pages_off(mut vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_env = "musl")]
+    #[expect(
+        unsafe_code,
+        reason = "the one call of `purge_at_once`, whose contract is below (D202)"
+    )]
+    {
+        // SAFETY: this is the first statement of `main`. The process has one thread: the runtime of the OS has none,
+        // no other constructor of the binary starts one, and the agent's threads (tokio, the evaluation pool, the
+        // logs) start after the command line is parsed.
+        unsafe { purge::purge_at_once() };
+    }
     #[cfg(target_os = "linux")]
     huge_pages_off(std::env::vars_os());
     match cli::parse(std::env::args_os().skip(1)) {
