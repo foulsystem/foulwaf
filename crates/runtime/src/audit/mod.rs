@@ -123,6 +123,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::testlog::capture;
 
     /// A sink that holds every write until released, then keeps the bytes.
     #[derive(Clone)]
@@ -270,34 +271,14 @@ mod tests {
                 Ok(())
             }
         }
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::clone(&log);
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || Captured(Arc::clone(&writer)))
-            .with_ansi(false)
-            .finish();
         let (sender, receiver) = mpsc::sync_channel(lines.len());
         for line in lines {
             sender.send(line.to_vec()).unwrap();
         }
         drop(sender);
-        tracing::subscriber::with_default(subscriber, || {
-            write_lines(&receiver, Box::new(Flaky(failures)), &Counters::default());
-        });
-        String::from_utf8(log.lock().unwrap().clone()).unwrap()
-    }
-
-    /// A tracing writer into a shared buffer.
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Captured {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+        let (log, _guard) = capture();
+        write_lines(&receiver, Box::new(Flaky(failures)), &Counters::default());
+        log.text()
     }
 
     /// The first failure and the first success after it are logged once each, not every line (D71).

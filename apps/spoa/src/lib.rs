@@ -13,5 +13,7 @@ pub mod ops;
 #[cfg(test)]
 mod spec;
 pub mod telemetry;
+// The runtime's log capture, compiled here: it is private to the runtime's tests.
 #[cfg(test)]
+#[path = "../../../crates/runtime/src/testlog.rs"]
 mod testlog;
