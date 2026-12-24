@@ -2,5 +2,5 @@
 # Stable is pinned because a new stable brings new clippy lints; Renovate bumps it. `rust-version` in Cargo.toml
 # follows it (D39).
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["clippy", "llvm-tools", "rustfmt"]
