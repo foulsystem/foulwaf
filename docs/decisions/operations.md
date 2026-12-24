@@ -202,7 +202,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
 - **Revisit when:** a check needs the remote lists.
 
-## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143, D190)
+## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143, D190, D206)
 
 - **Decision:** an evaluation stops at a deadline.
   - **Settings:** `evaluation_timeout` (default 50 ms) and `on_timeout` (`error`, the default, `pass` or `deny`), at the top level of the config and overridden per application. `queue_timeout` keeps its meaning, the wait before evaluation (D40); the two are separate budgets, and their defaults, 50 ms each, sum to 100 ms, within the 200 ms of D37's `timeout processing`.
@@ -462,3 +462,28 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 
   The blocks and bytes are the same from one run to the next; the Ir vary by about 0.2 %, the threads' timing. The JSON row is the engine's: its body parser allocates 1,700 blocks, and the 16 KB copy of the body is D7's. The first request of a row registers each series, which `main` does as well, so the rows say less of one request's saving than of what is left: a plain GET with nothing to audit gains little, and the rows that write a line gain 19 blocks and 2,624 bytes. The audit's third prototype, all headers in one buffer, is out of scope: it changes the public `Request::headers`. CI time: one more bench built and run for each tree, about 37 s on a laptop in a container, cold (26 s of build, 10 s of run).
 - **Revisit when:** an idle timeout is set on counters or histograms, the recorder can change while the agent runs, or `Request::headers` changes type.
+
+## D206: The queue timeout, `timeout processing` and the paranoia level 4 profile's timeouts (amends D37, D85, D108, D139)
+
+- **Decision:**
+  - **Defaults:** `queue_timeout` is 200 ms, not 50 ms; `evaluation_timeout` stays 50 ms. Their sum, 250 ms, replaces the 100 ms of D85.
+  - **`timeout processing`:** the reference HAProxy config (`apps/spoa/haproxy/spoe.cfg`) sets 500 ms, not the 200 ms of D37 and D108. It must stay above `queue_timeout` plus the longest `evaluation_timeout`, so that the agent answers `error` with its cause (2002, 2005) before HAProxy gives up with `waf_error=1`. A test in `apps/spoa/src/agent/tests.rs` checks that order, strictly, for the defaults and for the profile below.
+  - **The paranoia level 4 profile** (`e2e/foulwaf.yaml`, which the reference config serves in the e2e) sets `evaluation_timeout: 300ms` and `queue_timeout: 150ms`: 450 ms, 50 ms under the 500. `crates/runtime/tests/crs.rs` lifts both deadlines, as it did the evaluation's.
+  - **Sizing:** the rule for `workers` and `queue_timeout` on body-heavy traffic is in `apps/spoa/foulwaf.example.yaml`.
+- **Because:**
+  - **The queue:** a burst of large bodies waits for a worker, not for the rules: the last of `n` bodies on `w` workers waits about `(n - w) * t / w`, `t` being one evaluation. 16 JSON bodies of 14 KB at once on 2 workers, at paranoia level 4 where `t` is 16 ms, wait about 112 ms, past 50 ms: the job is dropped (error 2002) and HAProxy answers 504.
+  - **The evaluation:** at level 4 such a body takes 15 to 50 ms, and on a busy host up to 270 ms, so the 50 ms default expires on a few percent of them (2005). 300 ms is the smallest round value above the slowest of the 12,000 evaluations measured at 2 connections.
+  - **500 ms, not more:** the profile's 450 ms fits it, and an agent that hangs holds each request for `timeout processing` before the 504. The profile takes a 150 ms queue, not the 200 ms default, to stay under it.
+- **Measured:** PL4 profile behind the reference HAProxy config, image v0.4.0 with the timeouts set by config, 10 workers on a 10-CPU Docker VM, `ab` sending a JSON body of 14 KB or 2,000 form arguments, on a host shared with other jobs.
+  - **Evaluation time, 2 connections, 50 ms timeouts:** one batch ran at host load averages of 12 to 79: 12,000 evaluations, 5.1% over 50 ms, 0.7% over 100, 6 over 200, 1 over 250, none over 300, the slowest 271 ms. Another ran at 7 to 24: 9,000 evaluations, p99 21 to 33 ms, 10 over 50 ms, 3 over 100, the slowest 105 ms.
+  - **16 connections:** the workers and `ab` share the CPUs. p99 is 55 to 97 ms and the slowest 169 ms at the lower load, 79 to 327 ms and 1.1 s at the higher. No timeout fixes that.
+  - **Before (queue 50, evaluation 50, processing 200), lower load:** 6 failures of 9,000 requests at 2 connections; 65 to 361 of each 2,000 (3 to 18%) at 16 connections; all 2005, answered 504.
+  - **After (queue 200, evaluation 300, processing 1 s):** none of 21,000 requests failed. The queue wait peaked at 68 ms.
+  - **As shipped (queue 150, evaluation 300, processing 500):** 3 of 21,000 requests failed, all 2005: evaluations of 352 and 381 ms, in runs where the host was busy (the throughput of one of them a third under its siblings'). Of 21,000 evaluations 6 passed 250 ms; the queue wait peaked at 76 ms. The e2e's own tests send one request at a time, so their queue wait is nil.
+  - **2 workers, 16 connections, 2,000 JSON bodies, back to back, evaluation p50 16 ms in all four runs:** before, 1,053 and 1,124 requests answered 2002 (queue wait capped at 50 ms); after (queue 200, evaluation 300, processing 500), 10 and 0, with a queue wait p50 112 and 115 ms, p99 193 and 139 ms, the longest 200 and 151 ms. Two workers are at the limit of a 200 ms queue for this burst; that deployment needs more workers or a longer `queue_timeout`, and a `timeout processing` above it.
+- **Cost:**
+  - **Under overload:** a request waits up to 200 ms, not 50, before it is refused or evaluated, and a hung agent holds each request up to 500 ms, not 200, before the 504. A heavy request holds a worker up to 300 ms, not 50, in the profile.
+  - **D139's detect mode breaks silently:** its `timeout processing 100ms` is under the new 250 ms. A job that waited 100 to 200 ms is evaluated after HAProxy gave up and passed the request: it wastes a worker, which D40's dropping of expired jobs exists to avoid, and it is not counted as `outcome="expired"`. A deployment whose `timeout processing` is under 250 ms must set `queue_timeout` to fit: 50 ms for D139's (50 + 50 = 100 ms). `docs/research/rollout-detect.md` says so.
+  - **The drain (D106)** grows from 350 to 500 ms by default, and to 700 ms in the profile (150 + 300 + 250).
+  - **Remaining failures:** on a busy host an evaluation past 300 ms still answers 2005, and a wait past the queue timeout 2002.
+- **Revisit when:** a deployment at level 4 shows 2002 or 2005 at these values, or HAProxy's `timeout processing` is made per application.

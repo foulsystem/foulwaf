@@ -82,7 +82,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** a second crate, and an engine API kept stable across integrations.
 - **Revisit when:** the second integration lands: check that the runtime fits it unchanged.
 
-## D37: Fail closed on an agent error (amended by D108)
+## D37: Fail closed on an agent error (amended by D108, D206)
 
 - **Decision:** the SPOE config sets `option set-on-error error`, denies with 504 unless `txn.coraza.rules_hit` is set, and sets `timeout processing 200ms`, for every request; n42-gateway's template denies on `txn.coraza.error` greater than 0 instead. HAProxy then rejects the request when the agent errors, times out, is unreachable, the message is too big, ignores the message, or the variable prefix is not the agent's. Through n42-gateway, this needs the `modsecurity-on-error` key set to `deny` (D20) and `modsecurity-timeout-processing: 200ms`; the template's deny-mode 504 rule on `txn.coraza.error` already exists, and its detect mode keeps HAProxy's default, fail open (D19). Whether a verdict is enforced is not HAProxy's to say (D108).
 - **Because:** a WAF that enforces but lets every request through when it is down or overloaded protects nothing at the moments that matter. The runtime's bounded queue fails fast with `error` set (D29), so overload turns into a quick reject rather than a timeout. The agent sets `rules_hit` on every verdict, a pass included (D101; coraza-spoa does too, `381ab07:internal/application.go:203`, `:704`: a deferred call, so on a pass and on an interruption alike), and sets only `error` for a failure, so a request without it was not answered. A rule on `error` alone misses an ignored message and a variable prefix that is not the agent's, which `set-on-error` does not report: such a request passes unevaluated (measured, D108).
@@ -256,7 +256,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** a NOTIFY that is on the wire when a connection's AGENT-DISCONNECT leaves, or that HAProxy sends after the connection chose to disconnect, is lost: HAProxy fails that stream. On a busy connection the drain loses at most the NOTIFYs of one round trip, not those of the 20 slots. The drain's budget is not configurable. A stalled handshake, or a HAProxy that never closes after the goodbye, delays the exit to the budget; a socket lingers until HAProxy closes. A second signal drops the audit lines the runtime had not yet written. The ops server is HTTP over a plain socket only, bounded as above; its accept-error path has no test, since a test cannot make `accept` fail. The lock gains 12 crates, `atomic-waker`, `fnv`, `futures-channel`, `h2`, `http`, `http-body`, `http-body-util`, `httparse`, `hyper`, `hyper-util`, `try-lock` and `want`, and loses `tiny_http` and its two (`ascii`, `chunked_transfer`), 9 net, all to vet; `deny.toml` skips the second `windows-link`, which `loom` pulls in without ever building it.
 - **Revisit when:** a Unix socket is needed (D14), the endpoints need TLS or authentication, the drain budget needs a key, or requests lost at the drain are observed.
 
-## D108: The reference HAProxy config: one file pair, fail closed, one deny per status (amends D15, D18, D37, D42, D85, D100; amended by D110)
+## D108: The reference HAProxy config: one file pair, fail closed, one deny per status (amends D15, D18, D37, D42, D85, D100; amended by D110, D206)
 
 - **Decision:** `apps/spoa/haproxy/haproxy.cfg` and `spoe.cfg` are the reference config of HAProxy 3.2 and later (D16), and the e2e target of D23 starts from them. One config serves every application of an agent.
   - **Mode:** it is not in HAProxy. Whether a verdict is enforced is the application's `SecRuleEngine` (`On` or `DetectionOnly`, D30, D77): the agent answers `deny` only for an enforcing application, so the config always applies `txn.coraza.action`.
@@ -306,7 +306,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   `just e2e` (D109): 5,141 pass, 0 fail, 35 ignored, `920100-3` among the passes; with `ignore` emptied, exactly the 35 listed fail.
 - **Revisit when:** HAProxy gains a fetch or converter that falls back to another, a supported HAProxy forwards an `OPTIONS` target in another form, or D19's A/B needs the target coraza-spoa sees.
 
-## D139: Roll out in detect mode on production's n42-gateway v0.16.4, beside CrowdSec AppSec (supersedes D19; amends D20)
+## D139: Roll out in detect mode on production's n42-gateway v0.16.4, beside CrowdSec AppSec (supersedes D19; amends D20; amended by D206)
 
 - **Decision:** the first rollout keeps production's controller, n42-gateway v0.16.4, and moves its external HAProxy container from 2.8 to 3.2. Then:
   - foulwaf runs as a native sidecar of the HAProxy pod, beside the CrowdSec bouncer, on `127.0.0.1`;

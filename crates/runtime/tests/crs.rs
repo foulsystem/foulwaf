@@ -319,11 +319,19 @@ fn logged_rule_ids(line: &serde_json::Value) -> BTreeSet<u64> {
 }
 
 /// The agent's config of the HTTP check, `e2e/foulwaf.yaml`, its audit lines going to `sink`. Its deadlines are
-/// lifted, so that a slow run (`just valgrind`) times out no evaluation.
+/// lifted, so that a slow run (`just valgrind`) times out no evaluation: the file's own `queue_timeout` and
+/// `evaluation_timeout` (D206) give way to the lifted ones.
 fn start_e2e(sink: &Sink) -> Runtime {
     let path = format!("{E2E}/foulwaf.yaml");
     let text = std::fs::read_to_string(&path).expect("e2e/foulwaf.yaml is read");
-    let lifted = format!("queue_timeout: 10m\nevaluation_timeout: 10m\n{text}");
+    let own: String = text
+        .lines()
+        .filter(|line| {
+            !line.starts_with("queue_timeout:") && !line.starts_with("evaluation_timeout:")
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let lifted = format!("queue_timeout: 10m\nevaluation_timeout: 10m\n{own}");
     let file = ConfigFile::from_bytes(path.into(), lifted.into_bytes())
         .expect("e2e/foulwaf.yaml is valid");
     Runtime::start_with_audit_sink(file, Box::new(sink.clone())).expect("e2e/foulwaf.yaml compiles")

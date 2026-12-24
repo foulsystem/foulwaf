@@ -8,6 +8,12 @@ bind: 0.0.0.0:9000
 # go-ftw reads the rule ids of its stages from these lines (`ftw.yml`, `custom_log_id_regex`).
 audit_log: /logs/audit.log
 
+# CRS at paranoia level 4 evaluates a large body in 15 to 50 ms and, on a busy host, in up to 270 ms, so the default
+# 50 ms `evaluation_timeout` expires on some of them (D206). The reference HAProxy config waits 500 ms for an answer
+# (`apps/spoa/haproxy/spoe.cfg`), so this profile's two timeouts must sum to less: 150 + 300 = 450 ms.
+queue_timeout: 150ms
+evaluation_timeout: 300ms
+
 default_application: main
 applications:
   - name: main
