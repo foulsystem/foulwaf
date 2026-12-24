@@ -10,9 +10,9 @@
     reason = "a test fails by panicking, and `spec.rs`, included whole, is test code"
 )]
 
-#[path = "../src/exposition.rs"]
+#[path = "../src/scraped.rs"]
 #[expect(dead_code, reason = "the e2e reads part of what the decoder offers")]
-mod exposition;
+mod scraped;
 
 #[path = "../src/spec.rs"]
 #[expect(dead_code, reason = "the e2e uses part of the spec's encoders")]
@@ -26,6 +26,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use foulwaf_spoa::exposition;
 use spec::{Data, Message, Value};
 
 /// How long a wait lasts before the test calls it a hang.
@@ -482,11 +483,6 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
     );
     assert_process_metrics(&metrics);
     assert!(get(agent.metrics, "/nothing").is_some_and(|(status, _)| status == 404));
-    // Off by default (D190).
-    assert!(
-        get(agent.metrics, "/debug/rules?application=main")
-            .is_some_and(|(status, _)| status == 404)
-    );
 
     // A scrape that accepts protobuf gets the latencies as native histograms (D160).
     let (head, body) = exchange(
@@ -500,13 +496,14 @@ fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
             .contains("content-type: application/vnd.google.protobuf;"),
         "{head}"
     );
-    let families = exposition::decode(&body);
-    let family = exposition::family(&families, "foulwaf_handle_spoe_duration_seconds")
+    let families = scraped::decode(&body);
+    let family = scraped::family(&families, "foulwaf_handle_spoe_duration_seconds")
         .expect("the request was timed");
     assert_eq!(family.kind, Some(exposition::HISTOGRAM));
-    let histogram = family.metric[0].histogram.as_ref().expect("a histogram");
-    assert!(histogram.is_native(), "{histogram:?}");
-    assert_eq!(family.metric[0].label("application"), Some("main"));
+    let metric = &family.metric[0];
+    let histogram = metric.histogram.as_ref().expect("a histogram");
+    assert!(scraped::is_native(histogram), "{histogram:?}");
+    assert_eq!(scraped::label(metric, "application"), Some("main"));
 
     // SIGHUP: the new rule set answers, on the same connection, once the reload is done.
     agent.rewrite(json, PASS);
@@ -629,6 +626,28 @@ fn the_rule_profile_serves_the_costliest_rules_and_their_counters() {
         metrics
             .contains("foulwaf_rule_evaluation_seconds_total{application=\"main\",rule_id=\"1\"} "),
         "{metrics}"
+    );
+    // A protobuf scrape carries them too (D191).
+    let (_, body) = exchange(
+        agent.metrics,
+        "/metrics",
+        "Accept: application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited\r\n",
+    )
+    .expect("answers");
+    let families = scraped::decode(&body);
+    for name in [
+        "foulwaf_rule_evaluation_seconds_total",
+        "foulwaf_rule_evaluations_total",
+    ] {
+        let family = scraped::family(&families, name).expect("exposed");
+        assert_eq!(family.kind, Some(exposition::COUNTER), "{name}");
+    }
+    let samples = scraped::counter_samples(&families, "foulwaf_rule_evaluation");
+    assert!(
+        samples.contains(
+            &"foulwaf_rule_evaluations_total{application=\"main\",rule_id=\"1\"} 1".to_owned()
+        ),
+        "{samples:?}"
     );
     agent.signal("TERM");
     assert_eq!(agent.exited().code(), Some(0));

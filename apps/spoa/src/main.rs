@@ -9,10 +9,10 @@ use crate::cli::Command;
 
 mod app;
 mod cli;
-#[cfg(test)]
-mod exposition;
 mod logging;
 mod otlp;
+#[cfg(test)]
+mod scraped;
 // The runtime's log capture, compiled here: it is private to the runtime's tests.
 #[cfg(test)]
 #[path = "../../../crates/runtime/src/testlog.rs"]

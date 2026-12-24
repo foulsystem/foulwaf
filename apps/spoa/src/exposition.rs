@@ -1,121 +1,220 @@
-//! The Prometheus protobuf exposition, decoded for the tests (D160): the fields of `io.prometheus.client` they read,
-//! by the numbers of `client_model` `v0.6.3:io/prometheus/client/metrics.proto:22-155`. Test code, compiled into the
-//! binary's tests and `tests/e2e.rs` by path.
+//! The Prometheus exposition of what the exporter does not record: the rule metrics (D190), in the text and the
+//! protobuf expositions alike (D191).
+//!
+//! The messages are those of `io.prometheus.client`, by the numbers of `client_model`
+//! `v0.6.3:io/prometheus/client/metrics.proto:22-156`, with the fields foulwaf writes and those its tests read of the
+//! exporter's scrapes (D160).
 
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use foulwaf_engine::RuleCost;
 use prost::Message;
 
+/// `MetricType.COUNTER` (`metrics.proto:29`).
+pub const COUNTER: i32 = 0;
 /// `MetricType.HISTOGRAM` (`metrics.proto:37`).
-pub(crate) const HISTOGRAM: i32 = 4;
+pub const HISTOGRAM: i32 = 4;
 
 /// `MetricFamily` (`metrics.proto:150-156`).
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Family {
+pub struct Family {
+    /// `name`.
     #[prost(string, optional, tag = "1")]
-    pub(crate) name: Option<String>,
+    pub name: Option<String>,
+    /// `help`.
+    #[prost(string, optional, tag = "2")]
+    pub help: Option<String>,
+    /// `type`, a `MetricType`.
     #[prost(int32, optional, tag = "3")]
-    pub(crate) kind: Option<i32>,
+    pub kind: Option<i32>,
+    /// `metric`.
     #[prost(message, repeated, tag = "4")]
-    pub(crate) metric: Vec<Metric>,
+    pub metric: Vec<Metric>,
 }
 
 /// `Metric` (`metrics.proto:140-148`).
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Metric {
+pub struct Metric {
+    /// `label`.
     #[prost(message, repeated, tag = "1")]
-    pub(crate) label: Vec<Label>,
+    pub label: Vec<Label>,
+    /// `counter`.
+    #[prost(message, optional, tag = "3")]
+    pub counter: Option<Counter>,
+    /// `histogram`.
     #[prost(message, optional, tag = "7")]
-    pub(crate) histogram: Option<Histogram>,
+    pub histogram: Option<Histogram>,
 }
 
 /// `LabelPair` (`metrics.proto:22-25`).
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Label {
+pub struct Label {
+    /// `name`.
     #[prost(string, optional, tag = "1")]
-    pub(crate) name: Option<String>,
+    pub name: Option<String>,
+    /// `value`.
     #[prost(string, optional, tag = "2")]
-    pub(crate) value: Option<String>,
+    pub value: Option<String>,
+}
+
+/// `Counter` (`metrics.proto:46-51`): the value.
+#[derive(Clone, PartialEq, Message)]
+pub struct Counter {
+    /// `value`.
+    #[prost(double, optional, tag = "1")]
+    pub value: Option<f64>,
 }
 
 /// `Histogram` (`metrics.proto:70-114`): the count, the classic buckets and the native fields.
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Histogram {
+pub struct Histogram {
+    /// `sample_count`.
     #[prost(uint64, optional, tag = "1")]
-    pub(crate) sample_count: Option<u64>,
+    pub sample_count: Option<u64>,
+    /// `bucket`, the classic buckets.
     #[prost(message, repeated, tag = "3")]
-    pub(crate) bucket: Vec<Bucket>,
+    pub bucket: Vec<Bucket>,
+    /// `schema`.
     #[prost(sint32, optional, tag = "5")]
-    pub(crate) schema: Option<i32>,
+    pub schema: Option<i32>,
+    /// `zero_threshold`.
     #[prost(double, optional, tag = "6")]
-    pub(crate) zero_threshold: Option<f64>,
+    pub zero_threshold: Option<f64>,
+    /// `positive_span`.
     #[prost(message, repeated, tag = "12")]
-    pub(crate) positive_span: Vec<Span>,
+    pub positive_span: Vec<Span>,
+    /// `positive_delta`.
     #[prost(sint64, repeated, tag = "13")]
-    pub(crate) positive_delta: Vec<i64>,
+    pub positive_delta: Vec<i64>,
 }
 
 /// `Bucket` (`metrics.proto:116-121`), a classic bucket.
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Bucket {
+pub struct Bucket {
+    /// `cumulative_count`.
     #[prost(uint64, optional, tag = "1")]
-    pub(crate) cumulative_count: Option<u64>,
+    pub cumulative_count: Option<u64>,
 }
 
 /// `BucketSpan` (`metrics.proto:129-132`).
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Span {
+pub struct Span {
+    /// `offset`.
     #[prost(sint32, optional, tag = "1")]
-    pub(crate) offset: Option<i32>,
+    pub offset: Option<i32>,
+    /// `length`.
     #[prost(uint32, optional, tag = "2")]
-    pub(crate) length: Option<u32>,
+    pub length: Option<u32>,
 }
 
-impl Histogram {
-    /// Whether Prometheus reads it as a native histogram: what `isNativeHistogram` checks
-    /// (`prometheus v3.16.0:model/textparse/protobufparse.go:728-733`), less the zero count, and no classic bucket.
-    pub(crate) fn is_native(&self) -> bool {
-        self.bucket.is_empty()
-            && (!self.positive_span.is_empty()
-                || self.zero_threshold.is_some_and(|zero| zero > 0.0))
+/// `foulwaf_rule_evaluation_seconds_total` and `foulwaf_rule_evaluations_total` (D190): two counter families, one
+/// series each per rule, labelled `application` and `rule_id`. Both expositions render these families, so they carry
+/// the same samples (D191).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleMetrics([Family; 2]);
+
+impl RuleMetrics {
+    /// The families of `costs`, the cost of each rule of each application, in that order.
+    #[must_use]
+    pub fn new(costs: &[(Arc<str>, Vec<RuleCost>)]) -> Self {
+        let family = |name: &str, help: &str, value: fn(&RuleCost) -> f64| Family {
+            name: Some(name.to_owned()),
+            help: Some(help.to_owned()),
+            kind: Some(COUNTER),
+            metric: costs
+                .iter()
+                .flat_map(|(application, costs)| {
+                    costs.iter().map(move |cost| Metric {
+                        label: vec![
+                            label("application", application),
+                            label("rule_id", &cost.rule_id.to_string()),
+                        ],
+                        counter: Some(Counter {
+                            value: Some(value(cost)),
+                        }),
+                        histogram: None,
+                    })
+                })
+                .collect(),
+        };
+        Self([
+            family(
+                "foulwaf_rule_evaluation_seconds_total",
+                "The time the evaluation of a rule took since the program was loaded (D190).",
+                |cost| cost.time.as_secs_f64(),
+            ),
+            family(
+                "foulwaf_rule_evaluations_total",
+                "The evaluations of a rule since the program was loaded (D190).",
+                evaluations,
+            ),
+        ])
     }
 
-    /// The observations in its positive buckets, the sum of the counts its deltas encode.
-    pub(crate) fn positive_count(&self) -> i64 {
-        self.positive_delta
+    /// The families in Prometheus' text format 0.0.4: what a text scrape appends to the exporter's.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for family in &self.0 {
+            let name = family.name.as_deref().unwrap_or_default();
+            let help = family.help.as_deref().unwrap_or_default();
+            let _ = writeln!(text, "# HELP {name} {help}\n# TYPE {name} counter");
+            for metric in &family.metric {
+                let labels: Vec<String> = metric
+                    .label
+                    .iter()
+                    .map(|label| {
+                        format!(
+                            "{}=\"{}\"",
+                            label.name.as_deref().unwrap_or_default(),
+                            escape(label.value.as_deref().unwrap_or_default())
+                        )
+                    })
+                    .collect();
+                let value = metric
+                    .counter
+                    .as_ref()
+                    .and_then(|counter| counter.value)
+                    .unwrap_or_default();
+                let _ = writeln!(text, "{name}{{{}}} {value}", labels.join(","));
+            }
+        }
+        text
+    }
+
+    /// The families as length-delimited `MetricFamily` messages: what a protobuf scrape appends to the exporter's,
+    /// whose exposition is such messages end to end.
+    #[must_use]
+    pub fn protobuf(&self) -> Vec<u8> {
+        self.0
             .iter()
-            .scan(0, |count, delta| {
-                *count += delta;
-                Some(*count)
-            })
-            .sum()
+            .flat_map(Message::encode_length_delimited_to_vec)
+            .collect()
     }
 }
 
-impl Metric {
-    /// The value of its label `name`.
-    pub(crate) fn label(&self, name: &str) -> Option<&str> {
-        self.label
-            .iter()
-            .find(|label| label.name.as_deref() == Some(name))
-            .and_then(|label| label.value.as_deref())
+/// The evaluations of `cost` as a counter's value, a double: exact up to 2^53.
+#[expect(clippy::cast_precision_loss, reason = "a counter's value is a double")]
+fn evaluations(cost: &RuleCost) -> f64 {
+    cost.evaluations as f64
+}
+
+/// The label `name` set to `value`.
+fn label(name: &str, value: &str) -> Label {
+    Label {
+        name: Some(name.to_owned()),
+        value: Some(value.to_owned()),
     }
 }
 
-/// The families of a scrape: length-delimited `MetricFamily` messages, end to end.
-///
-/// # Panics
-///
-/// When `bytes` is not that.
-pub(crate) fn decode(mut bytes: &[u8]) -> Vec<Family> {
-    let mut families = Vec::new();
-    while !bytes.is_empty() {
-        families.push(Family::decode_length_delimited(&mut bytes).expect("a MetricFamily"));
-    }
-    families
+/// A label value in Prometheus' text format: `\`, `"` and line feeds escaped.
+fn escape(value: &str) -> String {
+    value
+        .replace('\\', r"\\")
+        .replace('"', r#"\""#)
+        .replace('\n', r"\n")
 }
 
-/// The family named `name` in `families`.
-pub(crate) fn family<'a>(families: &'a [Family], name: &str) -> Option<&'a Family> {
-    families
-        .iter()
-        .find(|family| family.name.as_deref() == Some(name))
-}
+#[cfg(test)]
+mod tests;

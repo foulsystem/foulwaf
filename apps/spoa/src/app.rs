@@ -12,6 +12,7 @@ use foulwaf_runtime::{
     ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, RuleCosts, RuleProfiling, Runtime,
 };
 use foulwaf_spoa::agent;
+use foulwaf_spoa::exposition::RuleMetrics;
 use foulwaf_spoa::ops::rules::Rules;
 use foulwaf_spoa::ops::{Exposition, Limits, Ops};
 use foulwaf_spoa::telemetry::process::{self, Process};
@@ -183,7 +184,8 @@ struct Scrape {
     load: Arc<Load>,
     process: Process,
     gauges: OnceLock<Gauges>,
-    /// The rule costs, when `metrics.rule_profile.prometheus` puts them in `/metrics` (D190).
+    /// The rule costs, when `metrics.rule_profile.prometheus` puts them in `/metrics` (D190), in either exposition
+    /// (D191).
     rule_costs: Option<LateCosts>,
     serial: Mutex<()>,
 }
@@ -207,7 +209,7 @@ impl Scrape {
         let _ = self.gauges.set(gauges);
     }
 
-    /// What `/metrics` answers in `exposition`.
+    /// What `/metrics` answers in `exposition`: the exporter's, then the rule metrics, if any.
     fn render(&self, exposition: Exposition) -> Vec<u8> {
         let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
         self.load.publish();
@@ -215,15 +217,26 @@ impl Scrape {
         if let Some(gauges) = self.gauges.get() {
             gauges.publish();
         }
+        let rules = self
+            .rule_costs
+            .as_ref()
+            .and_then(|costs| costs.get())
+            .map(|costs| RuleMetrics::new(&costs.all()));
         match exposition {
             Exposition::Text => {
                 let mut text = self.handle.render();
-                if let Some(costs) = self.rule_costs.as_ref().and_then(|costs| costs.get()) {
-                    text.push_str(&costs.prometheus());
+                if let Some(rules) = rules {
+                    text.push_str(&rules.text());
                 }
                 text.into_bytes()
             }
-            Exposition::Protobuf => self.handle.render_protobuf(),
+            Exposition::Protobuf => {
+                let mut protobuf = self.handle.render_protobuf();
+                if let Some(rules) = rules {
+                    protobuf.extend(rules.protobuf());
+                }
+                protobuf
+            }
         }
     }
 }
