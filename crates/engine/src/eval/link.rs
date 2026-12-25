@@ -68,13 +68,12 @@ pub(super) fn eval<'a>(
         return Ok(true);
     }
     let mut matched = false;
+    // Taken out of the flow while the hits are replayed, because replaying borrows the flow; put back, emptied, for the
+    // next link (D51).
+    let mut hits: Vec<Hit<'a>> = std::mem::take(&mut flow.buffers.hits);
     for target in &link.targets {
-        // Taken out of the flow while the hits are replayed, because replaying borrows the flow; put back, emptied,
-        // for the next target (D51).
-        let mut hits = recycle(std::mem::take(&mut flow.buffers.hits));
         let collected = collect(compiled, op, link, target, state, flow, &mut hits);
         if matches!(collected, Err(Stop::DeadlineExceeded)) && matched {
-            flow.buffers.hits = recycle(hits);
             break;
         }
         collected?;
@@ -90,11 +89,11 @@ pub(super) fn eval<'a>(
                 break;
             }
         }
-        flow.buffers.hits = recycle(hits);
         if flow.deadline.passed() {
             break;
         }
     }
+    flow.buffers.hits = recycle(hits);
     Ok(matched)
 }
 
@@ -124,7 +123,7 @@ fn collect<'a>(
     // What `ctl:ruleRemoveTarget*` left of the target: `rule.go:272-286`, applied at each link as it is evaluated.
     let narrowed;
     // The selection borrows the collections, so the flow keeps its allocation, empty, between links (D51).
-    let mut selected = recycle(std::mem::take(&mut flow.buffers.selected));
+    let mut selected: Vec<Selected<'_, 'a>> = std::mem::take(&mut flow.buffers.selected);
     match flow.overlay.view(op, target) {
         View::Unchanged(read) => collections.select(read, &tables.regexes, &mut selected),
         View::Narrowed(read) => {
