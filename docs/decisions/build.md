@@ -128,7 +128,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Revisit when:** a tool's run on a pull request passes 30 minutes, a nightly pin stops building, or `apps/spoa` ships its first release (stage 5).
 
 
-## D73: Property tests with proptest
+## D73: Property tests with proptest (amended by D207)
 
 - **Decision:** proptest 1.12 (`default-features = false`, `std`) is a dev-dependency of `foulwaf-engine` and `foulwaf-runtime`, as in spnngl/speculaire's D290 at 397c06bd. Each crate keeps its property tests in modules named `properties`, beside the examples they generalise:
   - transformations (`transform/tests.rs`): a borrowed output is a prefix of the input; a chain is its steps one after another; the decoders Go runs in place never grow; `urlDecode`'s flag; the normalisations are idempotent; percent-encoded and base64-encoded bytes decode to themselves; the digests;
@@ -372,3 +372,9 @@ Repository conventions, Rust conventions, and how the work is done.
 
   - The pairs ran side by side because the machine's load made an unpaired round vary from 7 to 15 s of CPU for the same requests.
 - **Revisit when:** `libmimalloc-sys` gets a build-time default for `purge_delay` (a define in `.cargo/config.toml` replaces the `unsafe` call), or mimalloc applies `allow_thp` after `main` (then it can join), or `libmimalloc-sys` exports the purge delay's constant.
+
+## D207: `removeWhitespace` leaves the idempotence property (amends D73)
+
+- **Decision:** the property "the normalisations are idempotent" (`transform/tests.rs`) covers `lowercase`, `removeNulls`, `replaceNulls`, `compressWhitespace`, `normalizePath`, `cmdLine` and `replaceComments`, not `removeWhitespace`. A unit test pins what Coraza returns for the inputs that broke it, and the parity corpus gains every multi-byte whitespace character split by a filler.
+- **Because:** Coraza reads the input once and never its own output (`coraza v3.9.0:internal/transformations/remove_whitespace.go:24-35`), so dropping a byte can join its neighbours into a whitespace character that stays: `C2 20 85` gives `C2 85` (U+0085), and a second pass gives nothing. foulwaf returns the same bytes, so the property was wrong, not the port.
+- **Revisit when:** Coraza's `removeWhitespace` reads its own output.
