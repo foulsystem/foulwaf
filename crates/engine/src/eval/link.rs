@@ -194,7 +194,7 @@ fn inspect<'a>(
             loop {
                 let mut captures = Captures::default();
                 let found = bound.matches(candidate.bytes(), None, &mut captures);
-                let groups = captures.owned();
+                let groups = captures.into_groups();
                 queue(hits, found, groups, || Matched {
                     variable: target.variable,
                     key: matched_key(target, &value.key),
@@ -231,7 +231,7 @@ fn inspect<'a>(
         };
         let mut captures = Captures::default();
         let found = bound.matches(transformed.bytes(), fold, &mut captures);
-        let groups = captures.owned();
+        let groups = captures.into_groups();
         queue(hits, found, groups, || Matched {
             variable: target.variable,
             key: matched_key(target, &value.key),

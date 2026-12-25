@@ -68,12 +68,12 @@ impl Matcher {
     /// An operator of M1 not built yet ([`Matcher::Deferred`]) matches nothing. So does an id the tables do not
     /// hold, which the compiler never produces.
     #[cfg(test)]
-    pub(crate) fn evaluate<'v>(
+    pub(crate) fn evaluate(
         &self,
-        value: &'v [u8],
+        value: &[u8],
         env: &Env<'_>,
         scratch: &mut Scratch,
-        captures: Option<&mut Captures<'v>>,
+        captures: Option<&mut Captures>,
     ) -> bool {
         let Scratch { operand, folds } = scratch;
         let operand = self.operand(env, operand);
@@ -101,14 +101,14 @@ impl Matcher {
     }
 
     /// `fold` names `value` for the fold cache: `None` when nothing identifies it.
-    fn run<'v>(
+    fn run(
         &self,
-        value: &'v [u8],
+        value: &[u8],
         fold: Option<FoldKey>,
         tables: &TableParts,
         operand: Option<&[u8]>,
         folds: &mut Folds,
-        captures: Option<&mut Captures<'v>>,
+        captures: Option<&mut Captures>,
     ) -> bool {
         match self {
             Self::Rx { rx, .. } => rx.matches(&tables.regexes, value, folds, fold, captures),
@@ -179,19 +179,18 @@ impl Bound<'_> {
     ///
     /// `captures` is used only when the link captures, and an `@rx`, `@pm` or `@detectSQLi` fills it whenever it matches, even when
     /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating, and the
-    /// evaluator writes those groups too (D140). They borrow `value`, so the evaluator copies what it needs before the
-    /// next value (see [`Captures`]).
+    /// evaluator writes those groups too (D140).
     ///
     /// An operator not implemented yet ([`Matcher::Deferred`]) never matches, `!` or not: a negated one that matched
     /// everything would fire every rule the profile guards with it before the operator exists to say otherwise.
     ///
     /// `fold` names `value` for the fold cache of an `@rx` that reads characters (D203); `None` when nothing
     /// identifies it: a value computed for the selection, a candidate of `multiMatch`.
-    pub(crate) fn matches<'v>(
+    pub(crate) fn matches(
         &mut self,
-        value: &'v [u8],
+        value: &[u8],
         fold: Option<FoldKey>,
-        captures: &mut Captures<'v>,
+        captures: &mut Captures,
     ) -> bool {
         if matches!(self.link.matcher, Matcher::Deferred) {
             return false;
