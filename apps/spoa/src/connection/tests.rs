@@ -17,10 +17,10 @@ use crate::spec::{
 use crate::telemetry::tests::{recorded, sample};
 use crate::testlog::capture;
 
-type Sent = (Request, oneshot::Sender<Result<Summary, Failure>>);
+pub(crate) type Sent = (Request, oneshot::Sender<Result<Summary, Failure>>);
 
 /// The runtime of these tests: every request goes to the test, with the sender of its reply.
-struct Fake(UnboundedSender<Sent>);
+pub(crate) struct Fake(pub(crate) UnboundedSender<Sent>);
 
 impl Submit for Fake {
     fn submit(&self, request: Request) -> Reply {
@@ -33,17 +33,17 @@ impl Submit for Fake {
 }
 
 /// HAProxy's end of the stream.
-struct Peer {
-    io: DuplexStream,
+pub(crate) struct Peer<S = DuplexStream> {
+    pub(crate) io: S,
 }
 
-impl Peer {
-    async fn send(&mut self, bytes: &[u8]) {
+impl<S: AsyncRead + AsyncWrite + Unpin> Peer<S> {
+    pub(crate) async fn send(&mut self, bytes: &[u8]) {
         self.io.write_all(bytes).await.expect("the agent reads");
     }
 
     /// One whole frame, with its length prefix.
-    async fn frame(&mut self) -> Vec<u8> {
+    pub(crate) async fn frame(&mut self) -> Vec<u8> {
         let mut length = [0; 4];
         self.io.read_exact(&mut length).await.expect("a frame");
         let rest = usize::try_from(u32::from_be_bytes(length)).expect("fits");
@@ -53,7 +53,7 @@ impl Peer {
     }
 
     /// The agent has nothing more to say and has closed the stream.
-    async fn closed(&mut self) {
+    pub(crate) async fn closed(&mut self) {
         let mut rest = Vec::new();
         self.io
             .read_to_end(&mut rest)
@@ -69,7 +69,7 @@ impl Peer {
     }
 
     /// The handshake HAProxy 3.2 opens with.
-    async fn handshake(&mut self) {
+    pub(crate) async fn handshake(&mut self) {
         self.hello(&spec::Hello::default()).await;
     }
 
@@ -139,7 +139,7 @@ async fn with_agent_counted<T>(
 const BUDGET: Duration = Duration::from_secs(3600);
 
 /// Fails the test that hangs, instead of hanging it: no test waits this long unless a connection is stuck.
-async fn within<T>(work: impl Future<Output = T>) -> T {
+pub(crate) async fn within<T>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(30), work)
         .await
         .expect("the connection hung")
@@ -1172,7 +1172,7 @@ fn connection_reads_haproxys_status_and_message() {
 }
 
 /// The goodbye of the drain: AGENT-DISCONNECT 0, then the close.
-async fn assert_goodbye(peer: &mut Peer) {
+pub(crate) async fn assert_goodbye<S: AsyncRead + AsyncWrite + Unpin>(peer: &mut Peer<S>) {
     let goodbye = peer.disconnect().await;
     assert_eq!(goodbye.status_code, 0);
     assert_eq!(goodbye.message, StatusCode::None.message());
