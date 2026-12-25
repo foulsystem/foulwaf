@@ -116,7 +116,7 @@ impl Lowering<'_> {
                 severity,
                 msg,
                 log_data,
-                tags: tags.into_boxed_slice(),
+                tags: tags.into(),
             },
             skip_after,
         })

@@ -401,7 +401,7 @@ SecRule ARGS "@rx ^(a+)(b+)$" "id:7,phase:2,pass,capture,severity:CRITICAL,tag:'
     let rule = verdict.matched_rules.first().expect("matched");
     assert_eq!(rule.id, 7);
     assert_eq!(rule.severity, Some(Severity::Critical));
-    assert_eq!(rule.tags, ["t1", "t2"]);
+    assert_eq!(&*rule.tags, ["t1".into(), "t2".into()]);
     assert_eq!(rule.msg, b"found aa");
     assert_eq!(rule.log_data, b"ARGS:Name=aabbb aabbb bbb");
 }

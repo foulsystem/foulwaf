@@ -246,7 +246,7 @@ struct RulePart<'a> {
     severity: Option<&'static str>,
     msg: Bytes<'a>,
     data: Bytes<'a>,
-    tags: &'a [String],
+    tags: &'a [Box<str>],
     #[serde(skip_serializing_if = "Option::is_none")]
     matches: Option<Vec<MatchPart<'a>>>,
 }

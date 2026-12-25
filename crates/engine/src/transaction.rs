@@ -1,6 +1,7 @@
 //! The transaction: one request's evaluation state, and what it returns.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::deadline::Deadline;
@@ -70,8 +71,8 @@ pub struct MatchedRule {
     pub id: u32,
     /// The rule's `severity`, if it has one.
     pub severity: Option<Severity>,
-    /// The rule's `tag`s, in order.
-    pub tags: Vec<String>,
+    /// The rule's `tag`s, in order, shared with the program.
+    pub tags: Arc<[Box<str>]>,
     /// The rule's `msg` with its macros expanded as they stood when the rule matched; empty when it has none. Bytes,
     /// because a macro may hold request bytes.
     pub msg: Vec<u8>,

@@ -232,7 +232,7 @@ mod tests {
         MatchedRule {
             id,
             severity: None,
-            tags: Vec::new(),
+            tags: [].into(),
             msg: msg.as_bytes().to_vec(),
             log_data: Vec::new(),
             matches: Vec::new(),

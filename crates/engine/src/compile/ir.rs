@@ -54,7 +54,7 @@ pub(crate) struct Op {
     pub(crate) severity: Option<Severity>,
     pub(crate) msg: Option<TemplateId>,
     pub(crate) log_data: Option<TemplateId>,
-    pub(crate) tags: Box<[Box<str>]>,
+    pub(crate) tags: Arc<[Box<str>]>,
 }
 
 /// What a matching rule does to the request: `pass` continues, `deny` interrupts.
