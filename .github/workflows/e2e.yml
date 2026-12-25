@@ -1,13 +1,30 @@
 name: e2e
 
 # The HTTP check (D109): `just e2e` runs CRS's request-side regression tests with go-ftw through HAProxy 3.2 and the
-# agent's musl build, on both architectures (D49), on a pull request that touches what the binary is built from (the
-# agent, the runtime, the engine, the workspace and cargo config, the lock, the toolchain), the configs or the CRS, and
-# on demand. Informational: outside `required`. On a failure, target/e2e (the audit log, go-ftw's and
-# the containers' output) is uploaded. The go-ftw pin below is the one source of it: the recipe reads it from here,
-# and HAProxy's from `haproxy.yml`.
+# agent's musl build, on a change to what the binary is built from (the agent, the runtime, the engine, the workspace
+# and cargo config, the lock, the toolchain), the configs or the CRS: on x86_64 for a pull request, on both
+# architectures (D49) on main and on demand (D209). Informational: outside `required`. On a failure, target/e2e (the
+# audit log, go-ftw's and the containers' output) is uploaded. The go-ftw pin below is the one source of it: the recipe
+# reads it from here, and HAProxy's from `haproxy.yml`.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/spoa/**"
+      - "crates/engine/**"
+      - "crates/runtime/**"
+      - "e2e/**"
+      - third_party/**
+      - ".cargo/**"
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - justfile
+      - .github/workflows/e2e.yml
+      - .github/workflows/haproxy.yml
   pull_request:
+    # As `push`'s.
     paths:
       - "apps/spoa/**"
       - "crates/engine/**"
@@ -39,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-26.04"]' || '["ubuntu-26.04", "ubuntu-26.04-arm"]') }}
     steps:
       # HAProxy's and Rust's Alpine images are on Docker Hub, go-ftw's on ghcr.io; the musl build fetches Alpine's
       # packages and the crates.

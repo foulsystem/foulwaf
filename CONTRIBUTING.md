@@ -18,7 +18,7 @@ Changes reach `main` through pull requests only (D72, D76). Before you open one:
 
 ## Profiling
 
-The benchmarks count instructions (`just gungraun`, D112); to see where the time goes, record a CPU profile (D195):
+The benchmarks count instructions (`just gungraun`, D112; in CI on `main`, and on a branch with `gh workflow run gungraun.yml --ref <branch>`, D209); to see where the time goes, record a CPU profile (D195):
 
 - `just profile` builds the `profiling` profile, the release's code with symbols, line tables and frame pointers, and records `just conformance`'s workload, CRS compiled and its regression tests evaluated, about a second. It uses [samply](https://github.com/mstange/samply) where installed (macOS: run `samply setup` once), else `perf` (Linux). `samply load target/profile/conformance.json.gz` opens the profile in the Firefox Profiler; `perf report -i target/profile/conformance.perf.data` reads perf's.
 - For a load against a running agent, build it the same way, `RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p foulwaf-spoa`, and run `samply record target/profiling/foulwaf-spoa --config <file>` or `perf record --call-graph fp` while sending the requests.

@@ -5,7 +5,8 @@ name: release
 # and publishes the GitHub release, archives with SBOMs, cosign signatures, build provenance and SHA256SUMS, and the
 # binary's debug info, `foulwaf-<tag>-<target>.debug.tar.gz`, which `just musl` splits off (D195); then its
 # build-image.yml builds ghcr.io/foulsystem/foulwaf:<tag> from those binaries, signs, attests and scans it. A pull
-# request that changes what a release builds runs both without publishing.
+# request that changes this workflow or the image's Containerfile runs both without publishing: `ci.yml`'s `musl` job
+# builds the same binary with the same recipe on the others (D209).
 on:
   push:
     tags:
@@ -14,9 +15,6 @@ on:
     paths:
       - .github/workflows/release.yml
       - apps/spoa/Containerfile
-      - justfile
-      - "**/Cargo.toml"
-      - Cargo.lock
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

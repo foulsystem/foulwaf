@@ -2,26 +2,14 @@ name: gungraun
 
 # The engine's and the runtime's instruction counts and heap allocations (D112, D205): `just gungraun-diff` runs
 # gungraun's benchmarks of the base, then of the head, in one job on one runner, and writes the table of their
-# difference to the job's summary. On a pull request the base is the tip of the base branch that the merge commit is
-# built on; on main, the commit before the push; on demand, main. On a change to what the benchmarks build or measure.
+# difference to the job's summary. On main, on a change to what the benchmarks build or measure, the base is the commit
+# before the push; by hand on a branch (`gh workflow run gungraun.yml --ref <branch>`), where it left main (D209).
 # Informational: outside `required`, and the job never fails the run. Wall-clock times are `bench/`'s (D33).
 on:
   push:
     branches:
       - main
-    paths:
-      - "crates/engine/**"
-      - "crates/runtime/**"
-      - "conformance/**"
-      - third_party/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - justfile
-      - .github/workflows/gungraun.yml
-      - .github/workflows/deep.yml
-  pull_request:
-    # As `push`'s; `deep.yml` holds Valgrind's pin (D105).
+    # `deep.yml` holds Valgrind's pin (D105).
     paths:
       - "crates/engine/**"
       - "crates/runtime/**"
@@ -36,8 +24,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Each commit has its table: a group by branch would drop a waiting run for a newer one.
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
 
 permissions: {}
 
@@ -79,10 +68,11 @@ jobs:
           just-version: "1.60.0"
       - shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.before }}
         run: |
+          base="${BASE:-$(git merge-base origin/main HEAD)}"
           {
-            echo "## Instructions and allocations against ${BASE:-origin/main}"
+            echo "## Instructions and allocations against $base"
             echo
-            just gungraun-diff "${BASE:-origin/main}"
+            just gungraun-diff "$base"
           } >> "$GITHUB_STEP_SUMMARY"

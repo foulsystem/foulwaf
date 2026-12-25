@@ -118,9 +118,10 @@ fuzz-smoke:
 deny *checks:
     cargo deny check {{ checks }}
 
-# Check the dependencies against the audits of `supply-chain/` (without --locked, cargo-vet fetches the imports).
+# Check the dependencies against the audits of `supply-chain/`: offline first, then, for a new release of a trusted
+# publisher (D95), with the imports and crates.io's data fetched (D209).
 vet:
-    cargo vet
+    cargo vet --locked || cargo vet
 
 # Record every unaudited dependency as an exemption, then drop the ones no longer needed.
 vet-exempt:

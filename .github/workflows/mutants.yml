@@ -118,6 +118,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target/mutants/target
+          # `mutants-nightly.yml`'s job of this name saves it.
+          save-if: false
       # The differential tests ask the Go oracle: without Go, `CI` fails them and every mutant would look caught.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

@@ -1,12 +1,15 @@
 name: deep
 
-# The slow checks of each pull request, informational and outside the ruleset (D72; `careful.yml` is required, D144):
-# `properties` runs the property tests at 4096 cases (`just properties 4096`, D73); `shuttle` runs the
-# runtime's pool and audit writer under Shuttle's random schedules (`just shuttle`); `kani` proves the engine's
-# byte-level decoders (`just kani`); `valgrind` runs the conformance run and the runtime's CRS test in memcheck, then
-# the conformance run in DHAT (`just valgrind`).
+# Slow checks, informational and outside the ruleset (D72; `careful.yml` is required, D144), on pull requests and every
+# night, which also saves the caches they restore (D209): `properties` runs the property tests at 4096 cases (`just
+# properties 4096`, D73); `shuttle` runs the runtime's pool and audit writer under Shuttle's random schedules (`just
+# shuttle`); `kani` proves the engine's byte-level decoders (`just kani`); `valgrind` runs the conformance run and the
+# runtime's CRS test in memcheck, then the conformance run in DHAT (`just valgrind`), at night only. `fuzz.yml` runs the
+# night's `properties`.
 # Ported from speculaire `.github/workflows/deep.yml` at 397c06bd (D24).
 on:
+  schedule:
+    - cron: "15 4 * * *"
   pull_request:
     # Only what can change what the tests do.
     paths:
@@ -23,7 +26,7 @@ on:
 # A new push cancels the running check.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -34,6 +37,7 @@ env:
 
 jobs:
   properties:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -59,6 +63,9 @@ jobs:
           just-version: "1.60.0"
       - run: just toolchains
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # `fuzz.yml`'s job of this name saves it.
+          save-if: false
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
@@ -93,6 +100,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target/shuttle
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just shuttle
 
   kani:
@@ -136,6 +144,7 @@ jobs:
       - run: just kani
 
   valgrind:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -171,6 +180,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target/valgrind
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Valgrind from its image, at the paths its launcher expects, and the libc symbols it needs (D105).
       - name: Install Valgrind
         env:

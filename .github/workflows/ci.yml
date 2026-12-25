@@ -3,8 +3,9 @@ name: ci
 # The required check of every pull request and push to main (D27, D94): foulsystem/.github's rust-ci.yml runs the
 # justfile's recipes: `just check` on the pinned stable, with the Go oracle and the conformance report as an artifact;
 # `just cov`, line coverage uploaded for the ruleset's `code_coverage` rule (D74); `just msrv` (D39); and `just musl`
-# per target, in an Alpine container on a native runner of each architecture (D49). The `required` job is the one
-# status the branch ruleset names; it fails unless the call succeeded.
+# per target, in an Alpine container on a native runner of each architecture (D49). A pull request builds x86_64 alone,
+# and neither `musl` nor `msrv` when it changes no Rust (D209). The `required` job is the one status the branch ruleset
+# names; it fails unless the call succeeded.
 on:
   push:
     branches:
@@ -18,7 +19,33 @@ concurrency:
 permissions: {}
 
 jobs:
+  # Whether the change can break what only Rust code can (D209).
+  changes:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its parents.
+          fetch-depth: 2
+      - id: changes
+        # Named, so that it sets `pipefail`: the default shell would pass over a failure of the script.
+        shell: bash
+        run: .github/changes-rust.sh | tee -a "$GITHUB_OUTPUT"
+
   rust-ci:
+    needs: changes
     permissions:
       # Only rust-ci.yml's upload job, which runs none of this repository's code, uses it.
       code-quality: write
@@ -26,6 +53,11 @@ jobs:
     uses: foulsystem/.github/.github/workflows/rust-ci.yml@main
     with:
       toolchain-recipe: toolchains
+      # Empty, each skips its job.
+      msrv-recipe: ${{ needs.changes.outputs.rust != 'false' && 'msrv' || '' }}
+      musl-targets: >-
+        ${{ needs.changes.outputs.rust != 'false' && (github.event_name == 'pull_request' && 'x86_64-unknown-linux-musl'
+        || 'x86_64-unknown-linux-musl aarch64-unknown-linux-musl') || '' }}
       # One line each: the shared Renovate preset bumps the `tool@version` pins of `tools` and `coverage-tools`.
       tools: cargo-deny@0.22.3,cargo-vet@0.10.3,cargo-nextest@0.9.154,cargo-shear@1.14.1
       coverage-tools: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.154
@@ -46,7 +78,7 @@ jobs:
   # passed, so `always()`, and anything but success fails: a cancelled run included.
   required:
     if: always()
-    needs: [rust-ci]
+    needs: [changes, rust-ci]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}

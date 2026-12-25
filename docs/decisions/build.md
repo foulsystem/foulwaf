@@ -103,13 +103,13 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured (2026-12-16, `docs/research/linker.md`, aarch64 musl):** a test binary relinks 21–29% faster (about 45 ms); the full test build of 25 binaries does not change beyond its noise. `just musl` passes its release checks with mold on aarch64, and CI's `musl` jobs on both targets.
 - **Revisit when:** a full test build gets slower with mold than lld would be, as on speculaire's 68 binaries (`experiments/linker/bench.sh` measures both), or an Alpine bump breaks mold's aarch64 static-pie.
 
-## D49: Linux on x86_64 and aarch64 only (amends D23, D27, D33; amended by D138)
+## D49: Linux on x86_64 and aarch64 only (amends D23, D27, D33; amended by D138, D209)
 
 - **Decision:** foulwaf targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, nothing else: no glibc build ships. Releases ship static binaries for both (D27, D47), CI builds and tests both targets on runners of each architecture, and `e2e/` and `bench/` (D23, D33) run on both. Code may use Linux-only APIs without a fallback (D47's `prctl`). Other operating systems and architectures are neither tested nor supported.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109, D144, D200)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109, D144, D200, D209)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -215,7 +215,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the `foulsystem` organisation has one member and the `main` ruleset requires neither an approval nor a code owner's review (D76), so the file enforced nothing. It only made GitHub request the maintainer's review on every pull request someone else opens, Renovate's included. An outside contributor's pull request still notifies the maintainer, who administers and watches the repository.
 - **Revisit when:** a second maintainer, and with it a ruleset that requires a code owner's review.
 
-## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138, D201)
+## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138, D201, D209)
 
 - **Decision:**
   - The shared workflows come from `foulsystem/.github` at `@main`, no longer from `spnngl/.github` (D27's stage 1). `commit-check.yml`, `lint-workflows.yml`, `betterleaks.yml` and `renovate-config.yml` call the reusable workflow of their name; the first, second and fourth were `commit.yml`, `lint.yml` and `renovate.yml`. `.github/zizmor.yml` lets `foulsystem/*` through at a branch ref.
@@ -236,7 +236,7 @@ Repository conventions, Rust conventions, and how the work is done.
   - Every new endpoint of a job (a new tool, image or mirror) fails it until listed.
 - **Revisit when:** a change in `foulsystem/.github` breaks `required` here (pin it to a commit).
 
-## D95: Dependencies vetted by cargo-vet, exempted until audited (amends D11)
+## D95: Dependencies vetted by cargo-vet, exempted until audited (amends D11; amended by D209)
 
 - **Decision:**
   - `supply-chain/` holds cargo-vet's state, and `just vet` (part of `just check`, so of `ci.yml`'s required job) fails on any dependency that meets none of its criteria: `safe-to-deploy` for what a binary ships, `safe-to-run` for what only builds or tests use.
@@ -276,7 +276,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** the flavor's `default.supp` is made for Debian trixie's glibc, and the runner's is newer: an error inside `ld.so` or libc would need a `--suppressions` file.
 - **Revisit when:** such errors appear (run the job in a `debian:trixie-slim` container instead), or the tests run musl binaries (D49), which take the `-musl` flavor.
 
-## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94; amended by D195)
+## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94; amended by D195, D209)
 
 - **Decision:** `.github/workflows/release.yml` is D27's stage 5, two calls to `foulsystem/.github` at `@main` (D94):
   - **Trigger:** a pushed `v<version>` tag. The organisation's rulesets (`foulsystem/meta` `rulesets.tf`) let only the maintainer create one and nobody move or delete it. A pull request that changes the workflow, the Containerfile, the justfile or the Cargo files runs both calls without publishing. The first release is `v0.1.0`, the `version` of `[workspace.package]`.
@@ -293,7 +293,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured (2026-12-22, aarch64, Docker Desktop):** `just musl aarch64-unknown-linux-musl build` passes its checks with the `cargo auditable` list; syft 1.58.0 reads 207 packages from it; the image runs `--version` as `65534:65534` and has no `/bin/sh`.
 - **Revisit when:** the agent makes an outbound TLS call (CA certificates), another target ships, or the shared workflows change their contract.
 
-## D144: `careful` and `mutants` are required (amends D72)
+## D144: `careful` and `mutants` are required (amends D72; amended by D209)
 
 - **Decision:** the `main` ruleset requires two more statuses besides `required`, each from a job of its own workflow that runs on every pull request, with no path filter, and fails unless what it needs succeeded:
   - `careful`, from `careful.yml`: D72's `careful` job, moved out of `deep.yml`, whose other jobs stay informational and path-filtered.
@@ -378,3 +378,16 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Decision:** the property "the normalisations are idempotent" (`transform/tests.rs`) covers `lowercase`, `removeNulls`, `replaceNulls`, `compressWhitespace`, `normalizePath`, `cmdLine` and `replaceComments`, not `removeWhitespace`. A unit test pins what Coraza returns for the inputs that broke it, and the parity corpus gains every multi-byte whitespace character split by a filler.
 - **Because:** Coraza reads the input once and never its own output (`coraza v3.9.0:internal/transformations/remove_whitespace.go:24-35`), so dropping a byte can join its neighbours into a whitespace character that stays: `C2 20 85` gives `C2 85` (U+0085), and a second pass gives nothing. foulwaf returns the same bytes, so the property was wrong, not the port.
 - **Revisit when:** Coraza's `removeWhitespace` reads its own output.
+
+## D209: A pull request runs what its change can break, on x86_64 (amends D49, D72, D94, D95, D109, D112, D138, D144)
+
+- **Decision:**
+  - **`main` only, or at night:** `gungraun.yml` runs on `main`, and by hand on a branch against the commit where it left `main`; `deep.yml`'s `valgrind` runs every night, with `shuttle` and `kani`, which stay on pull requests; `rapx.yml` runs weekly.
+  - **aarch64:** a pull request builds and tests `x86_64-unknown-linux-musl` alone, and `e2e.yml` runs on x86_64. Both run both architectures on `main`, where `alert.yml` opens an issue when `ci` or `e2e` fails.
+  - **Without Rust:** `.github/changes-rust.sh` reads the paths a pull request changes; when none can reach the workspace's build or tests, `ci.yml` leaves out `msrv` and `musl`, and `careful.yml` its shards. A path it does not name counts as Rust. The required statuses still report on every pull request, and `careful` accepts skipped shards only when `changes` succeeded and found no Rust. `just check` and the coverage always run: the first covers more than Rust, and the ruleset's `code_coverage` rule compares reports.
+  - **Duplicates:** `oracle.yml` leaves pull requests, where `just check` runs the oracle and its client's tests; the dry run of `release.yml` runs for the workflow and the Containerfile alone, since `musl` builds the same binary with the same recipe.
+  - **Caches:** a pull request restores `main`'s and saves no Rust build cache. `careful.yml`, which never runs on `main`, has none.
+  - **`just vet`** runs `cargo vet --locked` first, then without it: a failed download no longer fails a check that needs none, and a trusted publisher's new release (D95) still passes without a commit.
+- **Because:** the user chose it on 2026-12-25. A pull request that changes the shipped code took about 119 runner-minutes, 39 of them in `gungraun`, `valgrind` and `rapx`, which block nothing. In the last 80 to 150 runs of each on pull requests, `gungraun` could not fail, `rapx` did not, and `valgrind` failed once, on its own installation. Of the last 80 merged pull requests, 13 changed only files the script leaves out, and still ran `careful`, `msrv` and both musl builds. The caches held 9.7 GiB of GitHub's 10 GB, 6.1 GiB of it saved by pull requests, which no other branch can restore.
+- **Cost:** a break on aarch64 or a rise of the instruction counts shows after the merge, a leak only Valgrind sees the next day, a RAPx finding within the week. A change made for speed starts `gungraun.yml` by hand. `careful`'s shard of the other packages takes about 2.5 minutes more on a second push.
+- **Revisit when:** `main` breaks on aarch64 more than once in a month (test it on pull requests again); or a file outside Rust that `.github/changes-rust.sh` leaves out breaks a skipped job.
