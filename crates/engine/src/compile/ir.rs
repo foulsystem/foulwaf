@@ -125,10 +125,32 @@ pub(crate) enum Reading {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Characters {
     /// The byte regex, on the folded copy of the value (`operator/fold.rs`): the pattern names no non-ASCII character.
-    Folded,
+    /// [`FoldWhen`] says when the copy is made (D210).
+    Folded(FoldWhen),
     /// This regex, built from the byte regex's syntax tree (D148): the pattern names a non-ASCII character, which the
     /// folded copy has lost.
     Twin(RegexId),
+}
+
+/// When an `@rx` that reads the folded copy makes the copy (D210).
+///
+/// The copy has one 0xFF for each character or invalid byte of the value, and the pattern names no non-ASCII
+/// character, so each class of it takes every non-ASCII byte or none. When each class that takes them stands directly
+/// under a `*` or a `+` (`compile/runes.rs`, `walk`), expanding each 0xFF of a match on the copy back into the bytes
+/// it stands for gives a match on the value: the loop takes more turns. Nothing else reads a byte that the fold
+/// changed: ASCII literals and classes see ASCII only, and so do the anchors and an ASCII `\b` (the byte-mode parser's
+/// own), whose neighbours are as non-word in the value as in the copy. A Unicode `\b` (`(?u:\b)`, which Go rejects)
+/// tells a word character by the character, so the pattern has a [`Characters::Twin`] instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldWhen {
+    /// Fold each value that is not ASCII: a class that takes 0xFF stands outside such a loop (`.{3}`, `^.$`), so it
+    /// counts characters, and a value that the byte regex rejects may still match its copy. This is the pattern for
+    /// which [`Rx::negated`] turns [`Reading::CharactersThenBytes`] into [`Reading::Characters`]; the answer stays.
+    Always,
+    /// Run the byte regex on the value first, and fold only a value it matches: every class that takes 0xFF stands
+    /// directly under a `*` or a `+`, so a value the byte regex rejects has a copy it rejects too. The copy still
+    /// gives the verdict and the groups.
+    BytesMatch,
 }
 
 impl Rx {

@@ -50,6 +50,12 @@ pub(crate) struct Folds {
 }
 
 impl Folds {
+    /// Whether the copy of `key`'s value exists, for the tests of D210: a pattern that rejects a value first leaves none.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, key: Option<FoldKey>) -> bool {
+        key.is_some_and(|key| self.spans.contains_key(&key))
+    }
+
     /// The folded copy of `value`, made the first time `key` is read.
     pub(crate) fn of(&mut self, key: Option<FoldKey>, value: &[u8]) -> &[u8] {
         let Some(key) = key else {

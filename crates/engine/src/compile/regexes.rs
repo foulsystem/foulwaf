@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use regex::bytes::{Regex, RegexBuilder};
 use regex_syntax::ParserBuilder;
 
-use super::ir::{Characters, Reading, RegexId, Rx, Site};
+use super::ir::{Characters, FoldWhen, Reading, RegexId, Rx, Site};
 use super::runes;
 use crate::program::CompileError;
 use crate::transform::to_lower;
@@ -99,7 +99,14 @@ impl Regexes {
                     self.compiled.push(twin);
                     Characters::Twin(id)
                 } else {
-                    Characters::Folded
+                    // A pattern that names no non-ASCII character counts characters exactly when a class that takes
+                    // every non-ASCII byte stands outside a `*` or a `+` (`runes::analyse`): only the others can
+                    // be read on the value first (D210).
+                    Characters::Folded(if tree.counts {
+                        FoldWhen::Always
+                    } else {
+                        FoldWhen::BytesMatch
+                    })
                 };
                 if tree.counts {
                     Reading::CharactersThenBytes(characters)

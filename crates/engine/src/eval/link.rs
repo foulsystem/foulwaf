@@ -230,22 +230,21 @@ fn inspect<'a>(
             }
             continue;
         }
-        let transformed = match idx {
-            Some(idx) => cache.changed(idx).map_or_else(
-                || value.value.reborrow(),
-                |bytes| Text::Transient(Cow::Borrowed(bytes)),
-            ),
-            None => value.value.through(chain),
+        // `made` is the chain this link ran when it changed the value, and `None` when it left it alone.
+        let (transformed, made) = match idx {
+            Some(idx) => match cache.changed(idx) {
+                Some(bytes) => (
+                    Text::Transient(Cow::Borrowed(bytes)),
+                    Some(link.transformations),
+                ),
+                None => (value.value.reborrow(), None),
+            },
+            None => (value.value.through(chain), None),
         };
         let mut captures = Captures::default();
         // The pair the transform cache keys on (D55) names the bytes the chain made of the value, so an `@rx` that
         // folds them reads the copy another link made; a chain that left the value alone names the value itself (D203).
-        let fold = value.id.map(|value| FoldKey {
-            chain: idx
-                .and_then(|idx| cache.changed(idx))
-                .map(|_| link.transformations),
-            value,
-        });
+        let fold = value.id.map(|value| FoldKey { chain: made, value });
         let found = bound.matches(transformed.bytes(), fold, &mut captures);
         let groups = captures.owned();
         queue(hits, found, groups, || Matched {

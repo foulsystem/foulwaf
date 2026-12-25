@@ -23,7 +23,7 @@ use regex::bytes::Regex;
 
 use super::captures::Captures;
 use super::fold::{self, FoldKey, Folds};
-use crate::compile::ir::{Characters, Reading, Rx};
+use crate::compile::ir::{Characters, FoldWhen, Reading, Rx};
 
 impl Rx {
     /// Whether the operand matches `value`, reading it as Coraza does (`coraza v3.9.0:internal/operators/rx.go:234-240`,
@@ -37,6 +37,9 @@ impl Rx {
     ///   as Go has one rune; when they do not match, the byte regex if the pattern counts characters, as Coraza
     ///   retries it on the bytes (`rx.go:169`, `:237-239`; a negated `@rx` does not, [`Rx::negated`]).
     ///
+    /// A pattern with no class that counts characters ([`FoldWhen::BytesMatch`], D210) reads `value` with the byte
+    /// regex first and makes the copy only when that matches: no match on the value means none on the copy.
+    ///
     /// The characters are read by the byte regex on the folded copy of `value`, which `folds` keeps for `key`, the
     /// value's identity, so that each `@rx` that reads the value takes the copy the first one made (D203); a value
     /// with no `key` is folded into a buffer the next one overwrites. The groups of a match on the copy are mapped
@@ -44,7 +47,8 @@ impl Rx {
     /// instead (D148).
     ///
     /// The cost on an ASCII value is the scan [`<[u8]>::is_ascii`] makes; on another value, the first time, the fold,
-    /// which allocates what `folds` has not grown to hold (`fold.rs`).
+    /// which allocates what `folds` has not grown to hold (`fold.rs`), and for a [`FoldWhen::BytesMatch`] pattern one
+    /// pass of the byte regex on the value before it.
     pub(crate) fn matches<'v>(
         &self,
         regexes: &[Regex],
@@ -68,9 +72,13 @@ impl Rx {
         }
         let twinned = matches!(characters, Characters::Twin(_));
         let mut characters = |captures| match characters {
-            Characters::Folded => regexes
-                .get(self.bytes.0)
-                .is_some_and(|regex| matches_folded(regex, value, folds.of(key, value), captures)),
+            // D210: `BytesMatch` is for a pattern with no class that counts characters, so a value its byte regex
+            // rejects has a copy it rejects too. `Always` holds, whatever the reading, each pattern that counts, which
+            // `Rx::negated` keeps.
+            Characters::Folded(when) => regexes.get(self.bytes.0).is_some_and(|regex| {
+                (when == FoldWhen::Always || regex.is_match(value))
+                    && matches_folded(regex, value, folds.of(key, value), captures)
+            }),
             Characters::Twin(twin) => regexes
                 .get(twin.0)
                 .is_some_and(|regex| matches(regex, value, captures)),

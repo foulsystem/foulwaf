@@ -5,7 +5,7 @@ use std::fs;
 
 use regex::bytes::Regex;
 
-use super::super::ir::{Characters, Matcher, Reading, RegexId, Rx};
+use super::super::ir::{Characters, FoldWhen, Matcher, Reading, RegexId, Rx};
 use super::super::regexes::twin;
 use super::{compile_crs, repo};
 use crate::compile::ir::Site;
@@ -106,6 +106,16 @@ fn with_characters(values: &[Vec<u8>]) -> Vec<Vec<u8>> {
     out
 }
 
+/// The values of CRS's regression tests, as they are, with characters inserted, and with a space of each made a
+/// non-ASCII character.
+pub(super) fn crs_sample() -> Vec<Vec<u8>> {
+    let texts = crs_values();
+    let mut values = with_characters(&texts);
+    values.extend(with_spaces_replaced(&texts));
+    values.extend(with_spaces_replaced(&with_characters(&texts)));
+    values
+}
+
 /// The values that contain a space, each with that space, the first one or all of them, made U+00A0, `é` or a lone
 /// 0xA0. An attack stays whole, and its text is not ASCII.
 fn with_spaces_replaced(values: &[Vec<u8>]) -> Vec<Vec<u8>> {
@@ -149,8 +159,8 @@ fn no_crs_pattern_keeps_a_second_regex() {
         if let Matcher::Rx { rx, .. } = &link.matcher {
             match rx.reading {
                 Reading::Bytes => {}
-                Reading::Characters(Characters::Folded)
-                | Reading::CharactersThenBytes(Characters::Folded) => folded += 1,
+                Reading::Characters(Characters::Folded(_))
+                | Reading::CharactersThenBytes(Characters::Folded(_)) => folded += 1,
                 Reading::Characters(Characters::Twin(_))
                 | Reading::CharactersThenBytes(Characters::Twin(_)) => twinned += 1,
             }
@@ -179,8 +189,8 @@ fn the_folded_byte_regex_reads_characters_as_d148s_regex_does() {
         .flat_map(|op| op.links.iter())
     {
         if let Matcher::Rx { rx, .. } = &link.matcher
-            && let Reading::Characters(Characters::Folded)
-            | Reading::CharactersThenBytes(Characters::Folded) = rx.reading
+            && let Reading::Characters(Characters::Folded(_))
+            | Reading::CharactersThenBytes(Characters::Folded(_)) = rx.reading
             && let Some(regex) = compiled.tables.regexes.get(rx.bytes.0)
             && !bytes.iter().any(|seen| seen.as_str() == regex.as_str())
         {
@@ -193,10 +203,7 @@ fn the_folded_byte_regex_reads_characters_as_d148s_regex_does() {
         bytes.len()
     );
 
-    let texts = crs_values();
-    let mut values = with_characters(&texts);
-    values.extend(with_spaces_replaced(&texts));
-    values.extend(with_spaces_replaced(&with_characters(&texts)));
+    let values = crs_sample();
     let valid: Vec<&Vec<u8>> = values
         .iter()
         .filter(|value| !value.is_ascii() && std::str::from_utf8(value).is_ok())
@@ -208,7 +215,7 @@ fn the_folded_byte_regex_reads_characters_as_d148s_regex_does() {
         let table = [byte.clone(), twin];
         let folded = Rx {
             bytes: RegexId(0),
-            reading: Reading::Characters(Characters::Folded),
+            reading: Reading::Characters(Characters::Folded(FoldWhen::Always)),
         };
         let twinned = Rx {
             bytes: RegexId(0),
