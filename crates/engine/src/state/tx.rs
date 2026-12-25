@@ -46,6 +46,15 @@ pub(super) fn decimal(n: usize) -> Cow<'static, [u8]> {
     )
 }
 
+/// `text` as `TX` stores it: borrowed from [`INDEX_KEYS`] when it is one of them, as the scores and paranoia levels of
+/// the CRS are, so that neither the write nor a match of the value allocates; copied otherwise.
+pub(crate) fn stored(text: &[u8]) -> Cow<'static, [u8]> {
+    INDEX_KEYS
+        .into_iter()
+        .find(|key| *key == text)
+        .map_or_else(|| Cow::Owned(text.to_vec()), Cow::Borrowed)
+}
+
 /// A key's value and the identity the transform cache keys it by. A write gives the key a new identity, so a cached
 /// transformation of the old value is never read for the new one.
 #[derive(Debug)]
@@ -123,11 +132,13 @@ impl<'a> Tx<'a> {
     }
 
     /// `setvar:tx.key=+operand` or `=-operand`: [`relative_change`] of the current value, missing or empty being 0,
-    /// written as its decimal bytes, the one allocation of the write; nothing when it gives nothing.
+    /// written as its decimal bytes, which allocate above 10 or below 0; nothing when it gives nothing.
     pub(super) fn change(&mut self, ids: &mut Ids, key: &[u8], operand: &[u8], subtracts: bool) {
         let current = self.get(key).unwrap_or_default();
         if let Some(result) = relative_change(current, operand, subtracts) {
-            self.set(ids, key, Cow::Owned(result.to_string().into_bytes()));
+            let text = usize::try_from(result)
+                .map_or_else(|_| Cow::Owned(result.to_string().into_bytes()), decimal);
+            self.set(ids, key, text);
         }
     }
 
