@@ -1,27 +1,19 @@
 name: oracle
 
-# The Go oracle and the differential tests against Coraza (D22), apart from `ci.yml`'s `check`, which runs them in
-# `just check` too: on a pull request that touches the oracle, its client or the code the differential covers
-# (transformations, body processors), and in full every night, since Coraza and the CRS move without a change here.
-# The night and a manual run add the differentials at full size (D72): the score-parity matrix (`just score-full`)
-# and the libinjection differential with the attack lines of libinjection v4.0.3 (`just libinjection-full`).
+# The Go oracle and the differential tests against Coraza (D22) every night and by hand, since Coraza and the CRS move
+# without a change here; `just check` runs them on each pull request (D209). With the differentials at full size (D72):
+# the score-parity matrix (`just score-full`) and the libinjection differential with the attack lines of libinjection
+# v4.0.3 (`just libinjection-full`).
 # `CI` is set by the runner, so a missing Go or CRS fails the run and never skips it (plan M0.9).
 # Modelled on `advisories.yml`.
 on:
   schedule:
     - cron: "30 5 * * *"
-  pull_request:
-    paths:
-      - "oracle/**"
-      - "crates/oracle-client/**"
-      - "crates/engine/src/transform/**"
-      - "crates/engine/src/state/**"
-      - ".github/workflows/oracle.yml"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions: {}
 
@@ -71,7 +63,6 @@ jobs:
       - run: cargo test --locked -p foulwaf-oracle-client
 
   score-full:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -111,7 +102,6 @@ jobs:
       - run: just score-full
 
   libinjection-full:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:

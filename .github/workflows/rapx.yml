@@ -1,25 +1,16 @@
 name: rapx
 
-# RAPx static analysis on each pull request that changes Rust and every week, outside `required` (D72). Findings go to
-# the job summary; a failure usually means the pinned RAPx and nightly (justfile) need a bump, and the weekly run
-# catches a nightly or dependency change no pull request made.
+# RAPx static analysis every week and by hand (D72, D209). Findings go to the job summary; a failure usually means the
+# pinned RAPx and nightly (justfile) need a bump.
 # Ported from speculaire `.github/workflows/rapx.yml` at 397c06bd (D24).
 on:
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - Cargo.lock
-      - justfile
-      - .github/workflows/rapx.yml
 
-# A new push to a pull request cancels its running analysis; other runs finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
 
 permissions: {}
 

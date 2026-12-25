@@ -1,8 +1,9 @@
 name: careful
 
 # The tests on a checked standard library under AddressSanitizer (`just careful`), in three shards of five to seven
-# minutes, on every pull request (D72, D144). The `careful` job is the status the `main` ruleset names; with no path
-# filter, it reports on every pull request, as a required check must.
+# minutes, on every pull request that changes Rust (D72, D144, D209). The `careful` job is the status the `main` ruleset
+# names; with no path filter, it reports on every pull request, as a required check must. No build cache: this never
+# runs on `main`, whose caches alone a pull request restores.
 # Ported from speculaire `.github/workflows/deep.yml` at 397c06bd (D24).
 on:
   pull_request:
@@ -19,7 +20,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Whether the change can break what only Rust code can (D209).
+  changes:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its parents.
+          fetch-depth: 2
+      - id: changes
+        # Named, so that it sets `pipefail`: the default shell would pass over a failure of the script.
+        shell: bash
+        run: .github/changes-rust.sh | tee -a "$GITHUB_OUTPUT"
+
   careful:
+    needs: changes
+    if: needs.changes.outputs.rust != 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -64,10 +92,6 @@ jobs:
           # renovate: datasource=crate depName=just
           just-version: "1.60.0"
       - run: just nightly-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target/careful
-          key: ${{ matrix.shard }}
       # The parity tests of foulwaf-oracle-client build and ask the Go oracle; `CI` makes a missing Go fail them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -83,11 +107,11 @@ jobs:
           ARGS: ${{ matrix.args }}
 
   # The ruleset requires this job's status (`careful`, from GitHub Actions). A skipped required check counts as passed,
-  # so `always()`, and anything but success fails: a cancelled run included.
+  # so `always()`: `changes` must succeed, and the shards too unless it found no Rust. A cancelled run fails.
   required:
     name: careful
     if: always()
-    needs: [careful]
+    needs: [changes, careful]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -96,8 +120,11 @@ jobs:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
-      - name: Every shard succeeded
+      - name: Every shard succeeded, or was not needed
         env:
-          RESULT: ${{ needs.careful.result }}
+          CHANGES: ${{ needs.changes.result }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          CAREFUL: ${{ needs.careful.result }}
         run: |
-          [ "$RESULT" = success ] || { echo "::error::careful: $RESULT"; exit 1; }
+          [ "$CHANGES" = success ] || { echo "::error::changes: $CHANGES"; exit 1; }
+          [ "$CAREFUL" = success ] || { [ "$RUST" = false ] && [ "$CAREFUL" = skipped ]; } || { echo "::error::careful: $CAREFUL"; exit 1; }
