@@ -1,14 +1,23 @@
-crates/engine/src/state/json/lexer.rs:121:20: replace < with <= in Items<'a>::next_item
-crates/engine/src/state/json/lexer.rs:139:62: replace || with && in Items<'a>::next_item
-crates/engine/src/state/json/lexer.rs:139:75: replace || with && in Items<'a>::next_item
-crates/engine/src/state/json/lexer.rs:83:25: replace match guard json.get(1).is_some_and(|&c| c != b'u') with false in Items<'a>::root
-crates/engine/src/transform/js_decode.rs:50:55: replace | with ^ in escape
-crates/engine/src/transform/js_decode.rs:76:27: replace | with ^ in escape
-crates/engine/src/transform/js_decode.rs:90:48: replace | with ^ in escape
-crates/engine/src/transform/lowercase.rs:53:58: replace | with ^ in simple_lowercase
-crates/engine/src/transform/normalise_path.rs:42:33: replace match guard data.get(len) == Some(&b'/') with true in with_slash
-crates/engine/src/transform/normalise_path_win.rs:106:5: replace has_trimmable_component -> bool with true
-crates/engine/src/transform/normalise_path_win.rs:107:46: replace && with || in has_trimmable_component
+crates/engine/src/state/multipart/disposition.rs:65:54: replace && with || in has_filename_continuation
+crates/engine/src/state/multipart/header.rs:109:40: replace && with || in trim
+crates/engine/src/state/multipart/header.rs:149:26: replace > with < in read_continued_line
+crates/engine/src/state/multipart/header.rs:149:26: replace > with == in read_continued_line
+crates/engine/src/state/multipart/header.rs:149:26: replace > with >= in read_continued_line
+crates/engine/src/state/multipart/header.rs:152:28: replace match guard first.is_ascii_alphabetic() || *first == b'\n' with false in read_continued_line
+crates/engine/src/state/multipart/header.rs:152:56: replace || with && in read_continued_line
+crates/engine/src/state/multipart/header.rs:153:13: delete match arm [b'\r', b'\n'] in read_continued_line
+crates/engine/src/state/multipart/header.rs:164:26: replace < with <= in read_continued_line
+crates/engine/src/state/multipart/header.rs:164:26: replace < with == in read_continued_line
+crates/engine/src/state/multipart/header.rs:164:26: replace < with > in read_continued_line
+crates/engine/src/state/multipart/header.rs:267:24: replace < with <= in read_header
+crates/engine/src/state/multipart/header.rs:267:24: replace < with == in read_header
+crates/engine/src/state/multipart/header.rs:282:23: replace < with <= in read_header
+crates/engine/src/state/multipart/header.rs:282:23: replace < with == in read_header
+crates/engine/src/state/multipart/header.rs:87:73: replace > with >= in read_line_slice
+crates/engine/src/state/multipart/media.rs:141:26: replace || with && in consume_value
+crates/engine/src/state/multipart/media.rs:79:25: replace < with <= in is_token_char
+crates/engine/src/transform/normalise_path_win.rs:161:5: replace has_trimmable_component -> bool with true
+crates/engine/src/transform/normalise_path_win.rs:162:46: replace && with || in has_trimmable_component
 crates/engine/src/transform/url_decode.rs:25:71: replace | with ^ in url_decode
 crates/engine/src/transform/url_decode.rs:54:9: replace proofs::bounded_and_flagged_as_coraza with ()
 crates/engine/src/transform/url_decode.rs:56:26: replace <= with > in proofs::bounded_and_flagged_as_coraza
@@ -26,8 +35,3 @@ crates/engine/src/transform/url_decode.rs:73:38: replace - with + in proofs::hex
 crates/engine/src/transform/url_decode.rs:73:38: replace - with / in proofs::hex_nibble_is_the_hex_digits
 crates/engine/src/transform/url_decode.rs:73:45: replace + with * in proofs::hex_nibble_is_the_hex_digits
 crates/engine/src/transform/url_decode.rs:73:45: replace + with - in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode_uni.rs:52:37: replace | with ^ in percent
-crates/engine/src/transform/url_decode_uni.rs:52:58: replace | with ^ in percent
-crates/engine/src/transform/url_decode_uni.rs:52:79: replace | with ^ in percent
-crates/engine/src/transform/url_decode_uni.rs:56:35: replace | with ^ in percent
-crates/engine/src/transform/url_decode_uni.rs:71:59: replace | with ^ in percent
