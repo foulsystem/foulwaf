@@ -128,30 +128,24 @@ async fn a_reload_requested_while_one_runs_is_owed_once_whatever_the_number_of_r
     };
     let mut reloads = Reloads::new();
     let counted = Arc::clone(&runs);
-    assert!(reloads.request(move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-        wait.recv().expect("released");
-    }));
-    assert!(!reloads.request(job(&runs)));
-    assert!(!reloads.request(job(&runs)));
-    assert!(!reloads.request(job(&runs)));
+    assert!(
+        reloads
+            .request(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                wait.recv().expect("released");
+            })
+            .expect("a thread")
+    );
+    assert!(!reloads.request(job(&runs)).expect("no thread asked"));
+    assert!(!reloads.request(job(&runs)).expect("no thread asked"));
+    assert!(!reloads.request(job(&runs)).expect("no thread asked"));
     release.send(()).expect("sent");
-    reloads
-        .running
-        .join_next()
-        .await
-        .expect("one ran")
-        .expect("no panic");
+    assert_eq!(reloads.next_done().await, Some(()));
 
     assert!(reloads.take_owed(), "one reload is owed");
     assert!(!reloads.take_owed(), "once");
-    assert!(reloads.request(job(&runs)));
-    reloads
-        .running
-        .join_next()
-        .await
-        .expect("one ran")
-        .expect("no panic");
+    assert!(reloads.request(job(&runs)).expect("a thread"));
+    assert_eq!(reloads.next_done().await, Some(()));
     assert_eq!(
         runs.load(Ordering::SeqCst),
         2,
@@ -163,14 +157,43 @@ async fn a_reload_requested_while_one_runs_is_owed_once_whatever_the_number_of_r
 async fn a_reload_that_panics_is_logged_and_the_next_can_start() {
     let (log, _guard) = crate::testlog::capture();
     let mut reloads = Reloads::new();
-    assert!(reloads.request(|| panic!("the reload panicked")));
-    assert_eq!(reloads.next_done().await, Some(()));
     assert!(
-        log.text().contains("a reload task failed"),
-        "{}",
-        log.text()
+        reloads
+            .request(|| panic!("the reload panicked"))
+            .expect("a thread")
     );
-    assert!(reloads.request(|| {}), "the panic left no reload running");
+    assert_eq!(reloads.next_done().await, Some(()));
+    assert!(log.text().contains("a reload panicked"), "{}", log.text());
+    assert!(
+        reloads.request(|| {}).expect("a thread"),
+        "the panic left no reload running"
+    );
+}
+
+/// D215: a refused thread is an error, and leaves nothing running nor owed. `RUST_MIN_STACK` makes every stack `std`
+/// asks for 2^62 bytes, which no OS grants; `std` reads it once, so the test runs itself again with it set.
+#[test]
+fn a_reload_that_gets_no_thread_is_an_error() {
+    if std::env::var_os("RUST_MIN_STACK").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "app::tests::a_reload_that_gets_no_thread_is_an_error",
+            ])
+            .env("RUST_MIN_STACK", "4611686018427387904")
+            .output()
+            .expect("runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let mut reloads = Reloads::new();
+    reloads.request(|| {}).expect_err("no thread");
+    assert!(reloads.running.is_none() && !reloads.owed);
 }
 
 // ------------------------------------------------------------------------------------------------------ metrics

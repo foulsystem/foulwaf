@@ -394,7 +394,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** a break on aarch64 or a rise of the instruction counts shows after the merge, a leak only Valgrind sees the next day, a RAPx finding within the week. A change made for speed starts `gungraun.yml` by hand. `careful`'s shard of the other packages takes about 2.5 minutes more on a second push.
 - **Revisit when:** `main` breaks on aarch64 more than once in a month (test it on pull requests again); or a file outside Rust that `.github/changes-rust.sh` leaves out breaks a skipped job.
 
-## D213: Each load compiles on a thread that ends with the compile (amends D69, D83, D202)
+## D213: Each load compiles on a thread that ends with the compile (amends D69, D83, D202; amended by D215)
 
 - **Decision:**
   - `loader::load` runs the compile in `std::thread::scope`, on a thread named `foulwaf-compile` that ends when the compile does, for the first load and for every reload. The OS refusing the thread (`thread::Builder::spawn_scoped`) is a `LoadError::Thread`, so a failed reload keeps the old rules (D31, D69) and a failed start fails with that error. A panic in the compile resumes on the caller with its payload (`resume_unwind`), as before.
