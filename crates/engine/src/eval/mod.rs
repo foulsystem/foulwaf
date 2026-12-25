@@ -286,7 +286,7 @@ struct Picked {
 fn eval_op<'a>(
     compiled: &'a Compiled,
     phase: PhaseSlot,
-    op: &Op,
+    op: &'a Op,
     state: &mut State<'a>,
     flow: &mut Flow,
 ) -> Result<Option<NonZeroUsize>, Stop> {
