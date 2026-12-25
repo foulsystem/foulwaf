@@ -66,7 +66,7 @@ jobs:
         with:
           # `fuzz.yml`'s job of this name saves it.
           save-if: false
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       # Sixteen times `just check`'s cases; the nightly `properties` job of `fuzz.yml` runs 65536.
