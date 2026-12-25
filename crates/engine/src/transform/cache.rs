@@ -233,6 +233,22 @@ mod tests {
         }
     }
 
+    /// A pair's ids go in as `u32`, the `Option` tag of a fold key as a `usize`, and a byte slice as bytes: each moves
+    /// the hash, and in an order that shows.
+    #[test]
+    fn every_kind_of_write_moves_the_hash() {
+        let hash = |write: fn(&mut IdHasher)| {
+            let mut hasher = IdHasher::default();
+            write(&mut hasher);
+            hasher.finish()
+        };
+        let start = hash(|_| {});
+        assert_ne!(hash(|h| h.write_usize(1)), start);
+        assert_ne!(hash(|h| h.write_usize(1)), hash(|h| h.write_usize(2)));
+        assert_ne!(hash(|h| h.write(&[1, 2])), start);
+        assert_ne!(hash(|h| h.write(&[1, 2])), hash(|h| h.write(&[2, 1])));
+    }
+
     #[test]
     fn an_empty_chain_is_the_input() {
         // `t:none`: nothing to cache, the caller uses the value as it is.
