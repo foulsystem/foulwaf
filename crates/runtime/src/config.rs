@@ -434,10 +434,10 @@ impl Config {
             };
             if let Some(first) = applications
                 .iter()
-                .find(|known| known.fields.name == resolved.fields.name)
+                .find(|known| known.fields.name.0 == resolved.fields.name.0)
             {
                 let error = Invalid::DuplicateApplication {
-                    name: resolved.fields.name.clone(),
+                    name: resolved.fields.name.0.clone(),
                     first: first.origin(path).display().to_string(),
                 };
                 return Err(rejected(resolved.origin(path), error));
@@ -598,12 +598,12 @@ struct RawApplication {
     log_format: Option<IgnoredAny>,
 }
 
-/// The whole of an application file (D107): the keys of an inline application, and no `file`, which `deny_unknown_fields`
-/// refuses. serde-saphyr gives no line to an error of a `TryFrom` on the document, so what the file may hold is
-/// said by its fields, whose errors carry their line.
+/// An application as written, inline or in a file, checked on its own: the whole of an application file (D107), so no
+/// `file`, which `deny_unknown_fields` refuses. serde-saphyr gives no line to an error of a `TryFrom` on the document, so
+/// what the file may hold is said by its fields, whose errors carry their line.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawApplicationFile {
+struct Fields {
     name: Name,
     directives: Option<String>,
     evaluation_timeout: Option<Interval>,
@@ -731,20 +731,6 @@ enum Entry {
     File(PathBuf),
 }
 
-/// An application as written, inline or in a file, checked on its own. It deserializes from an application file.
-#[derive(Deserialize)]
-#[serde(from = "RawApplicationFile")]
-struct Fields {
-    name: String,
-    directives: String,
-    evaluation_timeout: Option<Interval>,
-    on_timeout: Option<OnTimeout>,
-    audit: Option<AuditLevel>,
-    audit_slow_threshold: Option<Interval>,
-    /// The coraza-spoa keys it sets that mean nothing here (D30).
-    ignored: Vec<&'static str>,
-}
-
 /// The names among `keys` whose flag says the file sets them.
 fn set_keys(
     keys: impl IntoIterator<Item = (&'static str, bool)>,
@@ -753,8 +739,8 @@ fn set_keys(
 }
 
 impl RawApplication {
-    /// The keys that give the application its meaning.
-    fn own_keys(&self) -> [(&'static str, bool); 6] {
+    /// The keys other than `file`.
+    fn other_keys(&self) -> [(&'static str, bool); 11] {
         [
             ("name", self.name.is_some()),
             ("directives", self.directives.is_some()),
@@ -762,12 +748,6 @@ impl RawApplication {
             ("on_timeout", self.on_timeout.is_some()),
             ("audit", self.audit.is_some()),
             ("audit_slow_threshold", self.audit_slow_threshold.is_some()),
-        ]
-    }
-
-    /// The coraza-spoa keys that mean nothing here (D30).
-    fn ignored_keys(&self) -> [(&'static str, bool); 5] {
-        [
             ("response_check", self.response_check.is_some()),
             ("transaction_ttl_ms", self.transaction_ttl_ms.is_some()),
             ("log_level", self.log_level.is_some()),
@@ -786,8 +766,7 @@ impl TryFrom<RawApplication> for Entry {
             return Fields::inline(raw).map(Entry::Inline);
         };
         let file = file.0.ok_or(Invalid::EmptyFile)?;
-        let others: Vec<&str> =
-            set_keys(raw.own_keys().into_iter().chain(raw.ignored_keys())).collect();
+        let others: Vec<&str> = set_keys(raw.other_keys()).collect();
         if others.is_empty() {
             Ok(Entry::File(file))
         } else {
@@ -799,44 +778,30 @@ impl TryFrom<RawApplication> for Entry {
 impl Fields {
     /// The application that an inline entry holds.
     fn inline(raw: RawApplication) -> Result<Self, Invalid> {
-        let ignored = set_keys(raw.ignored_keys()).collect();
         Ok(Self {
-            name: raw.name.ok_or(Invalid::MissingApplicationName)?.0,
-            directives: raw.directives.unwrap_or_default(),
+            name: raw.name.ok_or(Invalid::MissingApplicationName)?,
+            directives: raw.directives,
             evaluation_timeout: raw.evaluation_timeout,
             on_timeout: raw.on_timeout,
             audit: raw.audit,
             audit_slow_threshold: raw.audit_slow_threshold,
-            ignored,
+            response_check: raw.response_check,
+            transaction_ttl_ms: raw.transaction_ttl_ms,
+            log_level: raw.log_level,
+            log_file: raw.log_file,
+            log_format: raw.log_format,
         })
     }
-}
 
-impl From<RawApplicationFile> for Fields {
-    fn from(raw: RawApplicationFile) -> Self {
-        let ignored = set_keys(raw.ignored_keys()).collect();
-        Self {
-            name: raw.name.0,
-            directives: raw.directives.unwrap_or_default(),
-            evaluation_timeout: raw.evaluation_timeout,
-            on_timeout: raw.on_timeout,
-            audit: raw.audit,
-            audit_slow_threshold: raw.audit_slow_threshold,
-            ignored,
-        }
-    }
-}
-
-impl RawApplicationFile {
-    /// The coraza-spoa keys that mean nothing here (D30).
-    fn ignored_keys(&self) -> [(&'static str, bool); 5] {
-        [
+    /// The coraza-spoa keys it sets that mean nothing here (D30).
+    fn ignored_keys(&self) -> impl Iterator<Item = &'static str> {
+        set_keys([
             ("response_check", self.response_check.is_some()),
             ("transaction_ttl_ms", self.transaction_ttl_ms.is_some()),
             ("log_level", self.log_level.is_some()),
             ("log_file", self.log_file.is_some()),
             ("log_format", self.log_format.is_some()),
-        ]
+        ])
     }
 }
 
@@ -905,16 +870,16 @@ impl Config {
         }
         let mut applications = Vec::with_capacity(resolved.len());
         for Resolved { fields, file } in resolved {
-            ignored.extend(fields.ignored.iter().map(|key| {
-                let name = &fields.name;
+            ignored.extend(fields.ignored_keys().map(|key| {
+                let name = &fields.name.0;
                 match &file {
                     Some(file) => format!("applications.{name}.{key} in {}", file.path.display()),
                     None => format!("applications.{name}.{key}"),
                 }
             }));
             applications.push(Application {
-                name: fields.name,
-                directives: fields.directives,
+                name: fields.name.0,
+                directives: fields.directives.unwrap_or_default(),
                 evaluation_timeout: fields
                     .evaluation_timeout
                     .or(raw.evaluation_timeout)
