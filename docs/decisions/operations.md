@@ -63,7 +63,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.
 
-## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170, D190)
+## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170, D190, D213)
 
 - **Decision:** `foulwaf-runtime` is a library with one handle, `Runtime`; the apps own the process, the signals and the sockets.
   - **API:** `Runtime::start(ConfigFile)`, `submit(Request) -> oneshot::Receiver<Result<Summary, Failure>>`, `reload()`, `poll()`, `sha256()`, `stats()`. A `Request` is the engine's terms (method, target, headers, body, connection) plus the application name and the integration's id. A `Summary` is the denial (status, rule id), the attack-rule ids coraza-spoa exports (`internal/application.go:672-726`) and the blocking score. A `Failure` is what the integration answers with `error` set (D37): `QueueFull`, `Expired`, `Panicked`, `UnknownApplication`, `Engine`, `Stopped`.
@@ -196,7 +196,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a config holding an application kept empty on purpose must drop it or give it a rule.
 - **Revisit when:** an application needs to run phase 5 rules only.
 
-## D83: `--check` validates a config without starting (amended by D90, D106)
+## D83: `--check` validates a config without starting (amended by D90, D106, D213)
 
 - **Decision:** every binary takes `--check --config <file>`. It loads the config as a start would (parse, compile every application, routes, the `file` sources of lists), without binding, fetching an `http` or `crowdsec` source, or starting a thread. It prints the warnings (D4) and the errors, and exits 0 when the load succeeds, 1 when it fails. The runtime exposes it as `Runtime::check(ConfigFile) -> Result<Vec<Warning>, LoadError>`.
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
