@@ -54,7 +54,7 @@ mod utf8_to_unicode;
 
 use std::borrow::Cow;
 
-pub(crate) use cache::{CacheIdx, TransformCache, ValueId};
+pub(crate) use cache::{IdHasher, TransformCache, ValueId};
 pub(crate) use go::{fold_key, to_lower, to_lower_bytes};
 
 /// What one transformation gives back.
