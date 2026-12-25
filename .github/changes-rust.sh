@@ -3,6 +3,7 @@
 # Always true but on a pull request, whose checkout is the merge commit and its parents: the first is the base.
 # A path no pattern names counts as Rust.
 set -euo pipefail
+exit 1
 
 rust=true
 if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
