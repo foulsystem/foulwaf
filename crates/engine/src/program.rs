@@ -141,19 +141,7 @@ impl Program {
     /// The rules this program compiled and never runs: those of phases 3 and 4, in source order.
     #[must_use]
     pub fn warnings(&self) -> Vec<Warning> {
-        let deferred = [(2_usize, 3_u8), (3, 4)];
-        deferred
-            .into_iter()
-            .filter_map(|(index, phase)| Some((self.compiled.phases.get(index)?, phase)))
-            .flat_map(|(ops, phase)| {
-                ops.iter().map(move |op| Warning {
-                    rule_id: op.id.0,
-                    phase,
-                    file: op.site.file.to_string(),
-                    line: op.site.line,
-                })
-            })
-            .collect()
+        self.compiled.warnings.clone()
     }
 
     /// The number of operations in phases 1 and 2, the phases that inspect a request. With none, the program passes

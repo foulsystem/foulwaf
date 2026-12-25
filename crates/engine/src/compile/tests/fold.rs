@@ -198,7 +198,7 @@ fn the_folded_byte_regex_reads_characters_as_d148s_regex_does() {
         }
     }
     assert!(
-        bytes.len() >= 175,
+        bytes.len() >= 155,
         "{} patterns read characters",
         bytes.len()
     );

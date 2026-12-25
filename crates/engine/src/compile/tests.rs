@@ -147,7 +147,8 @@ fn the_warning_lists_the_phase_3_and_4_rules() {
 
 /// What `just conformance`'s configuration compiles to at PL4: CRS v4.32.0, its `crs-setup.conf.example`,
 /// `coraza.conf-recommended` and the one-rule site file of [`crs`]. Every number is cross-checked below; a change in
-/// one is a change in what the compiler keeps, so it is reviewed, not regenerated.
+/// one is a change in what the compiler keeps, so it is reviewed, not regenerated. The regexes, the chains and the
+/// templates are those of phases 1, 2 and 5.
 #[test]
 fn the_crs_at_pl4_has_the_golden_counts() {
     let program = compile_crs(4);
@@ -157,13 +158,13 @@ fn the_crs_at_pl4_has_the_golden_counts() {
         Stats {
             ops: [156, 305, 43, 106, 13],
             pre_evaluated: 34,
-            rx_operators: 347,
-            rx_patterns: 313,
-            rx_characters: 180,
-            rx_retried: 78,
+            rx_operators: 294,
+            rx_patterns: 260,
+            rx_characters: 158,
+            rx_retried: 68,
             selector_patterns: 24,
-            chains: 39,
-            templates: 510,
+            chains: 38,
+            templates: 444,
         }
     );
 }
@@ -252,10 +253,58 @@ fn phases_keep_their_own_op_lists() {
     let counts: Vec<usize> = (1..=PHASES)
         .map(|phase| ops(&program, phase).len())
         .collect();
-    assert_eq!(counts, [1, 1, 1, 1, 1]);
+    assert_eq!(
+        counts,
+        [1, 1, 0, 0, 1],
+        "no transaction runs phases 3 and 4"
+    );
     let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
     assert_eq!(warned, [3, 4]);
     assert_eq!(program.request_ops(), 2);
+}
+
+/// The rules of phases 3 and 4 leave the program, and a mistake in one is still an error.
+#[test]
+fn a_mistake_in_a_phase_3_or_4_rule_is_an_error() {
+    for phase in [3, 4] {
+        for rule in [
+            format!("SecRule ARGS \"@rx (\" \"id:1,phase:{phase},pass\"\n"),
+            format!("SecRule ARGS \"@pmFromFile none.data\" \"id:1,phase:{phase},pass\"\n"),
+            format!("SecRule ARGS \"@rx a\" \"id:1,phase:{phase},pass,skipAfter:NONE\"\n"),
+        ] {
+            assert!(build(&rule).is_err(), "{rule}");
+        }
+    }
+}
+
+/// A rule of phase 3 or 4 is excluded, updated, chained and jumped over as one of any phase before it leaves the
+/// program, and what it leaves is its warning.
+#[test]
+fn exclusions_chains_and_markers_reach_the_phase_3_and_4_rules() {
+    for phase in [3, 4] {
+        let rules = format!(
+            "SecRule ARGS \"@rx a\" \"id:1,phase:{phase},pass,skipAfter:END\"\n\
+             SecRule ARGS \"@rx b\" \"id:2,phase:{phase},pass,chain\"\n\
+             \x20   SecRule ARGS \"@rx c\" \"t:lowercase\"\n\
+             SecMarker END\n\
+             SecRule ARGS \"@rx d\" \"id:3,phase:{phase},pass\"\n\
+             SecRule ARGS \"@rx e\" \"id:4,phase:{phase},pass,tag:gone\"\n"
+        );
+        let program = build(&format!(
+            "{rules}SecRuleUpdateTargetById 2 \"!ARGS:x\"\nSecRuleUpdateActionById 3 \"deny\"\n\
+             SecRuleRemoveByTag gone\n"
+        ))
+        .expect("compiles");
+        let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
+        assert_eq!(warned, [1, 2, 3], "phase {phase}");
+        assert_eq!(program.request_ops(), 0);
+        for missing in [
+            "SecRuleUpdateTargetById 9 \"!ARGS:x\"\n",
+            "SecRuleUpdateActionById 9 \"deny\"\n",
+        ] {
+            assert!(build(&format!("{rules}{missing}")).is_err(), "{missing}");
+        }
+    }
 }
 
 #[test]
@@ -352,16 +401,16 @@ fn the_built_in_default_applies_without_a_directive() {
 #[test]
 fn every_phase_has_the_built_in_default() {
     let program = build(
-        "SecDefaultAction \"phase:3,nolog,noauditlog,pass\"\n\
+        "SecDefaultAction \"phase:5,nolog,noauditlog,pass\"\n\
          SecAction \"id:1,phase:1\"\nSecAction \"id:2,phase:2\"\nSecAction \"id:3,phase:3\"\n\
          SecAction \"id:4,phase:4\"\nSecAction \"id:5,phase:5\"\n",
     )
     .expect("compiles");
-    for phase in 1..=5 {
+    for phase in [1, 2, 5] {
         let [op] = ops(&program, phase) else {
             panic!("one op in phase {phase}")
         };
-        let want = op.id.0 != 3;
+        let want = op.id.0 != 5;
         assert_eq!(op.log, want, "rule {}", op.id.0);
     }
 }

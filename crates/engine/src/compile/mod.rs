@@ -33,15 +33,17 @@ pub(crate) use tables::TableParts;
 
 use self::lower::{Lowering, Placed};
 use self::tables::Tables;
-use crate::program::{CompileError, Resolver};
-use crate::seclang::{LimitAction, Node, RuleEngine, Setting};
+use crate::program::{CompileError, Resolver, Warning};
+use crate::seclang::{LimitAction, Node, RuleEngine, RulePhase, Setting};
 
 /// What compiling a rule set produced: immutable, and shared by every transaction.
 #[derive(Debug)]
 pub(crate) struct Compiled {
-    /// One op list per phase, in source order; `phases[0]` is phase 1. Phases 3 and 4 hold their ops so they are
-    /// validated and counted, and no transaction runs them (D53).
+    /// One op list per phase, in source order; `phases[0]` is phase 1. Those of phases 3 and 4 are empty: no
+    /// transaction runs them (D53).
     pub(crate) phases: [Box<[Op]>; PHASES],
+    /// The rules of phases 3 and 4, which were compiled, so that a mistake in one is an error, then dropped.
+    pub(crate) warnings: Vec<Warning>,
     pub(crate) tables: TableParts,
     /// The `TX` collection after the setup rules ran, keys lowercase (D9).
     pub(crate) initial_tx: Snapshot,
@@ -177,11 +179,11 @@ const MAX_BODY_LIMIT: usize = 1_073_741_824;
 /// What a compile counted, for the tests' golden counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Stats {
-    /// Ops per phase, after the setup rules left the program.
+    /// Ops per phase, after the setup rules left the program and before the rules of phases 3 and 4 are dropped.
     pub(crate) ops: [usize; PHASES],
     /// The phase 1 rules run at compile time and removed from the program.
     pub(crate) pre_evaluated: usize,
-    /// `@rx` operators of the sources, before deduplication and before the setup rules leave the program.
+    /// `@rx` operators of the rules of phases 1, 2 and 5, before deduplication and before the setup rules leave the program.
     pub(crate) rx_operators: usize,
     /// Distinct `@rx` patterns compiled.
     pub(crate) rx_patterns: usize,
@@ -216,6 +218,22 @@ pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compi
         };
         for item in items {
             placed.push(match item {
+                draft::Item::Rule(rule)
+                    if matches!(
+                        rule.phase,
+                        RulePhase::ResponseHeaders | RulePhase::ResponseBody
+                    ) =>
+                {
+                    // Into tables of its own, dropped at once with its links: no transaction runs it.
+                    let mut lowered = Lowering {
+                        tables: &mut Tables::default(),
+                        resolver,
+                        files: HashMap::new(),
+                    }
+                    .rule(rule)?;
+                    lowered.op.links = Box::default();
+                    Placed::Rule(lowered)
+                }
                 draft::Item::Rule(rule) => Placed::Rule(lowering.rule(rule)?),
                 draft::Item::Marker { name } => Placed::Marker(name.into()),
             });
@@ -232,7 +250,7 @@ pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compi
         .filter(|link| matches!(link.matcher, ir::Matcher::Rx { .. }))
         .count();
     let (initial_tx, pre_evaluated) = setup::pre_evaluate(&mut placed, &tables);
-    let phases = split(placed)?;
+    let mut phases = split(placed)?;
     let (rx_patterns, selector_patterns) = tables.regexes.counts();
     let (rx_characters, rx_retried) = tables.regexes.characters();
     let parts = tables.into_parts();
@@ -247,8 +265,20 @@ pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compi
         chains: parts.chains.len(),
         templates: parts.templates.len(),
     };
+    let mut warnings = Vec::new();
+    for (ops, phase) in phases.iter_mut().zip(1_u8..) {
+        if matches!(phase, 3 | 4) {
+            warnings.extend(std::mem::take(ops).iter().map(|op| Warning {
+                rule_id: op.id.0,
+                phase,
+                file: op.site.file.to_string(),
+                line: op.site.line,
+            }));
+        }
+    }
     Ok(Compiled {
         phases,
+        warnings,
         tables: parts,
         initial_tx,
         settings,
