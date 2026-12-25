@@ -267,12 +267,24 @@ fn phases_keep_their_own_op_lists() {
 #[test]
 fn a_mistake_in_a_phase_3_or_4_rule_is_an_error() {
     for phase in [3, 4] {
-        for rule in [
-            format!("SecRule ARGS \"@rx (\" \"id:1,phase:{phase},pass\"\n"),
-            format!("SecRule ARGS \"@pmFromFile none.data\" \"id:1,phase:{phase},pass\"\n"),
-            format!("SecRule ARGS \"@rx a\" \"id:1,phase:{phase},pass,skipAfter:NONE\"\n"),
+        for (rule, message) in [
+            (
+                format!("SecRule ARGS \"@rx (\" \"id:1,phase:{phase},pass\"\n"),
+                "regex",
+            ),
+            (
+                format!("SecRule ARGS \"@pmFromFile none.data\" \"id:1,phase:{phase},pass\"\n"),
+                "cannot include none.data",
+            ),
+            (
+                format!("SecRule ARGS \"@rx a\" \"id:1,phase:{phase},pass,skipAfter:NONE\"\n"),
+                "skips to marker NONE",
+            ),
         ] {
-            assert!(build(&rule).is_err(), "{rule}");
+            let error = build(&format!("\n{rule}")).expect_err("a mistake");
+            let text = error.to_string();
+            assert!(text.starts_with("test.conf:2: "), "{text}");
+            assert!(text.contains(message), "{text}");
         }
     }
 }
