@@ -12,7 +12,7 @@ use crate::state::matched::Key;
 use crate::state::select::{Selected, Text};
 use crate::state::{Collections, State};
 use crate::transaction::Error;
-use crate::transform::{TransformCache, Transformation, apply_chain, changed_steps};
+use crate::transform::{TransformCache, Transformation, apply_chain};
 
 /// What the operator's answer on a value calls for, kept out of the selection so that the writes can borrow the
 /// collections mutably (D57, D120).
@@ -189,22 +189,26 @@ fn inspect<'a>(
         if link.multi_match {
             // The value as it is, then each value a step of the chain changed (`rule.go:898-915`), each tried on its
             // own: a rule that matches several of them runs its actions for each (`rule.go:323-341`).
-            let steps = changed_steps(chain, value.value.bytes());
-            let candidates = std::iter::once(value.value.reborrow()).chain(
-                steps
-                    .into_iter()
-                    .map(|step| Text::Transient(Cow::Owned(step))),
-            );
-            for candidate in candidates {
+            let mut steps = chain.iter();
+            let mut candidate = value.value.reborrow();
+            loop {
                 let mut captures = Captures::default();
                 let found = bound.matches(candidate.bytes(), None, &mut captures);
                 let groups = captures.owned();
                 queue(hits, found, groups, || Matched {
                     variable: target.variable,
                     key: matched_key(target, &value.key),
-                    value: candidate.kept(),
+                    value: candidate.reborrow().kept(),
                     captures: Vec::new(),
                 });
+                let next = steps.by_ref().find_map(|step| {
+                    let out = step.apply(candidate.bytes());
+                    out.changed.then(|| out.value.into_owned())
+                });
+                let Some(next) = next else {
+                    break;
+                };
+                candidate = Text::Transient(Cow::Owned(next));
             }
             continue;
         }

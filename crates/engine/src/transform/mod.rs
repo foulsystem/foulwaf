@@ -12,7 +12,7 @@
 //!
 //! [`Transformed`] holds the output and Coraza's `changed` flag. The two are separate because Coraza's flag is not
 //! "the bytes differ": `urlDecode` sets it whenever the input holds a `%` or a `+`, `cssDecode` whenever it holds a
-//! backslash, and `base64Decode` always. `multiMatch` reads the flag ([`changed_steps`]), so it is kept as Coraza
+//! backslash, and `base64Decode` always. `multiMatch` reads the flag, so it is kept as Coraza
 //! computes it. The output borrows from the input when no copy was
 //! needed (D7, D51).
 //!
@@ -273,24 +273,6 @@ pub(crate) fn apply_chain<'a>(chain: &[Transformation], input: &'a [u8]) -> Cow<
         };
     }
     value
-}
-
-/// What `multiMatch` tries after the input: the value each step of `chain` changed, in order
-/// (`coraza v3.9.0:internal/corazawaf/rule.go:898-915`). A step runs on the last value a step changed, or on the
-/// input; one that leaves its flag unset is not collected, even if its bytes differ, and the next step does not see
-/// them.
-#[must_use]
-pub(crate) fn changed_steps(chain: &[Transformation], input: &[u8]) -> Vec<Vec<u8>> {
-    let mut steps: Vec<Vec<u8>> = Vec::new();
-    for step in chain {
-        let current = steps.last().map_or(input, Vec::as_slice);
-        let out = step.apply(current);
-        if out.changed {
-            let next = out.value.into_owned();
-            steps.push(next);
-        }
-    }
-    steps
 }
 
 /// The value of a hex digit.

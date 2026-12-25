@@ -115,25 +115,6 @@ fn a_chain_applies_in_order_and_borrows_when_nothing_changes() {
     assert!(matches!(none, Cow::Borrowed(b"%41")));
 }
 
-/// `rule.go:898-915`: a step that changes nothing adds nothing, and a step runs on the last value a step changed. The
-/// input, which Go puts first (`:900`), is not in `changed_steps`'s result.
-#[test]
-fn multi_match_collects_the_value_each_changing_step_makes() {
-    let chain = [
-        Transformation::Lowercase,
-        Transformation::UrlDecodeUni,
-        Transformation::RemoveNulls,
-        Transformation::Lowercase,
-    ];
-    assert_eq!(
-        changed_steps(&chain, b"%41B"),
-        vec![b"%41b".to_vec(), b"Ab".to_vec(), b"ab".to_vec()]
-    );
-    let none: Vec<Vec<u8>> = Vec::new();
-    assert_eq!(changed_steps(&chain, b"abc"), none);
-    assert_eq!(changed_steps(&[], b"%41"), none);
-}
-
 #[test]
 fn a_chain_whose_later_step_shortens_a_copy_keeps_the_prefix() {
     // `a/..` leaves `Cow::Borrowed` of a prefix of the copy the step before made.
