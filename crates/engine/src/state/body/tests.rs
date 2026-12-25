@@ -872,11 +872,10 @@ mod properties {
             3 => any::<u8>().prop_map(|byte| vec![byte]),
             1 => prop::sample::select(DELIMITING).prop_map(<[u8]>::to_vec),
         ];
-        let content = prop_oneof![
-            prop::collection::vec(piece.clone(), 0..48),
-            prop::collection::vec(piece, 2000..3000),
-        ]
-        .prop_map(|pieces| pieces.concat());
+        // The long contents start with one repeated byte: a strategy per byte took most of the nightly run's time.
+        let fill = prop_oneof![Just(0), 3500..4500_usize];
+        let content = (any::<u8>(), fill, prop::collection::vec(piece, 0..48))
+            .prop_map(|(byte, len, pieces)| [vec![byte; len], pieces.concat()].concat());
         (
             "[a-zA-Z0-9_]{1,8}",
             prop::option::of("[a-z0-9_]{1,6}\\.[a-z]{1,3}"),
