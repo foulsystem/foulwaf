@@ -13,6 +13,7 @@ use crate::compile::Compiled;
 use crate::compile::ir::{SetVar, TemplateId};
 use crate::operator::{expand, literal};
 use crate::state::Collections;
+use crate::state::tx::stored;
 use crate::transaction::Error;
 
 /// The key a `setvar` writes.
@@ -78,9 +79,7 @@ pub(super) fn run<'a>(
             let value_template = template(value)?;
             let value = match literal(value_template) {
                 Some(text) => Cow::Borrowed(text),
-                None => {
-                    Cow::Owned(expand(value_template, &*collections, &mut buffers.value).to_vec())
-                }
+                None => stored(expand(value_template, &*collections, &mut buffers.value)),
             };
             key.set(collections, value);
             return Ok(());
