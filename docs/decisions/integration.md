@@ -237,7 +237,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** a connection whose slots are all held by slow evaluations does not read HAProxy's DISCONNECT until one finishes; HAProxy's own timeouts cover it. A value of `max_in_flight` under HAProxy's 20 slows a pipelined connection. The key needs a restart (D31): the app reads it once, with `bind`, and applying a new value to live connections would need a bound that can change while a connection runs. `apps/spoa` depends on `tokio` with `io-util`, `macros` and `rt` (`select!` and the tests' `#[tokio::test]`; D106 adds the rest); `tokio` is already a cargo-vet exemption (D95) and `tokio-macros` joins it. D106 gives `serve` its shutdown signal.
 - **Revisit when:** a measurement shows the task per NOTIFY costs more than the evaluation.
 
-## D106: The process: arguments, signals, the drain, the endpoints (amends D14, D17, D83, D84, D103; amended by D160, D170, D190)
+## D106: The process: arguments, signals, the drain, the endpoints (amends D14, D17, D83, D84, D103; amended by D160, D170, D190, D214)
 
 - **Decision:** `foulwaf-spoa` (`apps/spoa/src/main.rs`, `app.rs`, `agent.rs`, `ops.rs`) is one process on a multi-thread tokio runtime.
   - **Arguments:** `--config <file>` (or `--config=<file>`), `--check`, `--version`, `--help`, parsed by hand (`cli.rs`, no `clap`; coraza-spoa has seven flags, `main.go:43-49` at `381ab07`, and this binary takes `--config` alone of them). `--version` and `--help` win over a usage error anywhere on the line; otherwise the first usage error is the one reported. `--check` is D83's, and it refuses a Unix `bind` as a start does (D14, below). `Runtime::check(&ConfigFile) -> Result<Vec<Warning>, LoadError>` is the runtime's half, and a start logs the same warnings.
@@ -325,3 +325,11 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - The bouncer sends AppSec no unique id, only its `X-Crowdsec-Appsec-*` headers and the request's headers (`cs-haproxy-spoa-bouncer f3a79a1:internal/appsec/root.go:240-257`); HAProxy's `X-Correlation-ID`, set from the unique id, is the join key for out-of-band alerts, still to verify.
 - **Cost:** on 3.2, CrowdSec's agent loses its error-rate cut-off; its health check stays. Every request waits for both agents, foulwaf's wait capped at 100 ms.
 - **Revisit when:** verdicts and latency are good enough to enforce, production moves to another controller or version, or the unique id does not reach CrowdSec's alerts.
+
+## D214: The metrics and health port serves HTTP/1.1 only (amends D106)
+
+- **Decision:** `metrics.bind` serves HTTP/1.1 in cleartext, no longer HTTP/2: `hyper` is built with `http1` and `server`, `hyper-util` with `tokio`, and the endpoint is `hyper::server::conn::http1`, not `hyper-util`'s auto connection. A client that opens with the HTTP/2 preface (`curl --http2-prior-knowledge`) gets the connection closed with no answer. D106's other terms stand: the paths, the methods, 505 below HTTP/1.1, the bounds.
+- **Because:** the user chose it on 2026-12-25 after a performance audit measured what the second protocol costs. The port has three consumers, kubelet's probes, Prometheus's scrape and an operator's `curl`, and all speak HTTP/1.1 (Prometheus's scrape client negotiates HTTP/2 only over TLS, which this port does not have). D106 chose the auto connection so that whoever probes with HTTP/2 is served, and nobody does. The server's connection type no longer carries the `h2` code, nor the executor, nor a preface to read before the first byte.
+- **Cost:** a client that speaks only HTTP/2 over cleartext, such as `curl --http2-prior-knowledge`, no longer reads the port. The `h2` crate leaves the lock and its cargo-vet exemption goes.
+- **Measured (2026-12-25, aarch64 musl release, `cargo build --release -p foulwaf-spoa` in `rust:1.100.1-alpine`):** the binary is 8,132,072 bytes before and 7,492,328 after, 639,744 bytes (7.9 %) less. `ops` tests: the one that served HTTP/2 is replaced by one that sends the preface and reads the close.
+- **Revisit when:** a consumer of the port needs HTTP/2 in cleartext.

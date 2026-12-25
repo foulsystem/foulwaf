@@ -53,7 +53,7 @@ sha2 = { version = "0.11", default-features = false }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 # The apps' own dependencies (D106): the log subscriber and the Prometheus recorder (D32), and the HTTP server of
-# `/healthz`, `/readyz` and `/metrics` (D84): hyper on tokio, HTTP/1.1 and HTTP/2 in cleartext. `env-filter` parses
+# `/healthz`, `/readyz` and `/metrics` (D84): hyper on tokio, HTTP/1.1 in cleartext. `env-filter` parses
 # `log_filter`, in the runtime's config too (D170).
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "env-filter"] }
 # `protobuf`: the exposition that carries native histograms (D160).
@@ -63,8 +63,8 @@ metrics-util = { version = "0.21.0", default-features = false }
 # D163: Prometheus's `process_*` metrics, read from `/proc` (Linux only, D49). Without `metrics-rs`: that integration
 # records through `metrics` 0.24, not the 0.25 recorder; `apps/spoa` records what `collector::collect` reads.
 metrics-process = { version = "2.4.3", default-features = false }
-hyper = { version = "1.13.1", default-features = false, features = ["http1", "http2", "server"] }
-hyper-util = { version = "0.1.22", default-features = false, features = ["server-auto", "tokio"] }
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 http-body-util = "0.1.5"
 # The OpenTelemetry export of the requests' spans (D171): the SDK, its protobuf messages without tonic, the bridge
 # from `tracing`.

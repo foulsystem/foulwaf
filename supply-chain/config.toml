@@ -198,10 +198,6 @@ criteria = "safe-to-run"
 version = "0.20.1"
 criteria = "safe-to-run"
 
-[[exemptions.h2]]
-version = "0.4.21"
-criteria = "safe-to-deploy"
-
 [[exemptions.hashbag]]
 version = "0.1.13"
 criteria = "safe-to-deploy"
