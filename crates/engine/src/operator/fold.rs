@@ -67,48 +67,56 @@ impl Folds {
 }
 
 /// Appends to `out` what the byte regex reads of `value`: one byte per character, or per invalid byte, of the value
-/// (D203). An ASCII byte stays; the others are [`NON_ASCII`].
+/// (D203). An ASCII byte stays; the others are [`NON_ASCII`]. Decoded by hand, not with `utf8_chunks` (D208).
 fn fold(value: &[u8], out: &mut Vec<u8>) {
     out.reserve(value.len());
-    for chunk in value.utf8_chunks() {
-        out.extend(
-            chunk
-                .valid()
-                .bytes()
-                .filter(|&byte| !is_continuation(byte))
-                .map(|byte| if byte.is_ascii() { byte } else { NON_ASCII }),
-        );
-        out.extend(chunk.invalid().iter().map(|_| NON_ASCII));
+    let mut rest = value;
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte.is_ascii() {
+            out.push(byte);
+            rest = tail;
+        } else if matches!(byte, 0xC2..=0xF4) {
+            out.push(NON_ASCII);
+            rest = tail.get(continuation_len(rest)..).unwrap_or_default();
+        } else {
+            // Never the start of a well-formed sequence: one invalid byte, and the common one in a value that is not text.
+            out.push(NON_ASCII);
+            rest = tail;
+        }
     }
 }
 
-/// Whether `byte` continues a multi-byte character. Only meaningful in a valid chunk: an invalid byte of 0x80 to
-/// 0xBF is a character of its own.
-const fn is_continuation(byte: u8) -> bool {
-    byte & 0xC0 == 0x80
+/// The number of bytes that follow the first of `bytes` in the character it starts, as Go reads it: 1 to 3 for a
+/// well-formed UTF-8 sequence (Unicode's Table 3-7: no overlong form, no surrogate, nothing above U+10FFFF), and 0 for
+/// an ASCII byte and for each byte of an invalid sequence, which Go reads as U+FFFD one by one. A character is one byte
+/// and these: it always advances (D208).
+#[inline]
+const fn continuation_len(bytes: &[u8]) -> usize {
+    match bytes {
+        [0xC2..=0xDF, 0x80..=0xBF, ..] => 1,
+        [0xE0, 0xA0..=0xBF, 0x80..=0xBF, ..]
+        | [0xE1..=0xEC | 0xEE..=0xEF, 0x80..=0xBF, 0x80..=0xBF, ..]
+        | [0xED, 0x80..=0x9F, 0x80..=0xBF, ..] => 2,
+        [0xF0, 0x90..=0xBF, 0x80..=0xBF, 0x80..=0xBF, ..]
+        | [0xF1..=0xF3, 0x80..=0xBF, 0x80..=0xBF, 0x80..=0xBF, ..]
+        | [0xF4, 0x80..=0x8F, 0x80..=0xBF, 0x80..=0xBF, ..] => 3,
+        _ => 0,
+    }
 }
 
 /// The offset in `value` of the character at offset `at` of its folded copy: where it starts, and `value.len()` for
 /// the end of the copy. The offsets the regex reports are those of characters, never between the bytes of one.
 pub(crate) fn unfold(value: &[u8], at: usize) -> usize {
-    value
-        .utf8_chunks()
-        .scan(0_usize, |base, chunk| {
-            let start = *base;
-            let valid = chunk.valid();
-            let invalid_start = start.saturating_add(valid.len());
-            let invalid = chunk.invalid().len();
-            *base = invalid_start.saturating_add(invalid);
-            let characters = valid
-                .char_indices()
-                .map(move |(offset, _)| start.saturating_add(offset));
-            let invalid_bytes =
-                (0..invalid).map(move |offset| invalid_start.saturating_add(offset));
-            Some(characters.chain(invalid_bytes))
-        })
-        .flatten()
-        .nth(at)
-        .unwrap_or(value.len())
+    let mut offset = 0_usize;
+    for _ in 0..at {
+        let Some(rest) = value.get(offset..).filter(|rest| !rest.is_empty()) else {
+            return value.len();
+        };
+        offset = offset
+            .saturating_add(1)
+            .saturating_add(continuation_len(rest));
+    }
+    offset
 }
 
 #[cfg(test)]
@@ -142,6 +150,66 @@ mod tests {
         assert_eq!(folded(b"\xc0\xaf"), b"\xff\xff", "an overlong one");
         assert_eq!(folded(b"\xed\xa0\x80"), b"\xff\xff\xff", "a surrogate");
         assert_eq!(folded(b""), b"");
+    }
+
+    /// D208: the copy and the character starts are those of the standard library's `utf8_chunks`: each character of a valid
+    /// chunk, and each invalid byte, is one byte of the copy and starts at its offset in the value. Every string of up
+    /// to four bytes from the bytes at the edges of each range of Table 3-7, alone and between an ASCII byte on each
+    /// side, so that a decoder that reads past, or short of, the end of a character shows.
+    #[test]
+    fn the_copy_and_the_starts_are_those_of_the_standard_readers_chunks() {
+        /// The copy, and the offset of each character's start followed by the length of the value.
+        fn reference(value: &[u8]) -> (Vec<u8>, Vec<usize>) {
+            let mut copy = Vec::new();
+            let mut starts = Vec::new();
+            let mut offset = 0;
+            for chunk in value.utf8_chunks() {
+                for character in chunk.valid().chars() {
+                    starts.push(offset);
+                    copy.push(if character.is_ascii() {
+                        character as u8
+                    } else {
+                        NON_ASCII
+                    });
+                    offset += character.len_utf8();
+                }
+                for _ in chunk.invalid() {
+                    starts.push(offset);
+                    copy.push(NON_ASCII);
+                    offset += 1;
+                }
+            }
+            starts.push(offset);
+            (copy, starts)
+        }
+        fn check(value: &[u8]) {
+            let (copy, starts) = reference(value);
+            assert_eq!(folded(value), copy, "{value:?}");
+            let unfolded: Vec<usize> = (0..=copy.len()).map(|at| unfold(value, at)).collect();
+            assert_eq!(unfolded, starts, "{value:?}");
+            assert_eq!(unfold(value, copy.len() + 1), value.len(), "{value:?}");
+        }
+        let bytes = [
+            b'a', 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xE1,
+            0xEC, 0xED, 0xEE, 0xEF, 0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xFF,
+        ];
+        let mut values: Vec<Vec<u8>> = vec![Vec::new()];
+        for _ in 0..4 {
+            values = values
+                .iter()
+                .flat_map(|value| {
+                    bytes.iter().map(move |&byte| {
+                        let mut longer = value.clone();
+                        longer.push(byte);
+                        longer
+                    })
+                })
+                .collect();
+            for value in &values {
+                check(value);
+                check(&[b"a", value.as_slice(), b"b"].concat());
+            }
+        }
     }
 
     #[test]
