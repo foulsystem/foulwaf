@@ -147,6 +147,15 @@ mod tests {
         assert!(TransformCache::default().stored.capacity() >= RESULTS);
     }
 
+    /// A row of the map is 16 bytes (D211): a wider id or position doubles the table.
+    #[test]
+    fn a_row_of_the_map_is_16_bytes() {
+        assert_eq!(
+            std::mem::size_of::<((TransformationChainId, ValueId), Entry)>(),
+            16
+        );
+    }
+
     #[test]
     fn the_same_chain_on_the_same_value_transforms_once() {
         let calls = Cell::new(0_u32);
@@ -224,7 +233,7 @@ mod tests {
                 load[usize::try_from(hash).unwrap() & (buckets - 1)] += 1;
                 tags[usize::try_from(hash >> 57).unwrap()] += 1;
             }
-            assert!(load.iter().all(|&n| n <= 3), "{chains}x{values}");
+            assert!(load.iter().all(|&n| n <= 2), "{chains}x{values}");
             let mean = chains * values / 128;
             assert!(
                 tags.iter().all(|&n| n > mean / 2 && n < mean * 3 / 2),
