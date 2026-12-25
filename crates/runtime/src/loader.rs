@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use foulwaf_engine::{CompileError, Program, Resolver, Source};
@@ -80,6 +81,9 @@ pub enum LoadError {
         /// The application.
         application: String,
     },
+    /// The OS refused the thread that compiles (D213).
+    #[error("cannot start the compile thread: {0}")]
+    Thread(#[source] std::io::Error),
 }
 
 /// What a load accepts and the operator should read (D83): the config loads all the same.
@@ -207,12 +211,23 @@ fn config_warnings(file: &ConfigFile) -> impl Iterator<Item = Warning> {
         )
 }
 
-/// Compiles the applications of `file`.
+/// Compiles the applications of `file`, on a thread that ends with the compile (D213).
 ///
 /// # Errors
 ///
-/// Returns the first application that does not compile.
+/// Returns the first application that does not compile, or [`LoadError::Thread`] when the OS refuses the thread.
 pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
+    let joined = thread::scope(|scope| {
+        let handle = thread::Builder::new()
+            .name("foulwaf-compile".to_owned())
+            .spawn_scoped(scope, || compile(file))
+            .map_err(LoadError::Thread)?;
+        Ok::<_, LoadError>(handle.join())
+    })?;
+    joined.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
     let resolver = DiskAndEmbedded::new(file.dir());
     let mut applications = Vec::with_capacity(file.config().applications.len());
     let mut warnings: Vec<Warning> = config_warnings(file).collect();

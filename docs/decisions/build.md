@@ -336,7 +336,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** a job may list a host it does not reach on a given run.
 - **Revisit when:** Docker Hub stops redirecting to that host, or the jobs stop pulling from Docker Hub.
 
-## D202: The agent sets mimalloc's purge delay to 0 (amends D47)
+## D202: The agent sets mimalloc's purge delay to 0 (amends D47; amended by D213)
 
 - **Decision:**
   - On the musl builds, at the start of `main`, before D47's `prctl` and before the agent starts a thread, `apps/spoa/src/purge.rs` calls `mi_option_set_default(mi_option_purge_delay, 0)` through `libmimalloc-sys`: freed memory goes back to the kernel at once, where mimalloc waits 1000 ms. The release tarballs and the image behave the same, and the `Containerfile` is unchanged.
@@ -391,3 +391,14 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the user chose it on 2026-12-25. A pull request that changes the shipped code took about 119 runner-minutes, 39 of them in `gungraun`, `valgrind` and `rapx`, which block nothing. In the last 80 to 150 runs of each on pull requests, `gungraun` could not fail, `rapx` did not, and `valgrind` failed once, on its own installation. Of the last 80 merged pull requests, 13 changed only files the script leaves out, and still ran `careful`, `msrv` and both musl builds. The caches held 9.7 GiB of GitHub's 10 GB, 6.1 GiB of it saved by pull requests, which no other branch can restore.
 - **Cost:** a break on aarch64 or a rise of the instruction counts shows after the merge, a leak only Valgrind sees the next day, a RAPx finding within the week. A change made for speed starts `gungraun.yml` by hand. `careful`'s shard of the other packages takes about 2.5 minutes more on a second push.
 - **Revisit when:** `main` breaks on aarch64 more than once in a month (test it on pull requests again); or a file outside Rust that `.github/changes-rust.sh` leaves out breaks a skipped job.
+
+## D213: Each load compiles on a thread that ends with the compile (amends D202)
+
+- **Decision:** `loader::load` runs the compile in `std::thread::scope`, on a thread named `foulwaf-compile` that ends when the compile does, for the first load and for every reload. The OS refusing the thread (`thread::Builder::spawn_scoped`) is a `LoadError::Thread`, so a failed reload keeps the old rules (D83) and a failed start fails with that error. A panic in the compile resumes on the caller with its payload (`resume_unwind`), as before.
+- **Because:** a reload compiled on a tokio blocking thread, which stays alive and idle for a while, and `RssAnon` climbed to a plateau of about 60 MB; with a thread of its own it plateaus 14 to 17 MB lower (Measured). The supposed mechanism is that mimalloc returns the pages of a thread that ended and keeps those of an idle one; the effect is measured, the mechanism is not.
+- **Cost:** one thread spawned for each load, which lasts as long as the compile; 0.75 MB more `RssAnon` at start (28,680 against 27,932 kB). The binary has one more error variant.
+- **Measured (2026-12-25, `rust:1.100.1-alpine`, aarch64 musl release, one container of 2 CPUs, `workers: 2`, `staging.yaml` of the audit, a reload by SIGHUP, `RssAnon` in kB from `/proc/1/status` after the reload; main at 9e52261 against this change):**
+  - No traffic, 0 / 1 / 5 / 10 reloads: 27,932 / 45,368 / 60,036 / 63,328 before (a second run: 27,912 / 45,344 / 59,932 / 63,352); 28,680 / 41,364 / 47,728 / 49,172 after (28,676 / 41,384 / 47,752 / 49,628). Peak (`VmHWM`) after 10 reloads: 75.1 MB before, 65.1 MB after.
+  - With `ab` running through 25 reloads (4 connections, `/search` and a 14 KB JSON `POST`, through HAProxy 3.2), 0 / 1 / 5 / 10 / 15 / 20 / 25: 38,344 / 57,668 / 71,676 / 73,564 / 72,932 / 75,844 / 71,360 before; 34,264 / 44,012 / 52,192 / 54,376 / 54,596 / 54,944 / 54,028 after. Peak after 25 reloads: 92.5 MB before, 76.9 MB after.
+  - It levels off: after the fifth reload the figure moves by under 2 MB in either direction, 20 more reloads with traffic included; it sits 14 MB (no traffic) and 17 MB (traffic) under the figure without the thread.
+- **Revisit when:** a reload's memory rises again after the fifth, or a compile on a thread of its own costs more than the memory it saves.
