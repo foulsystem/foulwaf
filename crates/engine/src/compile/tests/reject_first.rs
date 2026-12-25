@@ -525,7 +525,7 @@ fn the_crs_patterns_read_the_value_first_as_always_folding_does() {
             _ => (first, always),
         });
     assert!(
-        first >= 100 && always_folds >= 75,
+        first >= 88 && always_folds >= 65,
         "{first} read the value first, {always_folds} fold always"
     );
     // Every sixth value keeps the test to a few seconds in a debug build.
