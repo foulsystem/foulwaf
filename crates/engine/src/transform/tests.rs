@@ -264,7 +264,8 @@ mod properties {
             prop_assert_eq!(changed, input.iter().any(|&byte| byte == b'%' || byte == b'+'));
         }
 
-        /// The normalisations give a normal form: applied again, one changes nothing.
+        /// The normalisations give a normal form: applied again, one changes nothing. `removeWhitespace` is not
+        /// one: see `remove_whitespace_joins_neighbours_into_whitespace`.
         #[test]
         fn a_normalised_value_stays_as_it_is(input in input()) {
             for transformation in [
@@ -272,7 +273,6 @@ mod properties {
                 Transformation::RemoveNulls,
                 Transformation::ReplaceNulls,
                 Transformation::CompressWhitespace,
-                Transformation::RemoveWhitespace,
                 Transformation::NormalizePath,
                 Transformation::CmdLine,
                 Transformation::ReplaceComments,

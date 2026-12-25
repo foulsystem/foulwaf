@@ -45,6 +45,20 @@ mod tests {
         );
     }
 
+    /// One pass reads the input once: dropping a byte can join its neighbours into a whitespace character, which
+    /// stays (`remove_whitespace.go:24-34` v3.9.0 decodes the input as it was, and never the output). The outputs
+    /// are the oracle's (`C2 20 85` to `C2 85`, `C2 85` to nothing), so the transformation is not idempotent.
+    #[test]
+    fn remove_whitespace_joins_neighbours_into_whitespace() {
+        assert_eq!(run(&[0xc2, 0x20, 0x85]), (vec![0xc2, 0x85], true));
+        assert_eq!(run(&[0xc2, 0x85]), (Vec::new(), true));
+        // The same shapes whose neighbours do not join stay put.
+        assert_eq!(run(&[0xc2, 0x20]), (vec![0xc2], true));
+        assert_eq!(run(&[0xff, 0x20]), (vec![0xff], true));
+        assert_eq!(run(&[0x85]), (vec![0x85], false));
+        assert_eq!(run(&[0xc3, 0x20, 0xa0]), (vec![0xc3], true));
+    }
+
     #[test]
     fn no_whitespace_is_borrowed_and_unflagged() {
         let out = remove_whitespace("a\u{fffd}b".as_bytes());
