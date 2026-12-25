@@ -220,6 +220,11 @@ fn a_pattern_names_a_character_in_its_tree_not_its_text() {
     assert!(names(r"[\xe9-\xfc]."), "a class of some high bytes");
     assert!(names("(?u:[é-ü])."), "a Unicode class of some characters");
     assert!(names(r"(?u:.)x"), "a Unicode class of every character");
+    assert!(names(r"a(?u:\b).*"), "a Unicode word boundary");
+    assert!(names(r"(?u:\B)x"));
+    assert!(names(r"(?u:\b{start})a"));
+    assert!(names(r"(?u:\b{end-half})a"));
+    assert!(!names(r"\ba\B."), "an ASCII boundary names none");
     assert!(!names(r"^.\x41\x{41}$"), "an ASCII escape names none");
     assert!(!names(r"^\W{4}$"));
     assert!(!names(r"^[^=]+\x7f$"));

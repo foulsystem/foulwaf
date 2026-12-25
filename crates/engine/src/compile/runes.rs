@@ -108,8 +108,10 @@ pub(super) struct Analysis {
     /// on the bytes when the characters do not match.
     pub(super) counts: bool,
     /// The pattern names a non-ASCII character, in a literal (`\x{2019}` is one, though ASCII text) or in a class that
-    /// takes some non-ASCII bytes, or has a Unicode class that takes every character (`(?u:.)`), which the byte regex
-    /// reads as UTF-8. A folded copy of the value, with one 0xFF per character, cannot be read as characters then.
+    /// takes some non-ASCII bytes, or has a Unicode class that takes every character (`(?u:.)`) or a Unicode word
+    /// boundary (`(?u:\b)`, `(?u:\B)`, `(?u:\b{start})`, which tell a word character from the rest by the character),
+    /// which the byte regex reads as UTF-8. A folded copy of the value, with one 0xFF per character, cannot be read as
+    /// characters then.
     pub(super) names_a_character: bool,
 }
 
@@ -124,7 +126,9 @@ pub(super) fn analyse(hir: &Hir) -> Analysis {
     walk(hir, false, &mut found);
     Analysis {
         counts: found.counted && !found.named,
-        names_a_character: found.named || found.unicode,
+        names_a_character: found.named
+            || found.unicode
+            || hir.properties().look_set().contains_word_unicode(),
     }
 }
 
