@@ -54,7 +54,7 @@ pub(super) struct Matched<'a> {
 pub(super) fn eval<'a>(
     compiled: &'a Compiled,
     op: &Op,
-    link: &Link,
+    link: &'a Link,
     single: bool,
     state: &mut State<'a>,
     flow: &mut Flow,
@@ -103,7 +103,7 @@ fn collect<'a>(
     compiled: &Compiled,
     op: &Op,
     link: &Link,
-    target: &Target,
+    target: &'a Target,
     state: &mut State<'a>,
     flow: &mut Flow,
     hits: &mut Vec<Hit<'a>>,
@@ -163,7 +163,7 @@ fn recycle<T, U>(buffer: Vec<T>) -> Vec<U> {
 fn inspect<'a>(
     compiled: &Compiled,
     link: &Link,
-    target: &Target,
+    target: &'a Target,
     chain: &[Transformation],
     selected: &[Selected<'_, 'a>],
     cache: &mut TransformCache,
@@ -319,10 +319,18 @@ fn set_captures(state: &mut State<'_>, groups: Vec<Vec<u8>>) {
 }
 
 /// The key of a matched value as `MATCHED_VAR_NAME` shows it: a value of a collection has one, even empty; a count or
-/// a scalar has none unless it carries one (`coraza v3.9.0:internal/corazawaf/transaction.go:633-636`).
-fn matched_key<'a>(target: &Target, key: &Text<'_, 'a>) -> Option<Key<'a>> {
-    (!key.bytes().is_empty() || (target.variable.is_collection() && !target.count))
-        .then(|| key.key())
+/// a scalar has none unless it carries one (`coraza v3.9.0:internal/corazawaf/transaction.go:633-636`). The key of a count
+/// is its selector's, which the program holds.
+fn matched_key<'a>(target: &'a Target, key: &Text<'_, 'a>) -> Option<Key<'a>> {
+    if target.count {
+        return match &target.selector {
+            Some(Selector::Key(key)) if !key.is_empty() => {
+                Some(Key::Bytes(Cow::Borrowed(key.as_bytes())))
+            }
+            _ => None,
+        };
+    }
+    (!key.bytes().is_empty() || target.variable.is_collection()).then(|| key.key())
 }
 
 /// The link's non-disruptive actions, in source order.

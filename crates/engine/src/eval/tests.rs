@@ -1752,6 +1752,23 @@ SecRule &ARGS_GET "@eq 1" "chain, id:7102, log, phase:1"
     assert_eq!(ids(&verdict), [7101, 7102]);
 }
 
+/// The count of a key is named `NAME:key`, also when a `ctl` removed its target.
+#[test]
+fn the_count_of_a_key_is_named_with_its_key() {
+    let rules = r#"
+SecRuleEngine On
+SecAction "id:1,phase:1,pass,nolog,ctl:ruleRemoveTargetById=3;ARGS_GET"
+SecRule &ARGS_GET:a "@eq 2" "chain, id:2, log, phase:1"
+  SecRule MATCHED_VAR_NAME "@streq ARGS_GET:a" ""
+SecRule &ARGS_GET:a "@eq 0" "chain, id:3, log, phase:1"
+  SecRule MATCHED_VAR_NAME "@streq ARGS_GET:a" ""
+SecRule &ARGS_GET:'' "@eq 0" "chain, id:4, log, phase:1"
+  SecRule MATCHED_VAR_NAME "@streq ARGS_GET" ""
+"#;
+    let verdict = run_request(rules, "GET", "/?a=1&a=2", &[]);
+    assert_eq!(ids(&verdict), [2, 3, 4]);
+}
+
 /// `coraza v3.9.0:testing/engine/count_exceptions.go`: a key or regex exception does not lower the count of a whole
 /// collection; an exception of the whole target does, and so does one of the counted key itself (`6d10bfef`).
 #[test]
