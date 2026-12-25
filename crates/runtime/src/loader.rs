@@ -81,9 +81,10 @@ pub enum LoadError {
         /// The application.
         application: String,
     },
-    /// The OS refused the thread that compiles (D213).
+    /// The OS refused the thread that compiles (D213). The message holds the OS error and the variant has no
+    /// source: a chain printed with `{:#}` would show it twice.
     #[error("cannot start the compile thread: {0}")]
-    Thread(#[source] std::io::Error),
+    Thread(std::io::Error),
 }
 
 /// What a load accepts and the operator should read (D83): the config loads all the same.
@@ -217,14 +218,14 @@ fn config_warnings(file: &ConfigFile) -> impl Iterator<Item = Warning> {
 ///
 /// Returns the first application that does not compile, or [`LoadError::Thread`] when the OS refuses the thread.
 pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, LoadError> {
-    let joined = thread::scope(|scope| {
-        let handle = thread::Builder::new()
+    thread::scope(|scope| {
+        thread::Builder::new()
             .name("foulwaf-compile".to_owned())
             .spawn_scoped(scope, || compile(file))
-            .map_err(LoadError::Thread)?;
-        Ok::<_, LoadError>(handle.join())
-    })?;
-    joined.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .map_err(LoadError::Thread)?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {

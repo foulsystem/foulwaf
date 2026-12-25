@@ -73,10 +73,15 @@ struct Output {
 }
 
 fn check(config: &Path) -> Output {
+    check_with(config, &[])
+}
+
+fn check_with(config: &Path, env: &[(&str, &str)]) -> Output {
     let output = binary()
         .arg("--check")
         .arg("--config")
         .arg(config)
+        .envs(env.iter().copied())
         .output()
         .expect("runs the binary");
     Output {
@@ -152,6 +157,23 @@ fn check_prints_the_warnings_and_exits_0() {
     assert!(result.stderr.starts_with("warning: "), "{}", result.stderr);
     assert!(result.stderr.contains("log_file"), "{}", result.stderr);
     assert!(result.stdout.ends_with(": ok\n"), "{}", result.stdout);
+}
+
+/// D213: the OS refusing the compile thread fails the load, it does not abort. `RUST_MIN_STACK` makes every
+/// stack `std` asks for 2^62 bytes, which no OS grants.
+#[test]
+fn check_exits_1_when_the_os_refuses_the_compile_thread() {
+    let result = check_with(
+        Path::new(EXAMPLE),
+        &[("RUST_MIN_STACK", "4611686018427387904")],
+    );
+    assert_eq!(result.status.code(), Some(1), "{}", result.stderr);
+    assert_eq!(result.stdout, "");
+    assert!(
+        result.stderr.contains("cannot start the compile thread"),
+        "{}",
+        result.stderr
+    );
 }
 
 #[test]

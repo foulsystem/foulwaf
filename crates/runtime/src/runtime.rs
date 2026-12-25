@@ -318,8 +318,9 @@ impl Runtime {
         })
     }
 
-    /// Loads `file` as [`start`](Self::start) would, without opening the audit log or starting a thread, and
-    /// returns what the operator should read (D83). The checks of `--check`.
+    /// Loads `file` as [`start`](Self::start) would, without opening the audit log or starting the pool, and
+    /// returns what the operator should read (D83). The compile runs on a thread of its own that ends with it
+    /// (D213). The checks of `--check`.
     ///
     /// # Errors
     ///
