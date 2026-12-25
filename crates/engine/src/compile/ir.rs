@@ -24,7 +24,7 @@ pub(crate) struct Site {
 /// Equal lists share one id, so M0.10's per-transaction cache keys on `(TransformationChainId, value)`: two rules
 /// that transform the same value the same way transform it once (D10). The empty list is a chain like any other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TransformationChainId(pub(crate) usize);
+pub(crate) struct TransformationChainId(pub(crate) u32);
 
 /// An interned macro template (`%{tx.score}` segments, or plain text): an index into the program's templates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

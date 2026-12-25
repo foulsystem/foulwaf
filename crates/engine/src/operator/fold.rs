@@ -8,10 +8,11 @@
 //! [`Folds`] keeps the copies of a transaction.
 
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::ops::Range;
 
 use crate::compile::ir::TransformationChainId;
-use crate::transform::ValueId;
+use crate::transform::{IdHasher, ValueId};
 
 /// The byte a character of 0x80 or above, and each invalid byte, is in the folded copy.
 const NON_ASCII: u8 = 0xFF;
@@ -44,7 +45,7 @@ pub(crate) struct Folds {
     /// The copies, one after the other.
     arena: Vec<u8>,
     /// Where each key's copy is in `arena`.
-    spans: HashMap<FoldKey, Range<usize>>,
+    spans: HashMap<FoldKey, Range<usize>, BuildHasherDefault<IdHasher>>,
     /// The copy of a value with no key.
     scratch: Vec<u8>,
 }

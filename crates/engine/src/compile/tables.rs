@@ -28,7 +28,7 @@ impl Tables {
         if let Some(&id) = self.chain_ids.get(chain) {
             return id;
         }
-        let id = TransformationChainId(self.chains.len());
+        let id = TransformationChainId(u32::try_from(self.chains.len()).unwrap_or(u32::MAX));
         let owned: Box<[Transformation]> = chain.into();
         self.chains.push(owned.clone());
         self.chain_ids.insert(owned, id);
@@ -68,7 +68,9 @@ impl Tables {
 
     /// The transformations of the chain `id` names.
     pub(crate) fn chain_of(&self, id: TransformationChainId) -> Option<&[Transformation]> {
-        self.chains.get(id.0).map(|chain| &**chain)
+        self.chains
+            .get(usize::try_from(id.0).ok()?)
+            .map(|chain| &**chain)
     }
 
     /// Freezes the tables. A chain keeps the transformations the engine has ported; the others are identity until

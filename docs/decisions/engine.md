@@ -204,7 +204,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Amended by D64:** `ctl:ruleRemove*` act at run time on a per-transaction overlay; the program stays as loaded.
 - **Amended by D66:** a list of ids updates each id, `UpdateActionById` refuses `id`, `phase` and `chain`; the directives are pinned by tests.
 
-## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120, D121, D137)
+## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120, D121, D137, D211)
 
 - **Decision:** `engine/src/transform` ports twenty-one transformations (`internal/transformations/` at `4e7f9751`): the nineteen the CRS uses (`docs/research/crs-inventory.md`), plus `urlDecode` and `replaceNulls`, which no CRS rule names and the parser's profile leaves out (`docs/TODECIDE.md`). The ten of M0.10: `lowercase`, `urlDecodeUni`, `urlDecode`, `removeNulls`, `replaceNulls`, `compressWhitespace`, `removeWhitespace`, `normalizePath`, `normalizePathWin` and `htmlEntityDecode`. The eleven of M1, with the rules that use them: `jsDecode` (37), `utf8toUnicode` (32), `cssDecode` (23), `cmdLine` (13), `replaceComments` (9), `escapeSeqDecode` (7), `hexEncode` (3), `length` (3), `base64Decode` (3), `sha1` (2) and `removeCommentsChar` (1). Nothing else is ported (D2): not `removeComments`, `base64DecodeExt`, `hexDecode`, `trim*`, `md5`, which no CRS rule names. Each is a function from `&[u8]` to `Transformed { value: Cow<[u8]>, changed: bool }`.
   - `value` borrows the input, whole or as a prefix, until a byte changes, and allocates only then (D7, D51).
@@ -485,7 +485,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** a value that matches is searched twice. A value matched by many capturing rules would pay more instructions than before; the CRS requests above do not.
 - **Revisit when:** a profile shows the second search, or a cache of slot tables per regex (one per transaction) is worth its state.
 
-## D120: A match records what it matched without copying it (amends D55, D57, D58; amended by D133, D150)
+## D120: A match records what it matched without copying it (amends D55, D57, D58; amended by D133, D150, D211)
 
 - **Decision:** recording a match (`Collections::record_match`, D57's Matches) allocates only for what the request did not already hold:
   - **`MATCHED_VARS` folds on lookup.** `MATCHED_VARS` leaves D57's keyed lists for a list of its own (`state/matched.rs`), whose matches keep their name as recorded and no lowercased copy. A selector, an exception or a macro that looks `MATCHED_VARS` up lowercases the name of each match it compares, when it compares it (`Filter::keeps` takes the key as a closure it calls at most once); a rule that reads every match folds nothing. The other keyed lists still fold once at insert, as D57 says.
@@ -793,7 +793,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Tests (D28):** `eval/tests.rs`' `a_logged_rule_keeps_each_value_it_matched` and `a_chain_keeps_the_matches_of_every_link_and_a_rule_only_its_own`, against the Coraza lines above; the oracle (D11) reports rule ids only.
 - **Revisit when:** the copy shows in a profile, or the oracle reports matched data.
 
-## D203: `@rx` reads characters with its byte regex, on a folded copy of the value (amends D148, D51; amended by D208, D210)
+## D203: `@rx` reads characters with its byte regex, on a folded copy of the value (amends D148, D51; amended by D208, D210, D211)
 
 - **Decision:** an `@rx` pattern that has a class taking every non-ASCII byte and names no non-ASCII character has one regex, the byte regex; D148's second regex is gone for it. Each class of such a pattern takes all of 0x80–0xFF or none (`compile/runes.rs`), as Go's takes U+FFFD or not, so the byte regex reads the characters of a value in a **folded copy** of it: each non-ASCII UTF-8 character, and each invalid byte, is the single byte 0xFF (`operator/fold.rs`, `fold`), as Go reads one rune for a character and one U+FFFD for each invalid byte. `Rx::matches` runs it on the copy where D148 ran the second regex on the value. The offsets of a match and of its groups map back to the value (`unfold`: the start of the character at that offset), so the captures are slices of the value, as in D148 and Coraza.
   - **Kept from D148:** the three readings (`Bytes`, `Characters`, `CharactersThenBytes`) and what each runs, `Rx::negated`, and an ASCII value read by the byte regex alone.
@@ -876,3 +876,37 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - **A value that is not ASCII and matches pays the extra pass** (release build, `Rx::matches` alone, values of about 1.2 KB, nanoseconds per call, always folding to reading first, one run): a match with no groups 689 to 843 (**+22 %**, a slower case); a match with groups 13,558 to 13,963 (+3 %); a match in ASCII text 625 to 661 (+6 %); 1,000 junk bytes and a match 1,322 to 1,276 (−3 %); a miss 684 to 95 (−86 %); 1,000 junk bytes and a miss 1,258 to 22 (−98 %). The gain of a miss is the fold: the pass on the copy becomes a pass on the value. The cost of a match is the pass made before the fold. The gungraun cases show that, over CRS, the misses outweigh it.
   - **Parity:** `just conformance` 5,303 of 5,402 passing, 1 failure, 78 pending, as before; `just score-full`: 3 differences in the regression requests of 5,522 and 173 in the matrix of 290,563 requests, all explained, none new. The CRS patterns are in the same classes as before the review: 102 read the value first and 77 fold first, of 179.
 - **Revisit when:** a value that matches shows the extra pass in a profile (the byte regex reporting the match and its groups in one pass, or reading the value first only for a pattern without captures, would take it back); a CRS release adds an `@rx` that matches most non-ASCII values; a request of non-ASCII text shows the cost of a miss above (the check that was left out is the fix).
+
+## D211: One step per value in the transformation cache, and a hash of counted ids for its maps (amends D55, D120, D203)
+
+- **Decision:**
+  - **One step.** `TransformCache::changed(&mut self, chain, value, input, transform) -> Option<&[u8]>` replaces D55's `ensure` and `CacheIdx` and D120's `changed(&self, idx)`: it transforms the pair if no rule asked for it yet, keeps the result, and returns it, `None` when the chain left the value alone (D120). `eval/link.rs` takes a link's values one at a time: it transforms a value, matches it and queues its hit before it takes the next. `Buffers.cached` and the loop that filled it go.
+  - **One result at a time is enough.** D55 kept two steps so a rule could hold every transformed value of its targets at once. None does: what a match keeps is copied before the next value (`Captures::owned`, `Text::kept`, D120). The borrow checker enforces it: `changed` borrows the cache mutably for as long as its result lives, so a caller that kept one past the next value would not compile.
+  - **The deadline (D85) is still checked once per value**: one `step(2)` (one step for the transformations, one for the operator) where two loops took one step each. The deadline tests pass unchanged.
+  - **A hash of counted ids.** The cache's map, keyed by `(TransformationChainId, ValueId)`, and D203's map of copies, keyed by `FoldKey`, hash with `IdHasher` (`transform/cache.rs`) where they used SipHash: each `u32` goes in as `(h.rotate_left(5) ^ id) * 0x9E37_79B9_7F4A_7C15`. The `Option` tag of `FoldKey::chain` arrives as a `usize` and goes in the same way. hashbrown reads the hash's low bits as the bucket and its top seven as the tag; the multiplication carries each id into both.
+  - **Rows of 16 bytes.** `TransformationChainId` and the position of a stored result are `u32`, so a row, `((chain, value), Entry)`, is 16 bytes where it was 32.
+- **Why the keyed hash is not needed.** SipHash's key stops a request from choosing keys that collide. A request chooses none of what these maps hash:
+  - **The chain id** is the position of an interned chain: the rule set sets it, no request does.
+  - **The value id** is counted by `Ids` (`state/entries.rs`) in the order the transaction stores values. A request decides how many values it has, not which ids they get.
+  - **Collisions need ids far apart.** For one chain the low `b` bits of the hash are a bijection of the low `b` bits of the value id (the multiplier is odd), so two ids share a bucket of a table of `2^b` only if they differ by a multiple of `2^b`; the table has at least as many buckets as it has pairs. `k` pairs of one chain in one bucket therefore need an id of at least `(k − 1)` times the pairs held, and a transaction stores at most two ids per byte of the request plus one per `setvar` (`Ids`). A request of `n` bytes cannot make `k` larger than about `sqrt(2n)`, and the deadline (D85) bounds the time of what it does make.
+  - **Dense ids spread as well as random ones.** `counted_ids_spread_over_the_buckets_and_the_tags` hashes 80,000 pairs (40 chains of 2,000 ids, 1 chain of 80,000, 400 chains of 200) into 131,072 buckets: no bucket takes more than 2 where random keys put 5 or more in about 60 of them, and each of the 128 tags takes within 5 % of its share.
+- **Limits.** Both ids are `u32`; past the limit nothing panics (D10):
+  - **A chain id** saturates at `u32::MAX` when the compiler interns a chain (`Tables::chain`); the table would hold 2^32 chains first, each a boxed slice, so the loader's memory ends first. `Tables::chain_of` reads the id through `usize::try_from` and returns `None` for one it does not hold.
+  - **A stored position** saturates too: the lookup finds no row there and `changed` returns `None`, so the value is read as it was. It takes 2^32 changed results in one transaction (96 GiB of `Vec` headers alone), and `Ids` reaches its own limit at 2^32 ids first. It is a bound, as `Ids` documents for itself, not a case the engine handles.
+- **Because:** SipHash was 7.2 % of `json_pl1`'s instructions. Each link walked its values twice, through a list of cache indexes, and looked each pair up twice. The cache's map was 1.62 of `json_pl1`'s 1.84 MB at peak: 33 bytes per bucket, with the old and the new table alive while it grew.
+- **Cost:** a caller that needs two transformed values of one link at once must copy one (none does). The hash is not safe for keys a request chooses, so a new key type in these maps needs the argument above made again. The `u32` ids are a limit where `usize` was none.
+- **Tests (D28):** `transform::cache::tests` (`the_same_chain_on_the_same_value_transforms_once`, `another_chain_or_another_value_transforms_again`, `a_value_the_chain_leaves_alone_is_not_stored_twice`, `a_borrowed_prefix_is_a_changed_value`, and the new `counted_ids_spread_over_the_buckets_and_the_tags`) run on the one-step call; `several_results_can_be_held_at_once`, D55's test of the two steps, goes with them. `eval::tests` (the deadline tests among them) and `operator::fold` run through the same cache.
+- **Measured** (`just gungraun-diff origin/main` on `9e52261`, Docker, aarch64 Linux; peak is DHAT's bytes at the global maximum; `compile` moves under 0.1 %):
+
+  | `evaluate` case | Instructions | Δ | Bytes | Δ | Blocks | Δ | Peak | Δ |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `clean_pl1` | 901,378 | −2.33 % | 15,283 | −12.14 % | 202 | −0.49 % | 0 | 0 |
+  | `attack_pl1` | 1,248,412 | −4.73 % | 24,699 | −8.32 % | 329 | −0.6 % | 17,138 → 14,962 | −12.7 % |
+  | `clean_pl4` | 1,456,839 | −2.57 % | 18,546 | −10.22 % | 241 | −0.41 % | 14,281 → 12,169 | −14.8 % |
+  | `attack_pl4` | 2,262,100 | −5.36 % | 45,144 | −12.31 % | 694 | −0.29 % | 35,145 → 28,705 | −18.3 % |
+  | `form_pl1` | 16,456,648 | −1.02 % | 274,950 | −2.25 % | 893 | −0.22 % | 103,451 → 99,227 | −4.1 % |
+  | `form_utf8_pl1` | 18,440,311 | −7.32 % | 426,419 | −13.84 % | 7,757 | −0.05 % | 166,848 → 115,136 | −31.0 % |
+  | `json_pl1` | 145,977,626 | −13.5 % | 3,374,887 | −24.23 % | 24,095 | −0.04 % | 1,858,009 → 1,055,193 | −43.2 % |
+
+  `through_runtime` moves −0.9 to −7.8 % in instructions and −8 to −14 % in bytes. Parity: `just conformance` passes 5,303 as before; `just score-full` has 3 differences in the 5,522 regression requests and 173 in the matrix, all explained by the skip list, none new.
+- **Revisit when:** a key of these maps becomes one a request chooses (a hash of bytes, a length); a profile shows the probing of the maps; or `Ids` or the chain table is given room past `u32`.

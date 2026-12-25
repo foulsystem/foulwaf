@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use super::overlay::View;
-use super::{Buffers, Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
+use super::{Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
 use crate::compile::Compiled;
 use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
 use crate::operator::{Captures, Env, FoldKey};
@@ -116,7 +116,7 @@ fn collect<'a>(
     let tables = &compiled.tables;
     let chain = tables
         .chains
-        .get(link.transformations.0)
+        .get(usize::try_from(link.transformations.0).unwrap_or(usize::MAX))
         .ok_or(Error::Inconsistent(
             "a link names a transformation chain the program lacks",
         ))?;
@@ -177,35 +177,14 @@ fn inspect<'a>(
     }
     let tables = &compiled.tables;
 
-    // The cache needs `&mut`, so every value goes through it before any is read (D55). A value with no identity (a
-    // count, a size) has nothing to key on and is transformed where it stands.
-    let Buffers {
-        scratch, cached, ..
-    } = &mut flow.buffers;
-    cached.clear();
-    for value in selected {
-        if flow.deadline.step(1) {
-            return Err(Stop::DeadlineExceeded);
-        }
-        cached.push(match value.id {
-            // `multiMatch` does not use the cache (`rule.go:471-475`).
-            Some(id) if !chain.is_empty() && !link.multi_match => Some(cache.ensure(
-                link.transformations,
-                id,
-                value.value.bytes(),
-                |bytes| apply_chain(chain, bytes),
-            )),
-            _ => None,
-        });
-    }
-
     let env = Env {
         tables,
         macros: collections,
     };
-    let mut bound = link.bind(&env, scratch);
-    for (value, idx) in selected.iter().zip(cached.iter().copied()) {
-        if flow.deadline.step(1) {
+    let mut bound = link.bind(&env, &mut flow.buffers.scratch);
+    for value in selected {
+        // One step for the transformations, one for the operator.
+        if flow.deadline.step(2) {
             return Err(Stop::DeadlineExceeded);
         }
         if link.multi_match {
@@ -230,21 +209,24 @@ fn inspect<'a>(
             }
             continue;
         }
-        // `made` is the chain this link ran when it changed the value, and `None` when it left it alone.
-        let (transformed, made) = match idx {
-            Some(idx) => match cache.changed(idx) {
-                Some(bytes) => (
-                    Text::Transient(Cow::Borrowed(bytes)),
-                    Some(link.transformations),
-                ),
-                None => (value.value.reborrow(), None),
-            },
-            None => (value.value.through(chain), None),
+        // A value with no identity (a count, a size) has nothing to key on and is transformed where it stands.
+        let changed = value.id.filter(|_| !chain.is_empty()).map(|id| {
+            cache.changed(link.transformations, id, value.value.bytes(), |bytes| {
+                apply_chain(chain, bytes)
+            })
+        });
+        // The pair the cache keys on (D55) names the bytes the chain made of the value, so an `@rx` that folds them
+        // reads the copy another link made; a chain that left the value alone names the value itself (D203).
+        let fold = value.id.map(|value| FoldKey {
+            chain: changed.flatten().map(|_| link.transformations),
+            value,
+        });
+        let transformed = match changed {
+            Some(Some(bytes)) => Text::Transient(Cow::Borrowed(bytes)),
+            Some(None) => value.value.reborrow(),
+            None => value.value.through(chain),
         };
         let mut captures = Captures::default();
-        // The pair the transform cache keys on (D55) names the bytes the chain made of the value, so an `@rx` that
-        // folds them reads the copy another link made; a chain that left the value alone names the value itself (D203).
-        let fold = value.id.map(|value| FoldKey { chain: made, value });
         let found = bound.matches(transformed.bytes(), fold, &mut captures);
         let groups = captures.owned();
         queue(hits, found, groups, || Matched {
