@@ -46,7 +46,7 @@ fn rule(id: u32, matches: Vec<MatchedValue>) -> MatchedRule {
     MatchedRule {
         id,
         severity: None,
-        tags: Vec::new(),
+        tags: [].into(),
         msg: Vec::new(),
         log_data: Vec::new(),
         matches,
@@ -178,7 +178,7 @@ fn the_record_has_the_shape_of_d89() {
             matched_rules: vec![MatchedRule {
                 id: 942_100,
                 severity: Some(Severity::Critical),
-                tags: vec!["attack-sqli".to_owned()],
+                tags: ["attack-sqli".into()].into(),
                 msg: b"SQL \"injection\"".to_vec(),
                 log_data: b"Matched Data: 1' or '1'='1".to_vec(),
                 matches: Vec::new(),

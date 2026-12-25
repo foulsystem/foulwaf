@@ -51,6 +51,7 @@ mod overlay;
 mod setvar;
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use self::overlay::Overlay;
 use crate::compile::Compiled;
@@ -321,7 +322,7 @@ fn eval_op<'a>(
         state.push_matched_rule(MatchedRule {
             id: op.id.0,
             severity: op.severity,
-            tags: op.tags.iter().map(ToString::to_string).collect(),
+            tags: Arc::clone(&op.tags),
             msg: picked.msg,
             log_data: picked.log_data,
             matches: state.collections.matched_values(),

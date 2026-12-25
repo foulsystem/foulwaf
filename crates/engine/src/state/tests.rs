@@ -1064,7 +1064,7 @@ fn the_state_keeps_the_matched_rules_in_order() {
     let rule = |id| MatchedRule {
         id,
         severity: None,
-        tags: Vec::new(),
+        tags: [].into(),
         msg: Vec::new(),
         log_data: Vec::new(),
         matches: Vec::new(),
