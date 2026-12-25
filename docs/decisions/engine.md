@@ -204,7 +204,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Amended by D64:** `ctl:ruleRemove*` act at run time on a per-transaction overlay; the program stays as loaded.
 - **Amended by D66:** a list of ids updates each id, `UpdateActionById` refuses `id`, `phase` and `chain`; the directives are pinned by tests.
 
-## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120, D121, D137, D211)
+## D55: The twenty-one transformations: ported byte for byte, a `changed` flag beside the value (amends D10, D58; amended by D120, D121, D137, D211, D216)
 
 - **Decision:** `engine/src/transform` ports twenty-one transformations (`internal/transformations/` at `4e7f9751`): the nineteen the CRS uses (`docs/research/crs-inventory.md`), plus `urlDecode` and `replaceNulls`, which no CRS rule names and the parser's profile leaves out (`docs/TODECIDE.md`). The ten of M0.10: `lowercase`, `urlDecodeUni`, `urlDecode`, `removeNulls`, `replaceNulls`, `compressWhitespace`, `removeWhitespace`, `normalizePath`, `normalizePathWin` and `htmlEntityDecode`. The eleven of M1, with the rules that use them: `jsDecode` (37), `utf8toUnicode` (32), `cssDecode` (23), `cmdLine` (13), `replaceComments` (9), `escapeSeqDecode` (7), `hexEncode` (3), `length` (3), `base64Decode` (3), `sha1` (2) and `removeCommentsChar` (1). Nothing else is ported (D2): not `removeComments`, `base64DecodeExt`, `hexDecode`, `trim*`, `md5`, which no CRS rule names. Each is a function from `&[u8]` to `Transformed { value: Cow<[u8]>, changed: bool }`.
   - `value` borrows the input, whole or as a prefix, until a byte changes, and allocates only then (D7, D51).
@@ -220,7 +220,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** about 3 000 table lines generated from Go; a bump of Go, `golang.org/x/net` or Coraza reruns `tables.nu` and reviews the diff. One dependency, `sha1`, and its transitive `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum` and `cpufeatures` in the vet exemptions. `multiMatch` allocates one `Vec` per changing step per value, only for the rules that carry it.
 - **Revisit when:** a rule set needs a transformation that is not here (D2); the oracle's Go moves to another Unicode version, or a profile (D51) shows the cache, its whole-chain key or a port on the hot path.
 
-## D56: The core operators: Go semantics, `Matcher` dispatch, two seams for the evaluator (amends D10; amended by D61, D119, D129, D130, D132, D140, D146)
+## D56: The core operators: Go semantics, `Matcher` dispatch, two seams for the evaluator (amends D10; amended by D61, D119, D129, D130, D132, D140, D146, D216)
 
 - **Decision:** `engine/src/operator` evaluates the operators of D2 on transformed bytes. Nothing in it reads a transaction or writes one; the evaluator (M0.8) calls it through two seams.
   - **Dispatch.** The closed set is `compile::ir::Matcher`, an enum (D2, D10); `Matcher::evaluate(&self, value: &[u8], env, scratch, captures) -> bool` matches on it. `@validateByteRange` is a new variant, `Matcher::ByteRange`; `@pm` and `@pmFromFile` are `Matcher::Pm` (D61); the other M1 operators (`Matcher::Deferred`) evaluate to `false` until M1.
@@ -257,7 +257,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** a transaction copies the snapshot's keys (one allocation each) and folds every mixed-case key once. Copies on the match path happen only for a rule that matched (the value, the key, one per capture group: rare, D51 holds); a rule that does not match allocates nothing. A `setvar` arithmetic write allocates the decimal bytes once; reading a number allocates nothing. The authority of an absolute-form target is not validated or re-escaped as Go does (`docs/TODECIDE.md`). `MATCHED_VARS_NAMES`, `REMOTE_PORT`, `SERVER_ADDR` and `SERVER_PORT` are not variables of the profile (D2) and have no storage. `ARGS_POST` has storage (the POST list, filled by D59, and part of `ARGS`, `ARGS_NAMES` and `ARGS_COMBINED_SIZE`) but is not a variable a rule can select: CRS names it nowhere (D2, D59).
 - **Revisit when:** M0.8 finds `select`'s shape wrong for the evaluator; a profile shows the snapshot clone, the linear scans or the cache keys on the hot path (D51); the Coraza differential (D22) finds a target on which the port of `ParseRequestURI` disagrees.
 
-## D58: The evaluator: actions per matched value, one disruptive action per chain, scoring only through `setvar` (amends D4, D10; amended by D55, D59, D64, D120, D129, D140, D150)
+## D58: The evaluator: actions per matched value, one disruptive action per chain, scoring only through `setvar` (amends D4, D10; amended by D55, D59, D64, D120, D129, D140, D150, D216)
 
 - **Decision:** `engine/src/eval` runs one phase of the compiled program against a `State` and a `Flow` (the engine mode, the interruption, the would-be interruption, the scratch buffers of macro expansion). It is the only code that knows both a rule and the state.
   - **Phase loop** (`coraza 4e7f9751:internal/corazawaf/rulegroup.go:184-312`). Ops run in order; `skipAfter` skips a count of ops forward (D54). Before each op the loop stops when the request is interrupted, except in phase 5 (`:188`); `MATCHED_VARS` is emptied (`:281-283`); after the op it stops when `ctl:ruleEngine=Off` ran (`:305-311`). `Transaction` runs phases 1, 2 and 5 only (D4), and none once the engine is Off (`transaction.go:929`, `:1105`, `:1435`). A phase that meets a state it cannot handle (a table entry missing, `initcol`) returns `Error`, which fails the transaction (D10, D40).
@@ -702,7 +702,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** a custom rule written for Coraza or ModSecurity with `t:urlDecode` does not load; `t:urlDecodeUni`, which CRS uses, decodes the same `%XX` and `+` and also `%uXXXX`.
 - **Revisit when:** a deployment's custom rule needs one of them, or CRS starts writing one.
 
-## D140: A negated link with `capture` writes the groups of a value its operator matched (amends D56, D58)
+## D140: A negated link with `capture` writes the groups of a value its operator matched (amends D56, D58; amended by D216)
 
 - **Decision:** a link with `capture` whose operator is negated writes `TX:0` to `TX:9` for each value the operator itself matched, though `!` makes that value no match of the link: no `MATCHED_VAR*`, no action, no message, and the link does not count as matched for it. `!@rx ^(x)` with `capture` on `a=xyz` leaves `TX:1` as `x` and the rule unmatched. Coraza's operator calls `CaptureField` while it runs (`coraza v3.9.0:internal/operators/rx.go:245-273`, `internal/corazawaf/transaction.go:538-547`) and `executeOperator` negates the result afterwards (`internal/corazawaf/rule.go:886-896`), so the groups are written whether or not the link matches.
   - **Order.** The groups are written in value order with the real hits: the evaluator queues them as `Hit::Captured` beside `Hit::Matched` (`eval/link.rs`), on the normal path and on the `multiMatch` one, where each candidate (the value as it is, then each changed one) is its own operator run (`rule.go:323-341`). A later value's groups overwrite the earlier ones, as they do in Coraza.
@@ -930,3 +930,32 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   The idle agent in a container (`alpine:3`, `--cpus 2`, the staging config of `plan/audit-perf/raw/memory/cfg/staging.yaml`, the `profiling` musl build, 4 s after start, median of 5): `VmHWM` 34.1 to 32.8 MB, `VmRSS` 34.1 to 30.0 MB, `RssAnon` 27.9 to 23.7 MB. During a reload the old and the new program are live together: 34.2 to 29.0 MB of programs (computed from the table). Verdicts are those of `main`: `just conformance` 5,303 of 5,402 passing, 1 failure, 78 pending, as before; `just score-full`: 3 differences in the regression requests of 5,522 and 173 in the matrix of 290,563 requests, all explained, none new.
   - **gungraun's `compile` allocations are wrong.** It counts only the allocations whose stack reaches the benchmark function: it leaves out 154 MB of 400 MB on the base and 218 MB after this change, and so shows −25.7 % bytes allocated and −38 % peak for it, both false. Valgrind's own totals (`dhat.compile.*.log`) are 400.5 MB before and 400.7 MB after, which agrees with the counting allocator (399.7 and 399.8 MB). Why the stacks are cut is not known. A change to what `compile` keeps or allocates is measured with a counting allocator around `Program::compile`, not with gungraun. The figures of `evaluate` are sound: Valgrind's totals move by the same amounts, once the setup's own evaluation of the request is counted.
 - **Revisit when:** a response phase runs (D4, D58); a rule of phases 3 and 4 needs something the warning does not hold.
+
+## D216: Matching allocates less: `Captures` owns its groups, a multiMatch chain is walked one step at a time, a rule's tags and the small numbers of TX are shared (amends D55, D56, D58, D140)
+
+- **Decision:** six changes to the evaluator, each its own commit. None changes a verdict, a matched rule id, a capture, a score or a log field.
+  - **A link takes the hits buffer once** and puts it back once (D58's "cleared per target" becomes per link); an error drops it, as it drops the selection.
+  - **multiMatch's steps one at a time** (D55): the link finds the next changed value from the last (`find_map` over the steps left), where `transform::changed_steps` collected them all first. The values, their order and the `changed` flag are the same (`rule.go:898-915`).
+  - **`Captures` owns its groups** (D56, D140): `Captures(Vec<Vec<u8>>)`, empty until a match, `into_groups()` in place of `iter` and `owned`, and no lifetime on `Captures`, `Bound::matches` or the operators. D56's "`Captures` holds ranges into the value" and its invariance in `'v` no longer hold; the copies were already made on a match, so the allocations are the same, the span array and the `Copy` enum are gone (70 lines fewer).
+  - **`setvar` borrows the small numbers**: a value that is one of the static `INDEX_KEYS` texts (0 to 10, what the CRS writes for its scores and paranoia levels) is borrowed, and a relative change that gives 0 to 10 takes `decimal`'s borrowed text.
+  - **A count's key is read from the program**: `&TX:x` no longer copies `x` into each selected value; `matched_key` borrows the selector of the target. `MATCHED_VAR_NAME` is unchanged, also when a `ctl` removed the target (`the_count_of_a_key_is_named_with_its_key`).
+  - **`MatchedRule::tags` is `Arc<[Box<str>]>`**, shared with the program, not `Vec<String>`: a public API change of the engine. The audit log writes the same text.
+- **Because:** `evaluate` is the part of the request path that D7 and D10 mean to keep free of allocations, and every one of these was one allocation, or one list, per value, per step or per matched rule that nothing read.
+- **Cost:** one API break (`tags`). `Captures` allocates when it matches, as `owned` did, and a negated operator that matched still allocates its groups (D140). A rule's `msg` and `data` are still copied when it matches.
+- **Tests (D28):** the existing ones (5,303 conformance, the engine's unit tests, both score runs), unchanged but for the type of `tags` and `Captures`; `the_count_of_a_key_is_named_with_its_key` pins what the one new path could break.
+- **Measured:** `just gungraun-diff 61e5e75` on aarch64, all six commits (per commit in `plan/audit-perf/report-matching-allocations.md`):
+
+  | | Instructions | Δ | Bytes allocated | Δ | Blocks allocated | Δ |
+  |---|---:|---:|---:|---:|---:|---:|
+  | `evaluate.clean_pl1` | 780,583 | −13.34 % | 14,172 | −7.27 % | 129 | −36.14 % |
+  | `evaluate.clean_pl4` | 1,258,425 | −13.62 % | 17,135 | −7.61 % | 179 | −25.73 % |
+  | `evaluate.attack_pl1` | 1,114,186 | −11.04 % | 22,581 | −8.58 % | 233 | −29.18 % |
+  | `evaluate.attack_pl4` | 1,993,642 | −11.92 % | 38,096 | −15.61 % | 501 | −27.81 % |
+  | `evaluate.form_pl1` | 16,282,765 | −1.17 % | 270,595 | −1.58 % | 788 | −11.76 % |
+  | `evaluate.form_utf8_pl1` | 17,958,220 | −2.66 % | 406,876 | −4.58 % | 7,492 | −3.42 % |
+  | `evaluate.json_pl1` | 139,176,524 | −4.65 % | 3,129,898 | −7.26 % | 21,503 | −10.76 % |
+  | `through_runtime.attack_all` | 126,489 | −20.37 % | 31,844 | −0.2 % | 153 | 0 % |
+  | `through_runtime.get_all` | 137,195 | −4.99 % | 28,014 | 0 % | 111 | 0 % |
+
+  The base is `61e5e75`, after D211 and D212. `through_runtime` counts instructions on the worker thread, whose allocations gungraun's block counts leave out. `compile` moves +0.01 % (noise; D212). On one commit an evaluate case gets slower, by 0.15 % at most (`attack_pl4` +0.14 % for the count key, `clean_pl1` +0.11 % for the tags: malloc internals and inlining); none on the whole.
+- **Revisit when:** a profile shows `msg` or `data` copies of a matched rule; `Captures` is wanted by a reader that must not allocate.
