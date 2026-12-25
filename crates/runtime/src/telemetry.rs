@@ -613,6 +613,16 @@ mod tests {
         }
     }
 
+    /// `name{label="value",…}`, the labels sorted.
+    fn series(key: &Key) -> String {
+        let mut labels: Vec<String> = key
+            .labels()
+            .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
+            .collect();
+        labels.sort();
+        format!("{}{{{}}}", key.name(), labels.join(","))
+    }
+
     impl Recorder for Spy {
         fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
 
@@ -621,14 +631,7 @@ mod tests {
         fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
 
         fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
-            let mut labels: Vec<String> = key
-                .labels()
-                .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
-                .collect();
-            labels.sort();
-            self.0
-                .borrow_mut()
-                .push(format!("{}{{{}}}", key.name(), labels.join(",")));
+            self.0.borrow_mut().push(series(key));
             Counter::noop()
         }
 
@@ -637,12 +640,7 @@ mod tests {
         }
 
         fn register_histogram(&self, key: &Key, _: &Metadata<'_>) -> Histogram {
-            let mut labels: Vec<String> = key
-                .labels()
-                .map(|label| format!("{}=\"{}\"", label.key(), label.value()))
-                .collect();
-            labels.sort();
-            let series = format!("{}{{{}}}", key.name(), labels.join(","));
+            let series = series(key);
             self.0.borrow_mut().push(series.clone());
             Histogram::from_arc(Arc::new(Sample(series, Arc::clone(&self.1))))
         }

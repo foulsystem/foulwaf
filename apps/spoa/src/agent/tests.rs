@@ -5,29 +5,18 @@ use std::future::pending;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use foulwaf_runtime::{Failure, Reply, Request, Summary};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use foulwaf_runtime::Summary;
+use tokio::io::AsyncReadExt;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::*;
+use crate::connection::tests::{Fake, Peer, Sent, assert_goodbye, within};
 use crate::spec::{self, Data, FIN, Message as Spec, NOTIFY};
 use crate::telemetry::tests::{recorded, sample};
 use crate::testlog::capture;
 
 /// Long enough never to run out in a test that works, short enough to end a test that hangs.
 const WAIT: Duration = Duration::from_secs(30);
-
-type Sent = (Request, oneshot::Sender<Result<Summary, Failure>>);
-
-struct Fake(UnboundedSender<Sent>);
-
-impl Submit for Fake {
-    fn submit(&self, request: Request) -> Reply {
-        let (reply, receiver) = oneshot::channel();
-        self.0.send((request, reply)).expect("the test listens");
-        receiver
-    }
-}
 
 fn yaml(extra: &str) -> Config {
     let text = format!("bind: 127.0.0.1:9000\n{extra}");
@@ -105,26 +94,10 @@ async fn accept_sets_tcp_nodelay_on_the_connection() {
     assert!(stream.nodelay().expect("reads the option"));
 }
 
-/// HAProxy's end of one connection.
-struct Peer(TcpStream);
-
-impl Peer {
-    async fn send(&mut self, bytes: &[u8]) {
-        self.0.write_all(bytes).await.expect("sends");
-    }
-
-    async fn frame(&mut self) -> Vec<u8> {
-        let mut length = [0; 4];
-        self.0.read_exact(&mut length).await.expect("a frame");
-        let mut body = vec![0; usize::try_from(u32::from_be_bytes(length)).expect("fits")];
-        self.0.read_exact(&mut body).await.expect("a whole frame");
-        [length.as_slice(), &body].concat()
-    }
-
-    async fn handshake(&mut self) {
-        self.send(&spec::haproxy_hello(&spec::Hello::default()))
-            .await;
-        spec::agent_hello(&self.frame().await);
+impl Peer<TcpStream> {
+    /// The goodbye and the close, then HAProxy closes too: the agent's close lingers until it does.
+    async fn goodbye(mut self) {
+        assert_goodbye(&mut self).await;
     }
 
     async fn notify(&mut self, stream: u64) {
@@ -140,18 +113,6 @@ impl Peer {
             ],
         };
         self.send(&spec::notify(stream, 1, &[message])).await;
-    }
-
-    /// The goodbye and the close, then HAProxy closes too: the agent's close lingers until it does.
-    async fn goodbye(mut self) {
-        let goodbye = spec::agent_disconnect(&self.frame().await);
-        assert_eq!(goodbye.status_code, 0);
-        let mut rest = Vec::new();
-        self.0
-            .read_to_end(&mut rest)
-            .await
-            .expect("reads to the end");
-        assert!(rest.is_empty(), "no more frames: {rest:?}");
     }
 }
 
@@ -189,8 +150,10 @@ impl Agent {
         }
     }
 
-    async fn connect(&self) -> Peer {
-        let mut peer = Peer(TcpStream::connect(self.addr).await.expect("connects"));
+    async fn connect(&self) -> Peer<TcpStream> {
+        let mut peer = Peer {
+            io: TcpStream::connect(self.addr).await.expect("connects"),
+        };
         peer.handshake().await;
         peer
     }
@@ -204,12 +167,6 @@ impl Agent {
         self.shutdown.cancel();
         self.task.await.expect("the loop does not panic");
     }
-}
-
-async fn within<T>(work: impl Future<Output = T>) -> T {
-    tokio::time::timeout(WAIT, work)
-        .await
-        .expect("the agent hung")
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -313,12 +270,14 @@ async fn a_connection_still_in_its_handshake_when_the_budget_ends_is_cut_and_the
     within(async {
         let agent = Agent::start(Duration::ZERO).await;
         // Accepted first: the connection that follows has its HELLO answered once this one is in the loop's hands.
-        let mut stalled = Peer(TcpStream::connect(agent.addr).await.expect("connects"));
+        let mut stalled = Peer {
+            io: TcpStream::connect(agent.addr).await.expect("connects"),
+        };
         let _after = agent.connect().await;
         agent.shutdown.cancel();
         agent.task.await.expect("the loop does not panic");
         let mut rest = Vec::new();
-        stalled.0.read_to_end(&mut rest).await.ok();
+        stalled.io.read_to_end(&mut rest).await.ok();
         assert!(rest.is_empty(), "no frame for a connection with no HELLO");
     })
     .await;
@@ -330,7 +289,9 @@ async fn a_connection_that_breaks_the_protocol_does_not_stop_the_loop() {
     within(async {
         let mut agent = Agent::start(WAIT).await;
         // Not a HAPROXY-HELLO: the connection ends with a disconnect, and the loop goes on.
-        let mut bad = Peer(TcpStream::connect(agent.addr).await.expect("connects"));
+        let mut bad = Peer {
+            io: TcpStream::connect(agent.addr).await.expect("connects"),
+        };
         bad.send(&spec::frame(NOTIFY, FIN, 1, 1, &[])).await;
         let _ = bad.frame().await;
         let mut good = agent.connect().await;
