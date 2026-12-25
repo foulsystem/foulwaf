@@ -1403,6 +1403,20 @@ fn multi_match_borrows_the_value_as_it_is_and_copies_the_steps() {
     );
 }
 
+/// `rule.go:898-915`: a step that changes nothing adds nothing, and a step runs on the last value a step changed.
+#[test]
+fn multi_match_tries_the_value_each_changing_step_makes() {
+    let rules = r#"
+SecRuleEngine On
+SecRule ARGS:a "@rx ^%41B$" "id:1,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:removeNulls,t:lowercase,multiMatch"
+SecRule ARGS:a "@rx ^%41b$" "id:2,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:removeNulls,t:lowercase,multiMatch"
+SecRule ARGS:a "@rx ^Ab$" "id:3,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:removeNulls,t:lowercase,multiMatch"
+SecRule ARGS:a "@rx ^ab$" "id:4,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:removeNulls,t:lowercase,multiMatch"
+SecRule ARGS:a "@rx ^(AB|aB|%41b )$" "id:5,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:removeNulls,t:lowercase,multiMatch"
+"#;
+    assert_eq!(ids(&run(rules, "/?a=%2541B")), [1, 2, 3, 4]);
+}
+
 /// `ctl:ruleRemoveByTag` reaches a chain through the tags of its starter, the only link that has any
 /// (`ctl.go:310-316`): the chain is not run, however its links would match.
 #[test]
