@@ -49,13 +49,13 @@ impl Rx {
     /// The cost on an ASCII value is the scan [`<[u8]>::is_ascii`] makes; on another value, the first time, the fold,
     /// which allocates what `folds` has not grown to hold (`fold.rs`), and for a [`FoldWhen::BytesMatch`] pattern one
     /// pass of the byte regex on the value before it.
-    pub(crate) fn matches<'v>(
+    pub(crate) fn matches(
         &self,
         regexes: &[Regex],
-        value: &'v [u8],
+        value: &[u8],
         folds: &mut Folds,
         key: Option<FoldKey>,
-        mut captures: Option<&mut Captures<'v>>,
+        mut captures: Option<&mut Captures>,
     ) -> bool {
         let bytes = |captures| {
             regexes
@@ -95,20 +95,16 @@ impl Rx {
 ///
 /// Capturing allocates the regex's slot table, so a capturing link searches without it first, and only a value it
 /// matches pays for the table and a second search (D119).
-pub(crate) fn matches<'v>(
-    regex: &Regex,
-    value: &'v [u8],
-    captures: Option<&mut Captures<'v>>,
-) -> bool {
+pub(crate) fn matches(regex: &Regex, value: &[u8], captures: Option<&mut Captures>) -> bool {
     search(regex, value, value, |offset| offset, captures)
 }
 
 /// Whether `regex` matches `folded`, the folded copy of `value`; the groups are those of `value` ([`matches`]).
-fn matches_folded<'v>(
+fn matches_folded(
     regex: &Regex,
-    value: &'v [u8],
+    value: &[u8],
     folded: &[u8],
-    captures: Option<&mut Captures<'v>>,
+    captures: Option<&mut Captures>,
 ) -> bool {
     search(
         regex,
@@ -120,12 +116,12 @@ fn matches_folded<'v>(
 }
 
 /// [`matches`] on `haystack`, whose offsets `in_value` maps to those of `value`, which the groups slice.
-fn search<'v>(
+fn search(
     regex: &Regex,
     haystack: &[u8],
-    value: &'v [u8],
+    value: &[u8],
     in_value: impl Fn(usize) -> usize,
-    captures: Option<&mut Captures<'v>>,
+    captures: Option<&mut Captures>,
 ) -> bool {
     let Some(captures) = captures else {
         return regex.is_match(haystack);

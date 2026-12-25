@@ -89,7 +89,7 @@ impl PhraseSet {
     ///
     /// With `captures`, a match also sets `TX:0` to the first match as it is written in the value, not the phrase,
     /// and leaves `TX:1` to `TX:9` as they were (`pmEvaluate`, `pm.go:105-113`; `549b16dd`).
-    pub(crate) fn matches<'v>(&self, value: &'v [u8], captures: Option<&mut Captures<'v>>) -> bool {
+    pub(crate) fn matches(&self, value: &[u8], captures: Option<&mut Captures>) -> bool {
         let Some(captures) = captures else {
             return self.0.is_match(value);
         };

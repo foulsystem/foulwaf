@@ -414,14 +414,14 @@ fn pm_captures_the_first_match_as_written_in_the_value() {
         None,
         &mut captures
     ));
-    assert_eq!(captures.owned(), [b"UNION".to_vec()]);
+    assert_eq!(captures.iter().collect::<Vec<_>>(), [b"UNION"]);
     let negated = link(pm("select union"), true, true);
     assert!(!negated.bind(&env, &mut Scratch::default()).matches(
         b"1 union 2",
         None,
         &mut captures
     ));
-    assert_eq!(captures.owned(), [b"union".to_vec()]);
+    assert_eq!(captures.iter().collect::<Vec<_>>(), [b"union"]);
 }
 
 /// `coraza v3.9.0:internal/corazawaf/rule.go:886-896`: the operator captures, then the result is negated.
@@ -474,7 +474,7 @@ fn a_literal_pattern_still_captures() {
     };
     let mut captures = Captures::default();
     assert!(rx().evaluate(b"abc", &env, &mut Scratch::default(), Some(&mut captures)));
-    assert_eq!(captures.owned(), [b"abc".to_vec()]);
+    assert_eq!(captures.iter().collect::<Vec<_>>(), [b"abc"]);
 }
 
 /// A new match replaces the groups of the previous one.
