@@ -12,8 +12,8 @@ use crate::transform::{ValueId, fold_key};
 /// Hands out [`ValueId`]s: a new one for every value the transaction stores, so that the transform cache never
 /// confuses two values (D51).
 ///
-/// An id is a `u32` that stops at its maximum instead of wrapping. A transaction stores at most two ids per byte of
-/// the request, plus one per `setvar` a rule runs, so it does not get there; if it did, ids would repeat and the
+/// An id is a `u32` that stops at its maximum instead of wrapping. A transaction hands out ids in proportion to the
+/// bytes of the request (one per stored value, `TX` write and capture, two per match), so it does not get there; if it did, ids would repeat and the
 /// cache could return the transform of another value. That is a bound, not a case the engine handles.
 #[derive(Debug, Default)]
 pub(super) struct Ids(u32);

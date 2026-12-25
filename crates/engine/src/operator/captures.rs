@@ -30,7 +30,7 @@ pub(crate) const CAPACITY: usize = 10;
 /// # Lifetimes
 ///
 /// `Captures<'v>` is invariant in `'v`, since [`Bound::matches`] takes `&mut Captures<'v>`: one `Captures` serves
-/// values of one lifetime. The value usually lives in the transformation cache, whose `ensure` takes `&mut` to fill
+/// values of one lifetime. The value usually lives in the transformation cache, whose `changed` takes `&mut` to fill
 /// the next value; so the groups of one value must be consumed (copied, or dropped) before the next value is
 /// requested, and a `Captures` must not be kept across it.
 ///
