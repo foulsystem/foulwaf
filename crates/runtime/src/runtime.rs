@@ -12,7 +12,7 @@ use arc_swap::ArcSwap;
 use foulwaf_engine::Program;
 
 use crate::audit::{self, AuditWriter};
-use crate::config::{AuditTarget, Bind, Config, ConfigFile, RuleProfiling, Tracing};
+use crate::config::{AuditTarget, Config, ConfigFile};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::profile::{Profiles, RuleCosts};
@@ -51,58 +51,29 @@ pub struct ReloadOutcome {
     pub restart_required: Vec<&'static str>,
 }
 
-/// The settings fixed at start: a new value in a reloaded file is reported and ignored.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Startup {
-    bind: Bind,
-    workers: usize,
-    queue_size: usize,
-    max_in_flight: usize,
-    metrics_bind: Option<std::net::SocketAddr>,
-    rule_profiling: RuleProfiling,
-    audit_log: Option<AuditTarget>,
-    reload_check_interval: Option<Duration>,
-    tracing: Option<Tracing>,
-}
-
-impl Startup {
-    fn of(config: &Config) -> Self {
-        Self {
-            bind: config.bind.clone(),
-            workers: config.workers.get(),
-            queue_size: config.queue_size.get(),
-            max_in_flight: config.max_in_flight.get(),
-            metrics_bind: config.metrics_bind,
-            rule_profiling: config.rule_profiling,
-            audit_log: config.audit_log.clone(),
-            reload_check_interval: config.reload_check_interval,
-            tracing: config.tracing.clone(),
-        }
-    }
-
-    fn differences(&self, new: &Self) -> Vec<&'static str> {
-        [
-            ("bind", self.bind != new.bind),
-            ("workers", self.workers != new.workers),
-            ("queue_size", self.queue_size != new.queue_size),
-            ("max_in_flight", self.max_in_flight != new.max_in_flight),
-            ("metrics.bind", self.metrics_bind != new.metrics_bind),
-            (
-                "metrics.rule_profile",
-                self.rule_profiling != new.rule_profiling,
-            ),
-            ("audit_log", self.audit_log != new.audit_log),
-            (
-                "reload.check_interval",
-                self.reload_check_interval != new.reload_check_interval,
-            ),
-            ("tracing", self.tracing != new.tracing),
-        ]
-        .into_iter()
-        .filter(|(_, differs)| *differs)
-        .map(|(key, _)| key)
-        .collect()
-    }
+/// The config keys fixed at start whose value differs: a reload reports and ignores them.
+fn restart_required(started: &Config, new: &Config) -> Vec<&'static str> {
+    [
+        ("bind", started.bind != new.bind),
+        ("workers", started.workers != new.workers),
+        ("queue_size", started.queue_size != new.queue_size),
+        ("max_in_flight", started.max_in_flight != new.max_in_flight),
+        ("metrics.bind", started.metrics_bind != new.metrics_bind),
+        (
+            "metrics.rule_profile",
+            started.rule_profiling != new.rule_profiling,
+        ),
+        ("audit_log", started.audit_log != new.audit_log),
+        (
+            "reload.check_interval",
+            started.reload_check_interval != new.reload_check_interval,
+        ),
+        ("tracing", started.tracing != new.tracing),
+    ]
+    .into_iter()
+    .filter(|(_, differs)| *differs)
+    .map(|(key, _)| key)
+    .collect()
 }
 
 /// The config and the programs compiled from it, swapped as one.
@@ -122,7 +93,8 @@ pub(crate) struct State {
     active: ArcSwap<Active>,
     /// Held for the whole of a reload, which it serialises, it holds the observers the reload calls.
     reloading: Mutex<Vec<Box<Observer>>>,
-    startup: Startup,
+    /// The config the runtime started with, whose settings fixed at start stay in force.
+    startup: Arc<ConfigFile>,
     counters: Arc<Counters>,
 }
 
@@ -130,7 +102,7 @@ impl std::fmt::Debug for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("State")
             .field("active", &self.active)
-            .field("startup", &self.startup)
+            .field("startup", self.startup.config())
             .finish_non_exhaustive()
     }
 }
@@ -182,7 +154,7 @@ impl State {
         if sha256 == current.loaded.hash {
             return Ok(self.unchanged(&current));
         }
-        let restart_required = self.startup.differences(&Startup::of(file.config()));
+        let restart_required = restart_required(self.startup.config(), file.config());
         loaded.warnings.iter().for_each(Warning::log);
         if !restart_required.is_empty() {
             tracing::warn!(keys = ?restart_required, "these settings changed and need a restart; the old values stay");
@@ -207,8 +179,7 @@ impl State {
     /// The settings of the active config that differ from the ones the process started with. They need a restart and
     /// keep their old values, so every reload that changes nothing reports them again.
     fn restart_required(&self, current: &Active) -> Vec<&'static str> {
-        self.startup
-            .differences(&Startup::of(current.file.config()))
+        restart_required(self.startup.config(), current.file.config())
     }
 
     /// The outcome of a reload that finds the active config and inputs as they are.
@@ -320,11 +291,11 @@ impl Runtime {
         // ends once every sender is gone, and `writer` (bound later in the tuple) drops before `queue`.
         drop(queue);
         let pool = pool?;
-        let startup = Startup::of(config);
         let interval = config.reload_check_interval;
+        let startup = Arc::new(file);
         let state = Arc::new(State {
             active: ArcSwap::from_pointee(Active {
-                file: Arc::new(file),
+                file: Arc::clone(&startup),
                 loaded,
             }),
             reloading: Mutex::new(Vec::new()),
@@ -481,8 +452,8 @@ impl Gauges {
     /// Sets every gauge to its value now.
     pub fn publish(&self) {
         let sizes = Sizes {
-            workers: self.state.startup.workers,
-            queue_capacity: self.state.startup.queue_size,
+            workers: self.state.startup.config().workers.get(),
+            queue_capacity: self.state.startup.config().queue_size.get(),
         };
         let active = self.state.active.load();
         telemetry::publish(sizes, &self.state.counters, &active.loaded);

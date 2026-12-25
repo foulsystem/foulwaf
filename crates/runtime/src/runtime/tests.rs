@@ -307,7 +307,7 @@ fn the_runtime_debug_shows_its_config_and_startup_settings() {
     let debug = format!("{runtime:?}");
     assert!(debug.contains("State { active: "), "{debug}");
     assert!(
-        debug.contains("startup: Startup { bind: Tcp(127.0.0.1:9000)"),
+        debug.contains("startup: Config { bind: Tcp(127.0.0.1:9000)"),
         "{debug}"
     );
     assert!(debug.contains(", .. }"), "{debug}");
