@@ -138,7 +138,8 @@ impl Program {
         })
     }
 
-    /// The rules this program compiled and never runs: those of phases 3 and 4, in source order.
+    /// The rules this program compiled and never runs: those of phases 3 and 4, phase 3 first, then phase 4, each in
+    /// source order.
     #[must_use]
     pub fn warnings(&self) -> Vec<Warning> {
         self.compiled.warnings.clone()
