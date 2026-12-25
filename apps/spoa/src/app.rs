@@ -1,10 +1,11 @@
 //! What the binary does (D106): check a config, or serve until told to stop.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
@@ -23,7 +24,8 @@ use metrics_exporter_prometheus::{
 use metrics_util::MetricKindMask;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::task::{JoinError, JoinHandle, JoinSet};
+use tokio::sync::oneshot;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
 
@@ -100,7 +102,7 @@ pub(crate) fn run(path: &Path) -> anyhow::Result<()> {
         .build()
         .context("cannot start the async runtime")?;
     let result = runtime.block_on(serve(file, addr, filter));
-    // A second signal leaves a reload on the blocking pool, which the drop of the runtime would wait for.
+    // The blocking pool is not waited for: a host name of the OTLP export resolves on it, and may take long.
     runtime.shutdown_background();
     result
 }
@@ -250,11 +252,15 @@ fn signals() -> anyhow::Result<[Signal; 3]> {
     ])
 }
 
-/// The reloads, run on threads of the blocking pool: a compile takes long enough to stall the accepts. One runs at
-/// a time, and the SIGHUPs that come while it does are one more reload after it, so that a burst does not queue a
-/// compile per signal and the last write of the file is always the one loaded.
+/// The reloads, each on a thread of its own: a compile takes long enough to stall the accepts. One runs at a time,
+/// and the SIGHUPs that come while it does are one more reload after it, so that a burst does not queue a compile
+/// per signal and the last write of the file is always the one loaded.
+///
+/// The thread is `std`'s, not the blocking pool's: the pool panics when the OS refuses it a thread, and `std` says so
+/// in a `Result`, which a reload turns into a failed reload (D215).
 struct Reloads {
-    running: JoinSet<()>,
+    /// The reload that runs: its thread sends when it is done, and drops the sender if it panicked.
+    running: Option<oneshot::Receiver<()>>,
     /// A SIGHUP came while one ran.
     owed: bool,
 }
@@ -262,28 +268,40 @@ struct Reloads {
 impl Reloads {
     fn new() -> Self {
         Self {
-            running: JoinSet::new(),
+            running: None,
             owed: false,
         }
     }
 
     /// Starts `job`, unless one runs: then one is owed. Says whether it started.
-    fn request(&mut self, job: impl FnOnce() + Send + 'static) -> bool {
-        if self.running.is_empty() {
-            self.running.spawn_blocking(job);
-            true
-        } else {
+    ///
+    /// # Errors
+    ///
+    /// The OS refuses the thread: nothing runs and nothing is owed, so the next SIGHUP asks again.
+    fn request(&mut self, job: impl FnOnce() + Send + 'static) -> io::Result<bool> {
+        if self.running.is_some() {
             self.owed = true;
-            false
+            return Ok(false);
         }
+        let (done, ended) = oneshot::channel();
+        thread::Builder::new()
+            .name("foulwaf-sighup".to_owned())
+            .spawn(move || {
+                job();
+                // The receiver is gone only once the process is leaving.
+                let _ = done.send(());
+            })?;
+        self.running = Some(ended);
+        Ok(true)
     }
 
-    /// Joins the next reload to end, `None` when none runs. A reload that panicked is logged: the default panic hook
-    /// writes plain text to stderr, whatever `log_format` says.
+    /// Waits for the reload to end, `None` when none runs. A reload that panicked is logged: the default panic hook
+    /// writes its message as plain text to stderr, whatever `log_format` says.
     async fn next_done(&mut self) -> Option<()> {
-        let ended = self.running.join_next().await?;
-        if let Err(error) = ended {
-            tracing::error!(%error, "a reload task failed");
+        let ended = self.running.as_mut()?.await;
+        self.running = None;
+        if ended.is_err() {
+            tracing::error!("a reload panicked");
         }
         Some(())
     }
@@ -296,16 +314,19 @@ impl Reloads {
 
 fn reload(runtime: &Arc<Runtime>, reloads: &mut Reloads) {
     let target = Arc::clone(runtime);
-    let started = reloads.request(move || {
+    let requested = reloads.request(move || {
         // The runtime logs a success itself.
         if let Err(error) = target.reload() {
             tracing::error!(%error, "reload failed: the old programs stay active");
         }
     });
-    if started {
-        tracing::info!("reloading");
-    } else {
-        tracing::info!("a reload is running: another follows it");
+    match requested {
+        Ok(true) => tracing::info!("reloading"),
+        Ok(false) => tracing::info!("a reload is running: another follows it"),
+        Err(error) => {
+            metrics::counter!("foulwaf_reload_total", "result" => "error").increment(1);
+            tracing::error!(%error, "reload failed: cannot start a thread, the old programs stay active");
+        }
     }
 }
 
@@ -402,8 +423,7 @@ fn second_signal() -> anyhow::Error {
 /// of the endpoint, in that order, `/readyz` answering 503 and `/metrics` still served until the end.
 ///
 /// A running reload is waited for, however long it takes: it holds the runtime, whose drop flushes the audit log
-/// (D104), and the process would wait for the blocking pool at its exit anyway. The reload that a SIGHUP owes is not
-/// started. A second signal ends the wait (`serve`).
+/// (D104). The reload that a SIGHUP owes is not started. A second signal ends the wait (`serve`).
 async fn wind_down(
     agent: JoinHandle<()>,
     agent_done: bool,
@@ -416,13 +436,20 @@ async fn wind_down(
     } else {
         agent.await.context("the accept loop failed")
     };
-    while reloads.next_done().await.is_some() {}
-    // The runtime's drop joins its threads: not on this one.
-    let dropped = tokio::task::spawn_blocking(move || drop(runtime)).await;
+    reloads.next_done().await;
+    // The runtime's drop joins its threads: not on this one, unless the OS refuses a thread (D215): `spawn` then
+    // drops the closure, and the runtime with it, here.
+    let (done, dropped) = oneshot::channel();
+    let _ = thread::Builder::new()
+        .name("foulwaf-stop".to_owned())
+        .spawn(move || {
+            drop(runtime);
+            let _ = done.send(());
+        });
+    let _ = dropped.await;
     if let Some(ops) = ops {
         ops.stop().await;
     }
-    dropped?;
     drained
 }
 
