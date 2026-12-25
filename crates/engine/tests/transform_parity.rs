@@ -345,6 +345,7 @@ fn pathologies(transformation: Transformation) -> Vec<Vec<u8>> {
         Transformation::NormalizePath | Transformation::NormalizePathWin => path_pathologies(),
         Transformation::Base64Decode => base64_decode_pathologies(),
         Transformation::Utf8ToUnicode => utf8_to_unicode_pathologies(),
+        Transformation::RemoveWhitespace => remove_whitespace_pathologies(),
         _ => Vec::new(),
     }
 }
@@ -608,6 +609,28 @@ fn sizes_pathologies() -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = Vec::new();
     for len in [0, 1, 9, 10, 99, 100, 999, 1000, 1023, 1024] {
         out.push(vec![0xa5; len]);
+    }
+    out
+}
+
+/// The pathologies of `remove_whitespace`; see `pathologies`. Dropping a byte can join its neighbours into a
+/// whitespace character that the first pass did not see (`C2 20 85` gives `C2 85`, which is U+0085), and Coraza does
+/// not read the result again: each multi-byte whitespace character with a filler inserted at each gap.
+fn remove_whitespace_pathologies() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for ch in [
+        '\u{85}', '\u{a0}', '\u{1680}', '\u{2000}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}',
+        '\u{205f}', '\u{3000}',
+    ] {
+        let mut buffer = [0; 4];
+        let bytes = ch.encode_utf8(&mut buffer).as_bytes();
+        out.push(bytes.to_vec());
+        for gap in 1..bytes.len() {
+            let (head, tail) = bytes.split_at(gap);
+            for filler in [&b" "[..], b"  ", b"\xa0", b"\t", "\u{85}".as_bytes()] {
+                out.push([head, filler, tail].concat());
+            }
+        }
     }
     out
 }
