@@ -2,13 +2,12 @@
 //! `/debug/rules` when the rule profile is on (D190).
 //!
 //! The exporter's own listener cannot answer the two probes, so the app serves all three: hyper, on the agent's
-//! tokio runtime, HTTP/1.1 and HTTP/2 in cleartext (`hyper-util`'s auto connection); a request older than HTTP/1.1 is
-//! answered 505. The endpoint is bounded as coraza-spoa's metrics server is (`main.go:155-161` at 381ab07,
-//! `ReadHeaderTimeout` 5 s, `WriteTimeout` 10 s, `IdleTimeout` 60 s), as far as hyper has the knobs: a header read
-//! timeout, and, for what it has no timeout for (a write, an idle connection, an HTTP/2 preface), one lifetime for
-//! the whole connection. A scrape renders the metrics through a closure, which keeps the endpoint free of the global
-//! recorder, in the format its `Accept` header asks for: protobuf, which carries the native histograms, or text
-//! (D160).
+//! tokio runtime, HTTP/1.1 in cleartext (D214); a request older than HTTP/1.1 is answered 505. The endpoint is bounded
+//! as coraza-spoa's metrics server is (`main.go:155-161` at 381ab07, `ReadHeaderTimeout` 5 s, `WriteTimeout` 10 s,
+//! `IdleTimeout` 60 s), as far as hyper has the knobs: a header read timeout, and, for what it has no timeout for (a
+//! write, an idle connection), one lifetime for the whole connection. A scrape renders the metrics through a closure,
+//! which keeps the endpoint free of the global recorder, in the format its `Accept` header asks for: protobuf, which
+//! carries the native histograms, or text (D160).
 
 use std::convert::Infallible;
 use std::io;
@@ -22,10 +21,10 @@ use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{ACCEPT, ALLOW, CONTENT_TYPE, HeaderValue};
 use hyper::http::uri::PathAndQuery;
+use hyper::server::conn::http1::Builder;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Version};
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use hyper_util::server::conn::auto::Builder;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use thiserror::Error;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -366,11 +365,10 @@ async fn accept_loop(
     while connections.join_next().await.is_some() {}
 }
 
-/// HTTP/1.1 and HTTP/2, told apart by the preface, with the header read timeout.
-fn builder(limits: &Limits) -> Builder<TokioExecutor> {
-    let mut builder = Builder::new(TokioExecutor::new());
+/// HTTP/1.1, with the header read timeout.
+fn builder(limits: &Limits) -> Builder {
+    let mut builder = Builder::new();
     builder
-        .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_timeout);
     builder
@@ -381,7 +379,7 @@ fn builder(limits: &Limits) -> Builder<TokioExecutor> {
 async fn serve_connection(
     stream: TcpStream,
     probes: Probes,
-    builder: Arc<Builder<TokioExecutor>>,
+    builder: Arc<Builder>,
     limits: Limits,
     stop: CancellationToken,
     permit: OwnedSemaphorePermit,

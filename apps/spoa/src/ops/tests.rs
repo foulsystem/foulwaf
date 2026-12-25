@@ -3,7 +3,6 @@
 
 use std::net::Ipv4Addr;
 
-use http_body_util::{BodyExt, Empty};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
@@ -431,24 +430,15 @@ async fn the_endpoint_answers_a_request_older_than_http_1_1_with_505() {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_http_2_in_cleartext() {
+async fn the_endpoint_refuses_the_http_2_preface() {
     let (ops, _) = started(LAX).await;
-    let stream = connect(ops.addr()).await;
-    let (mut client, connection) =
-        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
-            .await
-            .expect("an HTTP/2 handshake");
-    let driver = tokio::spawn(connection);
-    let request = Request::get("/healthz")
-        .body(Empty::<Bytes>::new())
-        .expect("a request");
-    let response = client.send_request(request).await.expect("an answer");
-    assert_eq!(response.version(), Version::HTTP_2);
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response.into_body().collect().await.expect("a body");
-    assert_eq!(body.to_bytes(), "ok\n");
-    drop(client);
-    driver.abort();
+    let mut stream = connect(ops.addr()).await;
+    stream
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await
+        .expect("sends the preface");
+    let answer = ended(&mut stream).await;
+    assert_eq!(answer, "", "{answer}");
     ops.stop().await;
 }
 
