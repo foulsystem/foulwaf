@@ -86,6 +86,11 @@ impl FrameSize {
     /// [`MAX_FRAME_SIZE_LIMIT`], 1 MiB: the largest the agent offers in its AGENT-HELLO.
     pub const MAX: Self = Self(MAX_FRAME_SIZE_LIMIT);
 
+    /// The size a frame may have before the handshake: 1024 bytes (D223). HAProxy's HAPROXY-HELLO is about 130 bytes
+    /// (`v3.2.0:src/mux_spop.c:1390-1455`), so this is eight times what a real peer sends, and a peer that announces
+    /// more is refused at the frame's length, before its body.
+    pub const HELLO: Self = Self(1024);
+
     /// The size in bytes.
     #[must_use]
     pub const fn get(self) -> u32 {
