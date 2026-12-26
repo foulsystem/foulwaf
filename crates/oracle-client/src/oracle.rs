@@ -1,8 +1,8 @@
 //! The oracle process: building, spawning and talking to it.
 
 use crate::protocol::{
-    BodyOutcome, BodyRequest, ErrorKind, ErrorReply, InjectionAnswers, Score, ScoreRequest,
-    TransformReply, b64,
+    BodyOutcome, BodyRequest, ErrorKind, ErrorReply, InjectionAnswers, IpMatchReply, Score,
+    ScoreRequest, TransformReply, b64,
 };
 use serde_json::Value;
 use std::env;
@@ -135,6 +135,27 @@ impl Oracle {
         let inputs: Vec<String> = inputs.iter().map(|input| b64(input.as_ref())).collect();
         let reply = self.round_trip(&serde_json::json!({ "op": "injection", "inputs": inputs }))?;
         parse(&reply)
+    }
+
+    /// Whether Coraza's `SecRule ARGS_GET:x "[!]@ipMatch <argument>"` matches each of `inputs`.
+    ///
+    /// The argument is what follows the operator name, exactly as a rule has it, so it holds no quote, backslash or
+    /// line break (`bad_request` otherwise).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Load`] when Coraza refuses the argument; otherwise when the oracle fails or rejects the request.
+    pub fn ip_match<T: AsRef<[u8]>>(
+        &mut self,
+        argument: &[u8],
+        negated: bool,
+        inputs: &[T],
+    ) -> Result<Vec<bool>, Error> {
+        let inputs: Vec<String> = inputs.iter().map(|input| b64(input.as_ref())).collect();
+        let reply = self.round_trip(&serde_json::json!({
+            "op": "ipmatch", "argument": b64(argument), "negated": negated, "inputs": inputs,
+        }))?;
+        Ok(parse::<IpMatchReply>(&reply)?.matches)
     }
 
     /// Sends one request line and reads its reply line, turning an error reply into [`Error::Oracle`].

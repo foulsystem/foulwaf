@@ -29,6 +29,8 @@ const (
 	// OpInjection runs inputs through Coraza's @detectSQLi and @detectXSS and
 	// through C libinjection.
 	OpInjection Op = "injection"
+	// OpIPMatch runs inputs through Coraza's @ipMatch.
+	OpIPMatch Op = "ipmatch"
 )
 
 // Envelope carries only the discriminator; it is decoded first to pick the
@@ -254,6 +256,36 @@ type InjectionResponse struct {
 	C      []Injection `json:"c"`
 }
 
+// IPMatchRequest asks for the verdict of `[!]@ipMatch <Argument>` on each of Inputs. An argument Coraza refuses is
+// answered with KindLoad.
+type IPMatchRequest struct {
+	Op       Op       `json:"op"`
+	Argument []byte   `json:"argument"`
+	Negated  bool     `json:"negated"`
+	Inputs   [][]byte `json:"inputs"`
+}
+
+// Validate reports a missing or null field, or a null input.
+func (r IPMatchRequest) Validate() error {
+	if err := requireBytes(field{"argument", r.Argument}); err != nil {
+		return err
+	}
+	if r.Inputs == nil {
+		return errors.New(`missing or null field "inputs"`)
+	}
+	for i, input := range r.Inputs {
+		if input == nil {
+			return fmt.Errorf(`"inputs"[%d] is null`, i)
+		}
+	}
+	return nil
+}
+
+// IPMatchResponse has, for each input in order, whether the rule matched.
+type IPMatchResponse struct {
+	Matches []bool `json:"matches"`
+}
+
 // field is a named byte field, for the messages of Validate.
 type field struct {
 	name  string
@@ -304,6 +336,8 @@ const (
 	KindNotConfigured ErrorKind = "not_configured"
 	// KindCoraza: Coraza itself failed (load error, body processing error).
 	KindCoraza ErrorKind = "coraza"
+	// KindLoad: Coraza refused to load the rule the request describes.
+	KindLoad ErrorKind = "load"
 	// KindInternal: a harness bug; includes recovered panics.
 	KindInternal ErrorKind = "internal"
 )

@@ -239,6 +239,8 @@ pub enum ErrorKind {
     NotConfigured,
     /// Coraza itself failed.
     Coraza,
+    /// Coraza refused to load the rule the request describes (an `@ipMatch` argument it rejects).
+    Load,
     /// An oracle bug.
     Internal,
 }
@@ -249,6 +251,13 @@ pub(crate) struct TransformReply {
     /// The transformed bytes.
     #[serde(deserialize_with = "wire::bytes")]
     pub(crate) output: Vec<u8>,
+}
+
+/// The reply to an `@ipMatch` request.
+#[derive(Deserialize)]
+pub(crate) struct IpMatchReply {
+    /// Whether the rule matched, for each input in order.
+    pub(crate) matches: Vec<bool>,
 }
 
 /// The reply to a request the oracle could not serve.
