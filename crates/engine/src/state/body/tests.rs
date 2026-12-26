@@ -397,6 +397,101 @@ fn a_multipart_body_that_fails_sets_the_error_and_keeps_what_was_read() {
     );
 }
 
+/// D225: a body of more parts than `SecArgumentsLimit` fields and `SecUploadFileLimit` files (1000 and 100) is a body
+/// error and a strict error, and what it holds stops at the cap.
+#[test]
+fn a_multipart_body_past_the_part_cap_is_a_body_error_and_holds_no_more_than_the_cap() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let file = b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n\r\n\r\n";
+    let field = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n\r\n";
+    let mut body = file.repeat(100);
+    body.extend_from_slice(&field.repeat(1001));
+    body.extend_from_slice(b"--B--\r\n");
+    c.write_body(&body, Partial::AsWritten)
+        .expect("under the limit");
+    c.process_body(&mut Deadline::new(None));
+    assert_eq!(c.part_headers.len(), 1100);
+    assert_eq!(c.files.len(), 100);
+    assert_eq!(c.args_post.len(), 1000);
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "1");
+    assert_eq!(scalar(&c, Variable::MultipartStrictError), "1");
+    assert_eq!(
+        scalar(&c, Variable::ReqbodyErrorMsg),
+        "MULTIPART: multipart: message too large"
+    );
+}
+
+/// A body of `files` file parts `f0`, `f1`, ... of two bytes each, then `more`, processed under the default
+/// `SecUploadFileLimit` of 100.
+fn uploads<'s>(snapshot: &'s Snapshot, files: usize, more: &[u8]) -> Collections<'s> {
+    let mut c = collections(snapshot, on());
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let mut body = Vec::new();
+    for at in 0..files {
+        body.extend_from_slice(
+            format!(
+                "--B\r\nContent-Disposition: form-data; name=\"f{at}\"; filename=\"x{at}\"\r\n\r\nab\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(more);
+    body.extend_from_slice(b"--B--\r\n");
+    c.write_body(&body, Partial::AsWritten)
+        .expect("under the limit");
+    c.process_body(&mut Deadline::new(None));
+    c
+}
+
+/// D225: the file part past `SecUploadFileLimit` sets `MULTIPART_FILE_LIMIT_EXCEEDED` and `MULTIPART_STRICT_ERROR`,
+/// and fills no collection: not `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS`, `MULTIPART_FILENAME_CHARSET`,
+/// `ARGS_POST` nor `FILES_COMBINED_SIZE`. The hundred files before it and the field after it are stored.
+#[test]
+fn a_file_part_past_the_upload_file_limit_fills_no_collection() {
+    // Two readings of its file name, a charset, a second header line, and a content Go reads as a field too.
+    let past = b"--B\r\nContent-Disposition: form-data; name=\"past\"; filename=\"\\ab\"; filename*=utf-8''\r\nContent-Type: text/plain\r\n\r\nxyz\r\n";
+    let field = b"--B\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1\r\n";
+    let snap = Snapshot::new();
+    let c = uploads(&snap, 100, &[&past[..], field].concat());
+    let last = |entries: &Entries<'_>| -> Option<(String, String)> {
+        entries
+            .iter()
+            .last()
+            .map(|entry| (text(&entry.name), text(&entry.value)))
+    };
+    assert_eq!(c.files.len(), 100);
+    assert_eq!(last(&c.files), Some(pair("f99", "x99")));
+    assert_eq!(c.files_names.len(), 100);
+    assert_eq!(last(&c.files_names), Some(pair("f99", "f99")));
+    // A line of each file, and the line of the field.
+    assert_eq!(c.part_headers.len(), 101);
+    assert_eq!(
+        last(&c.part_headers),
+        Some(pair("q", "Content-Disposition: form-data; name=\"q\""))
+    );
+    assert_eq!(c.filename_charsets.len(), 0);
+    assert_eq!(post(&c), [pair("q", "1")]);
+    // A hundred files of two bytes, and the field.
+    assert_eq!(scalar(&c, Variable::FilesCombinedSize), "201");
+    assert_eq!(scalar(&c, Variable::MultipartFileLimitExceeded), "1");
+    assert_eq!(scalar(&c, Variable::MultipartStrictError), "1");
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+
+    // The same part as the hundredth file is within the limit, and stored.
+    let snap = Snapshot::new();
+    let c = uploads(&snap, 99, &[&past[..], field].concat());
+    assert_eq!(c.files.len(), 101);
+    assert_eq!(last(&c.files), Some(pair("past", "ab")));
+    assert_eq!(c.files_names.len(), 100);
+    assert_eq!(c.part_headers.len(), 102);
+    assert_eq!(c.filename_charsets.len(), 1);
+    assert_eq!(post(&c), [pair("past", "xyz"), pair("q", "1")]);
+    assert_eq!(scalar(&c, Variable::FilesCombinedSize), "202");
+    assert_eq!(scalar(&c, Variable::MultipartFileLimitExceeded), "0");
+}
+
 fn xml_entries(c: &Collections<'_>) -> Vec<(String, String)> {
     c.xml
         .iter()
@@ -525,9 +620,10 @@ fn a_multipart_read_before_the_deadline_keeps_everything() {
     let snap = Snapshot::new();
     let ahead = Instant::now() + std::time::Duration::from_secs(3600);
     let mut deadline = Deadline::new(Some(ahead));
-    let c = multipart_under(&snap, STEPS * 2, &mut deadline);
+    // 1000 parts, the fields `SecArgumentsLimit` allows (D225): two steps each, so that the clock is read.
+    let c = multipart_under(&snap, 1000, &mut deadline);
     assert!(!deadline.passed());
-    assert_eq!(c.part_headers.len(), STEPS * 2);
+    assert_eq!(c.part_headers.len(), 1000);
 }
 
 /// A deadline that passed leaves the lists as they came, ungrouped: no rule reads them (D85).

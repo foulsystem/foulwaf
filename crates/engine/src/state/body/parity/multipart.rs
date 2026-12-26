@@ -572,3 +572,125 @@ fn the_multipart_corpus_has_documents_of_every_kind() {
         "the plan asks for a hundred documents"
     );
 }
+
+/// `count` file parts of `lines` header lines each (the disposition and distinct others), and no closing delimiter.
+fn open_file_parts(count: usize, lines: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    for _ in 0..count {
+        body.extend_from_slice(
+            b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n",
+        );
+        for line in 1..lines {
+            body.extend_from_slice(format!("K{line}: v\r\n").as_bytes());
+        }
+        body.extend_from_slice(b"\r\nx\r\n");
+    }
+    body
+}
+
+/// A body of [`open_file_parts`].
+fn file_parts(count: usize, lines: usize) -> Vec<u8> {
+    let mut body = open_file_parts(count, lines);
+    body.extend_from_slice(b"--B--\r\n");
+    body
+}
+
+/// A body at the caps is read as Coraza reads it (D225): 1000 fields and 100 files, and as many header lines as the
+/// `SecArgumentsLimit` and `SecUploadFileLimit` of `coraza.conf-recommended` allow.
+#[test]
+fn a_body_at_the_caps_parses_as_coraza_parses_it() {
+    let field = b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n";
+    let mut at_parts = field.repeat(1000);
+    at_parts.extend_from_slice(&file_parts(100, 1));
+    // 100 file parts of 176 lines: the 17,600 lines of 1100 parts.
+    let at_lines = file_parts(100, 176);
+    let count = compare([case(FORM, &at_parts), case(FORM, &at_lines)]);
+    eprintln!("compared {count} bodies at the caps");
+}
+
+/// D225, the first of the two differences from Coraza that are declared: a body over a cap is a body error here, and
+/// Coraza reads it (`coraza v3.9.0:internal/bodyprocessors/multipart.go:99-337` has no cap, and reads parts with
+/// `NextRawPart`, which Go caps by part only: `go1.26.1:mime/multipart/multipart.go:371-381`). Only the bodies over a
+/// cap are checked here, and for them only that the body is a body error here and none there, that what we keep
+/// stops at the cap and at `SecUploadFileLimit` where Coraza keeps it all, and that it is a strict error (in Coraza
+/// it is one only for a file past the limit).
+#[test]
+fn a_body_over_a_cap_is_a_body_error_here_and_none_in_coraza() {
+    let Some(mut oracle) = super::shared() else {
+        return;
+    };
+    // 1101 files: 1001 past `SecUploadFileLimit` in both, and one part past the parts cap here only.
+    let over_parts = (file_parts(1101, 1), 1101, 100);
+    // 18 parts of 1000 lines: 18,000 lines, past 17,600; a part may have 10,000 in both.
+    let over_lines = (file_parts(18, 1000), 18, 17);
+    let mut programs = std::collections::BTreeMap::new();
+    for (body, their_files, our_files) in [over_parts, over_lines] {
+        let case = case(FORM, &body);
+        let theirs = oracle.body(&case.to_request()).expect("the oracle answers");
+        let ours = super::ours(&case, &mut programs);
+        assert!(!theirs.reqbody_error, "Coraza reads the body");
+        assert!(ours.reqbody_error, "this engine refuses it");
+        assert_eq!(
+            ours.reqbody_error_msg,
+            b"MULTIPART: multipart: message too large"
+        );
+        assert!(ours.strict_error);
+        assert!(ours.part_headers.len() <= 17_600);
+        assert!(ours.part_headers.len() < theirs.multipart_part_headers.len());
+        assert_eq!(theirs.files.len(), their_files);
+        assert_eq!(ours.files.len(), our_files);
+    }
+}
+
+/// D225, the second of the two differences from Coraza that are declared: a file part past `SecUploadFileLimit` is
+/// stored there (`coraza v3.9.0:internal/bodyprocessors/multipart.go:153`, `:203`, `:227-233`, `:288-315`) and not
+/// here. The body is the hundred files of the limit, one more that fills every collection a file part can, and a
+/// field. Coraza's answer holds that part in `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS`, `ARGS_POST` and
+/// `FILES_COMBINED_SIZE`, ours holds nothing of it, and Coraza's answer without that part is ours: every other entry,
+/// flag and error is compared as for any body.
+#[test]
+fn a_file_past_the_upload_file_limit_is_stored_in_coraza_and_not_here() {
+    let Some(mut oracle) = super::shared() else {
+        return;
+    };
+    let mut body = open_file_parts(100, 1);
+    // Two readings of its file name, a charset, a second header line, and a content Go reads as a field too.
+    body.extend_from_slice(b"--B\r\nContent-Disposition: form-data; name=\"past\"; filename=\"\\ab\"; filename*=utf-8''\r\nContent-Type: text/plain\r\n\r\nxyz\r\n");
+    body.extend_from_slice(
+        b"--B\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1\r\n--B--\r\n",
+    );
+    let case = case(FORM, &body);
+    let mut theirs = oracle.body(&case.to_request()).expect("the oracle answers");
+    let mut programs = std::collections::BTreeMap::new();
+    let ours = super::ours(&case, &mut programs);
+    let past = |name: &[u8]| name == b"past";
+    let count = |pairs: &[(Vec<u8>, Vec<u8>)]| pairs.iter().filter(|(name, _)| past(name)).count();
+
+    // Coraza: the hundred files, and the one past the limit.
+    assert_eq!(theirs.files.len(), 102);
+    assert_eq!(count(&theirs.files), 2);
+    assert_eq!(theirs.files_names.len(), 101);
+    assert_eq!(count(&theirs.multipart_part_headers), 2);
+    assert_eq!(count(&theirs.args_post), 1);
+    // A hundred files of one byte, the three bytes of the file past the limit and the byte of the field.
+    assert_eq!(theirs.files_combined_size, b"104");
+    assert!(theirs.multipart_strict_error);
+
+    // Here: the hundred files.
+    assert_eq!(ours.files.len(), 100);
+    assert_eq!(count(&ours.files), 0);
+    assert_eq!(ours.files_names.len(), 100);
+    assert_eq!(count(&ours.part_headers), 0);
+    assert_eq!(ours.files_combined_size, b"101");
+    assert!(ours.strict_error);
+
+    theirs.files.retain(|(name, _)| !past(name));
+    theirs.files_names.retain(|name| !past(name));
+    theirs
+        .multipart_part_headers
+        .retain(|(name, _)| !past(name));
+    theirs.args_post.retain(|(name, _)| !past(name));
+    theirs.files_combined_size = b"101".to_vec();
+    let found = super::differences(&case, &theirs, &mut programs);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
