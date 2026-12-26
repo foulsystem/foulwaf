@@ -2,11 +2,13 @@
 
 foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layers, plus optional runtime subsystems in their own crates (D29, D41):
 
-1. **Engine.** Three libraries: `foulwaf-format`, our formats (the ruleset, test cases, records); `foulwaf-seclang`, which loads the slice of SecLang that CRS uses into a ruleset; `foulwaf-engine`, which compiles a ruleset into a flat program per phase and evaluates requests against it. They know no proxy and do no I/O (D1–D12, D35, D36, D43, D45, D46, D87).
+1. **Engine.** One library, `foulwaf-engine`: it loads the slice of SecLang that CRS uses, compiles it into a flat program per phase and evaluates requests against it. It knows no proxy and does no I/O (D1–D12, D35, D36, D43, D45, D46).
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
-The scaffold, the oracles, the conformance runner, the engine (parser, compiler, state, transformations, operators, evaluator and the urlencoded, JSON, XML and multipart body processors) and the runtime exist (M0 closed at D60, M1 at D67; M2 under way); the integrations do not. This document describes the design, planned where not yet built; the decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
+**Built today:** the engine, parser included (`crates/engine`: parser, compiler, state, transformations, operators, evaluator and the urlencoded, JSON, XML and multipart body processors); the runtime (`crates/runtime`: configuration, reload, evaluation pool, audit log, metrics); the SPOE agent (`apps/spoa`); the oracles and the conformance runner (M0 closed at D60, M1 at D67; M2 under way, [`docs/roadmap.md`](docs/roadmap.md)).
+
+**Planned, not built:** the ruleset and the split of the engine into `foulwaf-format`, `foulwaf-seclang` and `foulwaf-engine` (D87, D88); routes, shadow evaluation, lists and captures (D77–D81, D89); CrowdSec (D41; `crates/crowdsec` holds only its doc comment); the `foulwaf` tool, `apps/cli` (D90). The rest of this document describes the design: whatever it says of these is planned. The decisions behind it are in [`docs/decisions/`](docs/decisions/README.md).
 
 **Scope:**
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
