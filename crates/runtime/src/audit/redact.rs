@@ -93,12 +93,12 @@ impl Redaction {
         if ARGUMENTS.contains(&found.variable) {
             return self.hides_arg(key);
         }
+        let mut parts = key.splitn(2, |byte| *byte == b':');
         found.variable == "MATCHED_VARS"
-            && key
-                .iter()
-                .position(|byte| *byte == b':')
-                .is_some_and(|colon| {
-                    let (collection, name) = (&key[..colon], &key[colon + 1..]);
+            && parts
+                .next()
+                .zip(parts.next())
+                .is_some_and(|(collection, name)| {
                     ARGUMENTS
                         .iter()
                         .any(|argument| argument.as_bytes().eq_ignore_ascii_case(collection))
@@ -163,47 +163,47 @@ impl Redaction {
 
     /// `text` with the value of each `name=value` whose name hides it hidden, in one pass over the text. A name
     /// starts after the last `&` or `=` before its `=`, as the engine's does, and so holds any `;`, `?` or white
-    /// space; but not in a URI (`to_end` false), where the path ends at the first `?` and the name starts after it. The
+    /// space; but not in a URI (`to_end` false), where the path ends at the first `?` and a name starts after it. The
     /// value ends at the next `&` or, with `to_end`, at the end of the text.
     fn hide<'a>(&self, text: &'a [u8], to_end: bool) -> Cow<'a, [u8]> {
-        let path_end = if to_end {
-            None
-        } else {
-            text.iter().position(|byte| *byte == b'?')
-        };
         let mut shown: Option<Vec<u8>> = None;
-        // The first byte of `text` not yet copied to `shown`, and the first not yet read.
-        let (mut copied, mut at) = (0, 0);
-        while let Some(offset) = text[at..].iter().position(|byte| *byte == b'=') {
-            let equals = at + offset;
-            let start = text[..equals]
-                .iter()
-                .rposition(|byte| matches!(byte, b'&' | b'='))
-                .map_or(0, |delimiter| delimiter + 1)
-                .max(
-                    path_end
-                        .filter(|end| *end < equals)
-                        .map_or(0, |end| end + 1),
-                );
-            at = equals + 1;
-            if !self.hides_name(&text[start..equals]) {
-                continue;
+        // The first byte of `text` not yet copied to `shown`, and the first of the name being read.
+        let (mut copied, mut start) = (0, 0);
+        let mut in_path = !to_end;
+        let mut bytes = text.iter().enumerate();
+        while let Some((index, byte)) = bytes.next() {
+            match byte {
+                b'&' => start = index + 1,
+                b'?' if in_path => {
+                    in_path = false;
+                    start = index + 1;
+                }
+                b'=' => {
+                    let at = index + 1;
+                    let name = &text[start..index];
+                    start = at;
+                    if !self.hides_name(name) {
+                        continue;
+                    }
+                    let end = if to_end {
+                        text.len()
+                    } else {
+                        text[at..]
+                            .iter()
+                            .position(|byte| *byte == b'&')
+                            .map_or(text.len(), |ampersand| at + ampersand)
+                    };
+                    if at < end && text[at..end] != *REDACTED {
+                        let shown = shown.get_or_insert_with(|| Vec::with_capacity(text.len()));
+                        shown.extend_from_slice(&text[copied..at]);
+                        shown.extend_from_slice(REDACTED);
+                        copied = end;
+                    }
+                    // The value is read: the next byte is the one that ends it.
+                    for _ in bytes.by_ref().take(end - at) {}
+                }
+                _ => {}
             }
-            let end = if to_end {
-                text.len()
-            } else {
-                text[at..]
-                    .iter()
-                    .position(|byte| *byte == b'&')
-                    .map_or(text.len(), |ampersand| at + ampersand)
-            };
-            if at < end && text[at..end] != *REDACTED {
-                let shown = shown.get_or_insert_with(|| Vec::with_capacity(text.len()));
-                shown.extend_from_slice(&text[copied..at]);
-                shown.extend_from_slice(REDACTED);
-                copied = end;
-            }
-            at = end;
         }
         match shown {
             None => Cow::Borrowed(text),
@@ -217,27 +217,26 @@ impl Redaction {
 
 /// `name` percent-decoded, `+` as a space; a `%` not followed by two hexadecimal digits stays as it is.
 fn decode(name: &[u8]) -> Vec<u8> {
-    let hex = |at: usize| {
-        name.get(at)
-            .and_then(|byte| char::from(*byte).to_digit(16))
+    let hex = |byte: &u8| {
+        char::from(*byte)
+            .to_digit(16)
             .and_then(|digit| u8::try_from(digit).ok())
     };
     let mut decoded = Vec::with_capacity(name.len());
-    let mut at = 0;
-    while let Some(byte) = name.get(at) {
-        match (*byte, hex(at + 1), hex(at + 2)) {
-            (b'%', Some(high), Some(low)) => {
-                decoded.push((high << 4) | low);
-                at += 3;
-            }
-            (b'+', ..) => {
-                decoded.push(b' ');
-                at += 1;
-            }
-            _ => {
-                decoded.push(*byte);
-                at += 1;
-            }
+    let mut rest = name;
+    while let Some((&byte, tail)) = rest.split_first() {
+        let escaped = match (byte, tail) {
+            (b'%', [high, low, after @ ..]) => hex(high)
+                .zip(hex(low))
+                .map(|(high, low)| (16 * high + low, after)),
+            _ => None,
+        };
+        if let Some((unescaped, after)) = escaped {
+            decoded.push(unescaped);
+            rest = after;
+        } else {
+            decoded.push(if byte == b'+' { b' ' } else { byte });
+            rest = tail;
         }
     }
     decoded
