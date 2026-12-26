@@ -6,6 +6,7 @@
 pub mod baseline;
 pub mod check;
 pub mod corpus;
+pub mod log;
 pub mod overrides;
 pub mod profile;
 pub mod report;

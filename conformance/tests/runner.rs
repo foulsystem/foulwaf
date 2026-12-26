@@ -171,20 +171,42 @@ fn a_status_alone_is_pending_because_it_is_the_servers_under_detection_only() {
     ));
 }
 
+/// The regexes run on the lines the runner renders (D217): `match_regex` must match one, `no_match_regex` none.
 #[test]
-fn the_regexes_over_the_log_text_are_ignored_and_the_ids_are_compared() {
-    // Nothing else is expected: nothing the runner can compare.
+fn the_regexes_are_run_on_the_rendered_log_lines() {
+    let program = program_942100();
+    let outcome =
+        |output| result_with(&program, output, &Overrides::default(), Expectation::Coraza).outcome;
+    // A regex alone: a match confirms, an absence is vacuous, a miss fails.
     assert!(matches!(
-        outcome_of("log:\n  match_regex: found within ARGS:x"),
-        Outcome::Pending
+        outcome("log:\n  match_regex: 'Warning\\. .*\\[id \"942100\"\\]'"),
+        Outcome::Confirmed
     ));
     assert!(matches!(
-        outcome_of("log:\n  no_match_regex: something else"),
-        Outcome::Pending
+        outcome("log:\n  match_regex: 'found within ARGS:x'"),
+        Outcome::Fail(Failure::LogMissing(_))
     ));
     assert!(matches!(
-        outcome_of("log:\n  expect_ids: [1]\n  match_regex: found within ARGS:x"),
+        outcome("log:\n  no_match_regex: 'found within ARGS:x'"),
+        Outcome::Vacuous
+    ));
+    assert!(matches!(
+        outcome("log:\n  no_match_regex: '\\[id \"942100\"\\]'"),
+        Outcome::Fail(Failure::LogUnwanted { .. })
+    ));
+    // With ids: the regex is judged too.
+    assert!(matches!(
+        outcome("log:\n  expect_ids: [942100]\n  match_regex: 'found within ARGS:x'"),
+        Outcome::Fail(Failure::LogMissing(_))
+    ));
+    assert!(matches!(
+        outcome("log:\n  expect_ids: [1]\n  match_regex: 'found within ARGS:x'"),
         Outcome::Fail(Failure::Missing(1))
+    ));
+    // A pattern the `regex` crate rejects is a failure, not a pass.
+    assert!(matches!(
+        outcome("log:\n  no_match_regex: '(?=x)'"),
+        Outcome::Fail(Failure::Regex(_))
     ));
 }
 

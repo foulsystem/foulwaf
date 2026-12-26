@@ -1,0 +1,82 @@
+// Renders Coraza v3.9.0's error-log line for each request of requests.json, on CRS at PL4 under DetectionOnly,
+// the profile of conformance/src/profile.rs. Usage: go run . <repo root> < requests.json > lines.json
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/types"
+)
+
+type request struct {
+	Name    string      `json:"name"`
+	Method  string      `json:"method"`
+	URI     string      `json:"uri"`
+	Headers [][2]string `json:"headers"`
+	Body    string      `json:"body"`
+}
+
+type result struct {
+	Name  string   `json:"name"`
+	Lines []string `json:"lines"`
+}
+
+const overrides = `SecRuleEngine DetectionOnly
+SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=4"
+SecAction "id:900320,phase:1,pass,t:none,nolog,setvar:tx.arg_length=400"
+SecAction "id:900330,phase:1,pass,t:none,nolog,setvar:tx.total_arg_length=6400"
+SecAction "id:900340,phase:1,pass,t:none,nolog,setvar:tx.max_file_size=64100"
+SecAction "id:900350,phase:1,pass,t:none,nolog,setvar:tx.combined_file_sizes=65535"
+`
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func main() {
+	root := os.Args[1]
+	var reqs []request
+	if err := json.NewDecoder(os.Stdin).Decode(&reqs); err != nil {
+		panic(err)
+	}
+	var lines []string
+	cfg := coraza.NewWAFConfig().
+		WithRootFS(os.DirFS(filepath.Join(root, "third_party/coreruleset"))).
+		WithErrorCallback(func(mr types.MatchedRule) { lines = append(lines, mr.ErrorLog()) }).
+		WithDirectives(string(must(os.ReadFile(filepath.Join(root, "third_party/coraza.conf-recommended"))))).
+		WithDirectives("Include crs-setup.conf.example").
+		WithDirectives(overrides).
+		WithDirectives("Include rules/*.conf")
+	waf := must(coraza.NewWAF(cfg))
+	var out []result
+	for _, r := range reqs {
+		lines = nil
+		tx := waf.NewTransaction()
+		tx.ProcessConnection("127.0.0.1", 40000, "127.0.0.1", 80)
+		tx.ProcessURI(r.URI, r.Method, "HTTP/1.1")
+		for _, h := range r.Headers {
+			tx.AddRequestHeader(h[0], h[1])
+		}
+		tx.ProcessRequestHeaders()
+		if _, _, err := tx.WriteRequestBody([]byte(r.Body)); err != nil {
+			panic(err)
+		}
+		must(tx.ProcessRequestBody())
+		tx.ProcessLogging()
+		tx.Close()
+		out = append(out, result{r.Name, lines})
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

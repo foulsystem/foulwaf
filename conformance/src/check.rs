@@ -4,16 +4,14 @@
 //! spread the tests over threads without touching this module.
 
 use foulwaf_engine::{BodyError, Connection, Error, Program, RuleProfile, Transaction, Verdict};
+use regex::Regex;
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::corpus::TestRef;
+use crate::log;
 use crate::overrides::Overrides;
 use crate::request::{self, BuildError, RawRequest};
 use crate::schema::{Output, Stage};
-
-/// The `no_match_regex` of the tests that expect no rule to match, those of `999999.yml`: go-ftw searches the audit
-/// log for a rule id and finds none.
-const NO_RULE_ID_IN_LOG: &str = r#"\[id "\d+"\]"#;
 
 /// A client the tests do not tell apart.
 const CLIENT: Connection = Connection {
@@ -38,9 +36,20 @@ pub enum Failure {
     /// A rule in `no_expect_ids` matched.
     #[error("rule {0} matched")]
     Forbidden(u32),
-    /// A test that expects no rule to match saw one.
-    #[error("rule {0} matched where none should")]
-    UnexpectedMatch(u32),
+    /// No line of the log matches a `match_regex` (D217).
+    #[error("no line of the log matches /{0}/")]
+    LogMissing(String),
+    /// A line of the log matches a `no_match_regex` (D217).
+    #[error("/{regex}/ matches the log line {line:?}")]
+    LogUnwanted {
+        /// The `no_match_regex`.
+        regex: String,
+        /// The line it matches.
+        line: String,
+    },
+    /// A `match_regex` or `no_match_regex` is not a regex of the `regex` crate (D217).
+    #[error("not a regex: {0}")]
+    Regex(#[from] regex::Error),
     /// `expect_error`: the request must fail at the transport, which there is no transport to do. The skip list
     /// covers the tests that expect it, or judges them on CRS's expectation without it ([`Expectation::Crs`]).
     #[error("expects a transport error, which the runner cannot produce")]
@@ -50,15 +59,16 @@ pub enum Failure {
 /// What running a test came to.
 #[derive(Debug)]
 pub enum Outcome {
-    /// Every checked expectation held, and a stage expected rules (`expect_ids`): the engine matched each of them.
+    /// Every checked expectation held, and a stage expected rules (`expect_ids`) or log text (`match_regex`): the
+    /// engine matched each rule and wrote each text.
     Confirmed,
-    /// Every checked expectation held, and all of them were absences (`no_expect_ids`, no rule logged): an engine
+    /// Every checked expectation held, and all of them were absences (`no_expect_ids`, `no_match_regex`): an engine
     /// that matches nothing passes too, so this says nothing about what the engine matches (D52).
     Vacuous,
     /// An expectation did not hold.
     Fail(Failure),
     /// Nothing the runner can compare was expected: the stages hold only a `status` (D52 leaves its comparison to
-    /// M0.8) or a regex over the log text.
+    /// M0.8).
     Pending,
 }
 
@@ -85,14 +95,14 @@ pub struct TestResult {
 
 /// The expectations of a stage, in the runner's terms.
 ///
-/// The regexes over the log text (`match_regex`, any `no_match_regex` but [`NO_RULE_ID_IN_LOG`]) are left out: the
-/// engine writes no audit log. The ids the same stage expects are compared (D52).
+/// The regexes are run on the lines [`log::render`] writes (D217), as go-ftw runs them on the lines the stage left in
+/// the log: each line alone, anywhere in it (`go-ftw v2.8.0:waflog/read.go:152-165`, `runner/check_logs.go:37-45`).
 #[derive(Debug, Default)]
 struct Expectations<'a> {
     expect_ids: &'a [u32],
     no_expect_ids: &'a [u32],
-    /// "No rule is logged": `no_match_regex` of `999999.yml`.
-    no_rule: bool,
+    match_regex: Option<&'a str>,
+    no_match_regex: Option<&'a str>,
     status: Option<u16>,
     expect_error: bool,
 }
@@ -107,21 +117,31 @@ impl<'a> Expectations<'a> {
         if let Some(log) = &output.log {
             e.expect_ids = log.expect_ids.as_deref().unwrap_or_default();
             e.no_expect_ids = log.no_expect_ids.as_deref().unwrap_or_default();
-            e.no_rule = log.no_match_regex.as_deref() == Some(NO_RULE_ID_IN_LOG);
+            e.match_regex = log.match_regex.as_deref();
+            e.no_match_regex = log.no_match_regex.as_deref();
         }
         e
     }
 
     /// Whether anything the runner can compare is expected.
     fn checks_something(&self) -> bool {
-        !self.expect_ids.is_empty() || !self.no_expect_ids.is_empty() || self.no_rule
+        !self.expect_ids.is_empty()
+            || !self.no_expect_ids.is_empty()
+            || self.match_regex.is_some()
+            || self.no_match_regex.is_some()
+    }
+
+    /// Whether the stage expects rules or log text, so that an engine that matches nothing fails it.
+    fn expects_a_match(&self) -> bool {
+        !self.expect_ids.is_empty() || self.match_regex.is_some()
     }
 }
 
-/// What the engine reported for a stage's request: the ids of the rules it would log (D52).
+/// What the engine reported for a stage's request: the ids of the rules it would log (D52), and their log lines.
 #[derive(Debug)]
 struct Observed {
     matched: Vec<u32>,
+    log: Vec<String>,
 }
 
 /// Runs one test: each stage is a request through a fresh transaction, judged on `expectation`: the stage's own
@@ -157,7 +177,7 @@ pub fn run_test(
             return result;
         }
         checked |= expectations.checks_something();
-        confirmed |= !expectations.expect_ids.is_empty();
+        confirmed |= expectations.expects_a_match();
     }
     if confirmed {
         result.outcome = Outcome::Confirmed;
@@ -178,12 +198,17 @@ fn judge(program: &Program, stage: &Stage, expectations: &Expectations<'_>) -> O
     }
 }
 
-/// Sends the stage's request through a transaction and collects the matched rule ids.
+/// Sends the stage's request through a transaction and collects the matched rule ids and their log lines.
 fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
     let request = request::build(&stage.input)?;
     let verdict = evaluate(program, &request)?;
     Ok(Observed {
         matched: verdict.matched_rules.iter().map(|m| m.id).collect(),
+        log: verdict
+            .matched_rules
+            .iter()
+            .map(|m| log::render(CLIENT.client_addr, m))
+            .collect(),
     })
 }
 
@@ -236,6 +261,31 @@ fn drive<'r>(
     Ok(())
 }
 
+/// The `match_regex` must match a line of the log, the `no_match_regex` none (`go-ftw v2.8.0:runner/check_logs.go`).
+///
+/// Go's `regexp` and the `regex` crate are both RE2-like, leftmost-first, without backtracking, and read the same
+/// syntax in the corpus's 106 patterns (`tests/log.rs` compiles them all). They differ in `\d`, `\w`, `\s` and `\b`,
+/// ASCII in Go and Unicode here, but the only one the patterns use is `\d`, in `999999.yml` and `942133.yaml`, where
+/// it reads digits the engine writes, ASCII (D217).
+fn compare_log(expectations: &Expectations<'_>, log: &[String]) -> Result<(), Failure> {
+    if let Some(pattern) = expectations.match_regex {
+        let regex = Regex::new(pattern)?;
+        if !log.iter().any(|line| regex.is_match(line)) {
+            return Err(Failure::LogMissing(pattern.to_owned()));
+        }
+    }
+    if let Some(pattern) = expectations.no_match_regex {
+        let regex = Regex::new(pattern)?;
+        if let Some(line) = log.iter().find(|line| regex.is_match(line)) {
+            return Err(Failure::LogUnwanted {
+                regex: pattern.to_owned(),
+                line: line.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn compare(expectations: &Expectations<'_>, observed: &Observed) -> Option<Failure> {
     if let Some(&id) = expectations
         .expect_ids
@@ -251,10 +301,8 @@ fn compare(expectations: &Expectations<'_>, observed: &Observed) -> Option<Failu
     {
         return Some(Failure::Forbidden(id));
     }
-    if expectations.no_rule
-        && let Some(&id) = observed.matched.first()
-    {
-        return Some(Failure::UnexpectedMatch(id));
+    if let Err(failure) = compare_log(expectations, &observed.log) {
+        return Some(failure);
     }
     // `status` is not compared: under `DetectionOnly`, the rig's status is the HTTP server's (D52, M0.8), and the
     // report counts the tests that expect one.
