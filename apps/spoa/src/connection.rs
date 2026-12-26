@@ -423,7 +423,12 @@ where
                     continue;
                 }
                 () = elapsed(cut) => return self.stop().await,
-                () = elapsed(idle) => return self.hang_up().await,
+                // A frame that is whole in the buffer, or is read by one more poll, as the bound ends is activity,
+                // not idleness: `select!` picks at random between this arm and the read (D223).
+                () = elapsed(idle) => match timeout(Duration::ZERO, self.reader.next()).await {
+                    Ok(read) => read,
+                    Err(_) => return self.hang_up().await,
+                },
             };
             self.quiet_since = Instant::now();
             let flow = match frame {
