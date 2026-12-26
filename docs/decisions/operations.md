@@ -202,7 +202,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
 - **Revisit when:** a check needs the remote lists.
 
-## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143, D190, D206)
+## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143, D190, D206, D228)
 
 - **Decision:** an evaluation stops at a deadline.
   - **Settings:** `evaluation_timeout` (default 50 ms) and `on_timeout` (`error`, the default, `pass` or `deny`), at the top level of the config and overridden per application. `queue_timeout` keeps its meaning, the wait before evaluation (D40); the two are separate budgets, and their defaults, 50 ms each, sum to 100 ms, within the 200 ms of D37's `timeout processing`.
@@ -413,7 +413,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - A child that ended after its root would be lost; none does today.
 - **Revisit when:** HAProxy propagates a trace context over SPOE, a collector does the tail sampling, the collector needs TLS, or the cost with `tracing` set shows in `bench/`.
 
-## D190: The rule profile: what each rule costs (amends D30, D32, D69, D85, D106; amended by D191)
+## D190: The rule profile: what each rule costs (amends D30, D32, D69, D85, D106; amended by D191, D228)
 
 - **Decision:** the engine measures what each rule costs, into a *rule profile* its caller owns; the runtime keeps one per evaluation thread and application, and serves it on demand.
   - **Engine:** `RuleProfile` (`crates/engine/src/profile.rs`) holds, per op of phases 1, 2 and 5, its rule id (a chain's first), the evaluations and the nanoseconds. `Program::rule_profile()` builds one, which is the only allocation; `Program::profiled_transaction(connection, deadline, &mut profile)` lends it to a transaction, which adds to it, and rebuilds a profile made for another program first. `Program::transaction` is unchanged and lends none. `RuleProfile::{costs, add, reset}` read, sum and empty it.
