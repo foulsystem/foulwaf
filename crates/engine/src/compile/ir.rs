@@ -7,7 +7,7 @@
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
-use crate::operator::{ByteRange, PhraseSet};
+use crate::operator::{ByteRange, IpList, PhraseSet};
 use crate::seclang::{IdRange, RuleEngine, RuleId, RulePhase, Severity, Variable};
 
 /// Where a rule or one of its chain links was written, for errors and logs.
@@ -215,8 +215,8 @@ pub(crate) enum Matcher {
     ValidateUrlEncoding,
     /// `@validateUtf8Encoding`: matches a value that is not valid UTF-8 (D146).
     ValidateUtf8Encoding,
-    /// An operator not built yet (`@ipMatch`): it never matches.
-    Deferred,
+    /// `@ipMatch`: the value is an address in the list, built at load (D226).
+    IpMatch(IpList),
 }
 
 /// The numeric operators of the CRS profile. The value is the left side: `@gt 5` matches values above 5.
