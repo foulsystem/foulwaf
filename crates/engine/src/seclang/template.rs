@@ -30,6 +30,13 @@ pub(crate) struct Macro {
 }
 
 impl Template {
+    /// Whether the template holds a macro: without one, its text is the same for every request.
+    pub(crate) fn has_macro(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| matches!(segment, Segment::Macro(_)))
+    }
+
     pub(super) fn parse(text: &str) -> Result<Self, Fault> {
         let mut segments = Vec::new();
         let mut literal = String::new();

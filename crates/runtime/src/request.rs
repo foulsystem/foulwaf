@@ -234,6 +234,7 @@ mod tests {
             severity: None,
             tags: [].into(),
             msg: msg.as_bytes().to_vec(),
+            msg_is_literal: false,
             log_data: Vec::new(),
             matches: Vec::new(),
         }

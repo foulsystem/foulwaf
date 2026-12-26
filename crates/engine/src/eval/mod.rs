@@ -272,6 +272,8 @@ fn run_ops<'a>(
 #[derive(Debug, Default)]
 struct Picked {
     msg: Vec<u8>,
+    /// The template that gave `msg` holds no macro. False until a message is picked.
+    msg_is_literal: bool,
     log_data: Vec<u8>,
 }
 
@@ -324,6 +326,7 @@ fn eval_op<'a>(
             severity: op.severity,
             tags: Arc::clone(&op.tags),
             msg: picked.msg,
+            msg_is_literal: picked.msg_is_literal,
             log_data: picked.log_data,
             matches: state.collections.matched_values(),
         });
@@ -345,11 +348,13 @@ fn pick_message(
     if !picked.msg.is_empty() {
         return Ok(());
     }
+    let literal = !template(compiled, msg)?.has_macro();
     let text = expand(compiled, msg, &state.collections, &mut flow.buffers.value)?;
     if text.is_empty() {
         return Ok(());
     }
     picked.msg = text.to_vec();
+    picked.msg_is_literal = literal;
     if let Some(log_data) = op.log_data {
         let data = expand(
             compiled,
@@ -362,6 +367,17 @@ fn pick_message(
     Ok(())
 }
 
+/// The template `id` of the program.
+fn template(compiled: &Compiled, id: crate::compile::ir::TemplateId) -> Result<&Template, Error> {
+    compiled
+        .tables
+        .templates
+        .get(id.0)
+        .ok_or(Error::Inconsistent(
+            "an op names a template the program lacks",
+        ))
+}
+
 /// Expands the template `id` into `scratch`; a template with no macro is not copied.
 fn expand<'a>(
     compiled: &'a Compiled,
@@ -369,12 +385,9 @@ fn expand<'a>(
     macros: &dyn MacroSource,
     scratch: &'a mut Vec<u8>,
 ) -> Result<&'a [u8], Error> {
-    let template: &'a Template = compiled
-        .tables
-        .templates
-        .get(id.0)
-        .ok_or(Error::Inconsistent(
-            "an op names a template the program lacks",
-        ))?;
-    Ok(crate::operator::expand(template, macros, scratch))
+    Ok(crate::operator::expand(
+        template(compiled, id)?,
+        macros,
+        scratch,
+    ))
 }

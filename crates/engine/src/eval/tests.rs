@@ -406,6 +406,58 @@ SecRule ARGS "@rx ^(a+)(b+)$" "id:7,phase:2,pass,capture,severity:CRITICAL,tag:'
     assert_eq!(rule.log_data, b"ARGS:Name=aabbb aabbb bbb");
 }
 
+/// D219: a rule's `msg` is literal when its template holds no macro, so a reader that hides what a request put in a
+/// text can keep it; one with a macro is not, even when it expands to nothing of the request.
+#[test]
+fn a_message_is_literal_when_its_template_has_no_macro() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule ARGS "@rx ." "id:1,phase:2,pass,msg:'fixed text',logdata:'%{MATCHED_VAR}'"
+SecRule ARGS "@rx ." "id:2,phase:2,pass,msg:'value %{MATCHED_VAR}'"
+SecRule ARGS "@rx ." "id:3,phase:2,pass,msg:'%{tx.unset}x'"
+SecRule ARGS "@rx ." "id:4,phase:2,pass,log"
+"#,
+        "/?q=v",
+    );
+    let literal = |id| {
+        verdict
+            .matched_rules
+            .iter()
+            .find(|rule| rule.id == id)
+            .map(|rule| (rule.msg.as_slice(), rule.msg_is_literal))
+    };
+    assert_eq!(literal(1), Some((&b"fixed text"[..], true)));
+    assert_eq!(literal(2), Some((&b"value v"[..], false)));
+    assert_eq!(literal(3), Some((&b"x"[..], false)));
+    assert_eq!(literal(4), Some((&b""[..], false)));
+}
+
+/// D219: a chain's message is the starter's template, expanded after the last link: a macro in it reads what a later
+/// link matched, so it is not literal; a chain whose starter has literal text keeps it whatever the links read.
+#[test]
+fn a_chains_message_is_literal_by_the_starters_template() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_METHOD "@streq GET" "id:1,phase:2,pass,msg:'read %{MATCHED_VAR}',chain"
+    SecRule ARGS:q "@rx ." ""
+SecRule REQUEST_METHOD "@streq GET" "id:2,phase:2,pass,msg:'chain text',chain"
+    SecRule ARGS:q "@rx ." ""
+"#,
+        "/?q=secret",
+    );
+    let rule = |id| {
+        verdict
+            .matched_rules
+            .iter()
+            .find(|rule| rule.id == id)
+            .map(|rule| (rule.msg.as_slice(), rule.msg_is_literal))
+    };
+    assert_eq!(rule(1), Some((&b"read secret"[..], false)));
+    assert_eq!(rule(2), Some((&b"chain text"[..], true)));
+}
+
 /// The matches of the `index`th logged rule as text: variable, key, value.
 fn matches(verdict: &Verdict, index: usize) -> Vec<(&'static str, Option<String>, String)> {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();

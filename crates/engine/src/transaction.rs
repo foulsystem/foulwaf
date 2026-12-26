@@ -76,6 +76,10 @@ pub struct MatchedRule {
     /// The rule's `msg` with its macros expanded as they stood when the rule matched; empty when it has none. Bytes,
     /// because a macro may hold request bytes.
     pub msg: Vec<u8>,
+    /// Whether `msg` is literal text: the template that gave it holds no macro, so it is the same for every request
+    /// and holds none of its bytes. `false` when it has a macro or the rule has no message: a reader that does not
+    /// read this field treats `msg` as request data (D219).
+    pub msg_is_literal: bool,
     /// The rule's `logdata`, expanded as `msg` is; empty when `msg` is, because Coraza keeps the data of the match
     /// that gave the message (`coraza v3.9.0:internal/corazawaf/transaction.go:709-716`).
     pub log_data: Vec<u8>,

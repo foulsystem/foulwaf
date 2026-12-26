@@ -21,6 +21,7 @@ fn matched(variable: &'static str, key: &[u8], value: &[u8]) -> MatchedRule {
         severity: None,
         tags: [].into(),
         msg: Vec::new(),
+        msg_is_literal: false,
         log_data: Vec::new(),
         matches: vec![MatchedValue {
             variable,

@@ -48,6 +48,7 @@ fn rule(id: u32, matches: Vec<MatchedValue>) -> MatchedRule {
         severity: None,
         tags: [].into(),
         msg: Vec::new(),
+        msg_is_literal: false,
         log_data: Vec::new(),
         matches,
     }
@@ -180,6 +181,7 @@ fn the_record_has_the_shape_of_d89() {
                 severity: Some(Severity::Critical),
                 tags: ["attack-sqli".into()].into(),
                 msg: b"SQL \"injection\"".to_vec(),
+                msg_is_literal: true,
                 log_data: b"Matched Data: 1' or '1'='1".to_vec(),
                 matches: Vec::new(),
             }],
@@ -392,6 +394,49 @@ fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
     );
     let text = json.to_string();
     assert!(!text.contains("hunter2"), "{text}");
+}
+
+/// D219: a rule that matched a hidden argument keeps a `msg` that is literal text, which holds no request data, and
+/// hides one that has a macro; its `data` is hidden whole either way.
+#[test]
+fn a_literal_msg_of_a_hidden_rule_is_kept() {
+    let found = || MatchedValue {
+        variable: "ARGS",
+        key: Some(b"password".to_vec()),
+        value: b"hunter2".to_vec(),
+    };
+    let evaluation = verdict(
+        RuleEngine::On,
+        vec![
+            MatchedRule {
+                msg: b"SQL Injection Attack".to_vec(),
+                msg_is_literal: true,
+                log_data: b"Matched Data: hunter2".to_vec(),
+                ..rule(1, vec![found()])
+            },
+            MatchedRule {
+                msg: b"found hunter2".to_vec(),
+                msg_is_literal: false,
+                log_data: b"Matched Data: hunter2".to_vec(),
+                ..rule(2, vec![found()])
+            },
+            // What a reader that ignores the field gets: the text hidden.
+            MatchedRule {
+                msg: b"found hunter2".to_vec(),
+                log_data: b"Matched Data: hunter2".to_vec(),
+                ..rule(3, vec![found()])
+            },
+        ],
+    );
+    let json = json_at(Some(AuditLevel::Verbose), &request(), &evaluation).unwrap();
+    let rules = &json["verdict"]["rules"];
+    assert_eq!(rules[0]["msg"], "SQL Injection Attack");
+    assert_eq!(rules[1]["msg"], "[redacted]");
+    assert_eq!(rules[2]["msg"], "[redacted]");
+    for rule in rules.as_array().unwrap() {
+        assert_eq!(rule["data"], "[redacted]");
+    }
+    assert!(!json.to_string().contains("hunter2"));
 }
 
 /// D219: the time to build a record is in proportion to its size, a hidden value of 600 KB and a `data` of 1.2 MB
