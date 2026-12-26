@@ -1066,6 +1066,7 @@ fn the_state_keeps_the_matched_rules_in_order() {
         severity: None,
         tags: [].into(),
         msg: Vec::new(),
+        msg_is_literal: false,
         log_data: Vec::new(),
         matches: Vec::new(),
     };

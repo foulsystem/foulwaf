@@ -258,14 +258,20 @@ struct RulePart<'a> {
 
 impl<'a> RulePart<'a> {
     /// The rule as `verbose` writes it when `verbose`, else without its matches. A rule that matched a value
-    /// redaction hides has its `msg`, `data` and the values of its matches that are not an argument's hidden (D151,
-    /// D219); `msg` and `data` are cut at `MSG_LIMIT`, a value at `MATCH_LIMIT` (D219).
+    /// redaction hides has its `data`, its `msg` unless that is literal text, and the values of its matches that
+    /// are not an argument's hidden (D151, D219); `msg` and `data` are cut at `MSG_LIMIT`, a value at `MATCH_LIMIT` (D219).
     fn of(rule: &'a MatchedRule, redaction: &Redaction, verbose: bool) -> Self {
         let hidden = redaction.hides_rule(rule);
+        // A literal `msg` holds no request data: it is the rule's text, kept as it is.
+        let msg = if rule.msg_is_literal {
+            Cow::Borrowed(rule.msg.as_slice())
+        } else {
+            redaction.rule_text(hidden, &rule.msg)
+        };
         Self {
             id: rule.id,
             severity: rule.severity.map(severity_name),
-            msg: Bytes::bounded(redaction.rule_text(hidden, &rule.msg), MSG_LIMIT),
+            msg: Bytes::bounded(msg, MSG_LIMIT),
             data: Bytes::bounded(redaction.rule_text(hidden, &rule.log_data), MSG_LIMIT),
             tags: &rule.tags,
             matches: verbose.then(|| {
