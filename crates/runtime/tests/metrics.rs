@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{config_text, crs_directives, request, write_config};
-use foulwaf_runtime::{ConfigFile, Request, Runtime, Warning};
+use foulwaf_runtime::{ConfigFile, Gauges, Request, Runtime, Warning};
 use metrics::{
     Counter, CounterFn, Gauge, GaugeFn, Histogram, HistogramFn, Key, KeyName, Metadata, Recorder,
     SharedString, Unit,
@@ -160,8 +160,7 @@ fn the_runtime_records_the_metrics_of_d32() {
     to_bare.application = Some("bare".to_owned());
     evaluate(&runtime, to_bare);
     let _ = runtime.reload().expect("nothing changed");
-    gauges.publish();
-    let levels = tally.take_levels();
+    let levels = published(&gauges, &tally);
 
     // D161: a reload that changes the programs replaces the `ruleset_info` the next publish sets.
     write_config(
@@ -247,6 +246,22 @@ fn the_runtime_records_the_metrics_of_d32() {
             described.contains(name),
             "{name} is recorded, not described"
         );
+    }
+}
+
+/// The gauges one publish sets. A worker sends its reply and then drops its `Busy` mark, so the reply can come before
+/// the mark goes: publish until it has, for as long as a loaded machine needs.
+fn published(gauges: &Gauges, tally: &Tally) -> BTreeMap<String, f64> {
+    let waited = Instant::now();
+    loop {
+        gauges.publish();
+        let levels = tally.take_levels();
+        if levels.get("foulwaf_workers_busy{}") == Some(&0.0)
+            || waited.elapsed() > Duration::from_secs(30)
+        {
+            return levels;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
