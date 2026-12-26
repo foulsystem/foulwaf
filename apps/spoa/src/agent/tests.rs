@@ -408,3 +408,45 @@ async fn a_connection_over_the_cap_is_closed_and_the_others_are_served() {
         log.text()
     );
 }
+
+/// The tasks of connections that open and close at once are joined as the accepts come, not after them: with the
+/// accept ready at every turn (the clients are connected, and gone, before the first turn, so the backlog is never
+/// empty), the loop never waits, and only its reaping of the ended tasks keeps the set from growing (D223).
+#[tokio::test(flavor = "current_thread")]
+async fn the_tasks_of_ended_connections_are_joined_while_accepts_keep_coming() {
+    const CAP: usize = 2;
+    const FLOOD: usize = 100;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+    let addr = listener.local_addr().expect("bound");
+    for _ in 0..FLOOD {
+        drop(TcpStream::connect(addr).await.expect("connects"));
+    }
+    let (sent, _requests) = unbounded_channel();
+    let max_connections = NonZeroUsize::new(CAP).expect("one or more");
+    let mut accepting = Accepting {
+        runtime: Arc::new(Fake(sent)),
+        load: Arc::new(Load::default()),
+        limits: limits(4),
+        max_connections,
+        budget: WAIT,
+        shutdown: CancellationToken::new(),
+        places: Arc::new(Semaphore::new(CAP)),
+        full: false,
+        connections: JoinSet::new(),
+        number: 0,
+    };
+    let mut most = 0;
+    for _ in 0..FLOOD {
+        assert!(accepting.turn(&listener).await);
+        // Every connection ends on its first read, and frees its place: the next accept is ready too.
+        while accepting.places.available_permits() < CAP {
+            tokio::task::yield_now().await;
+        }
+        most = most.max(accepting.connections.len());
+    }
+    assert_eq!(accepting.number, u64::try_from(FLOOD).expect("fits"));
+    assert!(
+        most <= CAP,
+        "{most} tasks unjoined at once, after {FLOOD} connections that ended"
+    );
+}

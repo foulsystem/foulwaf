@@ -90,6 +90,81 @@ async fn drain(connections: &mut JoinSet<()>, budget: Duration) -> usize {
     cut
 }
 
+/// What the accept loop holds between its turns.
+struct Accepting<S> {
+    runtime: Arc<S>,
+    load: Arc<Load>,
+    limits: Limits,
+    max_connections: NonZeroUsize,
+    budget: Duration,
+    shutdown: CancellationToken,
+    places: Arc<Semaphore>,
+    /// Whether the last connection met the cap: the warning is for the first of a run, a flood being one event.
+    full: bool,
+    connections: JoinSet<()>,
+    number: u64,
+}
+
+impl<S> Accepting<S>
+where
+    S: Submit + Send + 'static,
+{
+    /// One turn of the loop: it joins the tasks that have ended, then waits for the next accept, the end of a
+    /// task or the shutdown. Returns `false` once the shutdown is cancelled.
+    ///
+    /// The join of the ended tasks comes first and does not wait: a `JoinSet` keeps the entry of a task, its result
+    /// with it, until the task is joined, and a `biased` `select!` never polls `join_next` while an accept is
+    /// ready, so a flood of connections that open and close at once would grow the set without bound (D223).
+    async fn turn(&mut self, listener: &TcpListener) -> bool {
+        while let Some(ended) = self.connections.try_join_next() {
+            log_ended(ended);
+        }
+        tokio::select! {
+            // Once it is cancelled, no connection is accepted.
+            biased;
+            () = self.shutdown.cancelled() => return false,
+            stream = accept(listener) => self.admit(stream),
+            Some(ended) = self.connections.join_next() => log_ended(ended),
+        }
+        true
+    }
+
+    /// Serves `stream` in a task of its own, or closes it if `max_connections` are open (D223).
+    fn admit(&mut self, stream: TcpStream) {
+        let Ok(place) = Arc::clone(&self.places).try_acquire_owned() else {
+            telemetry::refused();
+            if !self.full {
+                tracing::warn!(
+                    max_connections = self.max_connections,
+                    "too many connections: closing the ones over the cap"
+                );
+            }
+            self.full = true;
+            // The stream is dropped: HAProxy sees the close and fails the request at once (D223).
+            return;
+        };
+        self.full = false;
+        self.number = self.number.wrapping_add(1);
+        let number = self.number;
+        let (runtime, load, shutdown) = (
+            Arc::clone(&self.runtime),
+            Arc::clone(&self.load),
+            self.shutdown.clone(),
+        );
+        let (limits, budget) = (self.limits, self.budget);
+        let open = load.connection();
+        self.connections.spawn(async move {
+            let _open = open;
+            let _place = place;
+            if let Err(error) =
+                connection::serve(stream, number, &*runtime, &load, limits, &shutdown, budget).await
+            {
+                tracing::warn!(connection = number, %error, "a connection failed");
+            }
+        });
+    }
+}
+
 /// Serves `listener` until `shutdown` is cancelled, then drains. Each connection gets a number from 1, in the order
 /// of the accepts (D100), and the bounds of `limits` (D103, D223); `load` counts connections and requests (D162).
 /// A connection that finds `max_connections` open is closed at its accept (D223).
@@ -104,46 +179,21 @@ pub async fn run<S>(
 ) where
     S: Submit + Send + 'static,
 {
-    let places = Arc::new(Semaphore::new(max_connections.get()));
-    // Whether the last connection met the cap: the warning is for the first of a run, a flood being one event.
-    let mut full = false;
-    let mut connections = JoinSet::new();
-    let mut number: u64 = 0;
-    loop {
-        tokio::select! {
-            // Once it is cancelled, no connection is accepted.
-            biased;
-            () = shutdown.cancelled() => break,
-            stream = accept(&listener) => {
-                let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
-                    telemetry::refused();
-                    if !full {
-                        tracing::warn!(max_connections, "too many connections: closing the ones over the cap");
-                    }
-                    full = true;
-                    // The stream is dropped: HAProxy sees the close and fails the request at once (D223).
-                    continue;
-                };
-                full = false;
-                number = number.wrapping_add(1);
-                let (runtime, load, shutdown) = (Arc::clone(&runtime), Arc::clone(&load), shutdown.clone());
-                let open = load.connection();
-                connections.spawn(async move {
-                    let _open = open;
-                    let _place = place;
-                    if let Err(error) =
-                        connection::serve(stream, number, &*runtime, &load, limits, &shutdown, budget)
-                            .await
-                    {
-                        tracing::warn!(connection = number, %error, "a connection failed");
-                    }
-                });
-            }
-            Some(ended) = connections.join_next() => log_ended(ended),
-        }
-    }
+    let mut accepting = Accepting {
+        runtime,
+        load,
+        limits,
+        max_connections,
+        budget,
+        shutdown,
+        places: Arc::new(Semaphore::new(max_connections.get())),
+        full: false,
+        connections: JoinSet::new(),
+        number: 0,
+    };
+    while accepting.turn(&listener).await {}
     drop(listener);
-    let cut = drain(&mut connections, budget).await;
+    let cut = drain(&mut accepting.connections, budget).await;
     if cut > 0 {
         tracing::warn!(
             cut,
