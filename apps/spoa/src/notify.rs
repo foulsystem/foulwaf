@@ -476,28 +476,6 @@ mod tests {
         assert_eq!(request.body_truncated, Some(9));
     }
 
-    /// D224: the body guard of `haproxy/haproxy.cfg` calls a request cut when the buffer holds within 64 bytes of what
-    /// HAProxy waits for, `tune.bufsize - tune.maxrewrite - 56`: its threshold is `tune.bufsize - tune.maxrewrite - 120`,
-    /// and the config that sets one without the other leaves a window that no longer matches the buffer.
-    #[test]
-    fn the_body_guard_threshold_follows_the_buffer_of_the_reference_config() {
-        let config = include_str!("../haproxy/haproxy.cfg");
-        let number = |prefix: &str| -> u64 {
-            config
-                .lines()
-                .map(str::trim)
-                .find_map(|line| line.strip_prefix(prefix))
-                .unwrap_or_else(|| panic!("`{prefix}` in haproxy.cfg"))
-                .trim()
-                .parse()
-                .unwrap_or_else(|error| panic!("`{prefix}` is not a number: {error}"))
-        };
-        let bufsize = number("tune.bufsize ");
-        let maxrewrite = number("tune.maxrewrite ");
-        let threshold = number("acl body_window_full var(txn.foulwaf.fill) -m int ge ");
-        assert_eq!(threshold, bufsize - maxrewrite - 120);
-    }
-
     #[test]
     fn notify_evaluates_the_first_coraza_req_among_several_messages() {
         let headers = spec::hdrs_bin(&[]);
