@@ -62,8 +62,9 @@ impl Matcher {
     /// This expands the operand on each call; a link that inspects several values binds once instead
     /// ([`Link::bind`]).
     ///
-    /// With `captures`, an `@rx` or `@pm` that matches fills them and one that does not clears them, and a
-    /// `@detectSQLi` that matches fills `TX:0` with the fingerprint; the other operators leave them alone. The result is the operator's own: `!` is not applied here, see [`Bound::matches`].
+    /// With `captures`, an `@rx` or `@pm` that matches fills them and one that does not leaves them as they were,
+    /// and a `@detectSQLi` that matches fills `TX:0` with the fingerprint; the other operators leave them alone. The
+    /// result is the operator's own: `!` is not applied here, see [`Bound::matches`].
     ///
     /// An operator of M1 not built yet ([`Matcher::Deferred`]) matches nothing. So does an id the tables do not
     /// hold, which the compiler never produces.
