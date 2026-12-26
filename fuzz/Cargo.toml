@@ -166,6 +166,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ip_match"
+path = "fuzz_targets/ip_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ops_rules_query"
 path = "fuzz_targets/ops_rules_query.rs"
 test = false
