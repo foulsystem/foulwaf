@@ -81,11 +81,12 @@ async fn drain(connections: &mut JoinSet<()>, budget: Duration) -> usize {
     }
     connections.abort_all();
     let mut cut = 0_usize;
-    // A task that ended by itself in the instant between the timeout and the abort ended well, or panicked, which the
-    // panic hook has said: neither is a connection that was cut.
+    // A task that ended by itself in the instant between the timeout and the abort ended well or panicked, and one
+    // may panic as the abort drops it: none is a connection that was cut, and a panic is logged as the loop logs it.
     while let Some(ended) = connections.join_next().await {
-        if ended.is_err_and(|error| error.is_cancelled()) {
-            cut = cut.saturating_add(1);
+        match ended {
+            Err(error) if error.is_cancelled() => cut = cut.saturating_add(1),
+            ended => log_ended(ended),
         }
     }
     cut

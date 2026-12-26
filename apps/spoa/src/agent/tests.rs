@@ -352,6 +352,30 @@ async fn a_panicked_connection_task_is_logged_by_the_loop_and_by_the_drain() {
     );
 }
 
+/// A task that panics as the abort drops it was not cut: it is logged as a task that panics in the loop is.
+#[tokio::test(flavor = "current_thread")]
+async fn a_task_that_panics_under_the_abort_is_logged_and_not_counted_as_cut() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("boom");
+        }
+    }
+
+    let (log, _guard) = capture();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async {
+        let _held = PanicsOnDrop;
+        pending::<()>().await;
+    });
+    tasks.spawn(pending());
+    // Both are running when the budget ends.
+    tokio::task::yield_now().await;
+    assert_eq!(drain(&mut tasks, Duration::ZERO).await, 1);
+    assert!(tasks.is_empty());
+    assert_eq!(log.text().matches("a connection task failed").count(), 1);
+}
+
 /// A connection that the agent closes at its accept: it reads to the end without a byte.
 async fn assert_closed_at_the_accept(agent: &Agent) {
     let mut over = Peer {
