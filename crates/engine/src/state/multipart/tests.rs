@@ -758,3 +758,90 @@ fn the_header_lines_of_a_part_are_steps() {
     // One step short, and the second part, with its own, makes up the batch.
     assert_eq!(read(STEPS - 2), 2);
 }
+
+/// What a body is read under: `arguments` fields, `files` file parts (`None` for no `SecUploadFileLimit`).
+fn under(arguments: usize, files: Option<usize>, body: &[u8]) -> Parsed {
+    let limits = Limits {
+        arguments: NonZeroUsize::new(arguments).expect("a limit"),
+        files: files.and_then(NonZeroUsize::new),
+    };
+    super::read(body, FORM, NOT_CUT, limits, &mut Deadline::None)
+}
+
+/// D225: a body has as many parts as `SecArgumentsLimit` fields and `SecUploadFileLimit` files, and the part past
+/// them is the end of the read: `go1.26.1:mime/multipart/formdata.go:117-120` answers `ErrMessageTooLarge`.
+#[test]
+fn the_parts_of_a_body_are_at_most_the_fields_and_the_files_the_limits_allow() {
+    // 3 fields and 2 files: 5 parts.
+    let at = under(3, Some(2), &parts_with_lines(5, 0));
+    assert_eq!(error(&at), "");
+    assert_eq!(at.part_headers.len(), 5);
+    let past = under(3, Some(2), &parts_with_lines(6, 0));
+    assert_eq!(error(&past), "multipart: message too large");
+    assert!(past.strict_error);
+    // The part past the limit is not recorded.
+    assert_eq!(past.part_headers.len(), 5);
+}
+
+/// With no `SecUploadFileLimit` the files are as many as the fields.
+#[test]
+fn with_no_file_limit_the_files_may_be_as_many_as_the_fields() {
+    assert_eq!(error(&under(3, None, &parts_with_lines(6, 0))), "");
+    let past = under(3, None, &parts_with_lines(7, 0));
+    assert_eq!(error(&past), "multipart: message too large");
+    assert_eq!(past.part_headers.len(), 6);
+}
+
+/// D225: the header lines of a body are at most sixteen for each part its limits allow, not only 10000 for each part
+/// (`go1.26.1:mime/multipart/formdata.go:60`, `:158-160` caps the file headers of a form the same way).
+#[test]
+fn the_header_lines_of_a_body_are_at_most_sixteen_for_each_part_it_may_have() {
+    // 1 field and 1 file: 2 parts, 32 lines.
+    let at = under(1, Some(1), &parts_with_lines(2, 16));
+    assert_eq!(error(&at), "");
+    assert_eq!(at.part_headers.len(), 2);
+    // The lines of the first part, and one more than the rest in the second.
+    let mut body = parts_with_lines(1, 16);
+    body.truncate(body.len() - b"--B--\r\n".len());
+    body.extend_from_slice(&parts_with_lines(1, 17));
+    let past = under(1, Some(1), &body);
+    assert_eq!(error(&past), "multipart: message too large");
+    assert!(past.strict_error);
+    // The part whose lines go past is not recorded.
+    assert_eq!(past.part_headers.len(), 1);
+}
+
+/// The lines of one part count against the body's cap, which a part's own cap of 10000 does not reach: with 10 fields
+/// and 1 file, 176 lines.
+#[test]
+fn a_part_of_many_lines_is_refused_by_the_body_s_cap() {
+    let parsed = under(10, Some(1), &parts_with_lines(1, 177));
+    assert_eq!(error(&parsed), "multipart: message too large");
+    assert_eq!(parsed.part_headers.len(), 0);
+    assert_eq!(error(&under(10, Some(1), &parts_with_lines(1, 176))), "");
+}
+
+/// The three shapes of finding 6 (D143): lines, empty parts and file parts, a body of a few MB each, hold at most
+/// what the caps allow.
+#[test]
+fn the_shapes_of_finding_6_are_bounded() {
+    let lines = "a:\r\n".repeat(10_000);
+    let header_lines = format!("--B\r\n{lines}\r\nx\r\n").repeat(200) + "--B--\r\n";
+    let empty = "--B\r\n\r\n\r\n".repeat(100_000) + "--B--\r\n";
+    let files = "--B\r\nContent-Disposition: form-data; name=a; filename=b\r\n\r\n\r\n"
+        .repeat(100_000)
+        + "--B--\r\n";
+    for body in [header_lines, empty, files] {
+        let parsed = under(1000, Some(100), body.as_bytes());
+        assert_eq!(error(&parsed), "multipart: message too large");
+        assert!(parsed.part_headers.len() <= 1100);
+        let stored: usize = parsed
+            .part_headers
+            .iter()
+            .map(|(_, lines)| lines.len())
+            .sum();
+        assert!(stored <= 17_600);
+        assert!(parsed.files.len() <= 1100);
+        assert!(parsed.fields.len() <= 1000);
+    }
+}

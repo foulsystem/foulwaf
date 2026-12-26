@@ -2,6 +2,7 @@
 //! processor closes, each as `coraza v3.9.0:internal/bodyprocessors/multipart.go` answers it. A probe either reaches
 //! the field its payload hides in, or trips rule 200003, 200007 or 200016 of `coraza.conf-recommended`.
 
+use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr};
 
 use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId, Verdict};
@@ -314,4 +315,48 @@ fn file_parts_past_the_upload_file_limit_are_a_strict_error() {
     };
     let body = format!("{}{}{}--B--\r\n", part("a"), part("b"), part("f"));
     assert_eq!(matched(FORM, &body), [STRICT, PHP_FILE, FILE_LIMIT]);
+}
+
+/// A field part named `a`.
+const FIELD: &str = "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n";
+
+/// A file part named `u`.
+const FILE: &str = "--B\r\nContent-Disposition: form-data; name=\"u\"; filename=\"u.txt\"\r\nContent-Type: text/plain\r\n\r\nx\r\n";
+
+/// D225: a form of the fields and the files the limits allow (3 and 2) is read, and trips no rule.
+#[test]
+fn a_form_of_as_many_parts_as_the_limits_allow_is_read() {
+    let body = format!("{FIELD}{FIELD}{FIELD}{FILE}{FILE}--B--\r\n");
+    assert_eq!(matched(FORM, &body), Vec::<u32>::new());
+}
+
+/// D225: a sixth part is a body error and a strict error, which `coraza.conf-recommended` denies: the body is not
+/// passed as if it ended there. Coraza reads the part (`coraza v3.9.0:internal/bodyprocessors/multipart.go:99-337`
+/// has no cap); Go's `ReadForm` refuses it (`go1.26.1:mime/multipart/formdata.go:117-120`).
+#[test]
+fn a_part_past_the_fields_and_the_files_the_limits_allow_is_a_body_error() {
+    let body = format!("{FIELD}{FIELD}{FIELD}{FILE}{FILE}{FILE}--B--\r\n");
+    assert_eq!(matched(FORM, &body), [BODY_ERROR, STRICT]);
+}
+
+/// D225: nothing after the part past the cap is read: the payload in a field behind it is not seen.
+#[test]
+fn nothing_after_the_part_past_the_cap_is_read() {
+    let hidden = format!("--B\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n{SQLI}\r\n");
+    let body = format!("{FIELD}{FIELD}{FIELD}{FILE}{FILE}{FILE}{hidden}--B--\r\n");
+    assert!(!matched(FORM, &body).contains(&FIELD_Q));
+}
+
+/// D225: 5 parts have room for 80 header lines; a part of 81 is a body error, whatever its own cap.
+#[test]
+fn a_part_with_more_header_lines_than_the_body_has_room_for_is_a_body_error() {
+    let body = |lines: usize| {
+        let headers = (0..lines).fold(String::new(), |mut all, at| {
+            let _ = write!(all, "K{at}: v\r\n");
+            all
+        });
+        format!("--B\r\n{headers}\r\nx\r\n--B--\r\n")
+    };
+    assert_eq!(matched(FORM, &body(80)), Vec::<u32>::new());
+    assert_eq!(matched(FORM, &body(81)), [BODY_ERROR, STRICT]);
 }
