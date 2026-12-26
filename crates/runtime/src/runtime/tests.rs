@@ -293,6 +293,48 @@ fn an_observer_sees_each_config_that_becomes_active() {
     assert!(levels.try_recv().is_err());
 }
 
+/// D223: a config the integration refuses fails a reload as one that does not parse does: the reason is returned and
+/// counted, no observer sees the config and the active programs stay. The poller's reload is the same one.
+#[test]
+fn a_reload_of_a_config_the_integration_refuses_keeps_the_old_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    let with_cap = |cap: usize| {
+        std::fs::write(
+            &path,
+            format!("bind: 127.0.0.1:9000\nmax_connections: {cap}\n{MAIN}"),
+        )
+        .unwrap();
+    };
+    with_cap(4);
+    let (evaluator, _started, _release) = Fake::evaluator();
+    let runtime = start(ConfigFile::read(&path).unwrap(), &evaluator);
+    let first = runtime.sha256();
+    runtime.require(|config| {
+        if config.max_connections.get() > 8 {
+            return Err("no room for these connections".into());
+        }
+        Ok(())
+    });
+    let (seen, caps) = mpsc::channel();
+    runtime.on_config(move |config| seen.send(config.max_connections.get()).unwrap());
+    assert_eq!(caps.try_recv(), Ok(4));
+
+    with_cap(9);
+    let error = runtime.reload().unwrap_err();
+    assert!(matches!(error, LoadError::Refused(_)), "{error}");
+    assert_eq!(error.to_string(), "no room for these connections");
+    assert!(matches!(runtime.poll().unwrap_err(), LoadError::Refused(_)));
+    assert_eq!(runtime.stats().reload_failed, 2);
+    assert_eq!(runtime.sha256(), first);
+    assert!(caps.try_recv().is_err());
+
+    // The largest it accepts: the reload goes through.
+    with_cap(8);
+    assert!(runtime.reload().unwrap().changed);
+    assert_eq!(caps.try_recv(), Ok(8));
+}
+
 /// D170: the runtime's debug output shows its active config and its startup settings; the observers, closures,
 /// are left out.
 #[test]
@@ -323,7 +365,7 @@ fn a_reload_reports_the_settings_that_need_a_restart() {
 
     std::fs::write(
         &path,
-        format!("bind: 127.0.0.1:9001\nworkers: 3\nmax_in_flight: 7\nmax_connections: 7\nhandshake_timeout: 2s\nidle_timeout: 2s\ntracing:\n  otlp_endpoint: http://a\n{MAIN}"),
+        format!("bind: 127.0.0.1:9001\nworkers: 3\nmax_in_flight: 7\nmax_connections: 7\nhandshake_timeout: 3s\nidle_timeout: 3s\ntracing:\n  otlp_endpoint: http://a\n{MAIN}"),
     )
     .unwrap();
     let outcome = runtime.reload().unwrap();

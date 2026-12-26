@@ -13,7 +13,7 @@ use foulwaf_engine::Program;
 
 use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Config, ConfigFile};
-use crate::loader::{self, ContentHash, LoadError, Loaded, Warning};
+use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::profile::{Profiles, RuleCosts};
 use crate::request::{self, Failure, Request};
@@ -95,13 +95,23 @@ struct Active {
 /// What [`Runtime::on_config`] calls with each config that becomes active.
 type Observer = dyn Fn(&Config) + Send + Sync;
 
+/// What [`Runtime::require`] calls with each config a reload reads: why the integration refuses it, if it does.
+type Requirement = dyn Fn(&Config) -> Result<(), Refusal> + Send + Sync;
+
+/// What a reload calls.
+#[derive(Default)]
+struct Hooks {
+    requirements: Vec<Box<Requirement>>,
+    observers: Vec<Box<Observer>>,
+}
+
 /// Each application's name and program.
 pub(crate) type Programs = Vec<(Arc<str>, Arc<Program>)>;
 
 pub(crate) struct State {
     active: ArcSwap<Active>,
-    /// Held for the whole of a reload, which it serialises, it holds the observers the reload calls.
-    reloading: Mutex<Vec<Box<Observer>>>,
+    /// Held for the whole of a reload, which it serialises, it holds what the reload calls.
+    reloading: Mutex<Hooks>,
     /// The config the runtime started with, whose settings fixed at start stay in force.
     startup: Arc<ConfigFile>,
     counters: Arc<Counters>,
@@ -135,7 +145,7 @@ impl State {
     }
 
     fn reload(&self) -> Result<ReloadOutcome, LoadError> {
-        let observers = self
+        let hooks = self
             .reloading
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -149,7 +159,15 @@ impl State {
         let started = Instant::now();
         let built = ConfigFile::read(current.file.path())
             .map_err(LoadError::from)
-            .and_then(|file| loader::load(&file).map(|loaded| (file, loaded)));
+            .and_then(|file| {
+                // Before the compile: a config that is refused costs none.
+                hooks
+                    .requirements
+                    .iter()
+                    .try_for_each(|require| require(file.config()))
+                    .map_err(LoadError::Refused)?;
+                loader::load(&file).map(|loaded| (file, loaded))
+            });
         let (file, loaded) = match built {
             Ok(built) => built,
             Err(error) => {
@@ -168,7 +186,7 @@ impl State {
         if !restart_required.is_empty() {
             tracing::warn!(keys = ?restart_required, "these settings changed and need a restart; the old values stay");
         }
-        for observer in observers.iter() {
+        for observer in &hooks.observers {
             observer(file.config());
         }
         // Counted before the swap: whoever sees the new programs answer sees the reload counted too.
@@ -307,7 +325,7 @@ impl Runtime {
                 file: Arc::clone(&startup),
                 loaded,
             }),
-            reloading: Mutex::new(Vec::new()),
+            reloading: Mutex::new(Hooks::default()),
             startup,
             counters,
         });
@@ -387,7 +405,8 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// Returns a [`LoadError`] when the config file cannot be read, parsed or compiled.
+    /// Returns a [`LoadError`] when the config file cannot be read, parsed or compiled, or the integration refuses it
+    /// ([`require`](Self::require)).
     pub fn reload(&self) -> Result<ReloadOutcome, LoadError> {
         self.state.reload()
     }
@@ -419,13 +438,29 @@ impl Runtime {
     /// runs on the reloading thread, one reload at a time, before the new programs are active and the reload is
     /// logged.
     pub fn on_config(&self, observe: impl Fn(&Config) + Send + Sync + 'static) {
-        let mut observers = self
+        let mut hooks = self
             .state
             .reloading
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         observe(self.state.active.load().file.config());
-        observers.push(Box::new(observe));
+        hooks.observers.push(Box::new(observe));
+    }
+
+    /// Makes each later reload, from [`reload`](Self::reload) or the poller, fail with [`LoadError::Refused`] on a
+    /// config `require` refuses: for what a config needs of the integration's process, which the runtime does not
+    /// read, as the open files `max_connections` takes (D223). The config the runtime started with is the
+    /// integration's to check, before the start.
+    pub fn require(
+        &self,
+        require: impl Fn(&Config) -> Result<(), Refusal> + Send + Sync + 'static,
+    ) {
+        self.state
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .requirements
+            .push(Box::new(require));
     }
 
     /// The runtime's own counters.

@@ -85,7 +85,13 @@ pub enum LoadError {
     /// source: a chain printed with `{:#}` would show it twice.
     #[error("cannot start the compile thread: {0}")]
     Thread(std::io::Error),
+    /// The integration refuses the config (`Runtime::require`): its process cannot run it.
+    #[error(transparent)]
+    Refused(Refusal),
 }
+
+/// Why an integration refuses a config (`Runtime::require`).
+pub type Refusal = Box<dyn std::error::Error + Send + Sync>;
 
 /// What a load accepts and the operator should read (D83): the config loads all the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
