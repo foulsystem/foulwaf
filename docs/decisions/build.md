@@ -295,7 +295,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured (2026-12-22, aarch64, Docker Desktop):** `just musl aarch64-unknown-linux-musl build` passes its checks with the `cargo auditable` list; syft 1.58.0 reads 207 packages from it; the image runs `--version` as `65534:65534` and has no `/bin/sh`.
 - **Revisit when:** the agent makes an outbound TLS call (CA certificates), another target ships, or the shared workflows change their contract.
 
-## D144: `careful` and `mutants` are required (amends D72; amended by D209)
+## D144: `careful` and `mutants` are required (amends D72; amended by D209, D218)
 
 - **Decision:** the `main` ruleset requires two more statuses besides `required`, each from a job of its own workflow that runs on every pull request, with no path filter, and fails unless what it needs succeeded:
   - `careful`, from `careful.yml`: D72's `careful` job, moved out of `deep.yml`, whose other jobs stay informational and path-filtered.
@@ -405,3 +405,10 @@ Repository conventions, Rust conventions, and how the work is done.
   - With `ab` running through 25 reloads (4 connections, `/search` and a 14 KB JSON `POST`, through HAProxy 3.2), 0 / 1 / 5 / 10 / 15 / 20 / 25: 38,344 / 57,668 / 71,676 / 73,564 / 72,932 / 75,844 / 71,360 before; 34,264 / 44,012 / 52,192 / 54,376 / 54,596 / 54,944 / 54,028 after. Peak after 25 reloads: 92.5 MB before, 76.9 MB after.
   - It levels off: after the fifth reload the figure moves by under 3 MB in either direction, 20 more reloads with traffic included; it sits 14 MB (no traffic) and 17 MB (traffic) under the figure without the thread.
 - **Revisit when:** a reload's memory rises again after the fifth, or a compile on a thread of its own costs more than the memory it saves.
+
+## D218: A mutant that a rewrite removes still needs a test (amends D144)
+
+- **Decision:** when a pull request rewrites code so that a missed or timed-out mutant of its diff no longer exists, it adds or names a test that fails when the behaviour that mutant changed is changed. Only an equivalent mutant, one whose change no input can observe, is exempt, and the pull request says why it is equivalent. The review makes the mutant's change by hand, where the new code still allows it, and sees the test fail.
+- **Because:** the user chose it on 2026-12-26. D144's gate reports on the mutants that exist, so a rewrite passes it whether or not the behaviour is tested. In #136, three timed-out mutants of `next_changed` (`crates/engine/src/transform/mod.rs:285` at f878ea9) went away when the function was inlined and its test deleted. The reviewer's hand-made mutant, a multiMatch step tried even when it leaves the value alone, then passed every test, until `multi_match_does_not_try_the_value_a_step_left_alone` was added.
+- **Cost:** one more test for such a rewrite. No check enforces it: the review does.
+- **Revisit when:** a rewrite merges with the behaviour untested (a check that compares a pull request's mutant lists across its pushes), or the equivalence claims are often wrong.
