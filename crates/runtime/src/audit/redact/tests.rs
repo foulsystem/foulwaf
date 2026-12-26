@@ -162,6 +162,13 @@ fn the_uri_hides_the_values_of_hidden_arguments() {
         ),
         ("password=[redacted]", "password=[redacted]"),
         ("/path/password=x?y", "/path/password=[redacted]"),
+        // The engine's name runs from the `&` or the `?` that starts the query to the `=`, whatever it holds.
+        ("/l?pass;x=S&y=1", "/l?pass;x=[redacted]&y=1"),
+        ("/l?token?=Q", "/l?token?=[redacted]"),
+        ("/l?pass x=S&y=1", "/l?pass x=[redacted]&y=1"),
+        ("/l?a=b&x=pass y=z", "/l?a=b&x=pass y=[redacted]"),
+        // The path ends at the first `?`: a name does not start before it.
+        ("/password?=x", "/password?=x"),
         ("/p?password=", "/p?password="),
         ("/p?pas%2=x&p%=y", "/p?pas%2=x&p%=y"),
         ("no pairs at all", "no pairs at all"),
@@ -188,6 +195,11 @@ fn a_derived_text_hides_what_follows_a_hidden_argument() {
             "Matched Data: pwd=[redacted]",
         ),
         ("user=bob&x=1", "user=bob&x=1"),
+        // A transformation decoded the name's space, `;` or `?`.
+        ("/l?password x=S&q=H", "/l?password x=[redacted]"),
+        ("/l?password;x=S", "/l?password;x=[redacted]"),
+        ("/l?token?=Q", "/l?token?=[redacted]"),
+        ("my pass is x, user=bob", "my pass is x, user=[redacted]"),
     ] {
         let found = MatchedValue {
             variable: "REQUEST_URI",
@@ -285,21 +297,27 @@ proptest! {
 
     /// No value of a hidden argument survives, and what comes before it is kept.
     #[test]
-    fn no_hidden_value_survives(prefix in "[a-z/?&;]{0,12}", value in "[A-Za-z0-9]{1,12}") {
+    fn no_hidden_value_survives(prefix in "[a-oq-z/?&=;]{0,12}", value in "[A-Za-z0-9]{1,12}") {
         let given = format!("{prefix}&password={value}&x=1");
         let redaction = redaction();
         prop_assert_eq!(text(&redaction.uri(given.as_bytes())), format!("{prefix}&password=[redacted]&x=1"));
         prop_assert_eq!(text(&redaction.derived(given.as_bytes())), format!("{prefix}&password=[redacted]"));
     }
 
-    /// No hidden value survives however the text is cut up by delimiters, and the pass never panics.
+    /// No hidden value survives however the text is cut up by delimiters, and whatever the name holds besides the
+    /// listed part; the pass never panics.
     #[test]
     fn a_marker_after_a_hidden_name_never_survives(
         prefix in "[a-z=&?; %+]{0,12}",
         separator in "[&?; ]{0,2}",
+        before in "[a-z;? +]{0,3}",
+        after in "[a-z;? +]{0,3}",
     ) {
-        let given = format!("{prefix}{separator}password=MARKER{separator}tail");
+        let given = format!("{prefix}{separator}{before}password{after}=MARKER{separator}tail");
         let redaction = redaction();
         prop_assert!(!text(&redaction.derived(given.as_bytes())).contains("MARKER"));
+        // The query of a URI: its first `?` ends the path.
+        let uri = format!("/l?{given}");
+        prop_assert!(!text(&redaction.uri(uri.as_bytes())).contains("MARKER"));
     }
 }
