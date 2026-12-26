@@ -304,17 +304,55 @@ fn a_filename_inside_the_quoted_part_name_is_caught() {
     );
 }
 
-/// The file parts past `SecUploadFileLimit` are still read, and set `MULTIPART_FILE_LIMIT_EXCEEDED` and
-/// `MULTIPART_STRICT_ERROR` (`coraza v3.9.0:internal/bodyprocessors/multipart.go:227-233`).
+/// A file part named `name`, whose file name is `name` and `extension`.
+fn upload(name: &str, extension: &str) -> String {
+    format!(
+        "--B\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}.{extension}\"\r\n\r\nx\r\n"
+    )
+}
+
+/// D225: the file part past `SecUploadFileLimit` sets `MULTIPART_FILE_LIMIT_EXCEEDED` and `MULTIPART_STRICT_ERROR`
+/// (`coraza v3.9.0:internal/bodyprocessors/multipart.go:227-233`) and is not stored, where Coraza stores it: the rule
+/// on `FILES` does not see its name, and rule 200003 is the one that denies the body.
 #[test]
-fn file_parts_past_the_upload_file_limit_are_a_strict_error() {
-    let part = |name: &str| {
-        format!(
-            "--B\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}.php\"\r\n\r\nx\r\n"
-        )
-    };
-    let body = format!("{}{}{}--B--\r\n", part("a"), part("b"), part("f"));
-    assert_eq!(matched(FORM, &body), [STRICT, PHP_FILE, FILE_LIMIT]);
+fn a_file_part_past_the_upload_file_limit_is_a_strict_error_and_is_not_inspected() {
+    let body = format!(
+        "{}{}{}--B--\r\n",
+        upload("a", "txt"),
+        upload("b", "txt"),
+        upload("f", "php")
+    );
+    assert_eq!(matched(FORM, &body), [STRICT, FILE_LIMIT]);
+    // Its charset and its header lines are not inspected either: rules 200007 and 200016 see nothing of it.
+    let hidden = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"; filename*=ibm037''%89%A7\r\nX: name=\"a; filename=shell.php; \"\r\n\r\nx\r\n";
+    let body = format!(
+        "{}{}{hidden}--B--\r\n",
+        upload("a", "txt"),
+        upload("b", "txt")
+    );
+    assert_eq!(matched(FORM, &body), [STRICT, FILE_LIMIT]);
+    // The same part within the limit is inspected.
+    let body = format!("{}{hidden}--B--\r\n", upload("a", "txt"));
+    assert_eq!(matched(FORM, &body), [CHARSET, NAME_HIDES_FILENAME]);
+}
+
+/// The file that reaches `SecUploadFileLimit` is within it: stored and inspected, and no strict error.
+#[test]
+fn the_last_file_the_upload_file_limit_allows_is_inspected() {
+    let body = format!("{}{}--B--\r\n", upload("a", "txt"), upload("f", "php"));
+    assert_eq!(matched(FORM, &body), [PHP_FILE]);
+}
+
+/// D225: the read goes on past a file part past the limit: the field after it is inspected as before.
+#[test]
+fn a_field_after_a_file_part_past_the_upload_file_limit_is_inspected() {
+    let body = format!(
+        "{}{}{}--B\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n{SQLI}\r\n--B--\r\n",
+        upload("a", "txt"),
+        upload("b", "txt"),
+        upload("f", "php")
+    );
+    assert_eq!(matched(FORM, &body), [STRICT, FIELD_Q, FILE_LIMIT]);
 }
 
 /// A field part named `a`.
