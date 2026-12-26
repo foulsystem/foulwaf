@@ -357,7 +357,8 @@ fn a_match_without_a_key_is_named_by_its_variable() {
     assert_eq!(variable_name(&empty), b"REQUEST_METHOD:");
 }
 
-/// D151, D219: a hidden argument is hidden in the URI, in its matches, and so are the `msg` and `logdata` of the rule\n/// that matched it, which copy it.
+/// D151, D219: a hidden argument is hidden in the URI, in its matches, and so are the `msg` and `logdata` of the rule
+/// that matched it, which copy it.
 #[test]
 fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
     let found = MatchedValue {
@@ -470,9 +471,22 @@ fn msg_data_and_matches_are_cut_where_the_record_writes_them() {
     assert_eq!(text(&second["msg"]), long("", "a", 280));
     assert_eq!(text(&second["matches"][0]["value"]), long("y", "é", 1023));
     assert_eq!(text(&second["matches"][1]["value"]), long("", "c", 1024));
-    // Bytes that are not UTF-8 are cut as they are and written as base64.
-    let bytes = Bytes::bounded(Cow::Owned(vec![0xff; 300]), 280);
-    assert_eq!(bytes.0.len(), 280);
+}
+
+/// D219: only a character the limit splits is cut back; bytes that are not UTF-8 are cut at the limit, as they are.
+#[test]
+fn a_cut_leaves_bytes_that_are_not_utf8_as_they_are() {
+    let bounded = |bytes: Vec<u8>| Bytes::bounded(Cow::Owned(bytes), 280).0.len();
+    // Continuation bytes with no start: a walk back to a character would empty the text.
+    assert_eq!(bounded(vec![0x80; 300]), 280);
+    assert_eq!(bounded(vec![0xff; 300]), 280);
+    // 140 characters of two bytes end at 280.
+    assert_eq!(bounded("é".repeat(200).into_bytes()), 280);
+    // One byte and 139 characters end at 279: the 140th would end at 281.
+    assert_eq!(bounded(format!("a{}", "é".repeat(200)).into_bytes()), 279);
+    // A text that fits is kept whole.
+    assert_eq!(bounded(vec![0x80; 280]), 280);
+    assert_eq!(bounded(vec![b'a'; 3]), 3);
 }
 
 /// D151: a header, a cookie or an argument that `audit_redact` and `audit_redact_args` name is hidden whatever the

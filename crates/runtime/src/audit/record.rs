@@ -301,16 +301,16 @@ fn variable_name(found: &MatchedValue) -> Vec<u8> {
 pub(super) struct Bytes<'a>(pub(super) Cow<'a, [u8]>);
 
 impl<'a> Bytes<'a> {
-    /// At most `limit` bytes of `bytes`, cut back to the start of a character where the bytes are UTF-8, so that a
-    /// text that was a JSON string stays one (D219).
+    /// At most `limit` bytes of `bytes`, cut back to the start of the character the limit splits, so that a text that
+    /// was a JSON string stays one; bytes that are not UTF-8 are cut at the limit (D219).
     pub(super) fn bounded(bytes: Cow<'a, [u8]>, limit: usize) -> Self {
         if bytes.len() <= limit {
             return Self(bytes);
         }
-        let mut end = limit;
-        while end > 0 && bytes.get(end).is_some_and(|byte| byte & 0xC0 == 0x80) {
-            end -= 1;
-        }
+        let end = match std::str::from_utf8(&bytes[..limit]) {
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            _ => limit,
+        };
         Self(match bytes {
             Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[..end]),
             Cow::Owned(mut bytes) => {
