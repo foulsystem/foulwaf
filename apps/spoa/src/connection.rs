@@ -70,6 +70,8 @@ pub struct Limits {
     pub max_in_flight: NonZeroUsize,
     /// How long a connection may take from its accept to its AGENT-HELLO; a connection past it is closed.
     pub handshake_timeout: Duration,
+    /// How long a connection past its handshake may go with no frame and nothing in flight (D223).
+    pub idle_timeout: Duration,
 }
 
 /// What the connection hands the runtime: a request, and a reply to await.
@@ -372,6 +374,10 @@ struct Session<'a, S, R, W> {
     budget: Duration,
     /// When this connection saw the shutdown signal, if it has.
     draining: Option<Instant>,
+    /// How long the connection may go with no frame and nothing in flight (D223).
+    idle_timeout: Duration,
+    /// When the connection last read a frame or wrote an ACK.
+    quiet_since: Instant,
     reader: FrameReader<R>,
     writer: FrameWriter<W>,
     /// One task per request in flight, each ending with its ACK. Dropping the set aborts them.
@@ -402,12 +408,14 @@ where
                 return self.stop().await;
             }
             let cut = self.cut_in();
+            let idle = self.idle_in();
             // `FrameReader::next` is cancel-safe: `read_buf` appends to `buf`, which outlives the future, and decoding
             // is synchronous, so a read dropped for a finished request loses no byte.
             let frame = select! {
                 read = self.reader.next(), if self.tasks.len() < self.max_in_flight => read,
                 Some(done) = self.tasks.join_next() => {
                     self.write(done).await?;
+                    self.quiet_since = Instant::now();
                     continue;
                 }
                 () = self.shutdown.cancelled(), if self.draining.is_none() => {
@@ -415,7 +423,9 @@ where
                     continue;
                 }
                 () = elapsed(cut) => return self.stop().await,
+                () = elapsed(idle) => return self.hang_up().await,
             };
+            self.quiet_since = Instant::now();
             let flow = match frame {
                 Ok(Some(frame)) => self.frame(frame).await?,
                 Ok(None) => return self.answer_rest().await,
@@ -437,23 +447,42 @@ where
         )
     }
 
+    /// How long until the connection has been idle for `idle_timeout`: `None` while a request is in flight or the
+    /// drain runs, which has its own end (D223).
+    fn idle_in(&self) -> Option<Duration> {
+        if self.draining.is_some() || !self.tasks.is_empty() {
+            return None;
+        }
+        Some(self.idle_timeout.saturating_sub(self.quiet_since.elapsed()))
+    }
+
+    /// The connection was idle for too long, a peer that is gone or forgot it: AGENT-DISCONNECT 0 says goodbye, and
+    /// the close lingers as in the drain (D223).
+    async fn hang_up(&mut self) -> io::Result<()> {
+        tracing::debug!(connection = self.connection, "idle: closing the connection");
+        telemetry::idle_closed();
+        self.end(farewell(StatusCode::None)).await?;
+        self.linger(self.budget).await;
+        Ok(())
+    }
+
     /// The drain ends the connection: whatever is in flight is dropped, AGENT-DISCONNECT 0 says goodbye
     /// (`SPOE.txt:982-985`), and the close lingers.
     async fn stop(&mut self) -> io::Result<()> {
         self.tasks.shutdown().await;
         telemetry::disconnected(Side::Agent, StatusCode::None);
         self.end(farewell(StatusCode::None)).await?;
-        self.linger().await;
+        let left = self.draining.map_or(Duration::ZERO, |began| {
+            self.budget.saturating_sub(began.elapsed())
+        });
+        self.linger(left).await;
         Ok(())
     }
 
     /// A lingering close: closes the write side, so that HAProxy reads the goodbye and the close, and discards what it
     /// sends meanwhile until it closes too, or until the budget is spent. Closing a socket with unread bytes resets
     /// it, and the reset can destroy the goodbye before HAProxy reads it.
-    async fn linger(&mut self) {
-        let left = self.draining.map_or(Duration::ZERO, |began| {
-            self.budget.saturating_sub(began.elapsed())
-        });
+    async fn linger(&mut self, left: Duration) {
         let (reader, writer) = (&mut self.reader, &mut self.writer);
         let closing = async {
             writer.io.shutdown().await?;
@@ -638,6 +667,8 @@ where
         shutdown,
         budget,
         draining: None,
+        idle_timeout: limits.idle_timeout,
+        quiet_since: Instant::now(),
         reader,
         writer,
         tasks: JoinSet::new(),

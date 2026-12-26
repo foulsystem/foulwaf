@@ -348,6 +348,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
     let limits = connection::Limits {
         max_in_flight: config.max_in_flight,
         handshake_timeout: config.handshake_timeout,
+        idle_timeout: config.idle_timeout,
     };
     let (rule_profiling, rule_costs) = (config.rule_profiling, LateCosts::default());
     let budget = agent::drain_budget(config);

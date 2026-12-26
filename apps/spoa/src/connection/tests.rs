@@ -150,6 +150,7 @@ pub(crate) fn limits(max_in_flight: usize) -> Limits {
     Limits {
         max_in_flight: NonZeroUsize::new(max_in_flight).expect("one or more"),
         handshake_timeout: Duration::from_secs(3600),
+        idle_timeout: Duration::from_secs(3600),
     }
 }
 
@@ -1593,4 +1594,54 @@ async fn connection_holds_frames_to_the_negotiated_size_once_it_is_known() {
     })
     .await;
     result.expect("closed by the peer");
+}
+
+const IDLE: Duration = Duration::from_secs(5);
+
+fn idle_bounds() -> Limits {
+    Limits {
+        idle_timeout: IDLE,
+        ..limits(20)
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn connection_says_goodbye_to_a_peer_idle_past_its_hello() {
+    let ((), metrics) = recorded(async |_| {
+        let (result, began) = with_limits(idle_bounds(), async |mut peer, _| {
+            peer.handshake().await;
+            let began = Instant::now();
+            peer.refused(0).await;
+            began
+        })
+        .await;
+        result.expect("a goodbye is the protocol");
+        assert_eq!(began.elapsed(), IDLE);
+    })
+    .await;
+    let closed = "foulwaf_spoe_connections_idle_closed_total";
+    assert_eq!(sample(&metrics, closed), Some(1.0), "{metrics}");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn connection_counts_a_frame_and_its_ack_as_activity_for_its_idle_timeout() {
+    let (result, ()) = with_limits(idle_bounds(), async |mut peer, mut requests| {
+        peer.handshake().await;
+        sleep(IDLE.saturating_sub(Duration::from_secs(1))).await;
+        peer.send(&coraza_req(1, 1, "a")).await;
+        // The request takes longer than the idle bound in all: the bound runs only while nothing is in flight.
+        sleep(IDLE).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        reply.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+        // The bound starts again from the ACK.
+        sleep(IDLE.saturating_sub(Duration::from_secs(1))).await;
+        peer.send(&coraza_req(2, 2, "b")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        reply.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 2);
+        peer.refused(0).await;
+    })
+    .await;
+    result.expect("a goodbye is the protocol");
 }
