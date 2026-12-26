@@ -362,7 +362,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** each scrape reads `/proc/self/stat`, `/proc/self/limits` and lists `/proc/self/fd`. 21 more exemptions, most for targets we do not build (D49). Go's `go_*` metrics and `process_network_*` have no counterpart.
 - **Revisit when:** `metrics-process` 3 is published, whose `Collector` records through `metrics` 0.25; or a worker's busy time (Tokio's 64-bit `worker_total_busy_duration`) is wanted.
 
-## D170: `log_filter`, applied by a reload, and the spans of a request (amends D30, D31, D32, D69, D106; amended by D171)
+## D170: `log_filter`, applied by a reload, and the spans of a request (amends D30, D31, D32, D69, D106; amended by D171, D220)
 
 - **Decision:**
   - **Key:** `log_filter` (amends D30), `tracing-subscriber` `EnvFilter` directives: `info,foulwaf_runtime=debug`, or `warn,[notify{id=abc}]=trace` for one request. Set, it takes the place of `log_level`; unset, `log_level` filters alone, as before. A field value in a directive matches the value as displayed, unquoted (`id` is recorded with `Display`): regular expressions are off (`with_regex(false)`).
@@ -526,3 +526,15 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   The record of a form no longer grows with its body: 4,752 B at 4 KB, 14 KB and 100 KB, 4,759 B at 1 MB, at paranoia level 1.
 - **Out of scope:** Coraza's 17 matches per rule in its text log (`maxExtraRuleDetails`, `rule_match.go:195`; `docs/TODECIDE.md` asks whether the record bounds its own); the engine's copy of `msg` and `logdata`; a header's value (D89 keeps a matched one whole); the values of an XML body.
 - **Revisit when:** a deployment needs the `msg` of a rule that matched a hidden argument, a `verbose` record with many matches is too large, or the engine stops copying `logdata` whole.
+
+## D220: `log_filter` reaches `tracing-subscriber` with its directives trimmed (amends D170)
+
+- **Decision:**
+  - **Trimmed at the boundary:** `LogFilter::parse` splits the setting at every comma, as `EnvFilter` does, trims each piece, drops the empty ones and joins the rest with a comma. `LogFilter` holds that text, so `env_filter()` and the check at load read the same directives, none with white space around it. A setting of separators and white space alone is empty (`log_filter` is empty, D170). The error of a bad setting still quotes the text as written.
+  - **Not caught:** no `catch_unwind`: the panic is made unreachable, not handled (D10).
+- **Because:**
+  - **The bug is `tracing-subscriber`'s.** `Directive::parse` walks `from.trim().char_indices()` and slices `from[start..i]`, the text before the trim (0.3.24, `src/filter/env/directive.rs:143`, slices at `:151`, `:155`, `:159`, `:215`). `EnvFilter::parse` splits at `,` and trims nothing (`builder.rs:174`), so a directive with white space in front, as `foulwaf_spoa=debug` in `warn, foulwaf_spoa=debug`, is sliced at offsets shifted by that white space. Before a non-ASCII character the end falls inside it and the slice panics (`end byte index 26 is not a char boundary`). With ASCII alone the target is wrong or the level is read from the `=` (`warn, foulwaf_spoa=debug` is refused), and a target alone (`warn, foulwaf_spoa`) is taken with its space, which no event has, so it filters nothing. The nightly fuzz of `fuzz.yml` on 2026-12-26 found the panic on `runtime_config`; its input is `fuzz/seeds/runtime_config/log-filter-multibyte-after-space.yaml`. A reload runs the same parse, so a setting that panics at start panics there too.
+  - **No release fixes it:** 0.3.24 is the newest tag, and `main` (`17d0fa51`, 2026-12-23) has the same `from.trim().char_indices()` and slices.
+  - **Trimming ahead is the smallest fix.** It keeps `EnvFilter` and adds no dependency. Its split is `split(',')` and nothing else (a comma inside `[span{a=1,b=2}]` is split too, on both sides), so ours is its split, and every piece it reads starts at its first character, where the offsets agree. Parsing once into the trimmed text keeps D170's rule that a bad setting fails the config, and the second reading, by `env_filter()`, cannot differ from the first.
+- **Cost:** a `log_filter` that was refused for a space after a comma (`warn, foulwaf_spoa=debug`) is taken now, and a target alone after a comma and a space, which filtered nothing, now filters.
+- **Revisit when:** a release of `tracing-subscriber` slices what it trimmed (the trimming here is then redundant and may go), or `log_filter` needs a directive that a comma cannot separate.

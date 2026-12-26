@@ -134,6 +134,36 @@ mod tests {
         assert!(said("back at info"));
     }
 
+    /// The lines that `foulwaf_spoa` events at debug and trace and an `other` event at info write under `filter`.
+    fn lines_under(filter: &str) -> usize {
+        let log = Log::default();
+        let keys = format!("log_filter: {filter:?}\n");
+        let (subscriber, _filter) = subscriber(&config(&keys), log.clone(), None);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "foulwaf_spoa", "at debug");
+            tracing::trace!(target: "foulwaf_spoa", "at trace");
+            tracing::info!(target: "other", "other at info");
+        });
+        log.text().lines().count()
+    }
+
+    /// D220: a directive after a comma and white space filters as the same one without it. Untrimmed,
+    /// `tracing-subscriber` 0.3.24 slices ` foulwaf_spoa=debug` at shifted offsets and refuses it.
+    #[test]
+    fn white_space_around_a_directive_changes_nothing() {
+        for spaced in ["warn, foulwaf_spoa=debug", " warn ,\tfoulwaf_spoa=debug "] {
+            assert_eq!(lines_under(spaced), 1, "{spaced:?}");
+        }
+    }
+
+    /// D220: untrimmed, `tracing-subscriber` 0.3.24 reads ` foulwaf_spoa` as a target with a space in it, which no
+    /// event has: the directive is taken and filters nothing.
+    #[test]
+    fn a_target_after_white_space_filters_as_without() {
+        assert_eq!(lines_under("warn,foulwaf_spoa"), 2);
+        assert_eq!(lines_under("warn,  foulwaf_spoa"), 2);
+    }
+
     /// D170: a directive on a span's field keeps the events of that span alone, and a span is no line of its own.
     #[test]
     fn a_directive_on_a_field_keeps_that_span_alone() {

@@ -104,6 +104,8 @@ pub enum LogLevel {
 /// does. A field value in a directive matches the value as displayed: regular expressions are off. It also matches
 /// every value it starts with, under `tracing-subscriber` 0.3.24: `id=7-1-10` matches `7-1-1` and `7` too
 /// (`docs/TODECIDE.md`).
+///
+/// It holds the directives trimmed, so that `tracing-subscriber` never reads one with white space around it (D220).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogFilter(String);
 
@@ -120,18 +122,33 @@ impl LogFilter {
     }
 
     fn parse(text: String) -> Result<Self, Invalid> {
+        let directives = trimmed(&text);
         // An empty filter keeps nothing: `off` says so.
-        if text.trim().is_empty() {
+        if directives.is_empty() {
             return Err(Invalid::EmptyLogFilter);
         }
-        match Self::builder().parse(&text) {
-            Ok(_) => Ok(Self(text)),
+        match Self::builder().parse(&directives) {
+            Ok(_) => Ok(Self(directives)),
             Err(error) => Err(Invalid::LogFilter {
                 value: text,
                 reason: error.to_string(),
             }),
         }
     }
+}
+
+/// `text` with no white space around a directive and no empty one, split where `EnvFilter` splits: at every comma.
+///
+/// `tracing-subscriber` 0.3.24 slices a directive that starts with white space at offsets shifted by it: a panic
+/// before a non-ASCII character, a wrong target otherwise (`tracing-subscriber/src/filter/env/directive.rs:143-155`,
+/// D220). It splits at every comma, `builder.rs:174`, so each piece is trimmed on its own.
+fn trimmed(text: &str) -> String {
+    let directives: Vec<&str> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|directive| !directive.is_empty())
+        .collect();
+    directives.join(",")
 }
 
 /// The OpenTelemetry export of the spans of the requests: `tracing` (D171). The app exports; the runtime checks the
@@ -1233,6 +1250,56 @@ mod tests {
         assert_eq!(
             config.log_filter.expect("set").env_filter().to_string(),
             "warn,[notify{id=a(}]=debug"
+        );
+    }
+
+    /// D220: `tracing-subscriber` 0.3.24 slices a directive at offsets shifted by its leading white space, which
+    /// panics before a non-ASCII character and takes a target for another (`directive.rs:143-155`). The setting reaches
+    /// it trimmed: the spaced form is the plain form.
+    #[test]
+    fn log_filter_directives_are_trimmed_before_tracing_subscriber_reads_them() {
+        let filter = |text: &str| {
+            parse(&format!("bind: 127.0.0.1:1\nlog_filter: {text:?}\n"))
+                .unwrap()
+                .log_filter
+                .expect("set")
+                .env_filter()
+                .to_string()
+        };
+        for plain in [
+            "warn,foulwaf_runtime=debug",
+            "warn,foulwaf_runtime",
+            "warn,[notify{id=a}]=trace",
+            "warn,é=trace",
+        ] {
+            for spaced in [
+                plain.replace(',', ", "),
+                plain.replace(',', " ,\t"),
+                format!(" {plain}\n"),
+                plain.replace(',', ",,  ,"),
+            ] {
+                assert_eq!(filter(&spaced), filter(plain), "{spaced:?}");
+            }
+        }
+    }
+
+    /// D220: the input of the fuzz crash of 2026-12-26 (`fuzz/seeds/runtime_config/`) is refused or taken, and no
+    /// panic.
+    #[test]
+    fn a_log_filter_with_white_space_before_a_multibyte_character_is_no_panic() {
+        let crash = include_str!(
+            "../../../fuzz/seeds/runtime_config/log-filter-multibyte-after-space.yaml"
+        );
+        let bad = message(&format!("bind: 127.0.0.1:1\n{crash}"));
+        assert!(bad.contains("`log_filter` "), "{bad}");
+        assert!(parse("bind: 127.0.0.1:1\nlog_filter: \"warn,  أ=debug\"\n").is_ok());
+    }
+
+    /// D220: a filter of separators alone keeps nothing, as an empty one.
+    #[test]
+    fn a_log_filter_of_separators_is_empty() {
+        assert!(
+            message("bind: 127.0.0.1:1\nlog_filter: \" , ,\"\n").contains("`log_filter` is empty")
         );
     }
 
