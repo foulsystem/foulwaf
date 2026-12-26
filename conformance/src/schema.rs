@@ -101,7 +101,7 @@ pub struct Log {
     pub expect_ids: Option<Vec<u32>>,
     /// Rule ids that must not have matched.
     pub no_expect_ids: Option<Vec<u32>>,
-    /// A regex the log must match. The engine has no log text, so the runner cannot check it.
+    /// A regex a line of the log must match; the runner renders the lines (D217).
     pub match_regex: Option<String>,
     /// A regex the log must not match.
     pub no_match_regex: Option<String>,
