@@ -339,6 +339,18 @@ fn agent_failure(ended: Result<(), JoinError>) -> anyhow::Error {
     }
 }
 
+/// SPOP has no authentication (D15, D223), so `bind` should name the interface HAProxy reaches, not every one.
+fn warn_if_unspecified(addr: SocketAddr) {
+    if addr.ip().is_unspecified() {
+        tracing::warn!(
+            %addr,
+            "bind is an unspecified address: SPOP has no authentication, so any host that reaches the port can \
+             open connections and send requests; bind the interface HAProxy connects to, or restrict the port by \
+             network policy"
+        );
+    }
+}
+
 async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> anyhow::Result<()> {
     // First, so that a signal that comes during the start is acted on once it is done.
     let [mut hangup, mut terminate, mut interrupt] = signals()?;
@@ -374,6 +386,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;
+    warn_if_unspecified(addr);
     tracing::info!(%addr, "listening");
     ready.store(true, Ordering::Release);
 
