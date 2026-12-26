@@ -154,11 +154,10 @@ fn byte_range_matches_a_byte_outside_it() {
 }
 
 #[test]
-fn always_matches_and_the_deferred_operator_does_not_yet() {
+fn always_matches() {
     let tables = tables(vec![], &[]);
     let none = Stub::default();
     assert!(run(&Matcher::Always, b"", &tables, &none));
-    assert!(!run(&Matcher::Deferred, b"\xff", &tables, &none));
 }
 
 /// D146: each matches a value that breaks its encoding, the way 920240 and 920250 read it.

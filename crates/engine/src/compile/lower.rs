@@ -14,7 +14,7 @@ use super::ir::{
 };
 use super::regexes::{Flavor, folds_case};
 use super::tables::Tables;
-use crate::operator::{ByteRange, PhraseSet};
+use crate::operator::{ByteRange, IpList, PhraseSet};
 use crate::program::{CompileError, Resolver};
 use crate::seclang::{
     Action, Ctl, Mode, Operator, RulePhase, Selector, SetVarOperation, Transformation, VariableRef,
@@ -266,7 +266,10 @@ impl Lowering<'_> {
             Operator::DetectXss => Matcher::DetectXss,
             Operator::ValidateUrlEncoding => Matcher::ValidateUrlEncoding,
             Operator::ValidateUtf8Encoding => Matcher::ValidateUtf8Encoding,
-            Operator::IpMatch(_) => Matcher::Deferred,
+            Operator::IpMatch(operand) => Matcher::IpMatch(
+                IpList::parse(operand)
+                    .map_err(|error| invalid(&format!("@ipMatch: {error}"), site))?,
+            ),
         })
     }
 

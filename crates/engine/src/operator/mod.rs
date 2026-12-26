@@ -20,6 +20,7 @@ mod captures;
 mod encoding;
 mod expand;
 mod fold;
+mod ip;
 pub mod libinjection;
 mod number;
 mod pm;
@@ -30,6 +31,7 @@ pub(crate) use byte_range::ByteRange;
 pub(crate) use captures::Captures;
 pub(crate) use expand::{MacroSource, expand, literal};
 pub(crate) use fold::{FoldKey, Folds};
+pub(crate) use ip::IpList;
 pub(crate) use number::{atoi, relative_change};
 pub(crate) use pm::PhraseSet;
 
@@ -66,8 +68,7 @@ impl Matcher {
     /// and a `@detectSQLi` that matches fills `TX:0` with the fingerprint; the other operators leave them alone. The
     /// result is the operator's own: `!` is not applied here, see [`Bound::matches`].
     ///
-    /// An operator of M1 not built yet ([`Matcher::Deferred`]) matches nothing. So does an id the tables do not
-    /// hold, which the compiler never produces.
+    /// An id the tables do not hold, which the compiler never produces, matches nothing.
     #[cfg(test)]
     pub(crate) fn evaluate(
         &self,
@@ -97,7 +98,7 @@ impl Matcher {
             | Self::DetectXss
             | Self::ValidateUrlEncoding
             | Self::ValidateUtf8Encoding
-            | Self::Deferred => None,
+            | Self::IpMatch(_) => None,
         }
     }
 
@@ -138,7 +139,7 @@ impl Matcher {
             }
             Self::ValidateUrlEncoding => encoding::invalid_url_encoding(value),
             Self::ValidateUtf8Encoding => encoding::invalid_utf8(value),
-            Self::Deferred => false,
+            Self::IpMatch(list) => list.matches(value),
         }
     }
 }
@@ -182,9 +183,6 @@ impl Bound<'_> {
     /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating, and the
     /// evaluator writes those groups too (D140).
     ///
-    /// An operator not implemented yet ([`Matcher::Deferred`]) never matches, `!` or not: a negated one that matched
-    /// everything would fire every rule the profile guards with it before the operator exists to say otherwise.
-    ///
     /// `fold` names `value` for the fold cache of an `@rx` that reads characters (D203); `None` when nothing
     /// identifies it: a value computed for the selection, a candidate of `multiMatch`.
     pub(crate) fn matches(
@@ -193,9 +191,6 @@ impl Bound<'_> {
         fold: Option<FoldKey>,
         captures: &mut Captures,
     ) -> bool {
-        if matches!(self.link.matcher, Matcher::Deferred) {
-            return false;
-        }
         let captures = self.link.capture.then_some(captures);
         self.link
             .matcher

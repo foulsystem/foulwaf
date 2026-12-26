@@ -239,7 +239,7 @@ fn matches(link: &Link, value: &str, tx: &Snapshot, tables: &Tables) -> Option<b
         | Matcher::DetectXss
         | Matcher::ValidateUrlEncoding
         | Matcher::ValidateUtf8Encoding
-        | Matcher::Deferred => {
+        | Matcher::IpMatch(_) => {
             return None;
         }
     };

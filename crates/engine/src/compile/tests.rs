@@ -1033,7 +1033,7 @@ fn validate_byte_range_without_an_operand_always_matches() {
     assert!(matches!(first_matcher(&program), Matcher::Always));
 }
 
-/// D146: the encoding operators lower to their own matchers; `@ipMatch` stays deferred.
+/// D146, D226: the encoding operators and `@ipMatch` lower to their own matchers.
 #[test]
 fn the_encoding_operators_lower_to_their_matchers() {
     let lowered = |rule: &str| {
@@ -1047,7 +1047,7 @@ fn the_encoding_operators_lower_to_their_matchers() {
         Matcher::ValidateUtf8Encoding
     ));
     let ip = lowered("@ipMatch 127.0.0.1");
-    assert!(matches!(first_matcher(&ip), Matcher::Deferred));
+    assert!(matches!(first_matcher(&ip), Matcher::IpMatch(_)));
 }
 
 #[test]
