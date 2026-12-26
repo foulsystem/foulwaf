@@ -1,0 +1,32 @@
+crates/engine/src/state/multipart/window.rs:98:14: replace > with >= in Window<'a>::peek
+crates/oracle-client/src/lib.rs:40:5: replace assert_transform_parity with ()
+crates/oracle-client/src/lib.rs:62:5: replace assert_score_parity with ()
+crates/oracle-client/src/lib.rs:63:8: delete ! in assert_score_parity
+crates/oracle-client/src/oracle.rs:162:9: replace <impl Drop for Oracle>::drop with ()
+crates/oracle-client/src/oracle.rs:178:43: delete ! in in_ci
+crates/oracle-client/src/oracle.rs:178:5: replace in_ci -> bool with false
+crates/oracle-client/src/oracle.rs:178:5: replace in_ci -> bool with true
+crates/oracle-client/src/oracle.rs:186:5: replace go_available -> bool with false
+crates/oracle-client/src/oracle.rs:186:5: replace go_available -> bool with true
+crates/oracle-client/src/oracle.rs:196:5: replace crs_dir -> Option<PathBuf> with None
+crates/oracle-client/src/oracle.rs:197:62: delete ! in crs_dir
+crates/oracle-client/src/oracle.rs:211:27: delete ! in build_and_spawn
+crates/oracle-client/src/oracle.rs:234:5: replace start -> Result<Option<Mutex<Oracle>>, Error> with Ok(None)
+crates/oracle-client/src/oracle.rs:235:71: delete ! in start
+crates/oracle-client/src/oracle.rs:241:8: delete ! in start
+crates/oracle-client/src/oracle.rs:262:5: replace shared -> Option<MutexGuard<'static, Oracle>> with None
+crates/oracle-client/src/oracle.rs:93:9: replace Oracle::has_crs -> bool with false
+crates/oracle-client/src/oracle.rs:93:9: replace Oracle::has_crs -> bool with true
+crates/runtime/src/config.rs:943:5: replace default_workers -> NonZeroUsize with 1.try_into().unwrap()
+crates/runtime/src/config.rs:988:17: replace <impl Deserialize<'de> for Interval>::deserialize::<impl de::Visitor<'_> for Visitor>::expecting -> fmt::Result with Ok(Default::default())
+crates/runtime/src/loader.rs:39:9: replace ContentHash::as_bytes -> &[u8; 32] with Box::leak(Box::new([0; 32]))
+crates/runtime/src/loader.rs:39:9: replace ContentHash::as_bytes -> &[u8; 32] with Box::leak(Box::new([1; 32]))
+crates/runtime/src/loader.rs:413:36: replace match guard !dir.contains('*') with true in <impl Resolver for DiskAndEmbedded<'_>>::expand
+crates/runtime/src/loader.rs:51:9: replace <impl fmt::Debug for ContentHash>::fmt -> fmt::Result with Ok(Default::default())
+crates/runtime/src/pool.rs:160:9: replace <impl Drop for Pool>::drop with ()
+crates/runtime/src/pool.rs:202:32: replace > with >= in Worker::handle
+crates/runtime/src/pool.rs:317:5: replace panic_message -> &str with ""
+crates/runtime/src/pool.rs:317:5: replace panic_message -> &str with "xyzzy"
+crates/runtime/src/pool.rs:86:9: replace <impl std::fmt::Debug for Pool>::fmt -> std::fmt::Result with Ok(Default::default())
+crates/runtime/src/runtime.rs:159:12: delete ! in State::reload
+crates/runtime/src/runtime.rs:492:9: replace <impl Drop for Poller>::drop with ()

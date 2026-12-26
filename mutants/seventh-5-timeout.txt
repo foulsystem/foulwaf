@@ -1,0 +1,31 @@
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![0], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![0], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![1], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![1], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![1], vec![1], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![1], vec![], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![1], vec![], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![0], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![0], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![1], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![1], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:171:9: delete match arm b'a'..= b'f' in hex_value
+crates/engine/src/state/multipart/media.rs:172:9: delete match arm b'A'..= b'F' in hex_value
+crates/engine/src/state/multipart/media.rs:196:39: replace | with ^ in percent_hex_unescape
+crates/engine/src/state/multipart/window.rs:102:22: replace < with == in Window<'a>::peek
+crates/engine/src/state/multipart/window.rs:102:22: replace < with > in Window<'a>::peek
+crates/engine/src/state/multipart/window.rs:136:9: replace Window<'a>::read_slice -> (&'a[u8], Option<Fault>) with (Vec::leak(Vec::new()), None)
+crates/engine/src/state/multipart/window.rs:167:9: replace Window<'a>::read_line -> Result<(&'a[u8], bool), Fault> with Ok((Vec::leak(Vec::new()), true))
+crates/engine/src/state/multipart/window.rs:168:18: replace == with != in Window<'a>::read_line
+crates/engine/src/state/multipart/window.rs:79:9: replace Window<'a>::fill with ()
+crates/engine/src/state/multipart/window.rs:90:9: replace Window<'a>::take_error -> Option<Fault> with None
+crates/engine/src/state/multipart/window.rs:95:31: replace < with <= in Window<'a>::peek
+crates/engine/src/state/multipart/window.rs:95:35: replace && with || in Window<'a>::peek
+crates/engine/src/state/multipart/window.rs:95:54: replace < with <= in Window<'a>::peek
+crates/engine/src/state/multipart/window.rs:95:61: replace && with || in Window<'a>::peek
+crates/engine/src/state/multipart/window.rs:95:9: replace Window<'a>::peek -> (&'a[u8], Option<Fault>) with (Vec::leak(Vec::new()), None)
+crates/engine/src/state/multipart/window.rs:98:14: replace > with == in Window<'a>::peek
