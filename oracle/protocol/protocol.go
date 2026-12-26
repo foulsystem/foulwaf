@@ -94,15 +94,25 @@ type ScoreRequest struct {
 	// oracle refuses such requests (D35): Coraza denies every cut JSON body,
 	// foulwaf does not, so the score is not comparable.
 	Truncated bool `json:"truncated,omitempty"`
+	// ID is the transaction's id, which UNIQUE_ID holds (D228); empty lets
+	// Coraza draw one at random.
+	ID []byte `json:"id,omitempty"`
+	// SamplingPercentage is CRS's tx.sampling_percentage, from 1 to 99; 0
+	// leaves the CRS default, 100.
+	SamplingPercentage int `json:"sampling_percentage,omitempty"`
 }
 
-// Validate reports the first required field that is missing or null.
+// Validate reports the first required field that is missing or null, or a
+// sampling percentage out of range.
 func (r ScoreRequest) Validate() error {
 	if err := requireBytes(field{"method", r.Method}, field{"uri", r.URI}); err != nil {
 		return err
 	}
 	if r.Headers == nil {
 		return errors.New(`missing or null field "headers"`)
+	}
+	if r.SamplingPercentage < 0 || r.SamplingPercentage > 99 {
+		return fmt.Errorf(`field "sampling_percentage" is %d, not 1 to 99`, r.SamplingPercentage)
 	}
 	return requireBytes(field{"body", r.Body})
 }

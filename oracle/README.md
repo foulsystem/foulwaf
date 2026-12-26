@@ -116,6 +116,8 @@ Request fields:
 | `headers` | `[[name, value], ...]`, both base64 | in wire order; every pair has exactly 2 elements; duplicates allowed |
 | `body` | base64 | request body; empty for none |
 | `truncated` | bool, optional | `true` when the body is cut (D35) |
+| `id` | base64, optional | the transaction's id, which `UNIQUE_ID` holds (D228); absent or empty, Coraza draws one at random |
+| `sampling_percentage` | integer from 1 to 99, optional | CRS's `tx.sampling_percentage`; absent or 0, the CRS default (100) |
 
 The oracle fixes the rest: HTTP/1.1, client `127.0.0.1:40000`, server
 `127.0.0.1:80`. It does not add `Content-Length`; send it in `headers` when
@@ -134,6 +136,13 @@ Response fields:
 
 State is never shared between `score` requests: each runs in its own
 transaction.
+
+With an `id`, the transaction is opened as coraza-spoa opens it,
+`NewTransactionWithID` (`coraza-spoa` `internal/application.go:169`). Coraza
+trims the spaces at the ends of the id (`waf.go:180-187`) and replaces an id
+that holds `/`, `\`, a control byte or DEL with a random one
+(`internal/corazawaf/waf.go:200-206`, `:219-226`); foulwaf keeps the id as it is
+(D228), so only ids free of those compare.
 
 **Excluded by design (D35):** a request with `"truncated":true` is answered
 `{"error":"...","kind":"excluded"}` without running Coraza when the body
@@ -255,7 +264,10 @@ Directives, in order (`harness/score.go`):
 2. CRS's regression-test overrides (rule 900005 of
    `tests/regression/README.md:48-61`, CRS v4.31.0), without its
    `DetectionOnly` and `ruleRemoveById=910000` lines: PL4 and the test limits.
-3. `crs-setup.conf.example`, then `rules/*.conf`.
+3. For a request with a `sampling_percentage`, rule 900400 of
+   `crs-setup.conf.example` (`:881-888`, CRS v4.32.0) with that percentage.
+   CRS is compiled once per percentage asked for.
+4. `crs-setup.conf.example`, then `rules/*.conf`.
 
 Phases run as coraza-spoa runs them (`internal/application.go:214-248`):
 connection, URI, headers, body, then phase 2.

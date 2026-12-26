@@ -94,7 +94,8 @@ func TestBadRequests(t *testing.T) {
 	}
 }
 
-// A missing or null required field is a bad_request that names the field.
+// A missing or null required field is a bad_request that names the field, as
+// is a sampling percentage CRS does not sample at.
 func TestMissingFieldsAreNamed(t *testing.T) {
 	score := func(method, uri, headers, body string) string {
 		return `{"op":"score"` + method + uri + headers + body + `}`
@@ -117,6 +118,8 @@ func TestMissingFieldsAreNamed(t *testing.T) {
 		{score(method, uri, `,"headers":null`, body), "headers"},
 		{score(method, uri, headers, ""), "body"},
 		{score(method, uri, headers, `,"body":null`), "body"},
+		{score(method, uri, headers, body+`,"sampling_percentage":100`), "sampling_percentage"},
+		{score(method, uri, headers, body+`,"sampling_percentage":-1`), "sampling_percentage"},
 	}
 	h := New("")
 	for _, c := range cases {

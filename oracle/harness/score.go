@@ -109,6 +109,11 @@ SecAction "id:900005,\
   setvar:tx.combined_file_sizes=65535"
 `
 
+	// crsSampling is rule 900400 of `crs-setup.conf.example` (CRS v4.32.0,
+	// `:881-888`) with a percentage under 100: rule 901450 then skips CRS for
+	// the requests whose id does not draw under it.
+	crsSampling = `SecAction "id:900400,phase:1,pass,nolog,setvar:tx.sampling_percentage=%d"`
+
 	// The CRS files, relative to FOULWAF_CRS_DIR (a CRS release's layout).
 	crsSetup = "crs-setup.conf.example"
 	crsRules = "rules/*.conf"
@@ -127,7 +132,9 @@ SecAction "id:900005,\
 
 type scorer struct {
 	crsDir string
-	waf    coraza.WAF
+	// wafs holds CRS compiled once per tx.sampling_percentage asked for; 0
+	// is the CRS default.
+	wafs map[int]coraza.WAF
 	// logged collects the ids of rules that matched and log, in match order,
 	// for the transaction in flight. Coraza calls the error callback only for
 	// rules with logging on (`internal/corazawaf/transaction.go:719`), and
@@ -135,32 +142,40 @@ type scorer struct {
 	logged []int
 }
 
-// load compiles CRS once, on the first score request.
-func (s *scorer) load() error {
-	if s.waf != nil {
-		return nil
+// load compiles CRS once per sampling percentage, on the first score request
+// that asks for it.
+func (s *scorer) load(sampling int) (coraza.WAF, error) {
+	if waf, ok := s.wafs[sampling]; ok {
+		return waf, nil
 	}
 	if s.crsDir == "" {
-		return newError(protocol.KindNotConfigured, "score mode needs FOULWAF_CRS_DIR, the CRS directory")
+		return nil, newError(protocol.KindNotConfigured, "score mode needs FOULWAF_CRS_DIR, the CRS directory")
 	}
 	for _, p := range []string{crsSetup, filepath.Dir(crsRules)} {
 		if _, err := os.Stat(filepath.Join(s.crsDir, p)); err != nil {
-			return newError(protocol.KindNotConfigured, "FOULWAF_CRS_DIR=%q is not a CRS directory: %v", s.crsDir, err)
+			return nil, newError(protocol.KindNotConfigured, "FOULWAF_CRS_DIR=%q is not a CRS directory: %v", s.crsDir, err)
 		}
 	}
 	cfg := coraza.NewWAFConfig().
 		WithRootFS(os.DirFS(s.crsDir)).
 		WithErrorCallback(func(mr types.MatchedRule) { s.logged = append(s.logged, mr.Rule().ID()) }).
 		WithDirectives(corazaConf).
-		WithDirectives(crsTestOverrides).
+		WithDirectives(crsTestOverrides)
+	if sampling != 0 {
+		cfg = cfg.WithDirectives(fmt.Sprintf(crsSampling, sampling))
+	}
+	cfg = cfg.
 		WithDirectives("Include " + crsSetup).
 		WithDirectives("Include " + crsRules)
 	waf, err := coraza.NewWAF(cfg)
 	if err != nil {
-		return newError(protocol.KindCoraza, "loading CRS from %q: %v", s.crsDir, err)
+		return nil, newError(protocol.KindCoraza, "loading CRS from %q: %v", s.crsDir, err)
 	}
-	s.waf = waf
-	return nil
+	if s.wafs == nil {
+		s.wafs = map[int]coraza.WAF{}
+	}
+	s.wafs[sampling] = waf
+	return waf, nil
 }
 
 func (s *scorer) score(req protocol.ScoreRequest) (protocol.ScoreResponse, error) {
@@ -173,12 +188,21 @@ func (s *scorer) score(req protocol.ScoreRequest) (protocol.ScoreResponse, error
 		return protocol.ScoreResponse{}, newError(protocol.KindExcluded,
 			"truncated JSON bodies are excluded from score parity (D35)")
 	}
-	if err := s.load(); err != nil {
+	waf, err := s.load(req.SamplingPercentage)
+	if err != nil {
 		return protocol.ScoreResponse{}, err
 	}
 	s.logged = s.logged[:0]
 
-	tx := s.waf.NewTransaction()
+	// coraza-spoa opens the transaction with the id HAProxy sent
+	// (`internal/application.go:169`), and UNIQUE_ID holds it (Coraza
+	// `internal/corazawaf/waf.go:309`).
+	var tx types.Transaction
+	if len(req.ID) != 0 {
+		tx = waf.NewTransactionWithID(string(req.ID))
+	} else {
+		tx = waf.NewTransaction()
+	}
 	defer func() { _ = tx.Close() }()
 
 	interruption, err := run(tx, req)

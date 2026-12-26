@@ -128,6 +128,7 @@ mod tests {
             headers: vec![(b"Content-Type".to_vec(), b"application/json".to_vec())],
             body: br#"{"a":"#.to_vec(),
             truncated: true,
+            ..ScoreRequest::default()
         };
         let error = oracle.score(&request).err();
         assert!(
@@ -161,6 +162,7 @@ mod tests {
             ],
             body: Vec::new(),
             truncated: false,
+            ..ScoreRequest::default()
         };
         let score = match oracle.score(&request) {
             Ok(score) => score,

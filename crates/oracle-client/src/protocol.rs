@@ -21,6 +21,10 @@ pub struct ScoreRequest {
     pub body: Vec<u8>,
     /// Whether the body is cut (D35). The oracle leaves a cut JSON body out of the comparison.
     pub truncated: bool,
+    /// The transaction's id, which `UNIQUE_ID` holds (D228). Empty lets Coraza draw one at random.
+    pub id: Vec<u8>,
+    /// The CRS's `tx.sampling_percentage`, from 1 to 99; `None` leaves its default, 100.
+    pub sampling_percentage: Option<u8>,
 }
 
 impl ScoreRequest {
@@ -40,6 +44,12 @@ impl ScoreRequest {
         });
         if self.truncated {
             line["truncated"] = Value::Bool(true);
+        }
+        if !self.id.is_empty() {
+            line["id"] = Value::String(b64(&self.id));
+        }
+        if let Some(percentage) = self.sampling_percentage {
+            line["sampling_percentage"] = json!(percentage);
         }
         line
     }
@@ -320,8 +330,7 @@ mod tests {
             method: b"GET".to_vec(),
             uri: b"/\xc0\xaf".to_vec(),
             headers: vec![(b"X-\xff".to_vec(), b"v\x00".to_vec())],
-            body: Vec::new(),
-            truncated: false,
+            ..ScoreRequest::default()
         };
         assert_eq!(
             request.to_value(),
@@ -383,5 +392,20 @@ mod tests {
             ..ScoreRequest::default()
         };
         assert_eq!(request.to_value()["truncated"], Value::Bool(true));
+    }
+
+    #[test]
+    fn the_id_and_the_sampling_percentage_are_sent_only_when_set() {
+        let request = ScoreRequest {
+            id: b"7-1-10".to_vec(),
+            sampling_percentage: Some(50),
+            ..ScoreRequest::default()
+        };
+        let line = request.to_value();
+        assert_eq!(line["id"], json!("Ny0xLTEw"));
+        assert_eq!(line["sampling_percentage"], json!(50));
+        let line = ScoreRequest::default().to_value();
+        assert_eq!(line.get("id"), None);
+        assert_eq!(line.get("sampling_percentage"), None);
     }
 }

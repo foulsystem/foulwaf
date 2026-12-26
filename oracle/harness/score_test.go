@@ -68,6 +68,39 @@ func TestScoreRegressionRequest(t *testing.T) {
 	}
 }
 
+// CRS samples on UNIQUE_ID, the transaction's id (D228). Rule 901410 keeps the
+// first two decimal digits of the id's SHA-1 in hex, and 901450 removes CRS
+// from a request whose number is not under tx.sampling_percentage (CRS v4.32.0
+// `rules/REQUEST-901-INITIALIZATION.conf:586-619`). The SHA-1 of `7-1-10`
+// starts e1568730, so it draws 15; that of `7-1-0` starts 7b40, so 74.
+func TestScoreSamplesOnTheTransactionID(t *testing.T) {
+	h := New(crsfetch.Dir(t))
+	score := func(id string, percentage int) protocol.ScoreResponse {
+		req := scoreRequest("POST", "/post",
+			regressionHeaders(protocol.NewHeader("Content-Type", "application/x-www-form-urlencoded")),
+			"var=1234 OR 1=1")
+		req.ID, req.SamplingPercentage = []byte(id), percentage
+		resp, err := h.scorer.score(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	if resp := score("7-1-10", 50); resp.Interruption == nil || slices.Contains(resp.MatchedRules, 901450) {
+		t.Errorf("7-1-10 draws 15, under 50: want CRS to deny, got %+v", resp)
+	}
+	if resp := score("7-1-0", 50); resp.Interruption != nil || resp.InboundScore != 0 ||
+		!slices.Equal(resp.MatchedRules, []int{901450}) {
+		t.Errorf("7-1-0 draws 74, not under 50: want only 901450, got %+v", resp)
+	}
+	// 74 is under 75, and under the default of 100.
+	for _, percentage := range []int{75, 0} {
+		if resp := score("7-1-0", percentage); resp.Interruption == nil || slices.Contains(resp.MatchedRules, 901450) {
+			t.Errorf("7-1-0 at %d: want CRS to deny, got %+v", percentage, resp)
+		}
+	}
+}
+
 func TestScoreParanoiaLevel4(t *testing.T) {
 	h := New(crsfetch.Dir(t))
 	// Rule 920273 is a paranoia level 4 rule (CRS v4.32.0
