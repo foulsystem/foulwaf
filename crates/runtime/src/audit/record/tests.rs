@@ -357,7 +357,7 @@ fn a_match_without_a_key_is_named_by_its_variable() {
     assert_eq!(variable_name(&empty), b"REQUEST_METHOD:");
 }
 
-/// D151: a hidden argument is hidden in the URI, in its matches, and in the `msg` and `logdata` built from it.
+/// D151, D219: a hidden argument is hidden in the URI, in its matches, and so are the `msg` and `logdata` of the rule\n/// that matched it, which copy it.
 #[test]
 fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
     let found = MatchedValue {
@@ -383,17 +383,96 @@ fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
         "/login?user=bob&password=[redacted]"
     );
     let rule = &json["verdict"]["rules"][0];
-    assert_eq!(rule["msg"], "bad value [redacted]");
-    assert_eq!(
-        rule["data"],
-        "Matched Data: [redacted] found within ARGS:password: [redacted]"
-    );
+    assert_eq!(rule["msg"], "[redacted]");
+    assert_eq!(rule["data"], "[redacted]");
     assert_eq!(
         rule["matches"],
         json!([{"variable": "ARGS:password", "value": "[redacted]"}])
     );
     let text = json.to_string();
     assert!(!text.contains("hunter2"), "{text}");
+}
+
+/// D219: the time to build a record is in proportion to its size, a hidden value of 600 KB and a `data` of 1.2 MB
+/// that repeats it included: a search of the value at each byte of the text took seconds for such a record, where a
+/// text that holds none takes a millisecond (D205 left that cost).
+#[test]
+fn a_long_hidden_value_costs_time_in_proportion_to_its_size() {
+    let mut text = vec![b'a'; 1_200_000];
+    text.extend_from_slice(b"<script>");
+    let mut value = vec![b'a'; 600_000];
+    value.extend_from_slice(b"<script>x");
+    let found = MatchedValue {
+        variable: "ARGS",
+        key: Some(b"password".to_vec()),
+        value,
+    };
+    let evaluation = verdict(
+        RuleEngine::On,
+        vec![MatchedRule {
+            msg: b"found".to_vec(),
+            log_data: text,
+            ..rule(1, vec![found])
+        }],
+    );
+    let started = std::time::Instant::now();
+    let json = json_at(Some(AuditLevel::Verbose), &request(), &evaluation).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(json["verdict"]["rules"][0]["data"], "[redacted]");
+}
+
+/// D219: `msg` and `data` end at 280 bytes, as Coraza's do, and a value of `matches` at 1,024, on a character
+/// boundary, so that a text stays a JSON string where it was one; text that fits is written whole.
+#[test]
+fn msg_data_and_matches_are_cut_where_the_record_writes_them() {
+    // `é` takes two bytes: the cut at 280 falls between them for the odd offset.
+    let long = |prefix: &str, character: &str, bytes: usize| {
+        let mut text = prefix.to_owned();
+        while text.len() < bytes {
+            text.push_str(character);
+        }
+        text
+    };
+    let found = |value: String| MatchedValue {
+        variable: "ARGS",
+        key: Some(b"q".to_vec()),
+        value: value.into_bytes(),
+    };
+    let evaluation = verdict(
+        RuleEngine::On,
+        vec![
+            MatchedRule {
+                msg: long("", "a", 300).into_bytes(),
+                log_data: long("x", "é", 400).into_bytes(),
+                ..rule(1, vec![found(long("", "b", 5000))])
+            },
+            MatchedRule {
+                msg: long("", "a", 280).into_bytes(),
+                log_data: Vec::new(),
+                ..rule(
+                    2,
+                    vec![found(long("y", "é", 3000)), found(long("", "c", 1024))],
+                )
+            },
+        ],
+    );
+    let json = json_at(Some(AuditLevel::Verbose), &request(), &evaluation).unwrap();
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let (first, second) = (&json["verdict"]["rules"][0], &json["verdict"]["rules"][1]);
+    assert_eq!(text(&first["msg"]), long("", "a", 280));
+    // 1 + 139 characters of two bytes: the 140th would end at 281.
+    assert_eq!(text(&first["data"]), long("x", "é", 279));
+    assert_eq!(text(&first["matches"][0]["value"]), long("", "b", 1024));
+    assert_eq!(text(&second["msg"]), long("", "a", 280));
+    assert_eq!(text(&second["matches"][0]["value"]), long("y", "é", 1023));
+    assert_eq!(text(&second["matches"][1]["value"]), long("", "c", 1024));
+    // Bytes that are not UTF-8 are cut as they are and written as base64.
+    let bytes = Bytes::bounded(Cow::Owned(vec![0xff; 300]), 280);
+    assert_eq!(bytes.0.len(), 280);
 }
 
 /// D151: a header, a cookie or an argument that `audit_redact` and `audit_redact_args` name is hidden whatever the
@@ -464,10 +543,7 @@ fn what_the_lists_name_is_hidden_in_any_case_at_each_level() {
                 assert!(!text.contains(secret), "{level:?} {header}: {text}");
             }
             assert_eq!(json["request"]["uri"], "/p?ok=1&API_TOKEN=[redacted]&x=2");
-            assert_eq!(
-                json["verdict"]["rules"][0]["msg"],
-                "bad api_token=[redacted] and [redacted]"
-            );
+            assert_eq!(json["verdict"]["rules"][0]["msg"], "[redacted]");
             if level == AuditLevel::Verbose {
                 assert_eq!(
                     json["request"]["headers"],
