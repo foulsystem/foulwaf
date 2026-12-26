@@ -89,7 +89,7 @@ fn pair(key: &str, value: &str) -> (String, String) {
 #[test]
 fn request_line_fills_the_scalars() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/dir/fil%65.php#frag?a=1", b"HTTP/1.1");
     assert_eq!(one(&c, Variable::RequestMethod), "GET");
     assert_eq!(one(&c, Variable::RequestProtocol), "HTTP/1.1");
@@ -111,7 +111,7 @@ fn request_line_fills_the_scalars() {
 #[test]
 fn an_empty_protocol_leaves_a_trailing_space_in_the_request_line() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/", b"");
     assert_eq!(one(&c, Variable::RequestLine), "GET / ");
 }
@@ -121,7 +121,7 @@ fn an_empty_protocol_leaves_a_trailing_space_in_the_request_line() {
 #[test]
 fn an_absolute_form_target_fills_the_arguments() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(
         b"GET",
         b"http://example.com/path/to/file.html?query=string&other=value",
@@ -143,7 +143,7 @@ fn an_absolute_form_target_fills_the_arguments() {
 #[test]
 fn uri_parse_error_is_set_and_the_query_survives() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/search?q=ATTACK_HERE_XYZ\0&y=1", b"HTTP/1.1");
     assert_eq!(one(&c, Variable::UriParseError), "1");
     assert_eq!(one(&c, Variable::QueryString), "q=ATTACK_HERE_XYZ\0&y=1");
@@ -162,7 +162,7 @@ fn uri_parse_error_is_set_and_the_query_survives() {
 #[test]
 fn a_clean_target_is_not_copied() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/a/b.php?x=1", b"HTTP/1.1");
     for variable in [
         Variable::RequestUri,
@@ -195,7 +195,7 @@ fn a_clean_target_is_not_copied() {
 #[test]
 fn arguments_group_a_keys_values_at_its_first_arrival_and_decode_values() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?a=1&b=%41+c&a=2&A=3&=4&k", b"HTTP/1.1");
     assert_eq!(
         select(&c, &target(Variable::ArgsGet), &[]),
@@ -220,7 +220,7 @@ fn arguments_group_a_keys_values_at_its_first_arrival_and_decode_values() {
 #[test]
 fn argument_lookup_ignores_case_and_names_keep_it() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?Foo=1&foo=2&bar=3", b"HTTP/1.1");
     assert_eq!(
         select(&c, &keyed(Variable::Args, "foo"), &[]),
@@ -239,7 +239,7 @@ fn argument_lookup_ignores_case_and_names_keep_it() {
 #[test]
 fn args_is_the_union_of_get_and_post() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"POST", b"/?q=1", b"HTTP/1.1");
     c.add_post_argument(Cow::Borrowed(b"Body"), Cow::Borrowed(b"2"));
     assert_eq!(
@@ -265,7 +265,7 @@ fn args_is_the_union_of_get_and_post() {
 #[test]
 fn args_combined_size_adds_keys_and_values() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"POST", b"/?Ab=12&c=", b"HTTP/1.1");
     c.add_post_argument(Cow::Borrowed(b"x"), Cow::Borrowed(b"yz"));
     assert_eq!(one(&c, Variable::ArgsCombinedSize), "8");
@@ -276,7 +276,7 @@ fn args_combined_size_adds_keys_and_values() {
 #[test]
 fn the_argument_limit_cuts_each_list_and_sets_the_flag() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(2));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(2));
     assert_eq!(one(&c, Variable::ArgumentsLimitReached), "0");
     c.request_line(b"POST", b"/?a=1&b=2&c=3", b"HTTP/1.1");
     assert_eq!(
@@ -285,7 +285,7 @@ fn the_argument_limit_cuts_each_list_and_sets_the_flag() {
     );
     assert_eq!(one(&c, Variable::ArgumentsLimitReached), "1");
 
-    let mut c = Collections::new(&snap, &connection(), limit(2));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(2));
     c.request_line(b"POST", b"/?a=1&b=2&&", b"HTTP/1.1");
     assert_eq!(
         one(&c, Variable::ArgumentsLimitReached),
@@ -304,7 +304,7 @@ fn the_argument_limit_cuts_each_list_and_sets_the_flag() {
 
 /// A GET `user.id` and a POST `a b`, aliased `user_id` and `a_b`, with `x[y]`, which PHP keeps.
 fn aliased(snap: &Snapshot) -> Collections<'_> {
-    let mut c = Collections::new(snap, &connection(), limit(1000));
+    let mut c = Collections::new(snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"POST", b"/?user.id=1&x[y]=2", b"HTTP/1.1");
     c.add_post_argument(Cow::Borrowed(b"a b"), Cow::Borrowed(b"3"));
     c
@@ -412,7 +412,7 @@ fn an_alias_shares_the_value_identity() {
 #[test]
 fn a_name_php_keeps_costs_no_alias() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?a=1&b[c]=2", b"HTTP/1.1");
     assert!(c.args_get.iter_with(true).all(|entry| matches!(
         entry.name,
@@ -429,7 +429,7 @@ fn a_name_php_keeps_costs_no_alias() {
 #[test]
 fn headers_keep_duplicates_and_ignore_case_in_lookup() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.add_header(b"Host", b"example.com");
     c.add_header(b"X-Forwarded-For", b"1.1.1.1");
     c.add_header(b"x-forwarded-for", b"2.2.2.2");
@@ -460,7 +460,7 @@ fn headers_keep_duplicates_and_ignore_case_in_lookup() {
 #[test]
 fn header_values_are_trimmed_of_spaces_and_tabs() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.add_header(b"User-Agent", b" () { :; }; echo");
     c.add_header(b"X-Role", b"admin\t");
     c.add_header(b"X-Original-URL", b"\t/admin/users");
@@ -485,7 +485,7 @@ fn header_values_are_trimmed_of_spaces_and_tabs() {
 #[test]
 fn repeated_header_lines_are_also_given_joined() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.add_header(b"X-B", b"b /*");
     c.add_header(b"X-A", b"a /*");
     c.add_header(b"Host", b"h");
@@ -537,7 +537,7 @@ fn repeated_header_lines_are_also_given_joined() {
 #[test]
 fn a_header_sent_once_is_given_once() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.add_header(b"X-A", b"a");
     c.add_header(b"X-B", b"b");
     c.end_headers();
@@ -550,7 +550,7 @@ fn a_header_sent_once_is_given_once() {
 #[test]
 fn cookies_are_parsed_as_coraza_does() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.add_header(
         b"Cookie",
         b" a=1;  B = %41 ;=payload; \x01=x;=;novalue;;c=d=e ",
@@ -587,7 +587,7 @@ fn cookies_are_parsed_as_coraza_does() {
 fn reqbody_processor_follows_the_first_content_type() {
     let processor = |headers: &[&'static [u8]]| {
         let snap = Snapshot::new();
-        let mut c = Collections::new(&snap, &connection(), limit(1000));
+        let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
         for value in headers {
             c.add_header(b"Content-Type", value);
         }
@@ -628,7 +628,7 @@ fn reqbody_processor_follows_the_first_content_type() {
 fn header_names_and_content_types_are_lowered_as_go_lowers() {
     let processor = |value: &'static [u8]| {
         let snap = Snapshot::new();
-        let mut c = Collections::new(&snap, &connection(), limit(1000));
+        let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
         c.add_header(b"Content-Type", value);
         one(&c, Variable::ReqbodyProcessor)
     };
@@ -644,7 +644,7 @@ fn header_names_and_content_types_are_lowered_as_go_lowers() {
     assert_eq!(processor(b"multipart/form\xffdata"), "");
 
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.add_header("Coo\u{212a}ie".as_bytes(), b"x=y");
     assert_eq!(
         select(&c, &target(Variable::RequestCookies), &[]),
@@ -666,7 +666,7 @@ fn id_arguments() -> (Snapshot, Vec<Regex>) {
 #[test]
 fn a_regex_selector_matches_the_lowercased_key() {
     let (snap, regexes) = id_arguments();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?ID_one=1&other=2&id_two=3", b"HTTP/1.1");
     assert_eq!(
         select(&c, &matching(Variable::Args), &regexes),
@@ -681,7 +681,7 @@ fn a_regex_selector_matches_the_lowercased_key() {
 #[test]
 fn an_exception_removes_its_key() {
     let (snap, regexes) = id_arguments();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?foo=1&Bar=2&id_x=3", b"HTTP/1.1");
     // `ARGS|!ARGS:bar`, and the exception matches whatever the case of the key.
     assert_eq!(
@@ -707,7 +707,7 @@ fn an_exception_removes_its_key() {
 #[test]
 fn a_count_of_a_key_is_taken_after_the_exceptions() {
     let (snap, regexes) = id_arguments();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?a=1&a=2&b=3&id_c=4", b"HTTP/1.1");
     assert_eq!(
         select(&c, &counted(target(Variable::Args)), &regexes),
@@ -752,7 +752,7 @@ fn a_count_of_a_key_is_taken_after_the_exceptions() {
 #[test]
 fn a_scalar_ignores_selectors_and_counts_as_one() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/", b"HTTP/1.1");
     assert_eq!(values(&c, &keyed(Variable::RequestMethod, "x")), ["GET"]);
     assert_eq!(
@@ -765,7 +765,7 @@ fn a_scalar_ignores_selectors_and_counts_as_one() {
 #[test]
 fn a_selection_replaces_the_buffer() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?a=1", b"HTTP/1.1");
     let mut out = Vec::new();
     let t = target(Variable::ArgsGet);
@@ -779,7 +779,7 @@ fn a_selection_replaces_the_buffer() {
 #[test]
 fn every_selected_value_has_an_identity_and_names_differ_from_values() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?a=1&a=1", b"HTTP/1.1");
     c.add_header(b"Host", b"h");
     let ids = |variable| {
@@ -812,7 +812,7 @@ fn every_selected_value_has_an_identity_and_names_differ_from_values() {
 fn tx_starts_from_the_snapshot() {
     let mut snap = Snapshot::new();
     snap.insert("blocking_paranoia_level".into(), "2".into());
-    let c = Collections::new(&snap, &connection(), limit(1000));
+    let c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     assert_eq!(
         values(&c, &keyed(Variable::Tx, "blocking_paranoia_level")),
         ["2"]
@@ -831,7 +831,7 @@ fn digits() -> Vec<Regex> {
 #[test]
 fn tx_lookup_ignores_case_and_selects_by_regex() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.tx_set(b"Inbound_Anomaly_Score_PL1", Cow::Borrowed(b"5"));
     c.tx_set(b"outbound_anomaly_score", Cow::Borrowed(b"0"));
     assert_eq!(
@@ -862,7 +862,7 @@ fn tx_change_on_a_numeric_string_from_the_snapshot() {
     let mut snap = Snapshot::new();
     snap.insert("score".into(), "5".into());
     snap.insert("word".into(), "abc".into());
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.tx_change(b"SCORE", b"3", false);
     assert_eq!(values(&c, &keyed(Variable::Tx, "score")), ["8"]);
     c.tx_change(b"score", b"10", true);
@@ -874,7 +874,7 @@ fn tx_change_on_a_numeric_string_from_the_snapshot() {
 #[test]
 fn a_tx_write_gets_a_new_identity() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.tx_set(b"k", Cow::Borrowed(b"1"));
     let identity = |c: &Collections<'_>| {
         let mut out = Vec::new();
@@ -890,7 +890,7 @@ fn a_tx_write_gets_a_new_identity() {
 #[test]
 fn captures_land_in_tx_0_to_9() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.set_capture(0, b"whole".to_vec());
     c.set_capture(1, b"one".to_vec());
     assert_eq!(values(&c, &keyed(Variable::Tx, "0")), ["whole"]);
@@ -904,7 +904,7 @@ fn captures_land_in_tx_0_to_9() {
 fn first_value_follows_the_macro_expansion() {
     let mut snap = Snapshot::new();
     snap.insert("score".into(), "5".into());
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"POST", b"/p?Foo=1&foo=2", b"HTTP/1.1");
     c.add_header(b"Host", b"example.com");
     c.add_post_argument(Cow::Borrowed(b""), Cow::Borrowed(b"nameless"));
@@ -980,7 +980,7 @@ fn first_value_follows_the_macro_expansion() {
 #[test]
 fn matched_vars_group_a_names_matches_and_matched_var_is_the_last_made() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     for (key, value) in [("a", "1"), ("b", "2"), ("A", "3")] {
         c.record_match(
             Variable::Args,
@@ -1009,7 +1009,7 @@ fn matched_vars_group_a_names_matches_and_matched_var_is_the_last_made() {
 #[test]
 fn a_match_sets_matched_var_and_its_name() {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     assert_eq!(one(&c, Variable::MatchedVar), "");
     c.record_match(
         Variable::Args,
@@ -1058,6 +1058,7 @@ fn the_state_keeps_the_matched_rules_in_order() {
     let mut state = State::new(
         &snap,
         &connection(),
+        UniqueId::Absent,
         limit(1000),
         crate::compile::BodyConfig::default(),
     );
@@ -1089,7 +1090,7 @@ fn the_state_keeps_the_matched_rules_in_order() {
 
 fn empty_collection(variable: Variable) {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"POST", b"/?a=1", b"HTTP/1.1");
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=x");
     assert_eq!(select(&c, &target(variable), &[]), NONE, "{variable:?}");
@@ -1102,7 +1103,7 @@ fn empty_collection(variable: Variable) {
 
 fn empty_scalar(variable: Variable, value: &str) {
     let snap = Snapshot::new();
-    let mut c = Collections::new(&snap, &connection(), limit(1000));
+    let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"POST", b"/?a=1", b"HTTP/1.1");
     assert_eq!(one(&c, variable), value, "{variable:?}");
 }
@@ -1149,8 +1150,35 @@ fn todo_response_variables_resolve_empty_because_phases_3_and_4_never_run() {
     empty_scalar(Variable::ResponseStatus, "");
 }
 
+/// D228, `coraza v3.9.0:internal/corazawaf/waf.go:309`: the bytes the caller gives, with nothing trimmed or refused.
 #[test]
-fn todo_unique_id_resolves_empty() {
-    // `docs/TODECIDE.md`: where UNIQUE_ID comes from.
+fn unique_id_is_the_id_the_caller_gives() {
+    let snap = Snapshot::new();
+    let id = b" 7-1-10/ ";
+    let c = Collections::new(&snap, &connection(), UniqueId::Of(id), limit(1000));
+    assert_eq!(one(&c, Variable::UniqueId), " 7-1-10/ ");
+    assert_eq!(
+        text(&c.first_value(Variable::UniqueId, None).expect("a value")),
+        " 7-1-10/ "
+    );
+}
+
+/// D7: the id is the caller's bytes, not a copy of them.
+#[test]
+fn unique_id_borrows_the_id() {
+    let snap = Snapshot::new();
+    let id = b"7-1-10";
+    let c = Collections::new(&snap, &connection(), UniqueId::Of(id), limit(1000));
+    let unique_id = target(Variable::UniqueId);
+    let mut out = Vec::new();
+    c.select(&unique_id, &[], &mut out);
+    let [selected] = out.as_slice() else {
+        panic!("UNIQUE_ID has one value");
+    };
+    assert!(std::ptr::eq(selected.value.bytes(), id));
+}
+
+#[test]
+fn unique_id_is_empty_without_an_id() {
     empty_scalar(Variable::UniqueId, "");
 }

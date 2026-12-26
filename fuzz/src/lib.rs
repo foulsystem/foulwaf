@@ -28,7 +28,7 @@ use tokio_util::codec::{Decoder, Encoder};
 
 use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
-use foulwaf_engine::{Connection, Program, Resolver, Source};
+use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId};
 use foulwaf_runtime::{ConfigFile, Denial, Failure, Request, Runtime, Summary};
 use foulwaf_spoa::ack::{Answer, FrameSize, Target};
 use foulwaf_spoa::codec::{Codec, Error as CodecError};
@@ -206,6 +206,7 @@ pub fn ip_match(data: &[u8]) {
         Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         },
+        UniqueId::Absent,
         None,
     );
     transaction.request_line(b"GET", &uri, b"HTTP/1.1");
@@ -558,7 +559,7 @@ pub fn request_line(data: &[u8]) {
         .unwrap_or(data.len());
     let (method, rest) = data.split_at(at);
     let target = rest.get(1..).unwrap_or_default();
-    let mut transaction = program.transaction(CLIENT, None);
+    let mut transaction = program.transaction(CLIENT, UniqueId::Absent, None);
     transaction.request_line(method, target, b"HTTP/1.1");
     drop(transaction.process_request_headers());
     drop(transaction.process_logging());
@@ -573,7 +574,7 @@ pub fn cookies(data: &[u8]) {
     let Some(program) = compiled(&COOKIES_PROGRAM, COOKIES_RULES) else {
         return;
     };
-    let mut transaction = program.transaction(CLIENT, None);
+    let mut transaction = program.transaction(CLIENT, UniqueId::Absent, None);
     transaction.request_line(b"GET", b"/", b"HTTP/1.1");
     transaction.request_header(b"Cookie", data);
     drop(transaction.process_request_headers());
@@ -596,7 +597,7 @@ fn request_body(
     let Some(program) = compiled(program, &format!("{BODY_RULES}{extra}")) else {
         return;
     };
-    let mut transaction = program.transaction(CLIENT, None);
+    let mut transaction = program.transaction(CLIENT, UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", content_type);
     if transaction.process_request_headers().is_err() {

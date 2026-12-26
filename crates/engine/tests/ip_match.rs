@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source};
+use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source, UniqueId};
 use foulwaf_oracle_client::{Error, ErrorKind, shared};
 
 /// The one data file a rule here names, for `@pmFromFile`.
@@ -50,7 +50,7 @@ fn compile(rule: &str) -> Result<Program, String> {
 
 /// Whether the rule, which logs when it matches, matched a `GET` of `uri` from `client_addr`.
 fn matched(program: &Program, client_addr: IpAddr, uri: &[u8]) -> bool {
-    let mut transaction = program.transaction(Connection { client_addr }, None);
+    let mut transaction = program.transaction(Connection { client_addr }, UniqueId::Absent, None);
     transaction.request_line(b"GET", uri, b"HTTP/1.1");
     assert_eq!(
         transaction.process_request_headers().expect("phase 1"),

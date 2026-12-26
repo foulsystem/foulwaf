@@ -11,7 +11,7 @@ use crate::state::State;
 use crate::state::select::Selected;
 use crate::{
     Connection, Error, Interruption, Outcome, Phase, Program, Resolver, Severity, Source,
-    Transaction, Verdict,
+    Transaction, UniqueId, Verdict,
 };
 
 struct NoFiles;
@@ -35,6 +35,7 @@ fn transaction(program: &Program) -> Transaction<'_, '_> {
         Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         },
+        UniqueId::Absent,
         None,
     )
 }
@@ -1628,6 +1629,7 @@ mod deadline {
         let mut state = State::new(
             &compiled.initial_tx,
             &connection,
+            UniqueId::Absent,
             compiled.settings.argument_limit,
             compiled.settings.body,
         );

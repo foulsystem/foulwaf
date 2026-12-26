@@ -21,6 +21,21 @@ pub struct Connection {
     pub client_addr: IpAddr,
 }
 
+/// The id of the request a transaction evaluates: what `UNIQUE_ID` holds (D228).
+///
+/// The engine draws none: it has no clock and no randomness (D10). The id is borrowed for the life of the
+/// transaction and never copied (D7).
+#[derive(Clone, Copy, Debug)]
+pub enum UniqueId<'r> {
+    /// The id the caller knows the request by, kept byte for byte. Two requests should not share one: the CRS
+    /// samples on its hash (rules 901410 and 901450), so requests with one id are all inspected or all skipped.
+    Of(&'r [u8]),
+    /// No id: `UNIQUE_ID` is empty, as is `Of(b"")`. The CRS then draws the same number, 39, for every request, so
+    /// a `tx.sampling_percentage` under 100 inspects all of them or none. For a caller that has no request to tell
+    /// apart from another: a test, a fuzz target, a conformance run.
+    Absent,
+}
+
 /// The phase that produced an [`Interruption`].
 ///
 /// Only the phases that run exist (D4); the response phases are added without breaking callers.
@@ -203,6 +218,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     pub(crate) fn new(
         program: &'p Program,
         conn: Connection,
+        id: UniqueId<'r>,
         deadline: Option<Instant>,
         profile: Option<&'r mut RuleProfile>,
     ) -> Self {
@@ -212,6 +228,7 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
             state: State::new(
                 &compiled.initial_tx,
                 &conn,
+                id,
                 compiled.settings.argument_limit,
                 compiled.settings.body,
             ),

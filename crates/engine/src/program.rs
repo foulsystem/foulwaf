@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::compile::{self, Compiled};
 use crate::profile::RuleProfile;
 use crate::seclang;
-use crate::transaction::{Connection, Transaction};
+use crate::transaction::{Connection, Transaction, UniqueId};
 
 /// One SecLang source file, as the runtime reads it.
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +164,7 @@ impl Program {
 
     /// Opens the transaction of one request on this program.
     ///
+    /// `id` is what `UNIQUE_ID` holds (D228): the request's id, or [`UniqueId::Absent`] said in so many words.
     /// `deadline` is the instant the evaluation must stop at (D85), fixed for the life of the transaction; `None` is
     /// no deadline. Past it, a phase returns [`Outcome::DeadlineExceeded`](crate::Outcome::DeadlineExceeded) and no
     /// later phase runs a rule. How often the clock is read is D85's.
@@ -171,9 +172,10 @@ impl Program {
     pub fn transaction<'p: 'r, 'r>(
         &'p self,
         conn: Connection,
+        id: UniqueId<'r>,
         deadline: Option<Instant>,
     ) -> Transaction<'p, 'r> {
-        Transaction::new(self, conn, deadline, None)
+        Transaction::new(self, conn, id, deadline, None)
     }
 
     /// Like [`transaction`](Self::transaction), and the transaction adds the time and the evaluations of each op it
@@ -183,13 +185,14 @@ impl Program {
     pub fn profiled_transaction<'p: 'r, 'r>(
         &'p self,
         conn: Connection,
+        id: UniqueId<'r>,
         deadline: Option<Instant>,
         profile: &'r mut RuleProfile,
     ) -> Transaction<'p, 'r> {
         if !profile.fits(&self.compiled) {
             *profile = self.rule_profile();
         }
-        Transaction::new(self, conn, deadline, Some(profile))
+        Transaction::new(self, conn, id, deadline, Some(profile))
     }
 
     /// An empty [`RuleProfile`] for this program, to lend to its [`profiled_transaction`](Self::profiled_transaction)s

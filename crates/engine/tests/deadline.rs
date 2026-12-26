@@ -12,7 +12,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use foulwaf_engine::{
-    Connection, Interruption, Outcome, Phase, Program, Resolver, Source, Transaction,
+    Connection, Interruption, Outcome, Phase, Program, Resolver, Source, Transaction, UniqueId,
 };
 
 struct NoFiles;
@@ -64,6 +64,7 @@ fn transaction<'a>(
         Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         },
+        UniqueId::Absent,
         deadline,
     );
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");

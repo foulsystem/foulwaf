@@ -7,7 +7,7 @@ use super::*;
 use crate::compile::Snapshot;
 use crate::deadline::STEPS;
 use crate::state::entries::Entries;
-use crate::transaction::Connection;
+use crate::transaction::{Connection, UniqueId};
 use crate::transform::fold_key;
 
 fn collections(snapshot: &Snapshot, config: BodyConfig) -> Collections<'_> {
@@ -15,7 +15,7 @@ fn collections(snapshot: &Snapshot, config: BodyConfig) -> Collections<'_> {
         client_addr: "192.0.2.1".parse().expect("an address"),
     };
     let limit = NonZeroUsize::new(1000).expect("a non-zero limit");
-    let mut c = Collections::new(snapshot, &connection, limit);
+    let mut c = Collections::new(snapshot, &connection, UniqueId::Absent, limit);
     c.body = Body::new(config);
     c
 }

@@ -38,5 +38,5 @@ pub use program::{CompileError, Program, Resolver, Source, Warning};
 pub use state::gostr::trim_unicode;
 pub use transaction::{
     BodyError, Connection, DEFAULT_DENY_STATUS, Error, Interruption, MatchedRule, MatchedValue,
-    Outcome, Phase, RuleEngine, Severity, Transaction, Verdict,
+    Outcome, Phase, RuleEngine, Severity, Transaction, UniqueId, Verdict,
 };

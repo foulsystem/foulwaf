@@ -3,7 +3,9 @@
 //! A test is independent of every other: [`run_test`] takes a shared [`Program`] and one test, so a later change can
 //! spread the tests over threads without touching this module.
 
-use foulwaf_engine::{BodyError, Connection, Error, Program, RuleProfile, Transaction, Verdict};
+use foulwaf_engine::{
+    BodyError, Connection, Error, Program, RuleProfile, Transaction, UniqueId, Verdict,
+};
 use regex::Regex;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -220,7 +222,7 @@ fn observe(program: &Program, stage: &Stage) -> Result<Observed, Failure> {
 ///
 /// Returns the engine's refusal of the body or its failure of the transaction.
 pub fn evaluate(program: &Program, request: &RawRequest) -> Result<Verdict, Failure> {
-    let mut transaction = program.transaction(CLIENT, None);
+    let mut transaction = program.transaction(CLIENT, UniqueId::Absent, None);
     drive(&mut transaction, request)?;
     Ok(transaction.process_logging()?)
 }
@@ -236,7 +238,7 @@ pub fn evaluate_profiled(
     request: &RawRequest,
     profile: &mut RuleProfile,
 ) -> Result<Verdict, Failure> {
-    let mut transaction = program.profiled_transaction(CLIENT, None, profile);
+    let mut transaction = program.profiled_transaction(CLIENT, UniqueId::Absent, None, profile);
     drive(&mut transaction, request)?;
     Ok(transaction.process_logging()?)
 }
