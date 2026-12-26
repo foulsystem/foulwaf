@@ -17,7 +17,8 @@ pub struct Request {
     /// The application to evaluate under. A name that is absent or unknown takes the config's
     /// `default_application` (D30).
     pub application: Option<String>,
-    /// The integration's request id (HAProxy's `unique-id` over SPOE), written to the audit line.
+    /// The integration's request id (HAProxy's `unique-id` over SPOE), written to the audit line and held by
+    /// `UNIQUE_ID` (D228): one per request, never empty, or the CRS cannot sample.
     pub id: String,
     /// The client's address.
     pub connection: Connection,
@@ -180,11 +181,11 @@ pub(crate) fn evaluate(
     // Parsing the request line and the headers is engine time of this phase (D32).
     let started = Instant::now();
     let phase = tracing::trace_span!("request_headers").entered();
+    // `UNIQUE_ID` is the id the audit record is written under (D228).
+    let id = UniqueId::Of(request.id.as_bytes());
     let mut transaction = match profile {
-        Some(profile) => {
-            program.profiled_transaction(request.connection, UniqueId::Absent, deadline, profile)
-        }
-        None => program.transaction(request.connection, UniqueId::Absent, deadline),
+        Some(profile) => program.profiled_transaction(request.connection, id, deadline, profile),
+        None => program.transaction(request.connection, id, deadline),
     };
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
