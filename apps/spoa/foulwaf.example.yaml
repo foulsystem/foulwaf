@@ -2,7 +2,8 @@
 #   foulwaf-spoa --check --config apps/spoa/foulwaf.example.yaml
 #   foulwaf-spoa --config apps/spoa/foulwaf.example.yaml
 
-# Where HAProxy connects: TCP, `host:port` (a Unix socket is refused at start, D14).
+# Where HAProxy connects: TCP, `host:port` (a Unix socket is refused at start, D14). SPOP has no authentication: bind the
+# interface HAProxy connects to; an unspecified address (`0.0.0.0`, `[::]`) logs a warning at start (D223).
 bind: 127.0.0.1:9000
 
 # How long a connection may take to send HAPROXY-HELLO, from its accept (default 5s, between 100ms and 60s, D223).

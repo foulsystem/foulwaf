@@ -424,3 +424,23 @@ fn a_scrape_keeps_every_gauge_still_published() {
         assert!(after.contains(&series), "{series} in {after}");
     }
 }
+
+#[test]
+fn an_unspecified_bind_is_warned_of_and_a_named_one_is_not() {
+    for (addr, warned) in [
+        ("0.0.0.0:9000", true),
+        ("[::]:9000", true),
+        ("127.0.0.1:9000", false),
+        ("10.1.2.3:9000", false),
+        ("[::1]:9000", false),
+    ] {
+        let (log, _guard) = crate::testlog::capture();
+        warn_if_unspecified(addr.parse().expect("an address"));
+        assert_eq!(
+            log.text().contains("SPOP has no authentication"),
+            warned,
+            "{addr}: {}",
+            log.text()
+        );
+    }
+}

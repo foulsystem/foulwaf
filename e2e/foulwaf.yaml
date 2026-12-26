@@ -3,6 +3,8 @@
 # plugins at the path the `Include`s below name, so that they mean the same in the container and in the runtime test
 # that loads this file (`crates/runtime/tests/crs.rs`).
 
+# Every interface, with the startup warning of D223: HAProxy reaches the agent as `agent:9000` (`e2e/compose.yaml`)
+# over the compose network, which a loopback bind would not serve. The port is not published to the host.
 bind: 0.0.0.0:9000
 
 # go-ftw reads the rule ids of its stages from these lines (`ftw.yml`, `custom_log_id_regex`).
