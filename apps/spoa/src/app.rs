@@ -344,7 +344,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
     let [mut hangup, mut terminate, mut interrupt] = signals()?;
     let ready = Arc::new(AtomicBool::new(false));
     let config = file.config();
-    let metrics_bind = config.metrics_bind;
+    let (max_connections, metrics_bind) = (config.max_connections, config.metrics_bind);
     let limits = connection::Limits {
         max_in_flight: config.max_in_flight,
         handshake_timeout: config.handshake_timeout,
@@ -382,6 +382,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
         Arc::clone(&runtime),
         load,
         limits,
+        max_connections,
         budget,
         shutdown.clone(),
     ));

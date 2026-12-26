@@ -10,6 +10,15 @@ bind: 127.0.0.1:9000
 # (`foulwaf_spoe_disconnects_total{side="agent",status="2"}`). Changing it needs a restart.
 handshake_timeout: 5s
 
+# How many connections the agent holds at once (default 512, between 1 and 65535, D223). One more is accepted and
+# closed at once, counted by `foulwaf_spoe_connections_refused_total`, with one warning for each time the cap is
+# reached. HAProxy sees a connection that ends without AGENT-DISCONNECT and fails the streams it carried with an
+# `error` (the reference config denies with 504). A saturated reference deployment holds about 50 connections: each
+# carries up to 20 streams (`pipelining`), and a request lives at most `timeout processing`. Each connection takes a
+# file descriptor: keep `max_connections` plus the ops port's 128 and some margin under `ulimit -n`. Changing it
+# needs a restart.
+max_connections: 512
+
 log_level: info
 # `tracing-subscriber` directives that take the place of `log_level`, applied by a reload (D170): one module, or one
 # request by its id, down to the spans of its phases. `tracing-subscriber` 0.3.24 also keeps every id that the given
