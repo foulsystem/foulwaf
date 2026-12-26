@@ -37,6 +37,13 @@ const DEFAULT_MAX_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(19)
 /// typo cannot turn a connection into an unbounded queue.
 const MAX_IN_FLIGHT_LIMIT: usize = 65_535;
 
+/// The default `max_connections` (D223): about ten times the connections a saturated agent has open with HAProxy.
+const DEFAULT_MAX_CONNECTIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(511);
+
+/// The largest `max_connections` a file may set (D223): a descriptor and a few KiB of buffers each, and a number past
+/// what a process may open is a typo.
+const MAX_CONNECTIONS_LIMIT: usize = 65_535;
+
 /// The default `handshake_timeout` (D223): HAProxy sends HAPROXY-HELLO as soon as it is connected, and the reference
 /// `timeout connect` is 5s (D108), the ops port's header timeout too.
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -420,6 +427,9 @@ pub struct Config {
     /// `max_in_flight`: the requests an integration holds in flight on one connection (D103); default 20. The runtime
     /// does not read it: the app does, as `bind`.
     pub max_in_flight: NonZeroUsize,
+    /// `max_connections`: the SPOP connections the agent holds open at once; one over it is closed at its accept
+    /// (D223); default 512. The runtime does not read it: the app does, as `bind`.
+    pub max_connections: NonZeroUsize,
     /// `handshake_timeout`: how long a connection may take to send HAPROXY-HELLO (D223); default 5s. The runtime
     /// does not read it: the app does, as `bind`.
     pub handshake_timeout: Duration,
@@ -607,6 +617,7 @@ struct RawConfig {
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
     max_in_flight: Option<NonZeroUsize>,
+    max_connections: Option<NonZeroUsize>,
     handshake_timeout: Option<Interval>,
     queue_timeout: Option<Interval>,
     evaluation_timeout: Option<Interval>,
@@ -729,6 +740,8 @@ enum Invalid {
     EmptyName,
     #[error("`max_in_flight` {0} is over {MAX_IN_FLIGHT_LIMIT}")]
     MaxInFlight(usize),
+    #[error("`max_connections` {0} is over {MAX_CONNECTIONS_LIMIT}")]
+    MaxConnections(usize),
     #[error("`{key}` {value:?} is not between {min:?} and {max:?}")]
     OutOfRange {
         key: &'static str,
@@ -954,6 +967,10 @@ impl Config {
         if max_in_flight.get() > MAX_IN_FLIGHT_LIMIT {
             return Err(Invalid::MaxInFlight(max_in_flight.get()));
         }
+        let max_connections = raw.max_connections.unwrap_or(DEFAULT_MAX_CONNECTIONS);
+        if max_connections.get() > MAX_CONNECTIONS_LIMIT {
+            return Err(Invalid::MaxConnections(max_connections.get()));
+        }
         let handshake_timeout = within(
             "handshake_timeout",
             raw.handshake_timeout
@@ -978,6 +995,7 @@ impl Config {
             workers: raw.workers.unwrap_or_else(default_workers),
             queue_size: raw.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
             max_in_flight,
+            max_connections,
             handshake_timeout,
             queue_timeout: raw
                 .queue_timeout
@@ -1120,6 +1138,7 @@ mod tests {
         assert_eq!(config.queue_size.get(), 1024);
         assert_eq!(config.max_in_flight.get(), 20);
         assert_eq!(config.queue_timeout, DEFAULT_QUEUE_TIMEOUT);
+        assert_eq!(config.max_connections.get(), 512);
         assert_eq!(config.handshake_timeout, Duration::from_secs(5));
         assert!(config.workers.get() >= 1);
         assert_eq!(config.applications, Vec::new());
@@ -1208,6 +1227,7 @@ mod tests {
              workers: 3\n\
              queue_size: 8\n\
              max_in_flight: 5\n\
+             max_connections: 9\n\
              handshake_timeout: 750ms\n\
              queue_timeout: 1s\n\
              audit_log: /var/log/foulwaf/audit.jsonl\n\
@@ -1218,6 +1238,7 @@ mod tests {
         assert_eq!(config.workers.get(), 3);
         assert_eq!(config.queue_size.get(), 8);
         assert_eq!(config.max_in_flight.get(), 5);
+        assert_eq!(config.max_connections.get(), 9);
         assert_eq!(config.handshake_timeout, Duration::from_millis(750));
         assert_eq!(config.queue_timeout, Duration::from_secs(1));
         assert_eq!(
@@ -1529,6 +1550,14 @@ mod tests {
         let largest = parse("bind: 127.0.0.1:1\nmax_in_flight: 65535\n")
             .expect("the limit itself is allowed");
         assert_eq!(largest.max_in_flight.get(), 65_535);
+        assert!(message("bind: 127.0.0.1:1\nmax_connections: 0\n").contains("max_connections"));
+        assert!(
+            message("bind: 127.0.0.1:1\nmax_connections: 65536\n")
+                .contains("`max_connections` 65536 is over 65535")
+        );
+        let most = parse("bind: 127.0.0.1:1\nmax_connections: 65535\n")
+            .expect("the limit itself is allowed");
+        assert_eq!(most.max_connections.get(), 65_535);
         assert!(
             message("bind: 127.0.0.1:1\nhandshake_timeout: 99ms\n")
                 .contains("`handshake_timeout` 99ms is not between 100ms and 60s")
@@ -2013,6 +2042,7 @@ mod properties {
             workers in 1..512_usize,
             queue_size in 1..=MAX_IN_FLIGHT_LIMIT,
             max_in_flight in 1..65_536_usize,
+            max_connections in 1..=MAX_CONNECTIONS_LIMIT,
             handshake_timeout in handshake_timeout(),
             queue_timeout in interval(),
             evaluation_timeout in prop::option::of(interval()),
@@ -2079,6 +2109,7 @@ mod properties {
             line(format!("workers: {workers}"));
             line(format!("queue_size: {queue_size}"));
             line(format!("max_in_flight: {max_in_flight}"));
+            line(format!("max_connections: {max_connections}"));
             line(format!("handshake_timeout: {}", handshake_timeout.0));
             line(format!("queue_timeout: {}", queue_timeout.0));
             if let Some((interval, _)) = &evaluation_timeout {
@@ -2136,6 +2167,7 @@ mod properties {
                 workers: NonZeroUsize::new(workers).expect("one or more"),
                 queue_size: NonZeroUsize::new(queue_size).expect("one or more"),
                 max_in_flight: NonZeroUsize::new(max_in_flight).expect("one or more"),
+                max_connections: NonZeroUsize::new(max_connections).expect("one or more"),
                 handshake_timeout: handshake_timeout.1,
                 queue_timeout: queue_timeout.1,
                 audit_log: audit_log.map(|path| match path.as_str() {

@@ -64,6 +64,12 @@ pub(crate) fn disconnected(side: Side, status: StatusCode) {
         .increment(1);
 }
 
+/// Counts a connection closed at its accept because the agent held `max_connections` (D223), in
+/// `foulwaf_spoe_connections_refused_total`.
+pub(crate) fn refused() {
+    counter!("foulwaf_spoe_connections_refused_total").increment(1);
+}
+
 /// The connections open and the NOTIFYs in flight, for the gauges.
 #[derive(Debug, Default)]
 pub struct Load {
@@ -127,6 +133,10 @@ pub fn describe() {
     describe_counter!(
         "foulwaf_spoe_connections_total",
         "HAProxy connections accepted, health checks included."
+    );
+    describe_counter!(
+        "foulwaf_spoe_connections_refused_total",
+        "HAProxy connections closed at their accept, the agent holding `max_connections`."
     );
     describe_gauge!(
         "foulwaf_spoe_in_flight",

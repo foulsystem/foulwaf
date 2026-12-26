@@ -59,6 +59,10 @@ fn restart_required(started: &Config, new: &Config) -> Vec<&'static str> {
         ("queue_size", started.queue_size != new.queue_size),
         ("max_in_flight", started.max_in_flight != new.max_in_flight),
         (
+            "max_connections",
+            started.max_connections != new.max_connections,
+        ),
+        (
             "handshake_timeout",
             started.handshake_timeout != new.handshake_timeout,
         ),

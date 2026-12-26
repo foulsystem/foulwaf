@@ -127,6 +127,12 @@ struct Agent {
 
 impl Agent {
     async fn start(budget: Duration) -> Self {
+        Self::capped(budget, 64).await
+    }
+
+    /// Like `start`, closing a connection that finds `max_connections` open.
+    async fn capped(budget: Duration, max_connections: usize) -> Self {
+        let max_connections = NonZeroUsize::new(max_connections).expect("one or more");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
         let addr = listener.local_addr().expect("bound");
         let (sent, requests) = unbounded_channel();
@@ -137,6 +143,7 @@ impl Agent {
             Arc::new(Fake(sent)),
             Arc::clone(&load),
             limits(4),
+            max_connections,
             budget,
             shutdown.clone(),
         ));
@@ -340,6 +347,63 @@ async fn a_panicked_connection_task_is_logged_by_the_loop_and_by_the_drain() {
     assert_eq!(drain(&mut tasks, WAIT).await, 0);
     assert!(
         log.text().contains("a connection task failed"),
+        "{}",
+        log.text()
+    );
+}
+
+/// A connection that the agent closes at its accept: it reads to the end without a byte.
+async fn assert_closed_at_the_accept(agent: &Agent) {
+    let mut over = Peer {
+        io: TcpStream::connect(agent.addr).await.expect("connects"),
+    };
+    over.closed().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_over_the_cap_is_closed_and_the_others_are_served() {
+    let (log, _guard) = capture();
+    let ((), metrics) = recorded(async |_| {
+        within(async {
+            let mut agent = Agent::capped(WAIT, 2).await;
+            let mut first = agent.connect().await;
+            let mut second = agent.connect().await;
+            assert_closed_at_the_accept(&agent).await;
+            assert_closed_at_the_accept(&agent).await;
+            // The refused connections cost the others nothing: both are served.
+            for (peer, stream) in [(&mut first, 1), (&mut second, 2)] {
+                peer.notify(stream).await;
+                let (_, reply) = agent.request().await;
+                reply.send(Ok(Summary::default())).expect("awaited");
+                assert_eq!(spec::ack(&peer.frame().await).stream_id, stream);
+            }
+            // A place that is freed is taken again, and the cap is met again later.
+            first.send(&spec::haproxy_disconnect(0, "normal")).await;
+            let _ = first.frame().await;
+            first.closed().await;
+            let third = agent.connect().await;
+            assert_closed_at_the_accept(&agent).await;
+            drop((second, third));
+            agent.stop().await;
+        })
+        .await;
+    })
+    .await;
+    assert_eq!(
+        sample(&metrics, "foulwaf_spoe_connections_refused_total"),
+        Some(3.0),
+        "{metrics}"
+    );
+    // The accepted connections are counted once, the refused ones not at all.
+    assert_eq!(
+        sample(&metrics, "foulwaf_spoe_connections_total"),
+        Some(3.0),
+        "{metrics}"
+    );
+    // One warning for each run of refusals, not one for each connection.
+    assert_eq!(
+        log.text().matches("too many connections").count(),
+        2,
         "{}",
         log.text()
     );
