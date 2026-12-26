@@ -37,7 +37,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *application file* | A YAML file that holds one application, named by `file:` in an entry of `applications[]`; an input of the load, like the config file (D107). |
 | *route* | *Planned.* An entry of `routes:` that chooses the application of the requests it matches, first match wins (D77). |
 | *shadow evaluation* | *Planned.* An evaluation of a request by a route's `shadow` application, besides the routed one, whose verdict is logged and never returned (D78). |
-| *ruleset* | *Planned.* Our description of a rule set: settings, rules and markers, resolved and typed, written as JSON lines; what a frontend produces and the compiler reads, and an input too (D87). |
+| *ruleset* | *Planned.* Our description of a rule set: settings, rules and markers, resolved and typed, written as JSON lines; what a frontend produces and the compiler reads, and an input too (D87). Until then the metrics `foulwaf_ruleset_info`, `foulwaf_ruleset_load_seconds` and `foulwaf_ruleset_warnings` use the word for a *program*. |
 | *frontend* | *Planned.* What turns a rule language into a ruleset; SecLang's is the only one (D87). |
 | *record* | One JSON object per logged request, `request` and `verdict`: an audit line (D151); a capture will be one that holds the body (D89). |
 | *case* | *Planned.* A request and what its evaluation must match, read from JSON lines, records or go-ftw YAML (D88). |
