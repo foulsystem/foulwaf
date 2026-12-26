@@ -6,10 +6,10 @@
 # interface HAProxy connects to; an unspecified address (`0.0.0.0`, `[::]`) logs a warning at start (D223).
 bind: 127.0.0.1:9000
 
-# How long a connection may take to send HAPROXY-HELLO, from its accept (default 5s, between 100ms and 60s, D223).
+# How long a connection may take to send HAPROXY-HELLO, from its accept (default 2s, between 100ms and 60s, D223).
 # HAProxy sends it as soon as it is connected; a connection past the bound gets AGENT-DISCONNECT 2 and is closed
 # (`foulwaf_spoe_disconnects_total{side="agent",status="2"}`). Changing it needs a restart.
-handshake_timeout: 5s
+handshake_timeout: 2s
 
 # How many connections the agent holds at once (default 512, between 1 and 65535, D223). One more is accepted and
 # closed at once, counted by `foulwaf_spoe_connections_refused_total`, with one warning for each time the cap is
@@ -20,12 +20,12 @@ handshake_timeout: 5s
 # needs a restart.
 max_connections: 512
 
-# How long a connection past its handshake may go with no frame and no request in flight (default 5m, between 1s and
+# How long a connection past its handshake may go with no frame and no request in flight (default 2m, between 1s and
 # 24h, D223). HAProxy closes an idle SPOP connection itself after `timeout server` (30s in the reference config,
 # `src/mux_spop.c:646`), so this is a backstop for a peer that is gone without a close: keep it above that timeout,
 # or the agent closes first and HAProxy pays a reconnect. The agent says AGENT-DISCONNECT 0 and closes
 # (`foulwaf_spoe_connections_idle_closed_total`). Changing it needs a restart.
-idle_timeout: 5m
+idle_timeout: 2m
 
 log_level: info
 # `tracing-subscriber` directives that take the place of `log_level`, applied by a reload (D170): one module, or one

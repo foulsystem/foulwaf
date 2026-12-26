@@ -1487,7 +1487,7 @@ async fn with_limits<T>(
     with_bounds(limits, &CancellationToken::new(), BUDGET, &load, script).await
 }
 
-const HANDSHAKE: Duration = Duration::from_secs(5);
+const HANDSHAKE: Duration = Duration::from_secs(2);
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn connection_closes_a_peer_that_sends_no_hello_in_time() {
