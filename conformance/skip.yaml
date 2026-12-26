@@ -17,8 +17,8 @@
 # what the rig's transport did. The runner ignores the override and the stage's `expect_error`, and judges the stage on
 # its log expectations. An entry that no override names fails the run.
 #
-# The tests with `log.match_regex` or `log.no_match_regex` are not skipped: the runner compares their rule ids and
-# ignores the regex, which searches the text of Coraza's audit log, a text the engine does not write (D52).
+# The tests with `log.match_regex` or `log.no_match_regex` are not skipped: the runner judges them on the error-log
+# line it renders for each matched rule (D217).
 skip:
   - test: "920640-5"
     reason: "transport: the stage sends a body with no Content-Length and no Content-Type, and its own description says the rule should trigger but the rig's HTTP/1.1 server drops a body without a length (go-ftw has no HTTP/2); the request the runner builds reaches the body processor with the body, and rule 920640 matches"

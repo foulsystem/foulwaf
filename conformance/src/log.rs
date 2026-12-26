@@ -11,6 +11,19 @@
 //! `[hostname]`, `[uri]` and `[unique_id]`; and the `[msg_match_N] [data_match_N]` pairs of the second and later
 //! values a rule matched, because a [`MatchedRule`] keeps the `msg` and `logdata` of the first only. The test of
 //! `tests/log.rs` strips those fields from Coraza's own lines before it compares them with this rendering.
+//!
+//! What a pass here means:
+//! - go-ftw runs each regex on every line of the stage, so a `match_regex` that holds says the engine wrote a line the
+//!   regex reads, which can be the line of a sibling rule (920540-4 is read on 920273's line too), not that the rule
+//!   under test matched.
+//! - Only the lines of phases 1, 2 and 5 exist (D4): a `no_match_regex` cannot see a line the rig writes in phase 3 or 4.
+//! - A logged rule without a `msg` would have its data written by Coraza and not here (`pick_message` leaves
+//!   `log_data` empty); no logged rule of CRS v4.32.0 or `coraza.conf-recommended` lacks one.
+//!
+//! Regex dialect: go-ftw's patterns are Go `regexp`, the runner's the `regex` crate. Both are RE2-like, leftmost-first
+//! and linear, and read the syntax of the corpus's 106 patterns alike (`tests/log.rs` compiles them all). They differ
+//! in `\d`, `\w`, `\s` and `\b`, ASCII in Go and Unicode in the crate; the patterns use only `\d`, on digits the engine
+//! writes. A pattern the crate rejects fails its test (`Failure::Regex`).
 
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -65,8 +78,10 @@ const fn severity(severity: Option<Severity>) -> &'static str {
 }
 
 /// Go's `%q` of a string, `strconv.Quote`: escapes, `\xNN` for a byte that is not UTF-8. Go keeps a non-ASCII
-/// character when `unicode.IsPrint`; here it is kept unless Rust calls it a control character or a space, a close
-/// approximation that no regex of the corpus can tell apart, since none reads a non-ASCII character.
+/// character when `unicode.IsPrint`; here it is kept unless Rust calls it a control character or a space. The gap:
+/// the characters `IsPrint` rejects that are neither (format characters such as U+00AD and U+200B, private use,
+/// unassigned) stay raw here and Go escapes them. No regex of the corpus reads a non-ASCII character, so none can
+/// tell the difference.
 fn quote(text: &[u8]) -> String {
     format!("\"{}\"", unquoted(text))
 }

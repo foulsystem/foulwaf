@@ -263,10 +263,7 @@ fn drive<'r>(
 
 /// The `match_regex` must match a line of the log, the `no_match_regex` none (`go-ftw v2.8.0:runner/check_logs.go`).
 ///
-/// Go's `regexp` and the `regex` crate are both RE2-like, leftmost-first, without backtracking, and read the same
-/// syntax in the corpus's 106 patterns (`tests/log.rs` compiles them all). They differ in `\d`, `\w`, `\s` and `\b`,
-/// ASCII in Go and Unicode here, but the only one the patterns use is `\d`, in `999999.yml` and `942133.yaml`, where
-/// it reads digits the engine writes, ASCII (D217).
+/// Go's `regexp` and the `regex` crate differ in places, which [`crate::log`]'s module documentation lists (D217).
 fn compare_log(expectations: &Expectations<'_>, log: &[String]) -> Result<(), Failure> {
     if let Some(pattern) = expectations.match_regex {
         let regex = Regex::new(pattern)?;

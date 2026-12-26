@@ -1,5 +1,6 @@
 // Renders Coraza v3.9.0's error-log line for each request of requests.json, on CRS at PL4 under DetectionOnly,
-// the profile of conformance/src/profile.rs. Usage: go run . <repo root> < requests.json > lines.json
+// the profile of conformance/src/profile.rs, without the test plugins it loads (crs-test-plugin-before, empty-before,
+// empty-after): all their rules are nolog, so the lines are the same. Usage: go run . <repo root> < requests.json > lines.json
 package main
 
 import (
