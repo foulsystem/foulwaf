@@ -3,6 +3,21 @@
 # and go-ftw images pinned in the workflows, the agent's musl build and the user that writes the log.
 name: foulwaf-e2e
 
+# The agents and the HAProxys of the body guard's check (`e2e/cut-body.sh`, D224): the same image and the same reference
+# HAProxy config as below, over other agent configs.
+x-cut-agent: &cut-agent
+  build:
+    context: ../target/musl
+    dockerfile: ../../apps/spoa/Containerfile
+    args:
+      PREFIX: ""
+  user: ${E2E_USER:?}
+x-cut-haproxy: &cut-haproxy
+  image: haproxy:${HAPROXY_VERSION:?}
+  volumes:
+    - ../apps/spoa/haproxy:/usr/local/etc/haproxy:ro
+  ports: ["127.0.0.1::8080"]
+
 services:
   # The release image (D138) of the binary of `just musl <arch>-unknown-linux-musl build`, for the machine's platform.
   # The Containerfile's path is relative to the context.
@@ -28,6 +43,33 @@ services:
       FOULWAF_SPOA_ADDR: agent:9000
     volumes:
       - ../apps/spoa/haproxy:/usr/local/etc/haproxy:ro
+    # `e2e/cut-body.sh` sends the guard's requests from the host.
+    ports: ["127.0.0.1::8080"]
+
+  # The guard's check (D224): this agent and its HAProxy, which enforce, and a pair with the guard opted out. The pair
+  # above, in detect mode, is the third case.
+  agent-enforce:
+    <<: *cut-agent
+    command: [--config, /foulwaf/e2e/cut-enforce.yaml]
+    volumes:
+      - ./cut-enforce.yaml:/foulwaf/e2e/cut-enforce.yaml:ro
+      - ../target/e2e/logs:/logs
+  haproxy-enforce:
+    <<: *cut-haproxy
+    depends_on: [agent-enforce]
+    environment:
+      FOULWAF_SPOA_ADDR: agent-enforce:9000
+  agent-optout:
+    <<: *cut-agent
+    command: [--config, /foulwaf/e2e/cut-optout.yaml]
+    volumes:
+      - ./cut-optout.yaml:/foulwaf/e2e/cut-optout.yaml:ro
+      - ../target/e2e/logs:/logs
+  haproxy-optout:
+    <<: *cut-haproxy
+    depends_on: [agent-optout]
+    environment:
+      FOULWAF_SPOA_ADDR: agent-optout:9000
 
   # Run by `just e2e` with `docker compose run`, once the others are up.
   ftw:

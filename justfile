@@ -233,11 +233,11 @@ e2e *args: (musl arch() + "-unknown-linux-musl" "build")
     rm -rf "$out"
     mkdir -p "$out/logs"
     # go-ftw opens the log before the first line is written.
-    : > "$out/logs/audit.log"
+    : > "$out/logs/audit.log"; : > "$out/logs/enforce.log"; : > "$out/logs/optout.log"
     compose=(docker compose -f e2e/compose.yaml)
-    trap '"${compose[@]}" logs --no-color agent haproxy > "$out/compose.log" 2>&1 || true
+    trap '"${compose[@]}" logs --no-color agent haproxy agent-enforce haproxy-enforce agent-optout haproxy-optout > "$out/compose.log" 2>&1 || true
         "${compose[@]}" down --volumes --remove-orphans > /dev/null 2>&1 || true' EXIT
-    "${compose[@]}" up --build --detach agent haproxy
+    "${compose[@]}" up --build --detach agent haproxy agent-enforce haproxy-enforce agent-optout haproxy-optout
     "${compose[@]}" run --rm ftw check --config /ftw.yml --dir /regression/tests
     start=$SECONDS
     status=0
@@ -247,6 +247,9 @@ e2e *args: (musl arch() + "-unknown-linux-musl" "build")
         --wait-for-expect-status-code 200 --wait-for-timeout 60s --max-marker-retries 50 --read-timeout 10s \
         --show-failures-only "$@" 2>&1 | tee "$out/ftw.log" || status=$?
     echo "e2e: go-ftw ran for $((SECONDS - start)) s, exit $status"
+    # The body guard (D224), through the same reference HAProxy config.
+    url() { echo "http://127.0.0.1:$("${compose[@]}" port "$1" 8080 | cut -d: -f2)"; }
+    e2e/cut-body.sh "$(url haproxy)" "$(url haproxy-enforce)" "$(url haproxy-optout)" "$out/logs" | tee "$out/cut-body.log" || status=$?
     exit "$status"
 
 # Build, vet and test the Go oracle (D22). Without Go it says so and succeeds locally, so `just check` still runs; with

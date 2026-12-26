@@ -396,21 +396,28 @@ impl Haproxy {
 
     /// NOTIFY with `coraza-req` for `GET /?x=bad`, and its ACK.
     fn request(&mut self) -> spec::Ack {
+        self.request_with(Vec::new())
+    }
+
+    /// As `request`, with more arguments in the message.
+    fn request_with(&mut self, more: Vec<(&str, Data<'_>)>) -> spec::Ack {
         let stream = self.next;
         self.next += 1;
         let headers = spec::hdrs_bin(&[(b"host".as_slice(), b"example.test".as_slice())]);
+        let mut args = vec![
+            ("app", Data::String(b"main")),
+            ("src-ip", Data::Ipv4(Ipv4Addr::LOCALHOST)),
+            ("src-port", Data::Int32(40000)),
+            ("method", Data::String(b"GET")),
+            ("path", Data::String(b"/")),
+            ("query", Data::String(b"x=bad")),
+            ("version", Data::String(b"1.1")),
+            ("headers", Data::Binary(&headers)),
+        ];
+        args.extend(more);
         let message = Message {
             name: "coraza-req",
-            args: vec![
-                ("app", Data::String(b"main")),
-                ("src-ip", Data::Ipv4(Ipv4Addr::LOCALHOST)),
-                ("src-port", Data::Int32(40000)),
-                ("method", Data::String(b"GET")),
-                ("path", Data::String(b"/")),
-                ("query", Data::String(b"x=bad")),
-                ("version", Data::String(b"1.1")),
-                ("headers", Data::Binary(&headers)),
-            ],
+            args,
         };
         self.send(&spec::notify(stream, 1, &[message]));
         let ack = spec::ack(&self.frame());
@@ -468,6 +475,37 @@ fn var<'a>(ack: &'a spec::Ack, name: &str) -> Option<&'a Value> {
 
 fn text(value: &str) -> Value {
     Value::Text(value.to_owned())
+}
+
+/// D224: the guard of the example config, the one rule the reference config relies on to deny a body that HAProxy cut,
+/// denies a NOTIFY whose `body-size` is over its `body-len` (what `haproxy.cfg` sends for a body it cut), and lets a
+/// whole body through.
+#[test]
+fn the_example_config_s_guard_denies_a_body_larger_than_the_agent_was_sent() {
+    let example = fs::read_to_string(EXAMPLE).expect("the example config");
+    let guard = example
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("SecRule INBOUND_DATA_ERROR"))
+        .expect("the guard in the example config");
+    let agent = Agent::start("", &format!("SecRequestBodyAccess On\n{guard}"));
+    let mut haproxy = agent.connect();
+    let body = |size| {
+        vec![
+            ("body", Data::Binary(b"hello")),
+            ("body-len", Data::Int64(5)),
+            ("body-size", Data::Int64(size)),
+        ]
+    };
+
+    let whole = haproxy.request_with(body(5));
+    assert_eq!(var(&whole, "action"), None);
+    assert_eq!(var(&whole, "rules_hit"), Some(&Value::Int(0)));
+
+    let cut = haproxy.request_with(body(6));
+    assert_eq!(var(&cut, "action"), Some(&text("deny")));
+    assert_eq!(var(&cut, "status"), Some(&Value::Int(403)));
+    assert_eq!(var(&cut, "ruleid"), Some(&Value::Int(10001)));
 }
 
 #[test]
