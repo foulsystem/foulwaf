@@ -109,7 +109,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** HAProxy and n42-gateway run on Linux, on amd64 and arm64 nodes (D14, D19). A static musl binary runs on any Linux distribution and in a `scratch` or distroless image. Each extra target is a CI leg and a release artifact to keep green for no user.
 - **Revisit when:** an integration needs another target, such as a proxy-wasm build (D12).
 
-## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109, D144, D200, D209)
+## D72: CI stages 3 and 4 (amends D27, D39; amended by D75, D76, D94, D96, D105, D109, D144, D200, D209, D221)
 
 - **Decision:** with twelve fuzz targets in the tree, stages 3 and 4 of D27 land together, each a `just` recipe and a workflow outside `required`, ported from spnngl/speculaire at 397c06bd:
   - `fuzz.yml`, every night: libFuzzer on each target of `fuzz/fuzz_targets/` in a job of its own, five minutes on every core, the corpus kept in the Actions cache and shrunk (`just fuzz`, `just fuzz-cmin`), the crashing inputs uploaded. `seclang` is also seeded with the CRS rules.
@@ -215,7 +215,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the `foulsystem` organisation has one member and the `main` ruleset requires neither an approval nor a code owner's review (D76), so the file enforced nothing. It only made GitHub request the maintainer's review on every pull request someone else opens, Renovate's included. An outside contributor's pull request still notifies the maintainer, who administers and watches the repository.
 - **Revisit when:** a second maintainer, and with it a ruleset that requires a code owner's review.
 
-## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138, D201, D209)
+## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138, D201, D209, D221)
 
 - **Decision:**
   - The shared workflows come from `foulsystem/.github` at `@main`, no longer from `spnngl/.github` (D27's stage 1). `commit-check.yml`, `lint-workflows.yml`, `betterleaks.yml` and `renovate-config.yml` call the reusable workflow of their name; the first, second and fourth were `commit.yml`, `lint.yml` and `renovate.yml`. `.github/zizmor.yml` lets `foulsystem/*` through at a branch ref.
@@ -412,3 +412,13 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the user chose it on 2026-12-26. D144's gate reports on the mutants that exist, so a rewrite passes it whether or not the behaviour is tested. In #136, three timed-out mutants of `next_changed` (`crates/engine/src/transform/mod.rs:285` at f878ea9) went away when the function was inlined and its test deleted. The reviewer's hand-made mutant, a multiMatch step tried even when it leaves the value alone, then passed every test, until `multi_match_does_not_try_the_value_a_step_left_alone` was added.
 - **Cost:** one more test for such a rewrite. No check enforces it: the review does.
 - **Revisit when:** a rewrite merges with the behaviour untested (a check that compares a pull request's mutant lists across its pushes), or the equivalence claims are often wrong.
+
+## D221: `alert.yml` calls the shared workflow (amends D72, D94)
+
+- **Decision:** `alert.yml` calls `foulsystem/.github`'s `alert.yml` at `@main` in place of its own job, with `push: '["ci", "e2e"]'`. It follows the same workflows and writes the same titles, `Scheduled NAME fails` and `Pushed NAME fails`, so the issues already open keep matching. Three things change:
+  - it triggers on the runs of `main` only (`branches: [main]`), where it started and skipped a run for each run of a pull request;
+  - the concurrency group is the called job's, `alert-NAME`;
+  - the step runs under `pipefail`, so a failed search of the open issues stops it, where it read as "no open issue" and opened a second one.
+- **Because:** speculaire had the same job and fok needed a third. D94 calls the shared workflows at `@main` so that a change reaches every repository at once, and the search under `pipefail` is one such change. The called job starts with harden-runner, blocking all but `api.github.com`, as D94 asks of every job.
+- **Cost:** a change to the shared workflow changes this repository's alerts with no commit here.
+- **Revisit when:** foulwaf needs an alert the shared workflow's `push` input cannot say, such as a workflow followed on its pull requests.
