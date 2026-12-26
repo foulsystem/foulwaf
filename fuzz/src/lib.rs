@@ -15,9 +15,12 @@ mod smoke;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use bytes::BytesMut;
 use spop::{FramePayload, SpopFrame};
@@ -583,8 +586,9 @@ fn the_runtime_config_seeds_with_an_application_file_read_it() {
     }
 }
 
-/// The config of [`audit_record`]: every record `verbose`, the default redaction, and one rule that matches each
-/// argument, cookie and header and copies its name and value into `msg` and `logdata`.
+/// The config of [`audit_record`]: every record `verbose`, the default redaction, a rule that matches each argument,
+/// cookie and header and copies its name and value into `msg` and `logdata`, and two chains whose later link reads
+/// what the first matched, through `MATCHED_VAR` and through a `TX` capture.
 const AUDIT_CONFIG: &str = r#"bind: 127.0.0.1:1
 audit: verbose
 default_application: main
@@ -594,29 +598,75 @@ applications:
       SecRuleEngine DetectionOnly
       SecRequestBodyAccess On
       SecRule ARGS|REQUEST_COOKIES|REQUEST_HEADERS "@rx ." "id:1,phase:2,pass,log,msg:'%{MATCHED_VAR}',logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
+      SecRule ARGS "@rx ZQXMARK" "id:2,phase:2,pass,log,msg:'%{MATCHED_VAR}',logdata:'%{MATCHED_VAR}',chain"
+          SecRule MATCHED_VAR "@rx ."
+      SecRule ARGS "@rx (ZQX\w+)" "id:3,phase:2,pass,log,msg:'%{TX.1}',logdata:'%{TX.1}',capture,chain"
+          SecRule TX:1 "@rx ."
 "#;
 
-static AUDIT_RUNTIME: OnceLock<Runtime> = OnceLock::new();
+/// The value of a hidden argument the target adds to the request; a record that holds it leaks (D151, D219).
+const MARKER: &[u8] = b"ZQXMARK";
+
+/// The runtime of [`audit_record`] and the audit lines its sink receives.
+struct Audited {
+    runtime: Runtime,
+    lines: Mutex<Receiver<Vec<u8>>>,
+}
+
+/// An audit sink that sends each line it is given to the target; the writer's resync newline is not a line.
+struct Tap(Sender<Vec<u8>>);
+
+impl Write for Tap {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf != b"\n" {
+            // A target that stopped reading no longer needs the lines.
+            let _ = self.0.send(buf.to_vec());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+static AUDITED: OnceLock<Audited> = OnceLock::new();
 
 /// Arbitrary bytes as the parts of a request the audit record redacts (D79, D151): the target, a `Cookie`, an
-/// `Authorization` and a form body, split at NULs. The record is built on a worker that answers a panic with
-/// `Failure::Panicked` (D37), so the target asks for the answer.
+/// `Authorization` and a form body, split at NULs, after a `password` in the query and a `pwd` in the body whose value
+/// is [`MARKER`]. The record is built on a worker that answers a panic with `Failure::Panicked` (D37), so the target
+/// asks for the answer, then reads the line the worker wrote.
 ///
 /// # Panics
 ///
-/// When the worker answers `Failure::Panicked`, which is the finding, or when its fixed config does not load.
+/// When the worker answers `Failure::Panicked`, when the record of an answered request is missing or holds the
+/// marker (a hidden argument's value shown, at any level of the record), which are the findings, or when its fixed
+/// config does not load.
 pub fn audit_record(data: &[u8]) {
-    let runtime = AUDIT_RUNTIME.get_or_init(|| {
+    let audited = AUDITED.get_or_init(|| {
         let file = ConfigFile::from_bytes(
             PathBuf::from("/fuzz/audit.yaml"),
             AUDIT_CONFIG.as_bytes().to_vec(),
         )
         .expect("the config of audit_record is valid");
-        Runtime::start_with_audit_sink(file, Box::new(std::io::sink()))
-            .expect("the config of audit_record compiles")
+        let (sender, receiver) = std::sync::mpsc::channel();
+        Audited {
+            runtime: Runtime::start_with_audit_sink(file, Box::new(Tap(sender)))
+                .expect("the config of audit_record compiles"),
+            lines: Mutex::new(receiver),
+        }
     });
+    // The marker is the target's: an input that holds it could make a record legitimately show it.
+    if data.windows(MARKER.len()).any(|window| window == MARKER) {
+        return;
+    }
+    let Ok(lines) = audited.lines.lock() else {
+        return;
+    };
+    while lines.try_recv().is_ok() {}
     let mut parts = data.split(|byte| *byte == 0);
     let mut next = || parts.next().unwrap_or_default().to_vec();
+    let with_marker = |prefix: &[u8], fuzzed: Vec<u8>| [prefix, MARKER, b"&", &fuzzed].concat();
     let request = Request {
         application: None,
         id: "fuzz".to_owned(),
@@ -624,7 +674,7 @@ pub fn audit_record(data: &[u8]) {
         client_port: 1,
         server: (Ipv4Addr::LOCALHOST, 80).into(),
         method: b"POST".to_vec(),
-        uri: next(),
+        uri: with_marker(b"/a?password=", next()),
         proto: b"HTTP/1.1".to_vec(),
         headers: vec![
             (b"Cookie".to_vec(), next()),
@@ -634,12 +684,22 @@ pub fn audit_record(data: &[u8]) {
                 b"application/x-www-form-urlencoded".to_vec(),
             ),
         ],
-        body: next(),
+        body: with_marker(b"pwd=", next()),
         body_truncated: None,
     };
-    let answer = runtime.submit(request).recv();
+    let answer = audited.runtime.submit(request).recv();
     assert!(
         !matches!(answer, Ok(Err(Failure::Panicked))),
         "building the audit record panicked"
     );
+    if matches!(answer, Ok(Ok(_))) {
+        let line = lines
+            .recv_timeout(Duration::from_secs(10))
+            .expect("an answered request writes its record");
+        assert!(
+            !line.windows(MARKER.len()).any(|window| window == MARKER),
+            "the record shows a hidden argument's value: {}",
+            String::from_utf8_lossy(&line)
+        );
+    }
 }
