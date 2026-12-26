@@ -164,6 +164,26 @@ mod tests {
         assert_eq!(lines_under("warn,  foulwaf_spoa"), 2);
     }
 
+    /// D220: of two directives with the same selector the last filters, as in a release build of
+    /// `tracing-subscriber` 0.3.24, which a build with debug assertions panics on when they have a field value.
+    #[test]
+    fn the_last_of_two_directives_with_the_same_selector_filters() {
+        assert_eq!(lines_under("warn,foulwaf_spoa=debug,foulwaf_spoa=info"), 0);
+        assert_eq!(lines_under("warn,foulwaf_spoa=info,foulwaf_spoa=debug"), 1);
+        for (keys, kept) in [
+            ("warn,[notify{id=b}]=info,[notify{id=b}]=trace", 1),
+            ("warn,[notify{id=b}]=trace,[notify{id=b}]=info", 0),
+        ] {
+            let log = Log::default();
+            let keys = format!("log_filter: {keys:?}\n");
+            let (subscriber, _filter) = subscriber(&config(&keys), log.clone(), None);
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::debug_span!("notify", id = %"b").in_scope(|| tracing::trace!("evaluated"));
+            });
+            assert_eq!(log.text().lines().count(), kept, "{keys}");
+        }
+    }
+
     /// D170: a directive on a span's field keeps the events of that span alone, and a span is no line of its own.
     #[test]
     fn a_directive_on_a_field_keeps_that_span_alone() {

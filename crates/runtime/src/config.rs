@@ -5,6 +5,7 @@
 //! of its own instead of holding the application (D107). The runtime reads no environment variable and no
 //! command-line flag: an app builds the path and the process around it (D29).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
@@ -105,7 +106,8 @@ pub enum LogLevel {
 /// every value it starts with, under `tracing-subscriber` 0.3.24: `id=7-1-10` matches `7-1-1` and `7` too
 /// (`docs/TODECIDE.md`).
 ///
-/// It holds the directives trimmed, so that `tracing-subscriber` never reads one with white space around it (D220).
+/// It holds the directives trimmed, and the last of those that select the same thing, so that `tracing-subscriber`
+/// never reads one with white space around it, nor two it compares as equal (D220).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogFilter(String);
 
@@ -121,34 +123,45 @@ impl LogFilter {
         Self::builder().parse_lossy(&self.0)
     }
 
-    fn parse(text: String) -> Result<Self, Invalid> {
-        let directives = trimmed(&text);
+    /// Each directive is read alone, which `EnvFilter` does at every comma, so that none reaches it with white space
+    /// around it, and one of two that select the same thing is dropped before it compares them (D220).
+    fn parse(text: &str) -> Result<Self, Invalid> {
+        let mut directives = Vec::new();
+        for directive in text.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+            let filter = Self::builder()
+                .parse(directive)
+                .map_err(|error| Invalid::LogFilter {
+                    value: text.to_owned(),
+                    reason: error.to_string(),
+                })?;
+            directives.push((selector(&filter), directive));
+        }
         // An empty filter keeps nothing: `off` says so.
         if directives.is_empty() {
             return Err(Invalid::EmptyLogFilter);
         }
-        match Self::builder().parse(&directives) {
-            Ok(_) => Ok(Self(directives)),
-            Err(error) => Err(Invalid::LogFilter {
-                value: text,
-                reason: error.to_string(),
-            }),
-        }
+        // The last of each selector, in the order of the last ones: what a release build keeps.
+        let mut seen = HashSet::new();
+        let mut kept: Vec<&str> = directives
+            .iter()
+            .rev()
+            .filter(|(selector, _)| seen.insert(selector))
+            .map(|(_, directive)| *directive)
+            .collect();
+        kept.reverse();
+        Ok(Self(kept.join(",")))
     }
 }
 
-/// `text` with no white space around a directive and no empty one, split where `EnvFilter` splits: at every comma.
-///
-/// `tracing-subscriber` 0.3.24 slices a directive that starts with white space at offsets shifted by it: a panic
-/// before a non-ASCII character, a wrong target otherwise (`tracing-subscriber/src/filter/env/directive.rs:143-155`,
-/// D220). It splits at every comma, `builder.rs:174`, so each piece is trimmed on its own.
-fn trimmed(text: &str) -> String {
-    let directives: Vec<&str> = text
-        .split(',')
-        .map(str::trim)
-        .filter(|directive| !directive.is_empty())
-        .collect();
-    directives.join(",")
+/// What the one directive of `filter` selects: its display without the level, which is what two directives compare
+/// as equal on (D220).
+fn selector(filter: &EnvFilter) -> String {
+    let shown = filter.to_string();
+    // A level alone, the directive of no target and no field, has no `=`.
+    shown
+        .rsplit_once('=')
+        .map_or("", |(selector, _level)| selector)
+        .to_owned()
 }
 
 /// The OpenTelemetry export of the spans of the requests: `tracing` (D171). The app exports; the runtime checks the
@@ -730,7 +743,7 @@ fn log_filter<'de, D: de::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<LogFilter>, D::Error> {
     let text = String::deserialize(deserializer)?;
-    LogFilter::parse(text).map(Some).map_err(de::Error::custom)
+    LogFilter::parse(&text).map(Some).map_err(de::Error::custom)
 }
 
 /// Reads a key that is present, null or not, as `Some`: only an absent key is `None`.
@@ -1291,7 +1304,7 @@ mod tests {
             "../../../fuzz/seeds/runtime_config/log-filter-multibyte-after-space.yaml"
         );
         let bad = message(&format!("bind: 127.0.0.1:1\n{crash}"));
-        assert!(bad.contains("`log_filter` "), "{bad}");
+        assert!(bad.contains("`log_filter` \"1~W"), "{bad}");
         assert!(parse("bind: 127.0.0.1:1\nlog_filter: \"warn,  أ=debug\"\n").is_ok());
     }
 
@@ -1301,6 +1314,42 @@ mod tests {
         assert!(
             message("bind: 127.0.0.1:1\nlog_filter: \" , ,\"\n").contains("`log_filter` is empty")
         );
+    }
+
+    /// D220: two directives that select the same thing are one, and the last wins, as in a release build of
+    /// `tracing-subscriber` 0.3.24. A build with debug assertions panics on a pair that differs in a field value
+    /// (`[{id=a}],[{id=a}]`), so the pair never reaches it.
+    #[test]
+    fn a_log_filter_keeps_the_last_of_two_directives_that_select_the_same() {
+        for (text, kept, shown) in [
+            ("[{id=a}],[{id=a}]", "[{id=a}]", "[{id=a}]=trace"),
+            (
+                "[{id=a}]=trace,[{id=a}]=debug",
+                "[{id=a}]=debug",
+                "[{id=a}]=debug",
+            ),
+            ("x[s{id=a}],x[s{id=a}]", "x[s{id=a}]", "x[s{id=a}]=trace"),
+            ("a=debug,a=info", "a=info", "a=info"),
+            ("a=info,a=debug", "a=debug", "a=debug"),
+            ("a,a=info", "a=info", "a=info"),
+            // The last of each selector, in the order of those last ones.
+            (
+                "[{id=a}],[{id=b}]=info, [{id=a}]=warn",
+                "[{id=b}]=info,[{id=a}]=warn",
+                "[{id=b}]=info,[{id=a}]=warn",
+            ),
+        ] {
+            let filter = LogFilter::parse(text).expect(text);
+            assert_eq!(filter.0, kept, "{text}");
+            assert_eq!(filter.env_filter().to_string(), shown, "{text}");
+        }
+    }
+
+    /// D220: directives that differ in the target, the span, the field or its value select different things.
+    #[test]
+    fn a_log_filter_keeps_directives_that_select_different_things() {
+        let text = "a,ab,[s],[t],[{id=a}],[{id=b}],[{k=a}],[s{id=a}],a[{id=a}],[{id=1}],[{id=1.5}]";
+        assert_eq!(LogFilter::parse(text).expect(text).0, text);
     }
 
     #[test]
@@ -1758,6 +1807,35 @@ mod properties {
         })
     }
 
+    /// A `log_filter` directive of a small alphabet, so that some of them select the same thing: a target, a span, a
+    /// field and a value of each kind `tracing-subscriber` tells apart, and a level.
+    fn log_filter_directive() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(&["", "a", "ab"][..]),
+            prop::sample::select(&["", "s", "t"][..]),
+            prop::sample::select(
+                &[
+                    "", "id", "id=a", "id=b", "k=a", "id=a b", "id=a-0", "id=true", "id=1",
+                    "id=+1", "id=-1", "id=1.0", "id=0.0", "id=-0.0", "id=nan", "id=NaN",
+                ][..],
+            ),
+            prop::sample::select(&["", "trace", "debug", "off", "error"][..]),
+        )
+            .prop_map(|(target, span, field, level)| {
+                let selector = match (span, field) {
+                    ("", "") => target.to_owned(),
+                    (span, "") => format!("{target}[{span}]"),
+                    (span, field) => format!("{target}[{span}{{{field}}}]"),
+                };
+                match (selector.as_str(), level) {
+                    ("", "") => "warn".to_owned(),
+                    ("", level) => level.to_owned(),
+                    (_, "") => selector,
+                    (_, level) => format!("{selector}={level}"),
+                }
+            })
+    }
+
     fn address() -> impl Strategy<Value = SocketAddr> {
         (any::<IpAddr>(), any::<u16>()).prop_map(SocketAddr::from)
     }
@@ -2015,6 +2093,18 @@ mod properties {
     }
 
     proptest! {
+        /// D220: whatever the directives, `env_filter()` does not panic, and reading the filter again gives it.
+        /// `tracing-subscriber` 0.3.24 compares as equal two directives that select the same thing, and a build with
+        /// debug assertions panics when their field values are not equal, which holds for any two it does not parse
+        /// as a number or a boolean. Run in such a build.
+        #[test]
+        fn a_log_filter_never_panics_and_is_the_same_when_read_again(directives in prop::collection::vec(log_filter_directive(), 1..6)) {
+            let filter = LogFilter::parse(&directives.join(",")).expect("every directive is valid");
+            // Builds the filter: the panic of a pair of directives is here.
+            let _ = filter.env_filter();
+            prop_assert_eq!(LogFilter::parse(&filter.0).ok(), Some(filter));
+        }
+
         /// Any config written as YAML parses back to itself, and warns of exactly the keys it ignores.
         #[test]
         fn a_written_config_parses_back(config in config()) {
