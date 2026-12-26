@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use super::overlay::View;
 use super::{Flow, PhaseSlot, Picked, Stop, pick_message, setvar};
 use crate::compile::Compiled;
-use crate::compile::ir::{Effect, Link, Matcher, Op, Selector, Target};
+use crate::compile::ir::{Effect, Link, Matcher, Op, Target};
 use crate::operator::{Captures, Env, FoldKey};
 use crate::seclang::Variable;
 use crate::state::matched::Key;
@@ -269,10 +269,7 @@ fn queue<'a>(
 fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t, '_>>) {
     out.clear();
     if target.count {
-        let key = match &target.selector {
-            Some(Selector::Key(key)) => key.as_bytes(),
-            Some(Selector::Regex(_)) | None => b"",
-        };
+        let key = target.selector_key().unwrap_or_default();
         out.push(Selected {
             key: Text::Transient(Cow::Borrowed(key)),
             value: Text::Lasting(b"0"),
@@ -323,12 +320,9 @@ fn set_captures(state: &mut State<'_>, groups: Vec<Vec<u8>>) {
 /// is its selector's, which the program holds.
 fn matched_key<'a>(target: &'a Target, key: &Text<'_, 'a>) -> Option<Key<'a>> {
     if target.count {
-        return match &target.selector {
-            Some(Selector::Key(key)) if !key.is_empty() => {
-                Some(Key::Bytes(Cow::Borrowed(key.as_bytes())))
-            }
-            _ => None,
-        };
+        return target
+            .selector_key()
+            .map(|key| Key::Bytes(Cow::Borrowed(key)));
     }
     (!key.bytes().is_empty() || target.variable.is_collection()).then(|| key.key())
 }
