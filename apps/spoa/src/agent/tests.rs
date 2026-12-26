@@ -270,6 +270,24 @@ async fn shutdown_stops_accepting() {
     .await;
 }
 
+/// A loop that does not stop on the shutdown never yields either, so it starves the runtime it runs on, and the
+/// `within` of the tests above could not fire: this one watches from another thread.
+#[test]
+fn the_loop_ends_on_the_shutdown_and_does_not_spin() {
+    let (ended, watch) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async { Agent::start(WAIT).await.stop().await });
+        let _ = ended.send(());
+    });
+    watch
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the loop ended on the shutdown");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_connection_still_in_its_handshake_when_the_budget_ends_is_cut_and_the_loop_still_ends() {
     let (log, _guard) = capture();
