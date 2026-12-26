@@ -46,6 +46,7 @@ use std::num::NonZeroUsize;
 
 use self::header::Header;
 use self::reader::{Ending, NextError, Part, Reader};
+use crate::deadline::Deadline;
 
 /// The limits the configuration sets on a body's parts.
 #[derive(Clone, Copy, Debug)]
@@ -160,8 +161,14 @@ impl Fields {
     }
 }
 
-/// `ProcessRequest`.
-pub(super) fn read(body: &[u8], content_type: &[u8], cut: Cut, limits: Limits) -> Parsed {
+/// `ProcessRequest`. Once `deadline` passed (D85) the read ends between two parts, and what it gives is partial.
+pub(super) fn read(
+    body: &[u8],
+    content_type: &[u8],
+    cut: Cut,
+    limits: Limits,
+    deadline: &mut Deadline,
+) -> Parsed {
     let mut parsed = Parsed::default();
     let media = match media::parse(content_type) {
         Ok(media) => media,
@@ -206,9 +213,9 @@ pub(super) fn read(body: &[u8], content_type: &[u8], cut: Cut, limits: Limits) -
         &mut fields,
         tally,
         body,
-        boundary,
         &delimiter,
         cut,
+        deadline,
     ) {
         // A framing line ends in `\n` alone next to `\r\n` lines (`multipart.go:338-349`), read once the parts are.
         Ok(()) => {
@@ -230,16 +237,20 @@ const fn flag_unexpected_eof(parsed: &mut Parsed, cut: Cut) {
     parsed.strict_error |= !cut.flagged;
 }
 
-/// The loop of `ProcessRequest` (`multipart.go:99-337`): `Err` is the error it returns.
+/// The loop of `ProcessRequest` (`multipart.go:99-337`): `Err` is the error it returns. Each part counts as one step
+/// of the deadline, and each header line of it as one more (D85): a part of ten thousand lines is as much work as ten
+/// thousand parts of none.
 fn read_parts(
     parsed: &mut Parsed,
     fields: &mut Fields,
     mut tally: Tally,
     body: &[u8],
-    boundary: &[u8],
     delimiter: &[u8],
     cut: Cut,
+    deadline: &mut Deadline,
 ) -> Result<(), Vec<u8>> {
+    // The delimiter is `--` and the boundary.
+    let boundary = delimiter.get(2..).unwrap_or_default();
     let too_long = lines::header_line_too_long(body, delimiter);
     let mut reader = Reader::new(body, boundary);
     // Each part takes in at least its delimiter line, so the reader ends the loop before this bound does.
@@ -276,6 +287,13 @@ fn read_parts(
         };
         tally.parts = tally.parts.saturating_add(1);
         if read_part(parsed, fields, &part, &mut tally, cut)? {
+            return Ok(());
+        }
+        let lines = parsed
+            .part_headers
+            .last()
+            .map_or(0, |(_, lines)| lines.len());
+        if deadline.step(lines.saturating_add(1)) {
             return Ok(());
         }
     }
