@@ -167,7 +167,8 @@ impl Redaction {
     /// `text` with the value of each `name=value` whose name hides it hidden, in one pass over the text. A name
     /// starts after the last `&` or `=` before its `=`, as the engine's does, and so holds any `;`, `?` or white
     /// space; but not in a URI (`to_end` false), where the path ends at the first `?` and a name starts after it. The
-    /// value ends at the next `&` or, with `to_end`, at the end of the text.
+    /// value ends at the next `&` or, with `to_end`, at the end of the text. No guarantee in a text a transformation
+    /// decoded: a `%26` of a name is a `&` there and starts a name (D219).
     fn hide<'a>(&self, text: &'a [u8], to_end: bool) -> Cow<'a, [u8]> {
         let mut shown: Option<Vec<u8>> = None;
         // The first byte of `text` not yet copied to `shown`, and the first of the name being read.
