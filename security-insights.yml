@@ -4,8 +4,8 @@
 
 header:
   schema-version: 2.2.0
-  last-updated: "2026-12-19"
-  last-reviewed: "2026-12-19"
+  last-updated: "2026-12-26"
+  last-reviewed: "2026-12-26"
   url: https://raw.githubusercontent.com/foulsystem/foulwaf/main/security-insights.yml
 
 project:
@@ -31,7 +31,6 @@ project:
     detailed-guide: https://github.com/foulsystem/foulwaf/blob/main/README.md
 
 repository:
-  # Nothing is released yet (SECURITY.md).
   status: WIP
   url: https://github.com/foulsystem/foulwaf
   accepts-change-request: true

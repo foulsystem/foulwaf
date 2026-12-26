@@ -16,10 +16,10 @@ A small, fast web application firewall in Rust that runs the [OWASP Core Rule Se
 - **Fast:** byte-mode regexes on the Rust `regex` crate, a flat compiled program, a per-request transformation cache.
 - **Compatible:** the CRS regression suite gates every change.
 - **Drop-in:** it speaks the wire contract of [coraza-spoa](https://github.com/corazawaf/coraza-spoa), so an existing Coraza SPOE configuration works with the HAProxy-side settings of D18, on HAProxy 3.2+.
-- **CrowdSec:** optionally, the same agent enforces the CrowdSec ban list (D41).
+- **CrowdSec (planned):** optionally, the same agent will enforce the CrowdSec ban list (D41).
 - **Linux only:** static musl binaries for x86_64 and aarch64 (D49).
 
-**Status:** not usable behind a proxy yet. The engine runs CRS in process and passes most of the CRS regression suite; `conformance/baseline.json` holds the exact count, which CI never lets fall. The runtime (configuration, reload, evaluation pool, audit log) exists; the SPOA agent and the CrowdSec ban list are stubs. [`docs/roadmap.md`](docs/roadmap.md) has the milestones.
+**Status:** pre-1.0. The engine runs CRS in process and passes most of the CRS regression suite; `conformance/baseline.json` holds the exact count, which CI never lets fall. The runtime and the SPOE agent (`apps/spoa`) are built and tagged; the first rollout is in detect mode (D139). The CrowdSec ban list and the other planned parts are listed in [`ARCHITECTURE.md`](ARCHITECTURE.md). [`docs/roadmap.md`](docs/roadmap.md) has the milestones.
 
 ## Development
 
