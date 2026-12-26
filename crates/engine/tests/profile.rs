@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use foulwaf_engine::{
-    Connection, Outcome, Phase, Program, Resolver, RuleProfile, Source, Transaction,
+    Connection, Outcome, Phase, Program, Resolver, RuleProfile, Source, Transaction, UniqueId,
 };
 use proptest::prelude::*;
 
@@ -66,7 +66,7 @@ fn run(
     deadline: Option<Instant>,
     headers: &[(&[u8], &[u8])],
 ) {
-    let mut transaction = program.profiled_transaction(CONN, deadline, profile);
+    let mut transaction = program.profiled_transaction(CONN, UniqueId::Absent, deadline, profile);
     request(&mut transaction, headers);
     if transaction.process_request_headers().expect("phase 1") == Outcome::Continue {
         let _ = transaction.process_request_body().expect("phase 2");
@@ -158,7 +158,7 @@ fn an_unprofiled_transaction_leaves_a_profile_untouched() {
     let mut profile = program.rule_profile();
     run(&program, &mut profile, None, &[]);
     let before = profile.clone();
-    let mut transaction = program.transaction(CONN, None);
+    let mut transaction = program.transaction(CONN, UniqueId::Absent, None);
     request(&mut transaction, &[]);
     let _ = transaction.process_request_headers().expect("phase 1");
     transaction.process_logging().expect("phase 5");
@@ -261,7 +261,7 @@ proptest! {
         let program = program(SLOW);
         let mut profile = program.rule_profile();
         let deadline = with_deadline.then(|| Instant::now() + Duration::from_secs(3600));
-        let mut transaction = program.profiled_transaction(CONN, deadline, &mut profile);
+        let mut transaction = program.profiled_transaction(CONN, UniqueId::Absent, deadline, &mut profile);
         request(&mut transaction, &[(b"X-Long", value.as_bytes())]);
         let started = Instant::now();
         let _ = transaction.process_request_headers().expect("phase 1");

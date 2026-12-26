@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use foulwaf_engine::{
     BodyError, CompileError, Connection, Interruption, Outcome, Phase, Program, Resolver, Source,
-    Verdict,
+    UniqueId, Verdict,
 };
 
 struct NoFiles;
@@ -38,7 +38,7 @@ fn run(
     chunks: &[&[u8]],
     truncated: bool,
 ) -> (Vec<Result<(), BodyError>>, Verdict) {
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");
     if let Some(content_type) = content_type {
@@ -172,7 +172,7 @@ fn the_body_is_not_parsed_after_phase_1_interrupts() {
 #[test]
 fn the_body_is_parsed_in_phase_2_only() {
     let program = program(&format!("{ACCESS_ON}{LOGGING_RULE}"));
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
@@ -230,7 +230,7 @@ fn reject_interrupts_with_413_and_no_rule() {
     let program = program(&format!(
         "{ACCESS_ON}SecRequestBodyLimit 10\n{ARGS_RULE}{BODY_ERROR_RULES}"
     ));
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
@@ -273,7 +273,7 @@ fn truncated_body(
     received: &[u8],
     sent: u64,
 ) -> (Result<(), BodyError>, Outcome, Verdict) {
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
@@ -355,7 +355,7 @@ fn under_detection_only_a_body_past_the_limit_is_inspected_up_to_it() {
     assert_eq!(verdict.would_interrupt, None);
     assert_eq!(ids(&verdict), [7, 200_003]);
 
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
@@ -384,7 +384,7 @@ fn ctl_rule_engine_on_under_detection_only_restores_the_written_action() {
     );
     let body = [b'a'; 64];
     for (uri, refused) in [(&b"/admin"[..], true), (b"/other", false)] {
-        let mut transaction = program.transaction(connection(), None);
+        let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
         transaction.request_line(b"POST", uri, b"HTTP/1.1");
         let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
         let written = transaction.request_body_chunk(&body);
@@ -432,7 +432,7 @@ fn under_detection_only_a_json_body_cut_at_the_limit_is_a_body_error() {
         ),
         "Reject",
     );
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
     assert!(transaction.request_body_chunk(br#"{"a":"bcd"#).is_ok());
@@ -458,7 +458,7 @@ fn a_size_reported_after_phase_2_is_ignored() {
     let program = program(&format!(
         "{ACCESS_ON}SecRequestBodyLimit 10\nSecRule REQUEST_METHOD \"@streq POST\" \"id:8,phase:2,deny,status:403\"\n"
     ));
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Content-Type", FORM.as_bytes());
     let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
@@ -692,7 +692,7 @@ fn the_recommended_rules_deny_a_foreign_charset_and_a_second_content_type() {
         ),
         ("application/x-www-form-urlencoded\ntext/xml", Some(200_013)),
     ] {
-        let mut transaction = program.transaction(connection(), None);
+        let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
         transaction.request_line(b"POST", b"/search", b"HTTP/1.1");
         transaction.request_header(b"Host", b"www.example.com");
         for value in content_type.split('\n') {

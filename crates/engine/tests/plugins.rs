@@ -11,7 +11,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
-use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source};
+use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source, UniqueId};
 
 /// CRS's `rules/` from the checkout, and the plugin files of one test, listed in any order.
 struct Tree {
@@ -114,6 +114,7 @@ fn matched(program: &Program, uri: &str, headers: &[(&str, &str)]) -> Vec<u32> {
         Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         },
+        UniqueId::Absent,
         None,
     );
     transaction.request_line(b"GET", uri.as_bytes(), b"HTTP/1.1");

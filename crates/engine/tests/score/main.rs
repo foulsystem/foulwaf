@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source};
+use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source, UniqueId};
 use foulwaf_oracle_client::{Error, ErrorKind, ScoreRequest, in_ci, shared};
 
 use mutate::{Mutation, Rng};
@@ -128,7 +128,7 @@ struct Answer {
 
 /// The engine's answer, fed as coraza-spoa feeds Coraza: no body after an interruption in phase 1.
 fn ours(request: &Request) -> Answer {
-    let mut transaction = program().transaction(CLIENT, None);
+    let mut transaction = program().transaction(CLIENT, UniqueId::Absent, None);
     transaction.request_line(&request.method, &request.uri, b"HTTP/1.1");
     for (name, value) in &request.headers {
         transaction.request_header(name, value);

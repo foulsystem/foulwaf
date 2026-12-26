@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use foulwaf_engine::{Connection, Program, Resolver, Source, Verdict};
+use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId, Verdict};
 
 struct NoFiles;
 
@@ -30,7 +30,7 @@ fn connection() -> Connection {
 
 /// A request with `uri`, and `body` of `content_type` when there is one, through phases 1, 2 and 5.
 fn run(program: &Program, uri: &str, body: Option<(&str, &[u8])>) -> Verdict {
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     let method: &[u8] = if body.is_some() { b"POST" } else { b"GET" };
     transaction.request_line(method, uri.as_bytes(), b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");

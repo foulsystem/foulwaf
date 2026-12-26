@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use foulwaf_engine::{Connection, Program, Resolver, Source, Verdict};
+use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId, Verdict};
 
 struct NoFiles;
 
@@ -57,7 +57,7 @@ fn connection() -> Connection {
 /// A POST of `body` under `content_type`, through phases 1, 2 and 5: the ids of the rules that matched.
 fn matched(content_type: &str, body: &str) -> Vec<u32> {
     let program = program();
-    let mut transaction = program.transaction(connection(), None);
+    let mut transaction = program.transaction(connection(), UniqueId::Absent, None);
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");
     transaction.request_header(b"Content-Type", content_type.as_bytes());

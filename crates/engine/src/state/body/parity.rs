@@ -54,7 +54,7 @@ use super::*;
 use crate::compile::DEFAULT_BODY_LIMIT;
 use crate::program::{Program, Resolver, Source};
 use crate::state::entries::Entries;
-use crate::transaction::{Connection, Outcome};
+use crate::transaction::{Connection, Outcome, UniqueId};
 
 struct NoFiles;
 
@@ -329,6 +329,7 @@ fn ours(case: &Case, programs: &mut BTreeMap<String, Program>) -> Ours {
         Connection {
             client_addr: "192.0.2.1".parse().expect("an address"),
         },
+        UniqueId::Absent,
         None,
     );
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");

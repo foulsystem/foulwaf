@@ -23,7 +23,8 @@
 //!
 //! A variable the engine does not fill resolves to no value (a collection) or to one empty value (a scalar), never
 //! to an error: `RESPONSE_HEADERS`, `RESPONSE_BODY` and `RESPONSE_STATUS` are never filled, because phases 3 and 4
-//! never run (D4, D53), and `UNIQUE_ID` waits on `docs/TODECIDE.md`. The tests named `todo_*` in `tests.rs` pin that.
+//! never run (D4, D53). The tests named `todo_*` in `tests.rs` pin that. `UNIQUE_ID` is empty when the caller gives
+//! no id (D228).
 
 #![cfg_attr(
     not(test),
@@ -53,7 +54,7 @@ use self::tx::Tx;
 use crate::compile::{BodyConfig, Snapshot};
 use crate::operator::MacroSource;
 use crate::seclang::Variable;
-use crate::transaction::{Connection, MatchedRule, MatchedValue};
+use crate::transaction::{Connection, MatchedRule, MatchedValue, UniqueId};
 use crate::transform::TransformCache;
 
 /// What one transaction holds. The cache is a field of its own, next to the collections, so that the evaluator can
@@ -67,17 +68,18 @@ pub(crate) struct State<'a> {
 
 impl<'a> State<'a> {
     /// A transaction before its request: `TX` is a copy of `snapshot` (the setup of D54), the scalars have their
-    /// defaults, and `REMOTE_ADDR` is the client's.
+    /// defaults, `REMOTE_ADDR` is the client's and `UNIQUE_ID` is `id` (D228).
     ///
     /// `argument_limit` is `SecArgumentsLimit`, which is 1000 when the configuration does not set it
     /// (`coraza v3.9.0:internal/corazawaf/waf.go:386`); `body` is what the `SecRequestBody*` directives say.
     pub(crate) fn new(
         snapshot: &'a Snapshot,
         connection: &Connection,
+        id: UniqueId<'a>,
         argument_limit: NonZeroUsize,
         body: BodyConfig,
     ) -> Self {
-        let mut collections = Collections::new(snapshot, connection, argument_limit);
+        let mut collections = Collections::new(snapshot, connection, id, argument_limit);
         collections.body = Body::new(body);
         Self {
             collections,
@@ -129,12 +131,17 @@ pub(crate) struct Collections<'a> {
     content_type_seen: bool,
 }
 
-/// Room for every scalar a transaction sets, so that `scalars` is allocated once: eight from the start, eight from
+/// Room for every scalar a transaction sets, so that `scalars` is allocated once: ten from the start, eight from
 /// the request line and five from the body. Were a writer added, the vector would only grow.
-const SCALARS: usize = 21;
+const SCALARS: usize = 23;
 
 impl<'a> Collections<'a> {
-    fn new(snapshot: &'a Snapshot, connection: &Connection, argument_limit: NonZeroUsize) -> Self {
+    fn new(
+        snapshot: &'a Snapshot,
+        connection: &Connection,
+        id: UniqueId<'a>,
+        argument_limit: NonZeroUsize,
+    ) -> Self {
         let mut ids = Ids::default();
         let tx = Tx::new(snapshot, &mut ids);
         let mut collections = Self {
@@ -158,8 +165,8 @@ impl<'a> Collections<'a> {
         };
         // `waf.go:289-302`: these are "0" before anything happens; the other scalars are "". Coraza also starts
         // `URLENCODED_ERROR`, `FULL_REQUEST_LENGTH`, `MULTIPART_DATA_AFTER`, `OUTBOUND_DATA_ERROR`,
-        // `REQBODY_PROCESSOR_ERROR`, `DURATION` and `HIGHEST_SEVERITY` at a value, and `UNIQUE_ID` at the id (`:303`); none
-        // is in the profile (D2), so none is here.
+        // `REQBODY_PROCESSOR_ERROR`, `DURATION` and `HIGHEST_SEVERITY` at a value; none is in the profile (D2), so
+        // none is here.
         for variable in [
             Variable::ArgumentsLimitReached,
             Variable::FilesCombinedSize,
@@ -176,6 +183,11 @@ impl<'a> Collections<'a> {
             Variable::RemoteAddr,
             Cow::Owned(connection.client_addr.to_string().into_bytes()),
         );
+        // `coraza v3.9.0:internal/corazawaf/waf.go:309`: `UNIQUE_ID` is the transaction's id. Here the caller gives it
+        // (D228), and it is borrowed.
+        if let UniqueId::Of(id) = id {
+            collections.set_scalar(Variable::UniqueId, Cow::Borrowed(id));
+        }
         collections
     }
 

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use foulwaf_engine::{
     Connection, DEFAULT_DENY_STATUS, Error, Outcome, Phase, Program, RuleEngine, RuleProfile,
-    Verdict,
+    UniqueId, Verdict,
 };
 
 use crate::config::OnTimeout;
@@ -181,8 +181,10 @@ pub(crate) fn evaluate(
     let started = Instant::now();
     let phase = tracing::trace_span!("request_headers").entered();
     let mut transaction = match profile {
-        Some(profile) => program.profiled_transaction(request.connection, deadline, profile),
-        None => program.transaction(request.connection, deadline),
+        Some(profile) => {
+            program.profiled_transaction(request.connection, UniqueId::Absent, deadline, profile)
+        }
+        None => program.transaction(request.connection, UniqueId::Absent, deadline),
     };
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {
