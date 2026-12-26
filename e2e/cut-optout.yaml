@@ -1,0 +1,19 @@
+# As `cut-enforce.yaml`, with the guard opted out: the `SecRuleRemoveById` the example config documents.
+
+bind: 0.0.0.0:9000
+audit_log: /logs/optout.log
+audit: all
+queue_timeout: 150ms
+evaluation_timeout: 300ms
+
+default_application: main
+applications:
+  - name: main
+    directives: |
+      Include @coraza.conf-recommended
+      SecRuleEngine On
+      # The body guard, as `apps/spoa/foulwaf.example.yaml` has it (D224).
+      SecRule INBOUND_DATA_ERROR "@eq 1" "id:10001,phase:2,deny,status:403,log,msg:'The request body is larger than the agent was sent'"
+      SecRuleRemoveById 10001
+      # The attack that sits past the window.
+      SecRule ARGS "@rx (?i)union\s+select" "id:20001,phase:2,deny,status:403,log,msg:'SQL injection'"

@@ -67,4 +67,16 @@ applications:
     audit: verbose
     directives: |
       SecRuleEngine On
+      SecRequestBodyAccess On
+
+      # The body guard (D224): deny a request whose body is larger than what HAProxy sent the agent, which is at most
+      # `tune.bufsize - tune.maxrewrite` (about 15 KB) of headers and body together, and which a client can shrink to
+      # about 600 bytes with its headers, to put an attack where nobody looks. Under `SecRuleEngine DetectionOnly` the
+      # rule logs and the request passes. Keep it in every application, with CRS too: its own rules never see what the
+      # agent was not sent. It costs large uploads: they are refused until HAProxy's `tune.bufsize` is raised to hold
+      # them (`haproxy/haproxy.cfg`), up to the agent's 1 MiB frame, or the guard is opted out of, with the next line
+      # (a body is then inspected as far as it goes, and what follows its cut is not inspected).
+      SecRule INBOUND_DATA_ERROR "@eq 1" "id:10001,phase:2,deny,status:403,log,msg:'The request body is larger than the agent was sent'"
+      # SecRuleRemoveById 10001
+
       SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403"

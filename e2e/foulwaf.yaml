@@ -35,6 +35,10 @@ applications:
       # Ported from coraza-spoa v0.9.1+15, `381ab07:ftw/coraza-spoa.yaml:39-45` (D24); Apache License, Version 2.0.
       SecRule REQUEST_HEADERS:X-CRS-Test "@rx ^.*$" "id:999999,phase:1,pass,t:none,log,msg:'X-CRS-Test %{MATCHED_VAR}',ctl:ruleRemoveById=1-999999"
 
+      # The body guard (D224), as `apps/spoa/foulwaf.example.yaml` has it: this mode only logs it, and `cut-enforce.yaml`
+      # denies. The CRS tests send no body that fills HAProxy's buffer.
+      SecRule INBOUND_DATA_ERROR "@eq 1" "id:10001,phase:2,deny,status:403,log,msg:'The request body is larger than the agent was sent'"
+
       # The plugins of CRS's test rig, in the order of `conformance/src/profile.rs`.
       Include ../third_party/coreruleset/tests/regression/plugins/empty-config.conf
       Include ../third_party/coreruleset/tests/regression/plugins/crs-test-plugin-before.conf
