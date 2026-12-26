@@ -58,9 +58,10 @@ pub(super) struct Limits {
     pub(super) files: Option<NonZeroUsize>,
 }
 
-/// The header lines a body may have for each part its limits allow (D225). A browser sends one or two for a field and
-/// two or three for a file (`Content-Disposition`, `Content-Type`, sometimes `Content-Transfer-Encoding`); sixteen
-/// leave a part with that many lines of room.
+/// What the parts a body may have are multiplied by to give the header lines it may have (D225). The product is one
+/// budget for the whole body, which a single part may use up, and no cap of a part. A browser sends one or two lines
+/// for a field and two or three for a file (`Content-Disposition`, `Content-Type`, sometimes
+/// `Content-Transfer-Encoding`); sixteen times the parts leave room for five times that in every part.
 const LINES_PER_PART: usize = 16;
 
 /// `go1.26.1:mime/multipart/formdata.go:117-120`'s error for a form of more parts than it allows, and `:158-160`'s for
@@ -76,7 +77,8 @@ impl Limits {
         arguments.saturating_add(self.files.map_or(arguments, NonZeroUsize::get))
     }
 
-    /// The header lines of a body: [`LINES_PER_PART`] for each of its parts.
+    /// The header lines of a body, all its parts together: [`LINES_PER_PART`] times [`Self::parts`], whichever
+    /// parts hold them.
     fn header_lines(self) -> usize {
         self.parts().saturating_mul(LINES_PER_PART)
     }

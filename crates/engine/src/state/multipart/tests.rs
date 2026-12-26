@@ -792,8 +792,9 @@ fn with_no_file_limit_the_files_may_be_as_many_as_the_fields() {
     assert_eq!(past.part_headers.len(), 6);
 }
 
-/// D225: the header lines of a body are at most sixteen for each part its limits allow, not only 10000 for each part
-/// (`go1.26.1:mime/multipart/formdata.go:60`, `:158-160` caps the file headers of a form the same way).
+/// D225: the header lines of a body, all its parts together, are at most sixteen times the parts its limits allow, and
+/// not only 10000 in each part (`go1.26.1:mime/multipart/formdata.go:60`, `:158-160` caps the file headers of a form
+/// the same way).
 #[test]
 fn the_header_lines_of_a_body_are_at_most_sixteen_for_each_part_it_may_have() {
     // 1 field and 1 file: 2 parts, 32 lines.
