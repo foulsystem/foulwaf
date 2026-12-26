@@ -53,8 +53,9 @@ use crate::deadline::Deadline;
 pub(super) struct Limits {
     /// `SecArgumentsLimit`: the fields past it are dropped.
     pub(super) arguments: NonZeroUsize,
-    /// `SecUploadFileLimit`, `None` when it is 0: the file parts past it are still read, and set
-    /// `MULTIPART_FILE_LIMIT_EXCEEDED` (`coraza v3.9.0:internal/bodyprocessors/multipart.go:227-233`).
+    /// `SecUploadFileLimit`, `None` when it is 0: the file parts past it are read and checked, set
+    /// `MULTIPART_FILE_LIMIT_EXCEEDED` (`coraza v3.9.0:internal/bodyprocessors/multipart.go:227-233`), and are not
+    /// stored (D225).
     pub(super) files: Option<NonZeroUsize>,
 }
 
@@ -93,17 +94,18 @@ impl Limits {
 pub(super) struct Parsed {
     /// `ARGS_POST`: the form name and the content of each field.
     pub(super) fields: Vec<(Vec<u8>, Vec<u8>)>,
-    /// `FILES`: the form name and a file name of each file part.
+    /// `FILES`: the form name and a file name of each file part within `SecUploadFileLimit`.
     pub(super) files: Vec<(Vec<u8>, Vec<u8>)>,
-    /// `FILES_NAMES`: the form name of each file part.
+    /// `FILES_NAMES`: the form name of each file part within `SecUploadFileLimit`.
     pub(super) files_names: Vec<Vec<u8>>,
     /// `MULTIPART_PART_HEADERS`: the form name of each part and its `Key: value` lines, which are as many as 10000: the
     /// name is kept once for them all (D143). Go's map gives a part's headers in a random order; they come here in
-    /// the order they were read.
+    /// the order they were read. A file part past `SecUploadFileLimit` has none here (D225).
     pub(super) part_headers: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// `MULTIPART_FILENAME_CHARSET`: the form name of the part and the charset its `filename*` declares.
     pub(super) filename_charsets: Vec<(Vec<u8>, Vec<u8>)>,
-    /// `FILES_COMBINED_SIZE`, once a part was read.
+    /// `FILES_COMBINED_SIZE`, once a part was read: the content of every part but the file parts past
+    /// `SecUploadFileLimit` (D225).
     pub(super) combined_size: Option<u64>,
     /// `ARGUMENTS_LIMIT_REACHED` is `1`: a field past `SecArgumentsLimit` was dropped.
     pub(super) arguments_limit_reached: bool,
@@ -162,15 +164,25 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 /// The fields of the body, counted against `SecArgumentsLimit` (`addCountedField`, `multipart.go:87-97`).
 struct Fields {
     limit: NonZeroUsize,
-    stored: usize,
+    counted: usize,
 }
 
 impl Fields {
+    /// Counts one field, and tells whether `SecArgumentsLimit` has room for it: one past it sets
+    /// `ARGUMENTS_LIMIT_REACHED`.
+    fn count(&mut self, parsed: &mut Parsed) -> bool {
+        if self.counted >= self.limit.get() {
+            parsed.arguments_limit_reached = true;
+            return false;
+        }
+        self.counted = self.counted.saturating_add(1);
+        true
+    }
+
     /// `addCountedField` and `addField` (`multipart.go:373-385`): a quoted-printable value is added decoded too, when
     /// that differs; the decoding keeps what it read up to an error.
     fn add(&mut self, parsed: &mut Parsed, name: Vec<u8>, value: &[u8], quoted_printable: bool) {
-        if self.stored >= self.limit.get() {
-            parsed.arguments_limit_reached = true;
+        if !self.count(parsed) {
             return;
         }
         if quoted_printable {
@@ -178,12 +190,10 @@ impl Fields {
             if decoded != value {
                 parsed.fields.push((name.clone(), value.to_vec()));
                 parsed.fields.push((name, decoded));
-                self.stored = self.stored.saturating_add(1);
                 return;
             }
         }
         parsed.fields.push((name, value.to_vec()));
-        self.stored = self.stored.saturating_add(1);
     }
 }
 
@@ -228,7 +238,7 @@ pub(super) fn read(
     }
     let mut fields = Fields {
         limit: limits.arguments,
-        stored: 0,
+        counted: 0,
     };
     let tally = Tally {
         file_limit: limits.files,
@@ -266,8 +276,8 @@ const fn flag_unexpected_eof(parsed: &mut Parsed, cut: Cut) {
 }
 
 /// The loop of `ProcessRequest` (`multipart.go:99-337`): `Err` is the error it returns. Each part counts as one step
-/// of the deadline, and each header line of it as one more (D85): a part of ten thousand lines is as much work as ten
-/// thousand parts of none.
+/// of the deadline, and each header line of it as one more (D85), stored or not: a part of ten thousand lines is as
+/// much work as ten thousand parts of none.
 fn read_parts(
     parsed: &mut Parsed,
     fields: &mut Fields,
@@ -322,11 +332,7 @@ fn read_parts(
         if read_part(parsed, fields, &part, &mut tally, cut)? {
             return Ok(());
         }
-        let lines = parsed
-            .part_headers
-            .last()
-            .map_or(0, |(_, lines)| lines.len());
-        if deadline.step(lines.saturating_add(1)) {
+        if deadline.step(part.header.lines().saturating_add(1)) {
             return Ok(());
         }
     }
@@ -351,9 +357,14 @@ struct Tally {
     size: u64,
 }
 
-/// Records the headers of a part under its form name (`multipart.go:136-160`), and tells whether one makes the body
-/// a strict error. `Err` is the error the loop returns.
-fn read_headers(parsed: &mut Parsed, name: &[u8], header: &Header) -> Result<bool, Vec<u8>> {
+/// Checks the headers of a part and, when the part is `stored`, records them under its form name
+/// (`multipart.go:136-160`); tells whether one makes the body a strict error. `Err` is the error the loop returns.
+fn read_headers(
+    parsed: &mut Parsed,
+    name: &[u8],
+    header: &Header,
+    stored: bool,
+) -> Result<bool, Vec<u8>> {
     let mut duplicate_header = false;
     let mut invalid_header_name = false;
     let mut nested_multipart = false;
@@ -364,13 +375,17 @@ fn read_headers(parsed: &mut Parsed, name: &[u8], header: &Header) -> Result<boo
         invalid_header_name |= key.contains(&b' ');
         for value in values {
             nested_multipart |= is_nested_multipart(key, value);
-            let mut line = key.to_vec();
-            line.extend_from_slice(b": ");
-            line.extend_from_slice(value);
-            lines.push(line);
+            if stored {
+                let mut line = key.to_vec();
+                line.extend_from_slice(b": ");
+                line.extend_from_slice(value);
+                lines.push(line);
+            }
         }
     }
-    parsed.part_headers.push((name.to_vec(), lines));
+    if stored {
+        parsed.part_headers.push((name.to_vec(), lines));
+    }
     if invalid_header_name {
         return Err(b"multipart: invalid part header name (contains a space)".to_vec());
     }
@@ -379,6 +394,9 @@ fn read_headers(parsed: &mut Parsed, name: &[u8], header: &Header) -> Result<boo
 }
 
 /// One part, after its header (`multipart.go:136-336`): `Ok(true)` ends the loop, `Err` is the error it returns.
+///
+/// A file part past `SecUploadFileLimit` is checked as any other, so that every flag and error of the body is the one
+/// Coraza gives it, and nothing of it is stored (D225): no header line, no charset, no field, no file name, no size.
 fn read_part(
     parsed: &mut Parsed,
     fields: &mut Fields,
@@ -388,10 +406,20 @@ fn read_part(
 ) -> Result<bool, Vec<u8>> {
     let disposition = part.header.get(b"Content-Disposition").unwrap_or_default();
     let (name, origin) = disposition::read(disposition);
-    let header_strict = read_headers(parsed, &name, &part.header)?;
+    let filename = if origin.filename.is_empty() {
+        &origin.alt_filename
+    } else {
+        &origin.filename
+    };
+    let is_file = !filename.is_empty() && !origin.not_file;
+    let past_limit = is_file
+        && tally
+            .file_limit
+            .is_some_and(|limit| tally.files >= limit.get());
+    let header_strict = read_headers(parsed, &name, &part.header, !past_limit)?;
     parsed.duplicate_part_header |= origin.duplicate_param;
     parsed.invalid_quoting |= origin.invalid_quoting;
-    if let Some(charset) = &origin.charset {
+    if !past_limit && let Some(charset) = &origin.charset {
         parsed
             .filename_charsets
             .push((name.clone(), charset.clone()));
@@ -409,23 +437,11 @@ fn read_part(
         parsed.strict_error = true;
     }
 
-    let filename = if origin.filename.is_empty() {
-        &origin.alt_filename
-    } else {
-        &origin.filename
-    };
-    let is_file = !filename.is_empty() && !origin.not_file;
-    if is_file {
-        // Past `SecUploadFileLimit` a file is still read, and is a strict error.
-        if tally
-            .file_limit
-            .is_some_and(|limit| tally.files >= limit.get())
-        {
-            parsed.file_limit_exceeded = true;
-            parsed.strict_error = true;
-        } else {
-            tally.files = tally.files.saturating_add(1);
-        }
+    if past_limit {
+        parsed.file_limit_exceeded = true;
+        parsed.strict_error = true;
+    } else if is_file {
+        tally.files = tally.files.saturating_add(1);
     }
     let last = match Ending::from(part.body.end) {
         Ending::Done => false,
@@ -435,6 +451,14 @@ fn read_part(
         }
         Ending::Failed(message) => return Err(message),
     };
+    if past_limit {
+        // Go reads the part as a field too: Coraza counts it against `SecArgumentsLimit` (`multipart.go:290-294`), and
+        // `ARGUMENTS_LIMIT_REACHED` is its flag.
+        if origin.also_field {
+            fields.count(parsed);
+        }
+        return Ok(last);
+    }
     let content = part.body.bytes;
     tally.size = tally
         .size

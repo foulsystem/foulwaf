@@ -842,7 +842,217 @@ fn the_shapes_of_finding_6_are_bounded() {
             .map(|(_, lines)| lines.len())
             .sum();
         assert!(stored <= 17_600);
-        assert!(parsed.files.len() <= 1100);
+        assert!(parsed.files.len() <= 100);
         assert!(parsed.fields.len() <= 1000);
     }
+}
+
+/// A file part named `name`, of one header line and the content `x`.
+fn file(name: &str) -> String {
+    format!(
+        "--B\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}.txt\"\r\n\r\nx\r\n"
+    )
+}
+
+/// A file part named `past` that fills every collection a file part can: two readings of its file name, a charset,
+/// a second header line, and a content Go reads as a field too (`multipart/disposition.rs`, `also_field`).
+const EVERY_COLLECTION: &str = "--B\r\nContent-Disposition: form-data; name=\"past\"; filename=\"\\ab\"; filename*=utf-8''\r\nContent-Type: text/plain\r\n\r\nxyz\r\n";
+
+/// A field part named `q`.
+const FIELD_Q: &str = "--B\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n1\r\n";
+
+fn header_names(parsed: &Parsed) -> Vec<String> {
+    parsed
+        .part_headers
+        .iter()
+        .map(|(name, _)| text(name))
+        .collect()
+}
+
+fn pair(name: &str, value: &str) -> (String, String) {
+    (name.to_owned(), value.to_owned())
+}
+
+/// D225: a file part past `SecUploadFileLimit` sets `MULTIPART_FILE_LIMIT_EXCEEDED` and `MULTIPART_STRICT_ERROR`
+/// and is not stored: no file name, no form name, no header line, no charset, no field, no size. The read goes on, and
+/// the field after it is stored. Coraza stores all of it (`coraza v3.9.0:internal/bodyprocessors/multipart.go:
+/// 153`, `:203`, `:227-233`, `:288-315`), as the same body read with no limit shows.
+#[test]
+fn a_file_part_past_the_upload_file_limit_is_not_stored() {
+    let body = format!(
+        "{}{}{EVERY_COLLECTION}{FIELD_Q}--B--\r\n",
+        file("a"),
+        file("b")
+    );
+    let all = under(10, None, body.as_bytes());
+    assert_eq!(
+        files(&all),
+        [
+            pair("a", "a.txt"),
+            pair("b", "b.txt"),
+            pair("past", "\\ab"),
+            pair("past", "ab")
+        ]
+    );
+    assert_eq!(all.files_names, [&b"a"[..], b"b", b"past"]);
+    assert_eq!(header_names(&all), ["a", "b", "past", "q"]);
+    assert_eq!(
+        all.filename_charsets,
+        [(b"past".to_vec(), b"utf-8".to_vec())]
+    );
+    assert_eq!(fields(&all), [pair("past", "xyz"), pair("q", "1")]);
+    assert_eq!(all.combined_size, Some(6));
+    assert!(!all.file_limit_exceeded);
+
+    let parsed = under(10, Some(2), body.as_bytes());
+    assert_eq!(error(&parsed), "");
+    assert!(parsed.file_limit_exceeded);
+    assert!(parsed.strict_error);
+    assert_eq!(files(&parsed), [pair("a", "a.txt"), pair("b", "b.txt")]);
+    assert_eq!(parsed.files_names, [&b"a"[..], b"b"]);
+    assert_eq!(header_names(&parsed), ["a", "b", "q"]);
+    assert_eq!(parsed.filename_charsets, []);
+    assert_eq!(fields(&parsed), [pair("q", "1")]);
+    // The two files and the field.
+    assert_eq!(parsed.combined_size, Some(3));
+}
+
+/// The file that reaches `SecUploadFileLimit` is within it: stored, and no flag.
+#[test]
+fn the_last_file_the_limit_allows_is_stored() {
+    let body = format!("{}{}{FIELD_Q}--B--\r\n", file("a"), file("b"));
+    let parsed = under(10, Some(2), body.as_bytes());
+    assert_eq!(files(&parsed), [pair("a", "a.txt"), pair("b", "b.txt")]);
+    assert_eq!(parsed.files_names, [&b"a"[..], b"b"]);
+    assert_eq!(header_names(&parsed), ["a", "b", "q"]);
+    assert_eq!(parsed.combined_size, Some(3));
+    assert!(!parsed.file_limit_exceeded);
+    assert!(!parsed.strict_error);
+}
+
+/// A file part named `b`, the second of a body under a limit of one file, of `lines` header lines.
+fn second_file(lines: usize) -> String {
+    let more = (1..lines).fold(String::new(), |all, at| format!("{all}K{at}: v\r\n"));
+    format!(
+        "{}--B\r\nContent-Disposition: form-data; name=\"b\"; filename=\"b.txt\"\r\n{more}\r\nx\r\n",
+        file("a")
+    )
+}
+
+/// D225: a file part past the limit is a part of the body all the same, and its header lines are lines of the body:
+/// both count against the caps, though nothing of them is stored.
+#[test]
+fn a_file_part_past_the_limit_counts_against_the_caps() {
+    // 1 field and 1 file: 2 parts, 32 lines.
+    let three = format!("{}{FIELD_Q}--B--\r\n", second_file(1));
+    let parsed = under(1, Some(1), three.as_bytes());
+    assert_eq!(error(&parsed), "multipart: message too large");
+    assert!(parsed.file_limit_exceeded);
+    assert_eq!(fields(&parsed), []);
+
+    let with_lines = |lines: usize| {
+        under(
+            1,
+            Some(1),
+            format!("{}--B--\r\n", second_file(lines)).as_bytes(),
+        )
+    };
+    // The line of the first file, and the 31 of the file past the limit.
+    let at = with_lines(31);
+    assert_eq!(error(&at), "");
+    assert!(at.file_limit_exceeded);
+    assert_eq!(header_names(&at), ["a"]);
+    assert_eq!(error(&with_lines(32)), "multipart: message too large");
+}
+
+/// D225: what a file part past the limit is checked for, it is still checked for: only what it stores is left out. So
+/// every flag and error of a body is the one Coraza gives it (`coraza v3.9.0:internal/bodyprocessors/multipart.go:
+/// 137-175`).
+#[test]
+fn a_file_part_past_the_limit_is_checked_as_any_other() {
+    let read = |disposition: &str, more: &str| {
+        let body = format!(
+            "{}--B\r\nContent-Disposition: form-data; name=\"b\"; {disposition}\r\n{more}\r\nx\r\n--B--\r\n",
+            file("a")
+        );
+        under(10, Some(1), body.as_bytes())
+    };
+    // Past the limit, and nothing of it stored.
+    let past = |disposition: &str, more: &str| {
+        let parsed = read(disposition, more);
+        assert!(parsed.file_limit_exceeded);
+        assert_eq!(error(&parsed), "");
+        assert_eq!(header_names(&parsed), ["a"]);
+        assert_eq!(files(&parsed), [pair("a", "a.txt")]);
+        parsed
+    };
+    let plain = past("filename=\"b.txt\"", "");
+    assert!(!plain.duplicate_part_header);
+    assert!(!plain.invalid_quoting);
+    // A header sent twice. A parameter sent twice is a disposition that does not parse, so no file.
+    assert!(past("filename=\"b.txt\"", "X: 1\r\nX: 2\r\n").duplicate_part_header);
+    // A quoted `filename*`.
+    assert!(past("filename=\"b.txt\"; filename*=\"utf-8''c.txt\"", "").invalid_quoting);
+    // A header name with a space is the error it was, and ends the read before the file limit is looked at.
+    let spaced = read("filename=\"b.txt\"", "X Y: z\r\n");
+    assert_eq!(
+        error(&spaced),
+        "multipart: invalid part header name (contains a space)"
+    );
+    assert!(!spaced.file_limit_exceeded);
+    assert_eq!(header_names(&spaced), ["a"]);
+}
+
+/// D225: the content of a file part past the limit that Go reads as a field counts against `SecArgumentsLimit`, as
+/// in Coraza (`multipart.go:290-294`), and is not stored: the field after it is dropped where Coraza drops it, and
+/// `ARGUMENTS_LIMIT_REACHED` is Coraza's. Under the parts cap this shows only behind a file within the limit that is
+/// a field too.
+#[test]
+fn the_field_of_a_file_part_past_the_limit_counts_against_the_arguments_limit() {
+    let first = EVERY_COLLECTION.replace("past", "first");
+    let body = format!("{first}{EVERY_COLLECTION}{FIELD_Q}--B--\r\n");
+    // Three arguments: `first`, the field of the part past the limit, and `q`.
+    let room = under(3, Some(1), body.as_bytes());
+    assert!(room.file_limit_exceeded);
+    assert_eq!(fields(&room), [pair("first", "xyz"), pair("q", "1")]);
+    assert!(!room.arguments_limit_reached);
+    // Two: `q` is past them.
+    let none = under(2, Some(1), body.as_bytes());
+    assert_eq!(error(&none), "");
+    assert_eq!(fields(&none), [pair("first", "xyz")]);
+    assert!(none.arguments_limit_reached);
+    // One: the field of the part past the file limit is itself past `SecArgumentsLimit`.
+    let both = format!("{first}{EVERY_COLLECTION}--B--\r\n");
+    let full = under(1, Some(1), both.as_bytes());
+    assert_eq!(error(&full), "");
+    assert!(full.file_limit_exceeded);
+    assert!(full.arguments_limit_reached);
+    assert_eq!(fields(&full), [pair("first", "xyz")]);
+    assert!(!under(2, Some(1), both.as_bytes()).arguments_limit_reached);
+}
+
+/// The header lines of a file part past the limit are steps of the deadline, as those of a stored part are (D85,
+/// D222): they are read, though none is stored.
+#[test]
+fn the_header_lines_of_a_file_part_past_the_limit_are_steps() {
+    let read = |lines: usize| {
+        let body = format!("{}{FIELD_Q}--B--\r\n", second_file(lines));
+        let limits = Limits {
+            arguments: NonZeroUsize::new(100).expect("a limit"),
+            files: NonZeroUsize::new(1),
+        };
+        let mut deadline = Deadline::new(Some(Instant::now()));
+        header_names(&super::read(
+            body.as_bytes(),
+            FORM,
+            NOT_CUT,
+            limits,
+            &mut deadline,
+        ))
+    };
+    // The first file and its line are 2 steps; the file past the limit and its lines make up `STEPS`, and the clock is
+    // read after it.
+    assert_eq!(read(STEPS - 3), ["a"]);
+    // One step short: the field is read.
+    assert_eq!(read(STEPS - 4), ["a", "q"]);
 }
