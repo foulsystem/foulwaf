@@ -516,7 +516,8 @@ pub fn xml(data: &[u8]) {
 ///
 /// The seeds (`seeds/multipart/`) are one document per shape the reader has a branch for: fields and files, line ends,
 /// folded and malformed part headers, RFC 2231 names, quoted-printable parts, boundary look-alikes, a header past the
-/// reader's window and a thousand parts, each with its cuts; and bodies at and past each cap of D225.
+/// reader's window and a thousand parts, each with its cuts; bodies at and past each cap of D225; and a file past
+/// `SecUploadFileLimit`.
 pub fn multipart(data: &[u8]) {
     request_body(
         &MULTIPART_PROGRAM,
