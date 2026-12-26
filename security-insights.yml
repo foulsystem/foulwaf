@@ -31,7 +31,7 @@ project:
     detailed-guide: https://github.com/foulsystem/foulwaf/blob/main/README.md
 
 repository:
-  status: WIP
+  status: active
   url: https://github.com/foulsystem/foulwaf
   accepts-change-request: true
   # Renovate.
