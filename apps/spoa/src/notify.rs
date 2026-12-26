@@ -816,7 +816,7 @@ mod tests {
     }
 
     /// A name is read as the lossy text it came as: an application it does not find takes the default (D30), a
-    /// request id is only echoed.
+    /// request id is echoed, written to the audit record and read as `UNIQUE_ID` (D228).
     #[test]
     fn notify_accepts_a_lossy_id_and_app() {
         let request = ok(&[
