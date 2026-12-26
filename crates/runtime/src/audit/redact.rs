@@ -106,22 +106,35 @@ impl Redaction {
                 })
     }
 
+    /// Whether a rule matched a hidden argument's value: a later link of its chain may have read the value through
+    /// `MATCHED_VAR` or a `TX` capture, and its text may hold it (D219).
+    pub(crate) fn hides_rule(&self, rule: &MatchedRule) -> bool {
+        rule.matches.iter().any(|found| self.hides_match(found))
+    }
+
     /// A matched value as the record shows it: hidden when it is a hidden argument's; whole when it is a header's or
-    /// a cookie's, since a rule matched it; else with the hidden arguments it holds hidden, as `derived` hides them.
-    pub(crate) fn match_value<'a>(&self, found: &'a MatchedValue) -> Cow<'a, [u8]> {
+    /// a cookie's, since a rule matched it; hidden when `hidden_rule` (`hides_rule` of its rule) and it is not an
+    /// argument's; else with the hidden arguments it holds hidden, as `derived` hides them.
+    pub(crate) fn match_value<'a>(
+        &self,
+        found: &'a MatchedValue,
+        hidden_rule: bool,
+    ) -> Cow<'a, [u8]> {
         if self.hides_match(found) {
             Cow::Borrowed(REDACTED)
         } else if matches!(found.variable, "REQUEST_HEADERS" | "REQUEST_COOKIES") {
             Cow::Borrowed(&found.value)
+        } else if hidden_rule && !ARGUMENTS.contains(&found.variable) {
+            Cow::Borrowed(REDACTED)
         } else {
             self.derived(&found.value)
         }
     }
 
-    /// `msg` or `logdata` of a rule as the record shows it: hidden whole when one of the rule's matches is a hidden
-    /// argument's, since the rule copies what it matched into them; else as `derived` shows it (D219).
-    pub(crate) fn rule_text<'a>(&self, rule: &MatchedRule, text: &'a [u8]) -> Cow<'a, [u8]> {
-        if !text.is_empty() && rule.matches.iter().any(|found| self.hides_match(found)) {
+    /// `msg` or `logdata` of a rule as the record shows it: hidden whole when `hidden_rule` (`hides_rule` of the
+    /// rule), since the rule copies what it matched into them; else as `derived` shows it (D219).
+    pub(crate) fn rule_text<'a>(&self, hidden_rule: bool, text: &'a [u8]) -> Cow<'a, [u8]> {
+        if !text.is_empty() && hidden_rule {
             Cow::Borrowed(REDACTED)
         } else {
             self.derived(text)

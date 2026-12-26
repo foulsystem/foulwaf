@@ -83,10 +83,15 @@ fn held(value: &serde_json::Value, path: &str, marker: &str, out: &mut Vec<Strin
     }
 }
 
-/// The fields of the records of `cases` that still hold the case's marker: `(case, field = value)`.
+/// The fields of the records of `cases` under the CRS that still hold the case's marker: `(case, field = value)`.
 fn leaks(cases: Vec<(Request, &'static str)>) -> Vec<String> {
+    leaks_under(DIRECTIVES, cases)
+}
+
+/// As `leaks`, under `directives`.
+fn leaks_under(directives: &str, cases: Vec<(Request, &'static str)>) -> Vec<String> {
     let sink = Sink::default();
-    let text = config_text("audit: verbose\n", DIRECTIVES);
+    let text = config_text("audit: verbose\n", directives);
     let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
         .expect("the config is valid");
     let runtime =
@@ -236,6 +241,38 @@ fn a_body_argument_a_rule_matched_is_hidden() {
             "MULTIMARK",
         ),
     ]);
+    for leak in &found {
+        println!("LEAK {leak}");
+    }
+    assert!(
+        found.is_empty(),
+        "{} fields show a hidden value",
+        found.len()
+    );
+}
+
+/// Two chained rules of our own, detecting only: the first link reads the arguments, the second the value the first
+/// matched, through `MATCHED_VAR` and through a `TX` capture.
+const CHAINS: &str = "SecRuleEngine DetectionOnly\n\
+     SecRule ARGS \"@rx MARK\" \"id:2,phase:2,pass,log,msg:'m',chain\"\n\
+     SecRule MATCHED_VAR \"@rx .\"\n\
+     SecRule ARGS \"@rx (CAP\\w+)\" \"id:3,phase:2,pass,log,msg:'m',capture,chain\"\n\
+     SecRule TX:1 \"@rx .\"\n";
+
+/// D219: a rule that matched a hidden argument shows no value of its matches, but those of the arguments that are
+/// not hidden: a later link reads the value through `MATCHED_VAR` or a `TX` capture, whose key is not an argument's.
+#[test]
+fn a_chain_link_does_not_show_the_value_the_first_link_matched() {
+    let found = leaks_under(
+        CHAINS,
+        vec![
+            (
+                request("chain-matched-var", "/l?password=CHAINMARK2"),
+                "CHAINMARK2",
+            ),
+            (request("chain-capture", "/l?password=CAPMARK3"), "CAPMARK3"),
+        ],
+    );
     for leak in &found {
         println!("LEAK {leak}");
     }

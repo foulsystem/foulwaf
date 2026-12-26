@@ -93,7 +93,7 @@ fn a_value_a_rule_matched_is_kept() {
             key: Some(key.to_vec()),
             value: value.to_vec(),
         };
-        assert_eq!(redaction.match_value(&found).as_ref(), value);
+        assert_eq!(redaction.match_value(&found, false).as_ref(), value);
     }
 }
 
@@ -116,7 +116,7 @@ fn a_password_like_argument_loses_its_value() {
                 value: b"hunter2".to_vec(),
             };
             assert!(redaction.hides_match(&found), "{variable}:{key}");
-            assert_eq!(text(&redaction.match_value(&found)), "[redacted]");
+            assert_eq!(text(&redaction.match_value(&found, false)), "[redacted]");
         }
     }
     let name = MatchedValue {
@@ -132,7 +132,7 @@ fn a_password_like_argument_loses_its_value() {
     };
     assert!(!redaction.hides_match(&user));
     assert!(matches!(
-        redaction.match_value(&user),
+        redaction.match_value(&user, false),
         Cow::Borrowed(b"bob")
     ));
 }
@@ -194,7 +194,11 @@ fn a_derived_text_hides_what_follows_a_hidden_argument() {
             key: None,
             value: given.as_bytes().to_vec(),
         };
-        assert_eq!(text(&redaction.match_value(&found)), shown, "{given}");
+        assert_eq!(
+            text(&redaction.match_value(&found, false)),
+            shown,
+            "{given}"
+        );
     }
 }
 
@@ -209,14 +213,15 @@ fn a_rule_that_matched_a_hidden_value_hides_its_texts() {
         key: Some(b"ARGS:other".to_vec()),
         value: b"x".to_vec(),
     });
+    assert!(redaction.hides_rule(&rule));
     assert_eq!(
-        text(&redaction.rule_text(&rule, b"Matched hunter2")),
+        text(&redaction.rule_text(true, b"Matched hunter2")),
         "[redacted]"
     );
-    assert_eq!(text(&redaction.rule_text(&rule, b"")), "");
+    assert_eq!(text(&redaction.rule_text(true, b"")), "");
     for key in [&b"ARGS:password"[..], b"args_post:user_PWD"] {
         let read = matched("MATCHED_VARS", key, b"hunter2");
-        assert_eq!(text(&redaction.rule_text(&read, b"hunter2")), "[redacted]");
+        assert!(redaction.hides_rule(&read), "{key:?}");
     }
     for (variable, key) in [
         ("MATCHED_VARS", &b"ARGS:user"[..]),
@@ -226,9 +231,45 @@ fn a_rule_that_matched_a_hidden_value_hides_its_texts() {
         ("ARGS_NAMES", b"password"),
     ] {
         let other = matched(variable, key, b"v");
+        assert!(!redaction.hides_rule(&other), "{variable}:{key:?}");
+    }
+    assert_eq!(
+        text(&redaction.rule_text(false, b"a=b&pwd=c")),
+        "a=b&pwd=[redacted]"
+    );
+}
+
+/// D219: in a rule that matched a hidden argument, a value that is not an argument's is hidden, whatever its
+/// variable (a later link read the argument's value through it); an argument's that is not hidden, a header's and a
+/// cookie's are shown.
+#[test]
+fn a_hidden_rule_hides_every_value_that_is_not_an_arguments() {
+    let redaction = redaction();
+    for (variable, key, shown) in [
+        ("MATCHED_VAR", None, "[redacted]"),
+        ("MATCHED_VARS", Some(&b"ARGS:user"[..]), "[redacted]"),
+        ("TX", Some(b"1"), "[redacted]"),
+        ("REQUEST_URI", None, "[redacted]"),
+        ("ARGS_NAMES", Some(b"user"), "[redacted]"),
+        ("ARGS", Some(b"user"), "bob"),
+        ("ARGS_POST", Some(b"user"), "bob"),
+        ("REQUEST_HEADERS", Some(b"referer"), "bob"),
+        ("REQUEST_COOKIES", Some(b"theme"), "bob"),
+    ] {
+        let found = MatchedValue {
+            variable,
+            key: key.map(<[u8]>::to_vec),
+            value: b"bob".to_vec(),
+        };
         assert_eq!(
-            text(&redaction.rule_text(&other, b"a=b&pwd=c")),
-            "a=b&pwd=[redacted]"
+            text(&redaction.match_value(&found, true)),
+            shown,
+            "{variable}"
+        );
+        assert_eq!(
+            text(&redaction.match_value(&found, false)),
+            "bob",
+            "{variable}, in a rule that hid nothing"
         );
     }
 }
