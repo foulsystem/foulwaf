@@ -58,6 +58,30 @@ pub(super) struct Limits {
     pub(super) files: Option<NonZeroUsize>,
 }
 
+/// The header lines a body may have for each part its limits allow (D225). A browser sends one or two for a field and
+/// two or three for a file (`Content-Disposition`, `Content-Type`, sometimes `Content-Transfer-Encoding`); sixteen
+/// leave a part with that many lines of room.
+const LINES_PER_PART: usize = 16;
+
+/// `go1.26.1:mime/multipart/formdata.go:117-120`'s error for a form of more parts than it allows, and `:158-160`'s for
+/// more file headers: the body is too large.
+const TOO_LARGE: &[u8] = b"multipart: message too large";
+
+impl Limits {
+    /// The parts of a body: the fields and the files its limits allow, as many files as fields when
+    /// `SecUploadFileLimit` is 0. A body of more is a body error (D225): a part is a field or a file, and a field past
+    /// `SecArgumentsLimit` or a file past `SecUploadFileLimit` is one already.
+    fn parts(self) -> usize {
+        let arguments = self.arguments.get();
+        arguments.saturating_add(self.files.map_or(arguments, NonZeroUsize::get))
+    }
+
+    /// The header lines of a body: [`LINES_PER_PART`] for each of its parts.
+    fn header_lines(self) -> usize {
+        self.parts().saturating_mul(LINES_PER_PART)
+    }
+}
+
 /// What the processor found, whole or up to the point it failed.
 #[derive(Debug, Default)]
 #[expect(
@@ -206,6 +230,8 @@ pub(super) fn read(
     };
     let tally = Tally {
         file_limit: limits.files,
+        max_parts: limits.parts(),
+        max_lines: limits.header_lines(),
         ..Tally::default()
     };
     match read_parts(
@@ -286,6 +312,11 @@ fn read_parts(
             }
         };
         tally.parts = tally.parts.saturating_add(1);
+        tally.lines = tally.lines.saturating_add(part.header.lines());
+        // Before anything of the part is kept, so that what a body holds is bounded by the caps (D225).
+        if tally.parts > tally.max_parts || tally.lines > tally.max_lines {
+            return Err(TOO_LARGE.to_vec());
+        }
         if read_part(parsed, fields, &part, &mut tally, cut)? {
             return Ok(());
         }
@@ -304,6 +335,12 @@ fn read_parts(
 #[derive(Default)]
 struct Tally {
     parts: usize,
+    /// The header lines of the parts.
+    lines: usize,
+    /// [`Limits::parts`].
+    max_parts: usize,
+    /// [`Limits::header_lines`].
+    max_lines: usize,
     /// `SecUploadFileLimit`.
     file_limit: Option<NonZeroUsize>,
     /// The file parts within it.

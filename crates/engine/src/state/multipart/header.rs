@@ -66,6 +66,11 @@ impl Header {
             .map(|(name, values)| (name.as_slice(), values.as_slice()))
     }
 
+    /// The lines of the header: its values, over all its keys.
+    pub(super) fn lines(&self) -> usize {
+        self.keys.iter().map(|(_, values)| values.len()).sum()
+    }
+
     fn push(&mut self, key: Vec<u8>, value: Vec<u8>) -> bool {
         if let Some((_, values)) = self.index.get(&key).and_then(|&at| self.keys.get_mut(at)) {
             values.push(value);
