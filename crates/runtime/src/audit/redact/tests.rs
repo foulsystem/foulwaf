@@ -137,9 +137,10 @@ fn a_password_like_argument_loses_its_value() {
     ));
 }
 
-/// A URI, a body or a message loses the value of each hidden `name=value` it holds, and nothing else.
+/// D151, D219: a URI loses each hidden argument's value up to the next `&`, whatever the value holds; the name may be
+/// percent-encoded.
 #[test]
-fn pairs_hide_the_values_of_hidden_arguments() {
+fn the_uri_hides_the_values_of_hidden_arguments() {
     let redaction = redaction();
     for (given, shown) in [
         (
@@ -147,87 +148,117 @@ fn pairs_hide_the_values_of_hidden_arguments() {
             "/login?user=bob&password=[redacted]",
         ),
         (
-            "/a?Token=t1&token=&x=1;pwd=p w",
-            "/a?Token=[redacted]&token=&x=1;pwd=[redacted] w",
+            "/a?Token=t1&token=&x=1;pwd=p w&y=2",
+            "/a?Token=[redacted]&token=&x=1;pwd=[redacted]&y=2",
+        ),
+        ("/p?password=a;b?c=d&e=f", "/p?password=[redacted]&e=f"),
+        ("/p?p%61ss%57ord=x&y=1", "/p?p%61ss%57ord=[redacted]&y=1"),
+        ("/p?my+pass%77ord=x", "/p?my+pass%77ord=[redacted]"),
+        ("/p?bad%zzpassword=x", "/p?bad%zzpassword=[redacted]"),
+        ("/p?a=b?password=x&y=1", "/p?a=b?password=[redacted]&y=1"),
+        (
+            "/p?user%5Bpassword%5D=x",
+            "/p?user%5Bpassword%5D=[redacted]",
         ),
         ("password=[redacted]", "password=[redacted]"),
-        ("/path/password=x?y", "/path/password=[redacted]?y"),
+        ("/path/password=x?y", "/path/password=[redacted]"),
+        ("/p?password=", "/p?password="),
+        ("/p?pas%2=x&p%=y", "/p?pas%2=x&p%=y"),
         ("no pairs at all", "no pairs at all"),
         ("", ""),
     ] {
-        assert_eq!(text(&redaction.pairs(given.as_bytes())), shown, "{given}");
+        assert_eq!(text(&redaction.uri(given.as_bytes())), shown, "{given}");
     }
-    assert!(matches!(redaction.pairs(b"/a?b=c"), Cow::Borrowed(_)));
+    assert!(matches!(redaction.uri(b"/a?b=c"), Cow::Borrowed(_)));
 }
 
-/// A secret is hidden wherever it stands, the longest first.
+/// D219: a text a rule built or read loses the value of each hidden argument up to its end: a transformation may
+/// have decoded a space, a `&` or a `;` into the value.
 #[test]
-fn mask_hides_each_secret() {
-    assert_eq!(
-        text(&mask(b"a hunter2 b hunter2", &[b"hunter2"])),
-        "a [redacted] b [redacted]"
-    );
-    assert_eq!(text(&mask(b"abcd", &[b"ab", b"abc"])), "[redacted]d");
-    assert!(matches!(mask(b"abcd", &[b"", b"x"]), Cow::Borrowed(_)));
-    // One secret that is not empty is enough to take the full pass.
-    assert_eq!(text(&mask(b"axb", &[b"", b"x"])), "a[redacted]b");
-    // Nothing to look for: the text, whatever it holds.
-    assert!(matches!(mask(b"abcd", &[]), Cow::Borrowed(_)));
-    assert!(matches!(mask(b"", &[b"", b""]), Cow::Borrowed(_)));
-    assert_eq!(text(&mask(b"[redacted]", &[b""])), "[redacted]");
-}
-
-/// Without a `=` there is no pair to hide, however the text reads: a hidden argument's name with no value, a value
-/// where a name should be, a lone separator.
-#[test]
-fn a_text_without_an_equals_sign_is_returned_as_it_is() {
+fn a_derived_text_hides_what_follows_a_hidden_argument() {
     let redaction = redaction();
-    for given in [
-        &b""[..],
-        b"password",
-        b"/login?password&token;secret ",
-        b"the password is hunter2",
-        b"&&??;;",
+    for (given, shown) in [
+        (
+            "password=correct horse&x=../../etc/passwd",
+            "password=[redacted]",
+        ),
+        ("x=1&password=a;b c", "x=1&password=[redacted]"),
+        (
+            "Matched Data: pwd=hunter2 found within REQUEST_URI",
+            "Matched Data: pwd=[redacted]",
+        ),
+        ("user=bob&x=1", "user=bob&x=1"),
     ] {
-        assert!(matches!(redaction.pairs(given), Cow::Borrowed(same) if same == given));
-        assert!(matches!(redaction.text(given, &[]), Cow::Borrowed(same) if same == given));
+        let found = MatchedValue {
+            variable: "REQUEST_URI",
+            key: None,
+            value: given.as_bytes().to_vec(),
+        };
+        assert_eq!(text(&redaction.match_value(&found)), shown, "{given}");
     }
-    // One `=` is enough to take the full pass: a hidden name loses its value, a name that is not hidden keeps it.
+}
+
+/// D219: a rule that matched a hidden argument's value writes no `msg` or `data` of its own, since it copies what it
+/// captured there; a rule that matched none shows them, minus the hidden arguments they hold.
+#[test]
+fn a_rule_that_matched_a_hidden_value_hides_its_texts() {
+    let redaction = redaction();
+    let mut rule = matched("ARGS", b"password", b"hunter2");
+    rule.matches.push(MatchedValue {
+        variable: "MATCHED_VARS",
+        key: Some(b"ARGS:other".to_vec()),
+        value: b"x".to_vec(),
+    });
     assert_eq!(
-        text(&redaction.pairs(b"/l?password=x")),
-        "/l?password=[redacted]"
+        text(&redaction.rule_text(&rule, b"Matched hunter2")),
+        "[redacted]"
     );
-    assert_eq!(text(&redaction.pairs(b"/l?user=x")), "/l?user=x");
+    assert_eq!(text(&redaction.rule_text(&rule, b"")), "");
+    for key in [&b"ARGS:password"[..], b"args_post:user_PWD"] {
+        let read = matched("MATCHED_VARS", key, b"hunter2");
+        assert_eq!(text(&redaction.rule_text(&read, b"hunter2")), "[redacted]");
+    }
+    for (variable, key) in [
+        ("MATCHED_VARS", &b"ARGS:user"[..]),
+        ("MATCHED_VARS", b"ARGS_NAMES:password"),
+        ("MATCHED_VARS", b"password"),
+        ("REQUEST_HEADERS", b"password"),
+        ("ARGS_NAMES", b"password"),
+    ] {
+        let other = matched(variable, key, b"v");
+        assert_eq!(
+            text(&redaction.rule_text(&other, b"a=b&pwd=c")),
+            "a=b&pwd=[redacted]"
+        );
+    }
 }
 
 proptest! {
-    /// No secret survives a mask, and a text holding none comes back as it was. The secret's bytes are not in
-    /// `[redacted]`, so an occurrence in what is shown is one the mask missed.
-    #[test]
-    fn no_secret_survives_a_mask(
-        text in proptest::collection::vec(0_u8..6, 0..64),
-        secret in proptest::collection::vec(1_u8..4, 1..4),
-    ) {
-        let shown = mask(&text, &[&secret]);
-        let holds = |haystack: &[u8]| haystack.windows(secret.len()).any(|window| window == secret.as_slice());
-        prop_assert_eq!(holds(&text), matches!(shown, Cow::Owned(_)));
-        if !holds(&text) {
-            prop_assert_eq!(shown.as_ref(), text.as_slice());
-        }
-        prop_assert!(!holds(&shown));
-    }
-
     /// A text with no `=` is returned whole, whatever else it holds.
     #[test]
-    fn pairs_leave_a_text_without_an_equals_sign_whole(given in "[a-zA-Z0-9/?&;_ -]{0,32}") {
-        prop_assert!(matches!(redaction().pairs(given.as_bytes()), Cow::Borrowed(same) if same == given.as_bytes()));
+    fn a_text_without_an_equals_sign_is_returned_whole(given in "[a-zA-Z0-9/?&;_ %+-]{0,32}") {
+        let redaction = redaction();
+        prop_assert!(matches!(redaction.uri(given.as_bytes()), Cow::Borrowed(same) if same == given.as_bytes()));
+        prop_assert!(matches!(redaction.derived(given.as_bytes()), Cow::Borrowed(same) if same == given.as_bytes()));
     }
 
-    /// No value of a hidden argument survives `pairs`.
+    /// No value of a hidden argument survives, and what comes before it is kept.
     #[test]
-    fn no_hidden_value_survives_pairs(prefix in "[a-z/?&=;]{0,12}", value in "[A-Za-z0-9]{1,12}") {
+    fn no_hidden_value_survives(prefix in "[a-z/?&;]{0,12}", value in "[A-Za-z0-9]{1,12}") {
         let given = format!("{prefix}&password={value}&x=1");
-        let shown = text(&redaction().pairs(given.as_bytes()));
-        prop_assert!(shown.contains("password=[redacted]&x=1"), "{}", shown);
+        let redaction = redaction();
+        prop_assert_eq!(text(&redaction.uri(given.as_bytes())), format!("{prefix}&password=[redacted]&x=1"));
+        prop_assert_eq!(text(&redaction.derived(given.as_bytes())), format!("{prefix}&password=[redacted]"));
+    }
+
+    /// No hidden value survives however the text is cut up by delimiters, and the pass never panics.
+    #[test]
+    fn a_marker_after_a_hidden_name_never_survives(
+        prefix in "[a-z=&?; %+]{0,12}",
+        separator in "[&?; ]{0,2}",
+    ) {
+        let given = format!("{prefix}{separator}password=MARKER{separator}tail");
+        let redaction = redaction();
+        prop_assert!(!text(&redaction.derived(given.as_bytes())).contains("MARKER"));
     }
 }

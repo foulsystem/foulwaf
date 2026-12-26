@@ -84,101 +84,141 @@ impl Redaction {
         Cow::Owned(shown)
     }
 
-    /// Whether a match is the value of an argument redaction hides.
+    /// Whether a match is the value of an argument redaction hides: an argument's, or one `MATCHED_VARS` reads, which
+    /// it keys as `MATCHED_VAR_NAME` does (`ARGS:name`).
     pub(crate) fn hides_match(&self, found: &MatchedValue) -> bool {
-        ARGUMENTS.contains(&found.variable)
-            && found.key.as_deref().is_some_and(|key| self.hides_arg(key))
+        let Some(key) = found.key.as_deref() else {
+            return false;
+        };
+        if ARGUMENTS.contains(&found.variable) {
+            return self.hides_arg(key);
+        }
+        found.variable == "MATCHED_VARS"
+            && key
+                .iter()
+                .position(|byte| *byte == b':')
+                .is_some_and(|colon| {
+                    let (collection, name) = (&key[..colon], &key[colon + 1..]);
+                    ARGUMENTS
+                        .iter()
+                        .any(|argument| argument.as_bytes().eq_ignore_ascii_case(collection))
+                        && self.hides_arg(name)
+                })
     }
 
     /// A matched value as the record shows it: hidden when it is a hidden argument's; whole when it is a header's or
-    /// a cookie's, since a rule matched it; else with the hidden arguments it holds hidden, as a URI is.
+    /// a cookie's, since a rule matched it; else with the hidden arguments it holds hidden, as `derived` hides them.
     pub(crate) fn match_value<'a>(&self, found: &'a MatchedValue) -> Cow<'a, [u8]> {
         if self.hides_match(found) {
             Cow::Borrowed(REDACTED)
         } else if matches!(found.variable, "REQUEST_HEADERS" | "REQUEST_COOKIES") {
             Cow::Borrowed(&found.value)
         } else {
-            self.pairs(&found.value)
+            self.derived(&found.value)
         }
     }
 
-    /// `msg` or `logdata` as the record shows it: each of `secrets` hidden, then each hidden argument it holds as
-    /// `name=value`.
-    pub(crate) fn text<'a>(&self, text: &'a [u8], secrets: &[&[u8]]) -> Cow<'a, [u8]> {
-        match mask(text, secrets) {
-            Cow::Borrowed(text) => self.pairs(text),
-            Cow::Owned(masked) => Cow::Owned(self.pairs(&masked).into_owned()),
+    /// `msg` or `logdata` of a rule as the record shows it: hidden whole when one of the rule's matches is a hidden
+    /// argument's, since the rule copies what it matched into them; else as `derived` shows it (D219).
+    pub(crate) fn rule_text<'a>(&self, rule: &MatchedRule, text: &'a [u8]) -> Cow<'a, [u8]> {
+        if !text.is_empty() && rule.matches.iter().any(|found| self.hides_match(found)) {
+            Cow::Borrowed(REDACTED)
+        } else {
+            self.derived(text)
         }
     }
 
-    /// `text` with the value of each `name=value` pair whose name hides it hidden. A pair ends at `&`, `?`, `;` or
-    /// white space, so a URI, a body and a message built from either are read alike.
-    pub(crate) fn pairs<'a>(&self, text: &'a [u8]) -> Cow<'a, [u8]> {
-        // A pair is hidden only when it holds a `=` (`hidden` below returns early without one), and a pair is a part
-        // of `text`: no `=` in `text`, nothing to hide.
-        if !text.contains(&b'=') {
-            return Cow::Borrowed(text);
+    /// The URI as the record shows it: the value of each hidden argument hidden, up to the next `&`, the one byte
+    /// that ends an argument in a query, whatever the value holds (the engine keeps `;`, `?` and `=` in it).
+    pub(crate) fn uri<'a>(&self, uri: &'a [u8]) -> Cow<'a, [u8]> {
+        self.hide(uri, false)
+    }
+
+    /// A text a rule built or read, as the record shows it: the value of each hidden argument hidden to the end of
+    /// the text. A transformation may have decoded the value (`%20`, `%26`, `+`), so no byte of it ends the value.
+    fn derived<'a>(&self, text: &'a [u8]) -> Cow<'a, [u8]> {
+        self.hide(text, true)
+    }
+
+    /// Whether an argument's name hides its value as the engine reads the name: raw, or percent-decoded with `+`
+    /// as a space.
+    fn hides_name(&self, name: &[u8]) -> bool {
+        self.hides_arg(name)
+            || (name.iter().any(|byte| matches!(byte, b'%' | b'+'))
+                && self.hides_arg(&decode(name)))
+    }
+
+    /// `text` with the value of each `name=value` whose name hides it hidden, in one pass over the text. A name
+    /// starts after the last `&`, `?`, `;`, `=` or white space before its `=`; the value ends at the next `&` or,
+    /// with `to_end`, at the end of the text.
+    fn hide<'a>(&self, text: &'a [u8], to_end: bool) -> Cow<'a, [u8]> {
+        let is_delimiter =
+            |byte: u8| matches!(byte, b'&' | b'?' | b';' | b'=') || byte.is_ascii_whitespace();
+        let mut shown: Option<Vec<u8>> = None;
+        // The first byte of `text` not yet copied to `shown`, and the first not yet read.
+        let (mut copied, mut at) = (0, 0);
+        while let Some(offset) = text[at..].iter().position(|byte| *byte == b'=') {
+            let equals = at + offset;
+            let start = text[..equals]
+                .iter()
+                .rposition(|byte| is_delimiter(*byte))
+                .map_or(0, |delimiter| delimiter + 1);
+            at = equals + 1;
+            if !self.hides_name(&text[start..equals]) {
+                continue;
+            }
+            let end = if to_end {
+                text.len()
+            } else {
+                text[at..]
+                    .iter()
+                    .position(|byte| *byte == b'&')
+                    .map_or(text.len(), |ampersand| at + ampersand)
+            };
+            if at < end && text[at..end] != *REDACTED {
+                let shown = shown.get_or_insert_with(|| Vec::with_capacity(text.len()));
+                shown.extend_from_slice(&text[copied..at]);
+                shown.extend_from_slice(REDACTED);
+                copied = end;
+            }
+            at = end;
         }
-        let is_end = |byte: &u8| matches!(byte, b'&' | b'?' | b';') || byte.is_ascii_whitespace();
-        let hidden = |pair: &[u8]| {
-            let body = &pair[..pair.len() - usize::from(pair.last().is_some_and(is_end))];
-            let equals = body.iter().position(|byte| *byte == b'=')?;
-            let value = &body[equals + 1..];
-            (self.hides_arg(&body[..equals]) && !value.is_empty() && value != REDACTED)
-                .then_some((equals + 1, body.len()))
-        };
-        if !text
-            .split_inclusive(is_end)
-            .any(|pair| hidden(pair).is_some())
-        {
-            return Cow::Borrowed(text);
-        }
-        let mut shown = Vec::with_capacity(text.len());
-        for pair in text.split_inclusive(is_end) {
-            match hidden(pair) {
-                Some((start, end)) => {
-                    shown.extend_from_slice(&pair[..start]);
-                    shown.extend_from_slice(REDACTED);
-                    shown.extend_from_slice(&pair[end..]);
-                }
-                None => shown.extend_from_slice(pair),
+        match shown {
+            None => Cow::Borrowed(text),
+            Some(mut shown) => {
+                shown.extend_from_slice(&text[copied..]);
+                Cow::Owned(shown)
             }
         }
-        Cow::Owned(shown)
     }
 }
 
-/// `text` with each occurrence of each of `secrets` hidden, the longest first where two start at the same byte.
-fn mask<'a>(text: &'a [u8], secrets: &[&[u8]]) -> Cow<'a, [u8]> {
-    // An empty secret is never looked for (the filter below): with only those, nothing is found.
-    if secrets.iter().all(|secret| secret.is_empty()) {
-        return Cow::Borrowed(text);
-    }
-    let mut secrets: Vec<&[u8]> = secrets
-        .iter()
-        .copied()
-        .filter(|secret| !secret.is_empty())
-        .collect();
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    let found = |at: usize| secrets.iter().find(|secret| text[at..].starts_with(secret));
-    if !(0..text.len()).any(|at| found(at).is_some()) {
-        return Cow::Borrowed(text);
-    }
-    let mut shown = Vec::with_capacity(text.len());
-    // The first byte past the secret last hidden; a loop over the bytes, so that it ends whatever the skip.
-    let mut next = 0;
-    for (at, byte) in text.iter().enumerate() {
-        if at < next {
-            continue;
-        }
-        if let Some(secret) = found(at) {
-            shown.extend_from_slice(REDACTED);
-            next = at + secret.len();
-        } else {
-            shown.push(*byte);
+/// `name` percent-decoded, `+` as a space; a `%` not followed by two hexadecimal digits stays as it is.
+fn decode(name: &[u8]) -> Vec<u8> {
+    let hex = |at: usize| {
+        name.get(at)
+            .and_then(|byte| char::from(*byte).to_digit(16))
+            .and_then(|digit| u8::try_from(digit).ok())
+    };
+    let mut decoded = Vec::with_capacity(name.len());
+    let mut at = 0;
+    while let Some(byte) = name.get(at) {
+        match (*byte, hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                decoded.push((high << 4) | low);
+                at += 3;
+            }
+            (b'+', ..) => {
+                decoded.push(b' ');
+                at += 1;
+            }
+            _ => {
+                decoded.push(*byte);
+                at += 1;
+            }
         }
     }
-    Cow::Owned(shown)
+    decoded
 }
 
 /// The headers and cookies the rules of a transaction matched, by name.

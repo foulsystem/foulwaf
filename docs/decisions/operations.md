@@ -263,7 +263,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** the check and the read are two system calls, so a file swapped between them is read as it then is. Closing that window needs an open that does not block, with `O_NONBLOCK`, a constant of `libc`, which the runtime does not depend on.
 - **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.
 
-## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205)
+## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219)
 
 - **Decision:** the audit log writes D89's record at D79's levels, with these choices where the two leave one open or cannot be built yet.
   - **Record:** `v` (1), `ts`, `sha256`, `id`, `application`, `request` (`client` and `server`, each `address` and `port`; `method`, `uri`, `proto`; `headers` at `verbose`, a list of `[name, value]` in order; `body_len`; `body_truncated`), `verdict` (`action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout`, `rules`, each `id`, `severity`, `msg`, `data`, `tags` and, at `verbose`, `matches`), `queue_us`, `eval_us`. A field with nothing to say is left out, never `null`.
@@ -438,7 +438,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a protobuf scrape with the rule metrics encodes several hundred more series per CRS application, as the text one prints them.
 - **Revisit when:** the exporter can render series it does not record, or the rule metrics go through the `metrics` facade.
 
-## D205: A request allocates little around the engine: metric handles per application, a pre-sized audit line, early exits in redaction (amends D112, D151, D160)
+## D205: A request allocates little around the engine: metric handles per application, a pre-sized audit line, early exits in redaction (amends D112, D151, D160; amended by D219)
 
 - **Decision:**
   - **Handles:** each loaded application owns a `Meters` (`crates/runtime/src/telemetry.rs`), reached through `LoadedApplication` and `Selected`. It holds the handles of the metrics every request records, registered when first recorded, as the macros did: `foulwaf_requests_total`, `queue_wait_seconds`, `inbound_anomaly_score`, `evaluation_duration_seconds` by phase, `transactions_total` by mode, outcome and `suspicious`, and `handle_spoe_duration_seconds` by result. A request no longer builds a `Key`, hashes it and looks it up in the recorder for each of them. `rule_matches_total` (a label per rule), the failures, the timeouts and the audit counters stay lookups: they are rare, or their labels are not fixed. Names, labels and values are the same.
@@ -487,3 +487,40 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - **The drain (D106)** grows from 350 to 500 ms by default, and to 700 ms in the profile (150 + 300 + 250).
   - **Remaining failures:** on a busy host an evaluation past 300 ms still answers 2005, and a wait past the queue timeout 2002.
 - **Revisit when:** a deployment at level 4 shows 2002 or 2005 at these values, or HAProxy's `timeout processing` is made per application.
+
+## D219: The audit record hides the rest of a hidden argument and cuts its texts: a rule that matched one writes no `msg` or `data`, a value ends at `&` in the URI, `msg` and `data` end at 280 bytes (amends D151, D205)
+
+- **Decision:** `crates/runtime/src/audit/redact.rs` and `record.rs`.
+  - **A rule that matched a hidden value writes `[redacted]` as its `msg` and `data`** (when they are not empty). A match is hidden when it is the value of `ARGS`, `ARGS_GET` or `ARGS_POST` whose key holds a part of `audit_redact_args` (D151), or when `MATCHED_VARS` read it (its key is `ARGS:name`, the collection in any case). D151's `mask`, which hid the matched value wherever it stood in `msg` and `data`, is gone with the secrets that fed it: a rule copies into `logdata` what it captured (`%{TX.0}`, a run of special characters, `%{MATCHED_VAR}` after a transformation), and none of that is the matched value. A rule that matched no hidden value shows `msg` and `data` as before, minus the hidden arguments they hold as `name=value`.
+  - **One pass, not a search:** `Redaction::hide` reads a text once, left to right, and at each `=` takes as the name what follows the last `&`, `?`, `;`, `=` or white space before it. The name hides its value when it holds a listed part, raw or percent-decoded with `+` as a space (`p%61ssword`, `my+password`: the engine decodes a name that way). It replaces `pairs` and `mask`, adds no dependency, and its time is linear in the text. The value ends at the next `&` in the URI (`uri`): the one byte that ends an argument in a query, since the engine keeps `;`, `?` and `=` in a value. In every other text (`derived`: a value of `matches`, `msg` and `data` of a rule that matched no hidden value) it ends with the text, since a transformation may have decoded a space, a `&` or a `;` into it (`%20`, `%26`, `+`, `t:urlDecodeUni`) and nothing tells what follows from the value.
+  - **Cut:** a rule's `msg` and `data` end at 280 bytes, as Coraza v3.9.0's `maxSizeLogMessage` (`internal/corazarules/rule_match.go:192`, applied to `msg` and `data` in its text logs at `:211-218`, `:233-240` and `:304-306`), and a value of `matches` at 1,024. Coraza keeps a matched value whole in `MatchedDatas` and cuts it at 280 only in its text log (`:243-248`); the record is our structured log, so its bound is a size we chose, not Coraza's number. The cut is made after the hiding, by `Bytes::bounded`, back to the start of a character when it falls inside one, so a text that was a JSON string stays one; a text within its bound is written whole. The engine still keeps `msg` and `logdata` whole (`crates/engine/src/eval/mod.rs:347-359`): a cut there would change the public `MatchedRule` for a copy of at most the value's length per rule, and the record is the only reader of `log_data` (the runtime reads `msg` only for `is_empty`, the conformance runner neither): a renderer that cuts at 280 itself, as pull request #139's, needs the text whole.
+  - **Tests (D28):** `crates/runtime/tests/redaction_gaps.rs` (the URI with `;`, `?`, a decoded space or `&`, and a percent-encoded name; a body argument a rule captured), `crates/runtime/tests/crs.rs` (`a_long_matched_argument_does_not_make_a_long_record`: a 100 KB form and a 4 KB one write records within 16 bytes of each other, no `msg` or `data` over 280 bytes, no value of `matches` over 1,024), `audit/record/tests.rs` (`a_long_hidden_value_costs_time_in_proportion_to_its_size`, `msg_data_and_matches_are_cut_where_the_record_writes_them`), `audit/redact/tests.rs` (the URI, a derived text, a rule's texts, three properties).
+- **Because:** a fuzzing review of the record found credentials D151 meant to hide, and a cost D205 had left. Each case is a test that failed on `main`:
+  - what a rule captured of a hidden value was written in `data` whole, since `mask` looked for the matched value and a capture is a part of it, or of its transformed form;
+  - a `;` or a `?` ended the value in the URI though the engine keeps it, and a decoded space or `&` ended it in a rule's text;
+  - a name with a percent-encoded letter was not read as the name the engine reads;
+  - `mask` tried each secret at each byte of the text, in time of the product of the sizes, which the evaluation deadline cannot cut since the record is built after its last check;
+  - a rule copies the matched value into `data` whole, so a 14 KB request wrote 101 KB at paranoia level 1.
+
+  Hiding the whole text of a rule that matched a hidden value is the smallest rule no case escapes: it needs no search, so nothing to make linear, and the value is hidden whatever form the rule copied it in.
+- **Cost:**
+  - A rule that matched a hidden argument loses its `msg` and `data` (CRS's `msg` names the attack, `data` the matched data), and keeps its `id`, `severity` and `tags`, which name it too: an attack in a password field is still logged, as its rule.
+  - A text a rule built has everything after a hidden argument hidden, an unrelated `name=value` after it included: a value of `matches` that reads `password=a&user=bob` shows `password=[redacted]`. The URI keeps what follows a `&`.
+  - A `msg` or `data` over 280 bytes, and a value of `matches` over 1,024, are cut: the record no longer holds a whole payload.
+  - **Left, as D151 records:** a value a rule read through another variable (`TX`, as rule 942134's copy) is hidden only as a `name=value` pair. The fix does not close it: the rule's matches name `TX`, not the argument.
+  - The number of rules and of `matches` is not bounded: at `verbose` a 12 KB form of `%01` padding, which 25 rules match, still writes 192 KB at paranoia level 4 (1.17 MB before).
+- **Measured:** release build, CRS, the probes of the review (`audit_cost.rs` and `record_size.rs` of `test/fuzz-mutate`), the same machine; before from the review's output.
+
+  | probe | before | after |
+  |---|---|---|
+  | a form with a 256 KB `password`, `audit: relevant`, paranoia level 1 | 9.883 s (a `comment` of the same size: 89 ms) | 356 ms (`comment`: 608 ms, noise of the machine) |
+  | one rule, 256 KB `password` | 2.345 s | 3.3 ms |
+  | one rule, 64 KB `password` | 147 ms | 1.2 ms |
+  | record of a 14 KB form, paranoia level 1 | 101,457 B | 4,752 B |
+  | the same, paranoia level 4 | 260,368 B | 11,710 B |
+  | the same, paranoia level 4, `verbose` | 599,253 B | 37,926 B |
+  | record of a 1 MB form, paranoia level 4 | 18,008,376 B | 11,716 B |
+
+  The record of a form no longer grows with its body: 4,752 B at 4 KB, 14 KB and 100 KB, 4,759 B at 1 MB, at paranoia level 1.
+- **Out of scope:** the 16 matches Coraza keeps in its log (`maxExtraRuleDetails`, `:195`); the engine's copy of `msg` and `logdata`; a header's value (D89 keeps a matched one whole); the values of an XML body.
+- **Revisit when:** a deployment needs the `msg` of a rule that matched a hidden argument, a `verbose` record with many matches is too large, or the engine stops copying `logdata` whole.

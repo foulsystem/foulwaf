@@ -556,3 +556,65 @@ fn a_slow_clean_request_is_logged_at_relevant() {
         .sum();
     assert!(sum >= 1000 - 3, "{record}");
 }
+
+/// D219: a long matched argument is cut where the record writes it, a rule's `msg` and `data` at 280 bytes as Coraza
+/// cuts them and a value of `matches` at 1,024, so the record of a request does not grow with the request.
+#[test]
+fn a_long_matched_argument_does_not_make_a_long_record() {
+    let sink = Sink::default();
+    let runtime = start(
+        "audit: verbose\n",
+        "SecRuleEngine DetectionOnly\n",
+        Some(sink.clone()),
+    );
+    for (id, pad) in [("short", 4_000), ("long", 100_000)] {
+        let mut body =
+            b"q=%3Cscript%3Ealert(1)%3C/script%3E%27%20or%201=1--%20;cat%20/etc/passwd".to_vec();
+        body.resize(body.len() + pad, b'a');
+        let mut form = request(id, "/comment");
+        form.method = b"POST".to_vec();
+        form.headers.extend([
+            (
+                b"Content-Type".to_vec(),
+                b"application/x-www-form-urlencoded".to_vec(),
+            ),
+            (
+                b"Content-Length".to_vec(),
+                body.len().to_string().into_bytes(),
+            ),
+        ]);
+        form.body = body;
+        runtime
+            .submit(form)
+            .recv_timeout(WAIT)
+            .expect("a reply comes")
+            .expect("the request is evaluated");
+    }
+    drop(runtime);
+    let text = sink.text();
+    let lines: Vec<&str> = text.lines().collect();
+    let [short, long] = lines[..] else {
+        panic!("two records: {text}");
+    };
+    for line in [short, long] {
+        let record: serde_json::Value = serde_json::from_str(line).expect("one JSON line");
+        assert_eq!(schema::errors(&record), Vec::<String>::new(), "{record}");
+        let rules = record["verdict"]["rules"].as_array().expect("a list");
+        assert!(rules.len() > 3, "{record}");
+        let length = |value: &serde_json::Value| value.as_str().expect("UTF-8 text").len();
+        for rule in rules {
+            assert!(length(&rule["msg"]) <= 280, "{rule}");
+            assert!(length(&rule["data"]) <= 280, "{rule}");
+            for found in rule["matches"].as_array().expect("verbose") {
+                assert!(length(&found["value"]) <= 1024, "{found}");
+            }
+        }
+    }
+    // Only the digits of `body_len` differ.
+    assert!(
+        long.len() <= short.len() + 16,
+        "{} and {} bytes",
+        short.len(),
+        long.len()
+    );
+}

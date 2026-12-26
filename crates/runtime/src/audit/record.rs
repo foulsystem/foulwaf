@@ -17,6 +17,11 @@ use crate::request::{Evaluation, Failure, Request, Summary};
 /// `v`: it changes when a field changes meaning or goes; a new optional field keeps it (D151).
 const VERSION: u8 = 1;
 
+/// Where a rule's `msg` and `data` are cut, as Coraza cuts them in its log lines (`maxSizeLogMessage`, v3.9.0:
+/// `internal/corazarules/rule_match.go:192`), and where a value of `matches` is (D219).
+const MSG_LIMIT: usize = 280;
+const MATCH_LIMIT: usize = 1024;
+
 /// The room a line starts with: a line of a simple request fits, a longer one grows the buffer once or twice, where
 /// `serde_json::to_vec` starts at 128 bytes and grows it three times for a line of that size.
 const LINE: usize = 1024;
@@ -94,7 +99,7 @@ pub(crate) fn record(
             },
             server: Peer::from(request.server),
             method: Bytes::from(&request.method),
-            uri: Bytes(redaction.pairs(&request.uri)),
+            uri: Bytes(redaction.uri(&request.uri)),
             proto: Bytes::from(&request.proto),
             headers: verbose.then(|| {
                 request
@@ -252,27 +257,21 @@ struct RulePart<'a> {
 }
 
 impl<'a> RulePart<'a> {
-    /// The rule as `verbose` writes it when `verbose`, else without its matches. A value redaction hides from the
-    /// matches is hidden from `msg` and `data` too, where `logdata` copies it (D151).
+    /// The rule as `verbose` writes it when `verbose`, else without its matches. A rule that matched a value
+    /// redaction hides has its `msg` and `data` hidden (D151, D219), and each is cut at `MSG_LIMIT` (D219).
     fn of(rule: &'a MatchedRule, redaction: &Redaction, verbose: bool) -> Self {
-        let secrets: Vec<&[u8]> = rule
-            .matches
-            .iter()
-            .filter(|found| redaction.hides_match(found) && !found.value.is_empty())
-            .map(|found| found.value.as_slice())
-            .collect();
         Self {
             id: rule.id,
             severity: rule.severity.map(severity_name),
-            msg: Bytes(redaction.text(&rule.msg, &secrets)),
-            data: Bytes(redaction.text(&rule.log_data, &secrets)),
+            msg: Bytes::bounded(redaction.rule_text(rule, &rule.msg), MSG_LIMIT),
+            data: Bytes::bounded(redaction.rule_text(rule, &rule.log_data), MSG_LIMIT),
             tags: &rule.tags,
             matches: verbose.then(|| {
                 rule.matches
                     .iter()
                     .map(|found| MatchPart {
                         variable: Bytes(Cow::Owned(variable_name(found))),
-                        value: Bytes(redaction.match_value(found)),
+                        value: Bytes::bounded(redaction.match_value(found), MATCH_LIMIT),
                     })
                     .collect()
             }),
@@ -298,6 +297,27 @@ fn variable_name(found: &MatchedValue) -> Vec<u8> {
 
 /// A byte string as D88 writes it: a JSON string when it is UTF-8, else `{"base64": "…"}`, so no byte is lost.
 pub(super) struct Bytes<'a>(pub(super) Cow<'a, [u8]>);
+
+impl<'a> Bytes<'a> {
+    /// At most `limit` bytes of `bytes`, cut back to the start of a character where the bytes are UTF-8, so that a
+    /// text that was a JSON string stays one (D219).
+    pub(super) fn bounded(bytes: Cow<'a, [u8]>, limit: usize) -> Self {
+        if bytes.len() <= limit {
+            return Self(bytes);
+        }
+        let mut end = limit;
+        while end > 0 && bytes.get(end).is_some_and(|byte| byte & 0xC0 == 0x80) {
+            end -= 1;
+        }
+        Self(match bytes {
+            Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[..end]),
+            Cow::Owned(mut bytes) => {
+                bytes.truncate(end);
+                Cow::Owned(bytes)
+            }
+        })
+    }
+}
 
 impl<'a> From<&'a Vec<u8>> for Bytes<'a> {
     fn from(bytes: &'a Vec<u8>) -> Self {
