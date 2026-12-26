@@ -215,6 +215,50 @@ fn a_derived_text_hides_what_follows_a_hidden_argument() {
     }
 }
 
+/// D219: a name is what the engine reads, from the last `&` or `=` (the `?` that starts a query in a URI) to the
+/// `=`: the delimiter is not in it, so a part that holds one hides nothing, and a `+` in it is a space.
+#[test]
+fn a_name_does_not_hold_the_delimiter_before_it() {
+    let on = |part: &str| Redaction::new(&[], &[part.to_owned()]);
+    for (part, uri, shown) in [
+        ("&pass", "/l?a=1&password=x", "/l?a=1&password=x"),
+        ("=pass", "/l?a=b=password=x", "/l?a=b=password=x"),
+        ("?pass", "/l?password=x", "/l?password=x"),
+        ("my pass", "/p?my+pass=x", "/p?my+pass=[redacted]"),
+        ("my pass", "/p?my%20pass=x", "/p?my%20pass=[redacted]"),
+        (
+            "pass",
+            "/p?a=1&password=x&b=2",
+            "/p?a=1&password=[redacted]&b=2",
+        ),
+    ] {
+        assert_eq!(text(&on(part).uri(uri.as_bytes())), shown, "{part}: {uri}");
+    }
+}
+
+/// D219: `MATCHED_VARS` keys a match `Collection:name`: the name is what follows the first `:`, the collection one of
+/// the three arguments', whatever the case.
+#[test]
+fn a_matched_vars_key_is_read_as_a_collection_and_a_name() {
+    let on = |part: &str| Redaction::new(&[], &[part.to_owned()]);
+    let found = |key: &[u8]| MatchedValue {
+        variable: "MATCHED_VARS",
+        key: Some(key.to_vec()),
+        value: b"v".to_vec(),
+    };
+    // The colon is not in the name.
+    assert!(!on(":a").hides_match(&found(b"ARGS:a")));
+    assert!(!on("S:a").hides_match(&found(b"ARGS:a")));
+    assert!(on("a").hides_match(&found(b"ARGS:a")));
+    assert!(on(":a").hides_match(&found(b"ARGS::a")));
+    // The collection is exact, the case aside.
+    assert!(!on("password").hides_match(&found(b"ARGSX:password")));
+    assert!(!on("password").hides_match(&found(b"ARG:password")));
+    assert!(!on("password").hides_match(&found(b"password")));
+    assert!(on("password").hides_match(&found(b"args:password")));
+    assert!(on("password").hides_match(&found(b"ARGS_GET:password")));
+}
+
 /// D219: a rule that matched a hidden argument's value writes no `msg` or `data` of its own, since it copies what it
 /// captured there; a rule that matched none shows them, minus the hidden arguments they hold.
 #[test]
