@@ -90,6 +90,17 @@ pub(crate) struct Target {
     pub(crate) exceptions: Box<[Selector]>,
 }
 
+impl Target {
+    /// The key of the selector when it has one and it is not empty: what names a count (`&ARGS:id` is `ARGS:id`'s
+    /// count, kept under `id`, `coraza v3.9.0:internal/corazawaf/transaction.go:633-636`).
+    pub(crate) fn selector_key(&self) -> Option<&[u8]> {
+        match &self.selector {
+            Some(Selector::Key(key)) if !key.is_empty() => Some(key.as_bytes()),
+            _ => None,
+        }
+    }
+}
+
 /// The part of a collection a target selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Selector {

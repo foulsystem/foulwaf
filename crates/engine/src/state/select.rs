@@ -444,10 +444,7 @@ impl<'a> Collections<'a> {
             }),
         }
         if target.count {
-            let key = match &target.selector {
-                Some(Selector::Key(key)) => key.as_bytes(),
-                Some(Selector::Regex(_)) | None => b"",
-            };
+            let key = target.selector_key().unwrap_or_default();
             let count = super::tx::decimal(out.len());
             out.clear();
             out.push(Selected {
