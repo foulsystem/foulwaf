@@ -168,6 +168,12 @@ fn the_uri_hides_the_values_of_hidden_arguments() {
         ("/l?token?=Q", "/l?token?=[redacted]"),
         ("/l?pass x=S&y=1", "/l?pass x=[redacted]&y=1"),
         ("/l?a=b&x=pass y=z", "/l?a=b&x=pass y=[redacted]"),
+        // A hidden value is read whole: a name inside it hides nothing more, and the `&` after it still starts one.
+        ("/p?password=xpwd=Z&y=1", "/p?password=[redacted]&y=1"),
+        (
+            "/p?password=a=b=c=d=e&pwd=Z&y=1",
+            "/p?password=[redacted]&pwd=[redacted]&y=1",
+        ),
         // The path ends at the first `?`: a name does not start before it.
         ("/password?=x", "/password?=x"),
         ("/p?password=", "/p?password="),
