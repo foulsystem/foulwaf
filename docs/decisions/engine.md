@@ -110,7 +110,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** the user asked for small, simple and fast, and "easiest, simplest, most efficient" over WASM.
 - **Revisit when:** a dependency would replace more of our code than it adds review burden, or a proxy-wasm integration is requested.
 
-## D35: A truncated body is inspected as far as it goes (amended by D92, D100)
+## D35: A truncated body is inspected as far as it goes (amended by D92, D100, D224)
 
 - **Decision:** the engine's request carries a truncation flag (D29), with the size the client sent (D92), set when the integration knows the body was cut; over SPOE, by the rule of D100 (D18). With the flag set:
   - the engine sets `INBOUND_DATA_ERROR=1`, as Coraza does when the body reaches `SecRequestBodyLimit` with `ProcessPartial` (`internal/corazawaf/transaction.go:992-1012`);
