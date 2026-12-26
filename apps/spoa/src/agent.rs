@@ -6,6 +6,7 @@
 //! aborted.
 
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -110,23 +111,26 @@ where
     S: Submit + Send + 'static,
 {
     /// One turn of the loop: it joins the tasks that have ended, then waits for the next accept, the end of a
-    /// task or the shutdown. Returns `false` once the shutdown is cancelled.
+    /// task or the shutdown. Breaks once the shutdown is cancelled.
+    ///
+    /// It returns a `ControlFlow` and not a `bool`: cargo-mutants replaces a `bool` with `true`, a loop that never
+    /// stops and never yields, which hangs the test runtime instead of failing a test (D218).
     ///
     /// The join of the ended tasks comes first and does not wait: a `JoinSet` keeps the entry of a task, its result
     /// with it, until the task is joined, and a `biased` `select!` never polls `join_next` while an accept is
     /// ready, so a flood of connections that open and close at once would grow the set without bound (D223).
-    async fn turn(&mut self, listener: &TcpListener) -> bool {
+    async fn turn(&mut self, listener: &TcpListener) -> ControlFlow<()> {
         while let Some(ended) = self.connections.try_join_next() {
             log_ended(ended);
         }
         tokio::select! {
             // Once it is cancelled, no connection is accepted.
             biased;
-            () = self.shutdown.cancelled() => return false,
+            () = self.shutdown.cancelled() => return ControlFlow::Break(()),
             stream = accept(listener) => self.admit(stream),
             Some(ended) = self.connections.join_next() => log_ended(ended),
         }
-        true
+        ControlFlow::Continue(())
     }
 
     /// Serves `stream` in a task of its own, or closes it if `max_connections` are open (D223).
@@ -191,7 +195,7 @@ pub async fn run<S>(
         connections: JoinSet::new(),
         number: 0,
     };
-    while accepting.turn(&listener).await {}
+    while accepting.turn(&listener).await.is_continue() {}
     drop(listener);
     let cut = drain(&mut accepting.connections, budget).await;
     if cut > 0 {
