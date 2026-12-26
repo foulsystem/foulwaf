@@ -44,18 +44,18 @@ const DEFAULT_MAX_CONNECTIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5
 /// what a process may open is a typo.
 const MAX_CONNECTIONS_LIMIT: usize = 65_535;
 
-/// The default `handshake_timeout` (D223): HAProxy sends HAPROXY-HELLO as soon as it is connected, and the reference
-/// `timeout connect` is 5s (D108), the ops port's header timeout too.
-const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The default `handshake_timeout` (D223): HAProxy sends HAPROXY-HELLO as soon as it is connected, and the request
+/// that waits for the connection fails at the reference `timeout processing`, 500ms (D206): four times that.
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The bounds of `handshake_timeout` (D223): under the lower, a slow network refuses a real HAProxy; over the upper, a
 /// stalled handshake holds its memory and its descriptor for a minute.
 const HANDSHAKE_TIMEOUT_RANGE: RangeInclusive<Duration> =
     Duration::from_millis(100)..=Duration::from_secs(60);
 
-/// The default `idle_timeout` (D223): ten times the 30s `timeout server` of the reference config, the idle timeout of a
-/// pooled SPOP connection in HAProxy (`src/mux_spop.c:646`), which closes first and leaves this to dead peers.
-const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// The default `idle_timeout` (D223): four times the 30s `timeout server` of the reference config, the idle timeout of
+/// a pooled SPOP connection in HAProxy (`src/mux_spop.c:646`), which closes first and leaves this to dead peers.
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// The bounds of `idle_timeout` (D223): under the lower, a quiet connection costs a reconnect at every pause; over the
 /// upper, a dead peer holds its place for a day.
@@ -439,11 +439,11 @@ pub struct Config {
     /// `max_connections`: the SPOP connections the agent holds open at once; one over it is closed at its accept
     /// (D223); default 512. The runtime does not read it: the app does, as `bind`.
     pub max_connections: NonZeroUsize,
-    /// `handshake_timeout`: how long a connection may take to send HAPROXY-HELLO (D223); default 5s. The runtime
+    /// `handshake_timeout`: how long a connection may take to send HAPROXY-HELLO (D223); default 2s. The runtime
     /// does not read it: the app does, as `bind`.
     pub handshake_timeout: Duration,
     /// `idle_timeout`: how long a connection past its handshake may go with no frame and nothing in flight (D223);
-    /// default 5m. The runtime does not read it: the app does, as `bind`.
+    /// default 2m. The runtime does not read it: the app does, as `bind`.
     pub idle_timeout: Duration,
     /// `queue_timeout`: how long a job may wait in the queue (D40); default `DEFAULT_QUEUE_TIMEOUT` (D85).
     pub queue_timeout: Duration,
@@ -1159,8 +1159,8 @@ mod tests {
         assert_eq!(config.max_in_flight.get(), 20);
         assert_eq!(config.queue_timeout, DEFAULT_QUEUE_TIMEOUT);
         assert_eq!(config.max_connections.get(), 512);
-        assert_eq!(config.handshake_timeout, Duration::from_secs(5));
-        assert_eq!(config.idle_timeout, Duration::from_secs(300));
+        assert_eq!(config.handshake_timeout, Duration::from_secs(2));
+        assert_eq!(config.idle_timeout, Duration::from_mins(2));
         assert!(config.workers.get() >= 1);
         assert_eq!(config.applications, Vec::new());
         assert_eq!(config.audit_log, None);
