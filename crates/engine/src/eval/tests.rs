@@ -994,6 +994,24 @@ SecRule TX:u "@streq z" "id:9116,phase:1,log"
     );
 }
 
+/// `setvar:tx.x=` stores an empty value, written out or expanded from a macro, not one of the numbers `TX` borrows
+/// (`stored`).
+#[test]
+fn setvar_of_an_empty_value_stores_it_empty() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule REQUEST_METHOD "@rx ." "id:1,phase:1,pass,nolog,setvar:tx.x=,setvar:'tx.y=%{tx.unset}'"
+SecRule TX:x "@rx ^$" "id:2,phase:1,pass,msg:'x is empty'"
+SecRule TX:y "@rx ^$" "id:3,phase:1,pass,msg:'y is empty'"
+SecRule &TX:x "@eq 1" "id:4,phase:1,pass,msg:'x is set'"
+SecRule &TX:y "@eq 1" "id:5,phase:1,pass,msg:'y is set'"
+"#,
+        "/",
+    );
+    assert_eq!(ids(&verdict), [2, 3, 4, 5]);
+}
+
 /// A key that expands to nothing sets nothing (`:115-120`: logged and skipped); no entry with an empty key appears.
 #[test]
 fn setvar_with_a_key_that_expands_to_nothing_does_nothing() {
@@ -1415,6 +1433,46 @@ SecRule ARGS:a "@rx ^ab$" "id:4,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:re
 SecRule ARGS:a "@rx ^(AB|aB|%41b )$" "id:5,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:removeNulls,t:lowercase,multiMatch"
 "#;
     assert_eq!(ids(&run(rules, "/?a=%2541B")), [1, 2, 3, 4]);
+}
+
+/// `rule.go:898-915`: a step that changes nothing is not a value to try. `ab` is lowercase and has no escape, so the
+/// chain makes no other value, and the rule runs its actions once, for one match.
+#[test]
+fn multi_match_does_not_try_the_value_a_step_left_alone() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule ARGS:a "@rx ^ab$" "id:1,phase:1,pass,log,t:lowercase,t:urlDecodeUni,t:lowercase,multiMatch,setvar:tx.n=+1"
+SecRule TX:n "@eq 1" "id:2,phase:1,pass,log"
+"#,
+        "/?a=ab",
+    );
+    assert_eq!(ids(&verdict), [1, 2]);
+    assert_eq!(
+        matches(&verdict, 0),
+        [("ARGS", Some("a".to_owned()), "ab".to_owned())]
+    );
+}
+
+/// `rule.go:898-915`: a step that changes the value and a later one that restores it each make a value to try, so a
+/// value that comes back is tried again, and a rule it matches runs its actions again. `base64Decode` makes `0` the
+/// empty value, and `length` of that is `0` again: the original matches twice, the empty value once.
+#[test]
+fn multi_match_tries_a_value_a_later_step_restores() {
+    let verdict = run(
+        r#"
+SecRuleEngine On
+SecRule ARGS:a "@rx ^0$" "id:1,phase:1,pass,log,t:base64Decode,t:length,multiMatch,setvar:tx.zero=+1"
+SecRule ARGS:a "@rx ^$" "id:2,phase:1,pass,log,t:base64Decode,t:length,multiMatch,setvar:tx.empty=+1"
+SecRule TX:zero "@eq 2" "id:3,phase:1,pass,log"
+SecRule TX:empty "@eq 1" "id:4,phase:1,pass,log"
+"#,
+        "/?a=0",
+    );
+    assert_eq!(ids(&verdict), [1, 2, 3, 4]);
+    let value = |text: &str| ("ARGS", Some("a".to_owned()), text.to_owned());
+    assert_eq!(matches(&verdict, 0), [value("0"), value("0")]);
+    assert_eq!(matches(&verdict, 1), [value("")]);
 }
 
 /// `ctl:ruleRemoveByTag` reaches a chain through the tags of its starter, the only link that has any

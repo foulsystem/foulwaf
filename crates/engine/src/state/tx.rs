@@ -178,6 +178,17 @@ mod tests {
         assert_eq!(&*decimal(1234), b"1234");
     }
 
+    /// The text of a number up to 10 is borrowed, any other copied: an empty text and the start of a number are not
+    /// one.
+    #[test]
+    fn stored_borrows_only_the_text_of_a_small_number() {
+        assert!(matches!(stored(b"7"), Cow::Borrowed(b"7")));
+        assert!(matches!(stored(b"10"), Cow::Borrowed(b"10")));
+        for text in [&b""[..], b"11", b"1x", b"01"] {
+            assert!(matches!(stored(text), Cow::Owned(ref bytes) if bytes == text));
+        }
+    }
+
     #[test]
     fn starts_from_the_snapshot_without_captures() {
         let snap = snapshot(&[("blocking_paranoia_level", "2"), ("5", "from setup")]);
