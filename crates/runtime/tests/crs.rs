@@ -557,8 +557,8 @@ fn a_slow_clean_request_is_logged_at_relevant() {
     assert!(sum >= 1000 - 3, "{record}");
 }
 
-/// D219: a long matched argument is cut where the record writes it, a rule's `msg` and `data` at 280 bytes as Coraza
-/// cuts them and a value of `matches` at 1,024, so the record of a request does not grow with the request.
+/// D219: a long matched argument is cut where the record writes it, a rule's `msg` and `data` at 280 bytes and a
+/// value of `matches` at 1,024, so the record of a request does not grow with the request.
 #[test]
 fn a_long_matched_argument_does_not_make_a_long_record() {
     let sink = Sink::default();
@@ -616,5 +616,87 @@ fn a_long_matched_argument_does_not_make_a_long_record() {
         "{} and {} bytes",
         short.len(),
         long.len()
+    );
+}
+
+/// D151, D219: what a second audit found shown of a password at `verbose` under CRS at paranoia level 2. Chained rules
+/// (932240, 942440 and 942200) read `MATCHED_VARS`, whose key is `ARGS:password`, and wrote the whole value;
+/// 942200's `data` held a `%{TX.0}` capture of it; and the `t:urlDecodeUni` copy of the URI showed what follows a
+/// decoded space. Each secret is a word no rule or label of the record holds.
+#[test]
+fn what_a_second_audit_found_of_a_hidden_password_stays_hidden() {
+    let sink = Sink::default();
+    let runtime = start(
+        "audit: verbose\n",
+        "SecRuleEngine DetectionOnly\n\
+         SecAction \"id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=2,\
+         setvar:tx.detection_paranoia_level=2\"\n",
+        Some(sink.clone()),
+    );
+    let form = |id: &str, body: &str| {
+        let mut form = request(id, "/login");
+        form.method = b"POST".to_vec();
+        form.headers.extend([
+            (
+                b"Content-Type".to_vec(),
+                b"application/x-www-form-urlencoded".to_vec(),
+            ),
+            (
+                b"Content-Length".to_vec(),
+                body.len().to_string().into_bytes(),
+            ),
+        ]);
+        form.body = body.as_bytes().to_vec();
+        form
+    };
+    let submit = |request| {
+        runtime
+            .submit(request)
+            .recv_timeout(WAIT)
+            .expect("a reply comes")
+            .expect("the request is evaluated");
+    };
+    submit(form(
+        "chained",
+        "password=MyS3cretHead%27%20OR%20%271%27%3D%271%27%20--%20MyS3cretTail",
+    ));
+    submit(form(
+        "capture",
+        "password=%27%20SELECT%20TailSecret%20FROM%20users%20--%20MyS3cretTail%27",
+    ));
+    submit(request(
+        "decoded-space",
+        "/login?password=Head%20TailSecret&x=../../../etc/passwd",
+    ));
+    drop(runtime);
+    let text = sink.text();
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON line"))
+        .collect();
+    assert_eq!(records.len(), 3, "{text}");
+    for record in &records {
+        let text = record.to_string();
+        for (index, secret) in ["MyS3cretHead", "MyS3cretTail", "TailSecret"]
+            .into_iter()
+            .enumerate()
+        {
+            // The message names the case and the word by position, not the record: a failing run is read in `sink`.
+            assert!(
+                !text.contains(secret),
+                "the record of {} shows secret {index}",
+                record["id"]
+            );
+        }
+    }
+    // The case reaches the rules the audit named: a record without them proves nothing.
+    let ids = logged_rule_ids(&records[0]);
+    assert!(
+        [932_240, 942_440].iter().all(|id| ids.contains(id)),
+        "{ids:?}"
+    );
+    assert!(
+        logged_rule_ids(&records[1]).contains(&942_200),
+        "{records:?}"
     );
 }
