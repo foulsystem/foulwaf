@@ -18,7 +18,7 @@ pub struct Request {
     /// `default_application` (D30).
     pub application: Option<String>,
     /// The integration's request id (HAProxy's `unique-id` over SPOE), written to the audit line and held by
-    /// `UNIQUE_ID` (D228): one per request, never empty, or the CRS cannot sample.
+    /// `UNIQUE_ID` (D228). The CRS samples on it: requests that share one, or have an empty one, are sampled alike.
     pub id: String,
     /// The client's address.
     pub connection: Connection,
