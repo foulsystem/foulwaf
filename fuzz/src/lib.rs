@@ -74,7 +74,8 @@ targets!(
     spoa_notify,
     spoa_codec,
     spoa_accept,
-    ops_rules_query
+    ops_rules_query,
+    ip_match
 );
 
 /// Answers every include with the same small file, so that includes load and chain without the input growing.
@@ -153,6 +154,76 @@ pub fn ops_rules_query(data: &[u8]) {
     drop(foulwaf_spoa::ops::rules::Query::parse(
         &String::from_utf8_lossy(data),
     ));
+}
+
+/// The bytes up to the first NUL are an `@ipMatch` operand, the rest is a value it is matched against (D226). The
+/// operand goes into a rule's quoted argument, so the bytes that would end the argument or the line (`"`, `\`, CR,
+/// LF) become commas, which the list skips; the value is percent-encoded into a query argument that decodes to it.
+/// The list loads or fails with an error, the value matches or does not, and never a panic (D10). When the list
+/// loads, `@ipMatch` and `!@ipMatch` split every value between them, which is the one thing `!` must keep.
+///
+/// The seeds (`seeds/ip_match/`, `*.bin`) are `<operand> NUL <value>`: the grammar of Coraza's `ip_match.go`
+/// (blocks, bare addresses, host bits, IPv4-mapped forms, zones, ports, leading zeros, empty items, a macro) and
+/// values near the edges of the blocks and ones that are no address.
+///
+/// # Panics
+///
+/// When the two rules do not split a value: that is the finding.
+pub fn ip_match(data: &[u8]) {
+    let (operand, value) = match data.iter().position(|byte| *byte == 0) {
+        Some(at) => (
+            data.get(..at).unwrap_or_default(),
+            data.get(at + 1..).unwrap_or_default(),
+        ),
+        None => (data, &[][..]),
+    };
+    let operand: String = String::from_utf8_lossy(operand)
+        .chars()
+        .map(|c| {
+            if matches!(c, '"' | '\\' | '\r' | '\n') {
+                ','
+            } else {
+                c
+            }
+        })
+        .collect();
+    let rules = format!(
+        "SecRule ARGS_GET:x \"@ipMatch {operand}\" \"id:1,phase:1,pass,log\"\n\
+         SecRule ARGS_GET:x \"!@ipMatch {operand}\" \"id:2,phase:1,pass,log\"\n"
+    );
+    let source = Source {
+        name: "fuzz.conf",
+        text: rules.as_bytes(),
+    };
+    let Ok(program) = Program::compile(&[source], &Canned) else {
+        return;
+    };
+    let mut uri = b"/?x=".to_vec();
+    for byte in value {
+        uri.extend_from_slice(format!("%{byte:02X}").as_bytes());
+    }
+    let mut transaction = program.transaction(
+        Connection {
+            client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        },
+        None,
+    );
+    transaction.request_line(b"GET", &uri, b"HTTP/1.1");
+    drop(transaction.process_request_headers());
+    let Ok(verdict) = transaction.process_logging() else {
+        return;
+    };
+    let hits = |id: u32| {
+        verdict
+            .matched_rules
+            .iter()
+            .filter(|rule| rule.id == id)
+            .count()
+    };
+    // An empty value is no argument value at all: neither rule runs.
+    if !value.is_empty() {
+        assert_eq!(hits(1) + hits(2), 1, "operand {operand:?} on {value:?}");
+    }
 }
 
 /// Arbitrary bytes as a frame from HAProxy, through the agent's codec and, when it is a NOTIFY, the agent's reading of

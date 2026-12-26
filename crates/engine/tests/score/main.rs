@@ -448,6 +448,55 @@ fn values_read_as_characters_score_as_coraza_scores_them() {
     }
 }
 
+/// The suffix of the `User-Agent` that rule 905110 reads.
+const DUMMY: &[u8] = b" (internal dummy connection)";
+
+/// D226: 905110 (`REQUEST-905-COMMON-EXCEPTIONS.conf`) removes every CRS rule for Apache's internal dummy connection
+/// from `127.0.0.1`, the client of both sides here, and `@ipMatch` is what lets it. The request carries an attack
+/// in `User-Agent`; with the dummy-connection suffix, the exact request line `GET / HTTP/1.1` or `OPTIONS * HTTP/1.1`
+/// and the loopback client, Coraza scores nothing, and in each of the three requests that fail one condition it scores.
+/// (905100 needs the request line `GET /` with no protocol, which the oracle never sends: the test cannot reach it.)
+#[test]
+fn the_loopback_exception_scores_as_coraza_scores_it() {
+    if !ready() {
+        return;
+    }
+    let attack = b"<script>alert(1)</script>";
+    let request = |method: &[u8], uri: &[u8], suffix: &[u8]| Request {
+        method: method.to_vec(),
+        uri: uri.to_vec(),
+        headers: vec![
+            (b"Host".to_vec(), b"localhost".to_vec()),
+            (b"User-Agent".to_vec(), [attack.as_slice(), suffix].concat()),
+        ],
+        body: Vec::new(),
+    };
+    let removed = [
+        request(b"GET", b"/", DUMMY),
+        request(b"OPTIONS", b"*", DUMMY),
+    ];
+    let kept = [
+        request(b"GET", b"/", b""),
+        request(b"GET", b"/index", DUMMY),
+        request(b"POST", b"/", DUMMY),
+    ];
+    for (request, is_removed) in removed
+        .iter()
+        .map(|r| (r, true))
+        .chain(kept.iter().map(|r| (r, false)))
+    {
+        let theirs = theirs(request)
+            .expect("the oracle answers")
+            .expect("the oracle compares the request");
+        assert_eq!(
+            theirs.matched.is_empty(),
+            is_removed,
+            "Coraza on {request:?}: {theirs:?}"
+        );
+        assert_eq!(ours(request), theirs, "{request:?}");
+    }
+}
+
 /// The matrix: payloads, mutations and placements, a sample of them; and how many (payload, mutation) pairs were
 /// dropped because the mutation left the value as it was (the identity is kept).
 fn matrix(payloads: &[Payload], sample: u64) -> (Vec<(Case, Request)>, usize) {
