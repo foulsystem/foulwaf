@@ -71,7 +71,7 @@ applications:
 
       # The body guard (D224): deny a request whose body is larger than what HAProxy sent the agent, which is at most
       # `tune.bufsize - tune.maxrewrite` (about 15 KB) of headers and body together, and which a client can shrink to
-      # about 600 bytes with its headers, to put an attack where nobody looks. Under `SecRuleEngine DetectionOnly` the
+      # nothing with its headers, to put an attack where nobody looks. Under `SecRuleEngine DetectionOnly` the
       # rule logs and the request passes. Keep it in every application, with CRS too: its own rules never see what the
       # agent was not sent. It costs large uploads: they are refused until HAProxy's `tune.bufsize` is raised to hold
       # them (`haproxy/haproxy.cfg`), up to the agent's 1 MiB frame, or the guard is opted out of, with the next line
