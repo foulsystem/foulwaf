@@ -79,6 +79,57 @@ fn crs_denies_attacks_and_passes_normal_requests() {
     }
 }
 
+/// D228: `UNIQUE_ID` is the request's id, the one the audit record is written under.
+#[test]
+fn unique_id_is_the_id_of_the_audit_record() {
+    let sink = Sink::default();
+    let runtime = start(
+        "",
+        "SecRule UNIQUE_ID \"@rx .\" \"id:1000,phase:1,pass,log,msg:'unique id %{UNIQUE_ID}'\"",
+        Some(sink.clone()),
+    );
+    assert!(answer(&runtime, "7-1-10", SQLI).denial.is_some());
+    drop(runtime);
+
+    let text = sink.text();
+    let record: serde_json::Value = serde_json::from_str(text.trim_end()).expect("one JSON line");
+    assert_eq!(record["id"], "7-1-10");
+    let rules = record["verdict"]["rules"]
+        .as_array()
+        .expect("rules is a list");
+    let said: Vec<&serde_json::Value> = rules
+        .iter()
+        .filter(|rule| rule["id"] == 1000)
+        .map(|rule| &rule["msg"])
+        .collect();
+    assert_eq!(said, ["unique id 7-1-10"], "{record}");
+}
+
+/// D228: the CRS samples on the request's id. Rule 901410 keeps the first two decimal digits of the id's SHA-1 in hex,
+/// and 901450 removes the CRS from a request whose number is not under `tx.sampling_percentage`. The numbers of
+/// `7-1-0` to `7-1-11` are 74, 70, 94, 89, 34, 84, 47, 61, 30, 77, 15 and 20 (`printf 7-1-0 | shasum`): at 50, five
+/// of the twelve are inspected, and the same attack passes in the seven others.
+#[test]
+fn a_sampling_percentage_inspects_the_requests_whose_id_draws_under_it() {
+    let directives = "Include @coraza.conf-recommended\n\
+        Include @crs-setup.conf.example\n\
+        SecRuleEngine On\n\
+        SecAction \"id:900400,phase:1,pass,nolog,setvar:tx.sampling_percentage=50\"\n\
+        Include @owasp_crs/*.conf\n";
+    let text = config_text("", directives);
+    let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
+        .expect("the config is valid");
+    let runtime = Runtime::start(file).expect("the CRS compiles");
+    let denied: Vec<u32> = (0..12)
+        .filter(|frame| {
+            answer(&runtime, &format!("7-1-{frame}"), SQLI)
+                .denial
+                .is_some()
+        })
+        .collect();
+    assert_eq!(denied, [4, 6, 8, 10, 11]);
+}
+
 #[test]
 fn concurrent_evaluation_gives_the_same_answers_as_a_sequential_one() {
     const THREADS: usize = 8;

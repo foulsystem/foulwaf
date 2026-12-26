@@ -885,6 +885,24 @@ fn log_filter_traces_one_request_by_its_id() {
     }
 }
 
+/// D228: `UNIQUE_ID` is the request's id. HAProxy sends none here, so it is the agent's `connection-stream-frame`
+/// (D100): of the three requests of the first connection, the rule denies the second.
+#[test]
+fn unique_id_is_the_id_of_the_request() {
+    let rule = r#"SecRule UNIQUE_ID "@streq 1-2-1" "id:3,phase:1,deny,status:403""#;
+    let mut agent = Agent::start("", rule);
+    let mut haproxy = agent.connect();
+    assert_eq!(var(&haproxy.request(), "action"), None);
+    let denied = haproxy.request();
+    assert_eq!(var(&denied, "action"), Some(&text("deny")));
+    assert_eq!(var(&denied, "ruleid"), Some(&Value::Int(3)));
+    assert_eq!(var(&haproxy.request(), "action"), None);
+
+    agent.signal("TERM");
+    haproxy.goodbye();
+    assert_eq!(agent.exited().code(), Some(0), "{}", agent.stderr());
+}
+
 #[test]
 fn a_second_stop_signal_during_the_drain_exits_1_at_once() {
     let mut agent = Agent::start("log_level: info\n", DENY);
