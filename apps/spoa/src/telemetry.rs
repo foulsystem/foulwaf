@@ -70,6 +70,12 @@ pub(crate) fn refused() {
     counter!("foulwaf_spoe_connections_refused_total").increment(1);
 }
 
+/// Counts a connection closed after `idle_timeout` with nothing to carry (D223), in
+/// `foulwaf_spoe_connections_idle_closed_total`.
+pub(crate) fn idle_closed() {
+    counter!("foulwaf_spoe_connections_idle_closed_total").increment(1);
+}
+
 /// The connections open and the NOTIFYs in flight, for the gauges.
 #[derive(Debug, Default)]
 pub struct Load {
@@ -137,6 +143,10 @@ pub fn describe() {
     describe_counter!(
         "foulwaf_spoe_connections_refused_total",
         "HAProxy connections closed at their accept, the agent holding `max_connections`."
+    );
+    describe_counter!(
+        "foulwaf_spoe_connections_idle_closed_total",
+        "HAProxy connections the agent closed after `idle_timeout`, with no frame and nothing in flight."
     );
     describe_gauge!(
         "foulwaf_spoe_in_flight",

@@ -53,6 +53,15 @@ const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT_RANGE: RangeInclusive<Duration> =
     Duration::from_millis(100)..=Duration::from_secs(60);
 
+/// The default `idle_timeout` (D223): ten times the 30s `timeout server` of the reference config, the idle timeout of a
+/// pooled SPOP connection in HAProxy (`src/mux_spop.c:646`), which closes first and leaves this to dead peers.
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The bounds of `idle_timeout` (D223): under the lower, a quiet connection costs a reconnect at every pause; over the
+/// upper, a dead peer holds its place for a day.
+const IDLE_TIMEOUT_RANGE: RangeInclusive<Duration> =
+    Duration::from_secs(1)..=Duration::from_hours(24);
+
 /// Why a config file could not be turned into a [`Config`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -433,6 +442,9 @@ pub struct Config {
     /// `handshake_timeout`: how long a connection may take to send HAPROXY-HELLO (D223); default 5s. The runtime
     /// does not read it: the app does, as `bind`.
     pub handshake_timeout: Duration,
+    /// `idle_timeout`: how long a connection past its handshake may go with no frame and nothing in flight (D223);
+    /// default 5m. The runtime does not read it: the app does, as `bind`.
+    pub idle_timeout: Duration,
     /// `queue_timeout`: how long a job may wait in the queue (D40); default `DEFAULT_QUEUE_TIMEOUT` (D85).
     pub queue_timeout: Duration,
     /// `audit_log`: where the audit lines go (D13); unset, there is no audit log.
@@ -619,6 +631,7 @@ struct RawConfig {
     max_in_flight: Option<NonZeroUsize>,
     max_connections: Option<NonZeroUsize>,
     handshake_timeout: Option<Interval>,
+    idle_timeout: Option<Interval>,
     queue_timeout: Option<Interval>,
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
@@ -977,6 +990,12 @@ impl Config {
                 .map_or(DEFAULT_HANDSHAKE_TIMEOUT, |interval| interval.0),
             &HANDSHAKE_TIMEOUT_RANGE,
         )?;
+        let idle_timeout = within(
+            "idle_timeout",
+            raw.idle_timeout
+                .map_or(DEFAULT_IDLE_TIMEOUT, |interval| interval.0),
+            &IDLE_TIMEOUT_RANGE,
+        )?;
         let (metrics_bind, rule_profiling) = raw
             .metrics
             .map_or((None, RuleProfiling::default()), |metrics| {
@@ -997,6 +1016,7 @@ impl Config {
             max_in_flight,
             max_connections,
             handshake_timeout,
+            idle_timeout,
             queue_timeout: raw
                 .queue_timeout
                 .map_or(DEFAULT_QUEUE_TIMEOUT, |interval| interval.0),
@@ -1140,6 +1160,7 @@ mod tests {
         assert_eq!(config.queue_timeout, DEFAULT_QUEUE_TIMEOUT);
         assert_eq!(config.max_connections.get(), 512);
         assert_eq!(config.handshake_timeout, Duration::from_secs(5));
+        assert_eq!(config.idle_timeout, Duration::from_secs(300));
         assert!(config.workers.get() >= 1);
         assert_eq!(config.applications, Vec::new());
         assert_eq!(config.audit_log, None);
@@ -1229,6 +1250,7 @@ mod tests {
              max_in_flight: 5\n\
              max_connections: 9\n\
              handshake_timeout: 750ms\n\
+             idle_timeout: 90s\n\
              queue_timeout: 1s\n\
              audit_log: /var/log/foulwaf/audit.jsonl\n\
              metrics:\n\x20 bind: 127.0.0.1:9100\n\
@@ -1240,6 +1262,7 @@ mod tests {
         assert_eq!(config.max_in_flight.get(), 5);
         assert_eq!(config.max_connections.get(), 9);
         assert_eq!(config.handshake_timeout, Duration::from_millis(750));
+        assert_eq!(config.idle_timeout, Duration::from_secs(90));
         assert_eq!(config.queue_timeout, Duration::from_secs(1));
         assert_eq!(
             config.audit_log,
@@ -1567,6 +1590,17 @@ mod tests {
         );
         for edge in ["100ms", "60s"] {
             parse(&format!("bind: 127.0.0.1:1\nhandshake_timeout: {edge}\n"))
+                .expect("the bounds themselves are allowed");
+        }
+        assert!(
+            message("bind: 127.0.0.1:1\nidle_timeout: 999ms\n")
+                .contains("`idle_timeout` 999ms is not between 1s and 86400s")
+        );
+        assert!(
+            message("bind: 127.0.0.1:1\nidle_timeout: 25h\n").contains("90000s is not between")
+        );
+        for edge in ["1s", "24h"] {
+            parse(&format!("bind: 127.0.0.1:1\nidle_timeout: {edge}\n"))
                 .expect("the bounds themselves are allowed");
         }
         assert!(message("bind: 127.0.0.1:1\nlog_level: loud\n").contains("loud"));
@@ -1929,6 +1963,10 @@ mod properties {
         (100..=60_000_u64).prop_map(|ms| (format!("{ms}ms"), Duration::from_millis(ms)))
     }
 
+    fn idle_timeout() -> impl Strategy<Value = (String, Duration)> {
+        (1..=86_400_u64).prop_map(|s| (format!("{s}s"), Duration::from_secs(s)))
+    }
+
     fn address() -> impl Strategy<Value = SocketAddr> {
         (any::<IpAddr>(), any::<u16>()).prop_map(SocketAddr::from)
     }
@@ -2044,6 +2082,7 @@ mod properties {
             max_in_flight in 1..65_536_usize,
             max_connections in 1..=MAX_CONNECTIONS_LIMIT,
             handshake_timeout in handshake_timeout(),
+            idle_timeout in idle_timeout(),
             queue_timeout in interval(),
             evaluation_timeout in prop::option::of(interval()),
             on_timeout in on_timeout(),
@@ -2111,6 +2150,7 @@ mod properties {
             line(format!("max_in_flight: {max_in_flight}"));
             line(format!("max_connections: {max_connections}"));
             line(format!("handshake_timeout: {}", handshake_timeout.0));
+            line(format!("idle_timeout: {}", idle_timeout.0));
             line(format!("queue_timeout: {}", queue_timeout.0));
             if let Some((interval, _)) = &evaluation_timeout {
                 line(format!("evaluation_timeout: {interval}"));
@@ -2169,6 +2209,7 @@ mod properties {
                 max_in_flight: NonZeroUsize::new(max_in_flight).expect("one or more"),
                 max_connections: NonZeroUsize::new(max_connections).expect("one or more"),
                 handshake_timeout: handshake_timeout.1,
+                idle_timeout: idle_timeout.1,
                 queue_timeout: queue_timeout.1,
                 audit_log: audit_log.map(|path| match path.as_str() {
                     "/dev/stdout" => AuditTarget::Stdout,

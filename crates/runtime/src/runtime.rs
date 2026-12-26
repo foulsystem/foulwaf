@@ -66,6 +66,7 @@ fn restart_required(started: &Config, new: &Config) -> Vec<&'static str> {
             "handshake_timeout",
             started.handshake_timeout != new.handshake_timeout,
         ),
+        ("idle_timeout", started.idle_timeout != new.idle_timeout),
         ("metrics.bind", started.metrics_bind != new.metrics_bind),
         (
             "metrics.rule_profile",
