@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use super::entries::{Ids, SharedName, grouped_order};
+use super::entries::{Ids, SharedName, grouped_order, same_bytes};
 use super::select::Text;
 use crate::MatchedValue;
 use crate::seclang::Variable;
@@ -155,7 +155,7 @@ impl<'a> MatchedVars<'a> {
     /// `MATCHED_VARS` as a rule lists it: grouped by name (D141), by [`grouped_order`]. O(n log n).
     pub(crate) fn grouped(&self) -> Vec<&Match<'a>> {
         let keys: Vec<_> = self.matches.iter().map(Match::folded).collect();
-        grouped_order(&keys)
+        grouped_order(&keys, |a, b| same_bytes(a, b))
             .into_iter()
             .filter_map(|at| self.matches.get(at))
             .collect()

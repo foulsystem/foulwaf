@@ -216,6 +216,11 @@ const DOCUMENTS: &[Document] = &[
     (FORM, b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n<script>alert(1)</script>\r\n--B--\r\n"),
     (FORM, b"--B\r\nContent-Disposition: form-data; name=\"<script>\"\r\n\r\n1\r\n--B--\r\n"),
     (FORM, b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1' OR '1'='1\r\n--B--\r\n"),
+    // A name that comes again after another, and in another case: the lists group by it, at its first arrival (D141, D143).
+    (FORM, b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n3\r\n--B--\r\n"),
+    (FORM, b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\nX-1: 1\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"B\"\r\nX-2: 2\r\nX-3: 3\r\n\r\n2\r\n--B\r\nContent-Disposition: form-data; name=\"A\"\r\n\r\n3\r\n--B\r\nContent-Disposition: form-data; name=\"b\"\r\nX-4: 4\r\n\r\n4\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n5\r\n--B--\r\n"),
+    (FORM, b"--B\r\nContent-Disposition: form-data; name=\"a\"; filename=\"1.txt\"\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"2.txt\"\r\n\r\n2\r\n--B\r\nContent-Disposition: form-data; name=\"a\"; filename=\"3.txt\"\r\n\r\n3\r\n--B\r\nContent-Disposition: form-data; name=\"F\"; filename=\"4.txt\"\r\n\r\n4\r\n--B--\r\n"),
+    (FORM, b"--B\r\nContent-Disposition: form-data; filename=\"1.txt\"\r\n\r\n1\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n2\r\n--B\r\nContent-Disposition: form-data; filename=\"3.txt\"\r\n\r\n3\r\n--B--\r\n"),
 ];
 
 /// Every document of [`DOCUMENTS`] with the head of its first part left long: a header past the 4096-byte window.

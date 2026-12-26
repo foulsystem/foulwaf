@@ -180,17 +180,47 @@ pub(crate) struct Entries<'a> {
     aliases: Vec<Entry<'a>>,
 }
 
+/// Whether two keys are the same bytes at the same address: then they are equal, and no byte of either is read to say
+/// so ([`grouped_order`], D143).
+pub(super) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && std::ptr::eq(a.as_ptr(), b.as_ptr())
+}
+
 /// The indices of `keys` in the order D141 lists values: the keys in the order of their first arrival, and under each
 /// its values in the order they came. Two stable sorts, O(n log n) however many values there are: the indices by key,
 /// which leaves each key's values in arrival order and its first arrival at the front of its run, then the runs by that
 /// first arrival.
-pub(super) fn grouped_order<K: Ord>(keys: &[K]) -> Vec<usize> {
+///
+/// `same` says that two keys are one key without comparing them (an equivalence that implies `==`: [`same_bytes`]). A
+/// block of consecutive entries under one such key, as the header lines of a part are under its form name (D143), is
+/// sorted as one entry, so that comparing keys, which costs their length, takes place between blocks and not between
+/// the entries of one. The number of key comparisons is then the same for a block of one entry and for a block of ten
+/// thousand.
+pub(super) fn grouped_order<K: Ord>(keys: &[K], same: impl Fn(&K, &K) -> bool) -> Vec<usize> {
     let key = |at: usize| keys.get(at);
-    let mut by_key: Vec<usize> = (0..keys.len()).collect();
+    let same = &same;
+    // The block of `start`: it, and the entries after it under the same key.
+    let block = move |start: usize| {
+        (start..keys.len()).take_while(move |&at| {
+            key(start)
+                .zip(key(at))
+                .is_some_and(|(first, this)| same(first, this))
+        })
+    };
+    let starts_block = |at: usize| {
+        at.checked_sub(1)
+            .and_then(key)
+            .zip(key(at))
+            .is_none_or(|(before, this)| !same(before, this))
+    };
+    let mut by_key: Vec<usize> = (0..keys.len()).filter(|&at| starts_block(at)).collect();
     by_key.sort_by(|&a, &b| key(a).cmp(&key(b)));
     let mut runs: Vec<&[usize]> = by_key.chunk_by(|&a, &b| key(a) == key(b)).collect();
     runs.sort_by_key(|run| run.first().copied());
-    runs.into_iter().flatten().copied().collect()
+    runs.into_iter()
+        .flatten()
+        .flat_map(|&start| block(start))
+        .collect()
 }
 
 impl<'a> Entries<'a> {
@@ -215,7 +245,7 @@ impl<'a> Entries<'a> {
     /// (D141), by [`grouped_order`].
     pub(super) fn group(&mut self) {
         let keys: Vec<&[u8]> = self.entries.iter().map(Entry::folded).collect();
-        let order = grouped_order(&keys);
+        let order = grouped_order(&keys, |a, b| same_bytes(a, b));
         let mut slots: Vec<Option<Entry<'a>>> = std::mem::take(&mut self.entries)
             .into_iter()
             .map(Some)
@@ -387,6 +417,163 @@ mod tests {
             }
             entries.group();
         });
+    }
+
+    /// A key that counts each comparison of its content, as [`grouped_order`] makes them: `content` is what `Ord` and
+    /// `Eq` read, `identity` what the test's `same` reads.
+    struct Counted<'c> {
+        content: u8,
+        identity: u32,
+        compared: &'c std::cell::Cell<usize>,
+    }
+
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.compared.set(self.compared.get() + 1);
+            self.content == other.content
+        }
+    }
+    impl Eq for Counted<'_> {}
+    impl PartialOrd for Counted<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Counted<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.compared.set(self.compared.get() + 1);
+            self.content.cmp(&other.content)
+        }
+    }
+
+    /// The order of `blocks`, a list of (content, identity, length) in arrival, and the comparisons it took.
+    fn order_of(blocks: &[(u8, u32, usize)]) -> (Vec<usize>, usize) {
+        let compared = std::cell::Cell::new(0);
+        let counter = &compared;
+        let keys: Vec<Counted<'_>> = blocks
+            .iter()
+            .flat_map(|&(content, identity, length)| {
+                std::iter::repeat_with(move || Counted {
+                    content,
+                    identity,
+                    compared: counter,
+                })
+                .take(length)
+            })
+            .collect();
+        let order = grouped_order(&keys, |a, b| a.identity == b.identity);
+        (order, compared.get())
+    }
+
+    /// D143: the entries of a part, up to 10000 header lines, point at one name, and comparing names costs their
+    /// length: they are sorted as one entry. A block of ten thousand takes no comparison at all.
+    #[test]
+    fn entries_under_one_key_by_identity_are_not_compared_with_each_other() {
+        let (order, compared) = order_of(&[(7, 1, 10_000)]);
+        assert_eq!(order, (0..10_000).collect::<Vec<_>>());
+        assert_eq!(compared, 0);
+    }
+
+    /// The comparisons are between blocks: as many for blocks of one entry as for blocks of a thousand.
+    #[test]
+    fn the_comparisons_do_not_grow_with_the_size_of_the_blocks() {
+        let blocks = |length: usize| -> Vec<(u8, u32, usize)> {
+            (0..40u32)
+                .map(|identity| (u8::try_from(identity % 5).unwrap_or(0), identity, length))
+                .collect()
+        };
+        let (_, alone) = order_of(&blocks(1));
+        let (order, long) = order_of(&blocks(1_000));
+        assert_eq!(alone, long);
+        assert!(alone > 0);
+        assert_eq!(order.len(), 40_000);
+    }
+
+    /// Keys that are equal and not the same go together all the same, at the first arrival of the key, and the blocks
+    /// keep their entries in order.
+    #[test]
+    fn blocks_of_equal_keys_are_joined_at_the_first_arrival() {
+        let (order, _) = order_of(&[(1, 10, 2), (2, 20, 1), (1, 30, 2), (1, 31, 1), (3, 40, 1)]);
+        assert_eq!(order, [0, 1, 3, 4, 5, 2, 6]);
+    }
+
+    /// A block is the entries next to one another: the same key twice with another between is two blocks.
+    #[test]
+    fn the_same_identity_apart_is_two_blocks_joined_by_content() {
+        let (order, _) = order_of(&[(1, 10, 2), (2, 20, 1), (1, 10, 1)]);
+        assert_eq!(order, [0, 1, 3, 2]);
+    }
+
+    #[test]
+    fn no_entries_have_no_order() {
+        assert_eq!(order_of(&[]), (vec![], 0));
+    }
+
+    #[test]
+    fn bytes_are_the_same_when_they_start_at_one_address_and_are_as_long() {
+        let bytes = b"abcd";
+        assert!(same_bytes(bytes, bytes));
+        assert!(same_bytes(&bytes[1..3], &bytes[1..3]));
+        assert!(!same_bytes(&bytes[..2], &bytes[..3]));
+        assert!(!same_bytes(&bytes[..2], &bytes[2..]));
+        let copy = vec![b'a', b'b', b'c', b'd'];
+        assert!(!same_bytes(bytes, &copy));
+    }
+
+    /// D143 through [`Entries::group`]: the lines of a part under its name, and the same name read twice in two parts,
+    /// as two names of equal bytes that are not one `Rc`.
+    #[test]
+    fn group_keeps_the_order_of_shared_names_by_first_arrival() {
+        let mut ids = Ids::default();
+        let mut entries = Entries::default();
+        let (a, upper, b, again) = (
+            Name::shared(b"a".to_vec()),
+            Name::shared(b"B".to_vec()),
+            Name::shared(b"b".to_vec()),
+            Name::shared(b"a".to_vec()),
+        );
+        for (name, value) in [
+            (&a, "1"),
+            (&a, "2"),
+            (&upper, "3"),
+            (&again, "4"),
+            (&b, "5"),
+            (&a, "6"),
+        ] {
+            entries.push_shared(&mut ids, name, Cow::Borrowed(value.as_bytes()));
+        }
+        entries.group();
+        let listed: Vec<_> = entries.iter().map(|e| &*e.value).collect();
+        assert_eq!(listed, [&b"1"[..], b"2", b"4", b"6", b"3", b"5"]);
+    }
+
+    /// What the counting tests cannot say, that [`Entries::group`] gives `grouped_order` the identity of the names: ten
+    /// thousand lines of one part under a name of 1 MiB took a third of a second to group, and take about a millisecond. The
+    /// margin is tenfold at the least, where that of [`assert_grows_in_proportion`] is threefold.
+    #[test]
+    fn grouping_does_not_read_a_name_shared_by_its_entries() {
+        let time = |name: Vec<u8>| {
+            let name = Name::shared(name);
+            (0..3)
+                .map(|_| {
+                    let mut ids = Ids::default();
+                    let mut entries = Entries::default();
+                    for _ in 0..10_000 {
+                        entries.push_shared(&mut ids, &name, Cow::Borrowed(b"v"));
+                    }
+                    let started = std::time::Instant::now();
+                    entries.group();
+                    started.elapsed()
+                })
+                .min()
+                .unwrap_or_default()
+        };
+        let short = time(b"a".to_vec());
+        let long = time(vec![b'a'; 256 * 1024]);
+        assert!(
+            long < short * 20 + std::time::Duration::from_millis(5),
+            "one byte took {short:?}, 1 MiB took {long:?}"
+        );
     }
 
     #[test]
