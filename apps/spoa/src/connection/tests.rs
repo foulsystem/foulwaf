@@ -1645,3 +1645,83 @@ async fn connection_counts_a_frame_and_its_ack_as_activity_for_its_idle_timeout(
     .await;
     result.expect("a goodbye is the protocol");
 }
+
+/// The agent's end of a stream whose second write, the first ACK, takes `delay`: a HAProxy slow to read.
+struct SlowSecondWrite {
+    inner: DuplexStream,
+    delay: Duration,
+    writes: u32,
+    pause: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl AsyncRead for SlowSecondWrite {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for SlowSecondWrite {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = &mut *self;
+        if this.writes == 1 {
+            let delay = this.delay;
+            let pause = this.pause.get_or_insert_with(|| Box::pin(sleep(delay)));
+            std::task::ready!(pause.as_mut().poll(cx));
+        }
+        let written = std::task::ready!(Pin::new(&mut this.inner).poll_write(cx, buf));
+        this.writes += 1;
+        Poll::Ready(written)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// A frame that came with the one before it is in the buffer when the idle bound ends during that one's ACK: it is
+/// activity, and is answered, not dropped by a goodbye. The `select!` picks at random between the frame and the
+/// bound, so the same connection runs many times: one that drops the frame fails a round, with a chance of 2^-32
+/// of passing them all.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn connection_answers_a_frame_it_has_read_when_the_idle_bound_ends() {
+    for _ in 0..32 {
+        let (agent, io) = tokio::io::duplex(1 << 20);
+        let agent = SlowSecondWrite {
+            inner: agent,
+            delay: IDLE + Duration::from_secs(1),
+            writes: 0,
+            pause: None,
+        };
+        let (sent, _requests) = unbounded_channel();
+        let runtime = Fake(sent);
+        let load = Arc::new(Load::default());
+        let shutdown = CancellationToken::new();
+        let (result, ()) = within(async {
+            tokio::join!(
+                serve(agent, 7, &runtime, &load, idle_bounds(), &shutdown, BUDGET),
+                async {
+                    let mut peer = Peer { io };
+                    peer.handshake().await;
+                    peer.send(&[ignored(2), ignored(3)].concat()).await;
+                    assert_eq!(peer.ack().await.stream_id, 2);
+                    assert_eq!(peer.ack().await.stream_id, 3);
+                    peer.refused(0).await;
+                }
+            )
+        })
+        .await;
+        result.expect("a goodbye is the protocol");
+    }
+}
