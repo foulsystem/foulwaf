@@ -458,9 +458,11 @@ SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n";
 const XML_RULES: &str = "SecAction \"id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=XML\"\n\
 SecRule XML:/*|XML://@* \"@rx .\" \"id:3,phase:2,pass,log,t:urlDecodeUni\"\n";
 
-/// What the `multipart` target adds: a rule that reads what the processor fills and [`BODY_RULES`] does not. The
-/// `Content-Type` alone selects the processor (D57).
-const MULTIPART_RULES: &str = "SecRule FILES|FILES_NAMES|FILES_COMBINED_SIZE|MULTIPART_PART_HEADERS|MULTIPART_STRICT_ERROR \"@rx .\" \"id:3,phase:2,pass,log,t:urlDecodeUni\"\n";
+/// What the `multipart` target adds: a rule that reads what the processor fills and [`BODY_RULES`] does not, and the
+/// limits that a body of a few bytes reaches, so that the caps of D225 (6 parts, 96 header lines) are fuzzed as much as
+/// the rest. The `Content-Type` alone selects the processor (D57).
+const MULTIPART_RULES: &str = "SecArgumentsLimit 4\nSecUploadFileLimit 2\n\
+SecRule FILES|FILES_NAMES|FILES_COMBINED_SIZE|MULTIPART_PART_HEADERS|MULTIPART_STRICT_ERROR \"@rx .\" \"id:3,phase:2,pass,log,t:urlDecodeUni\"\n";
 
 /// What the `request_line` target runs: a rule that reads every variable the request line and the query string fill,
 /// so that each value the parser makes is looked at once.
@@ -514,7 +516,7 @@ pub fn xml(data: &[u8]) {
 ///
 /// The seeds (`seeds/multipart/`) are one document per shape the reader has a branch for: fields and files, line ends,
 /// folded and malformed part headers, RFC 2231 names, quoted-printable parts, boundary look-alikes, a header past the
-/// reader's window and a thousand parts, each with its cuts.
+/// reader's window and a thousand parts, each with its cuts; and bodies at and past each cap of D225.
 pub fn multipart(data: &[u8]) {
     request_body(
         &MULTIPART_PROGRAM,
