@@ -5,6 +5,11 @@
 # Where HAProxy connects: TCP, `host:port` (a Unix socket is refused at start, D14).
 bind: 127.0.0.1:9000
 
+# How long a connection may take to send HAPROXY-HELLO, from its accept (default 5s, between 100ms and 60s, D223).
+# HAProxy sends it as soon as it is connected; a connection past the bound gets AGENT-DISCONNECT 2 and is closed
+# (`foulwaf_spoe_disconnects_total{side="agent",status="2"}`). Changing it needs a restart.
+handshake_timeout: 5s
+
 log_level: info
 # `tracing-subscriber` directives that take the place of `log_level`, applied by a reload (D170): one module, or one
 # request by its id, down to the spans of its phases. `tracing-subscriber` 0.3.24 also keeps every id that the given

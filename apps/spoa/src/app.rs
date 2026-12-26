@@ -13,6 +13,7 @@ use foulwaf_runtime::{
     ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, RuleCosts, RuleProfiling, Runtime,
 };
 use foulwaf_spoa::agent;
+use foulwaf_spoa::connection;
 use foulwaf_spoa::exposition::RuleMetrics;
 use foulwaf_spoa::ops::rules::Rules;
 use foulwaf_spoa::ops::{Exposition, Limits, Ops};
@@ -343,7 +344,11 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
     let [mut hangup, mut terminate, mut interrupt] = signals()?;
     let ready = Arc::new(AtomicBool::new(false));
     let config = file.config();
-    let (max_in_flight, metrics_bind) = (config.max_in_flight, config.metrics_bind);
+    let metrics_bind = config.metrics_bind;
+    let limits = connection::Limits {
+        max_in_flight: config.max_in_flight,
+        handshake_timeout: config.handshake_timeout,
+    };
     let (rule_profiling, rule_costs) = (config.rule_profiling, LateCosts::default());
     let budget = agent::drain_budget(config);
     let load = Arc::new(Load::default());
@@ -376,7 +381,7 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
         listener,
         Arc::clone(&runtime),
         load,
-        max_in_flight,
+        limits,
         budget,
         shutdown.clone(),
     ));
