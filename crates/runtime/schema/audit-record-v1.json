@@ -123,8 +123,8 @@
       "properties": {
         "id": { "$ref": "#/$defs/u32" },
         "severity": { "enum": ["EMERGENCY", "ALERT", "CRITICAL", "ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"] },
-        "msg": { "$ref": "#/$defs/bytes" },
-        "data": { "$ref": "#/$defs/bytes" },
+        "msg": { "description": "At most 280 bytes (D219); [redacted] when it has a macro and the rule matched a hidden argument.", "$ref": "#/$defs/bytes" },
+        "data": { "description": "At most 280 bytes (D219); [redacted] when the rule matched a hidden argument.", "$ref": "#/$defs/bytes" },
         "tags": { "type": "array", "items": { "type": "string" } },
         "matches": {
           "description": "At verbose only: what the rule matched (D150).",
@@ -139,7 +139,7 @@
       "type": "object",
       "properties": {
         "variable": { "description": "VARIABLE or VARIABLE:key.", "$ref": "#/$defs/bytes" },
-        "value": { "description": "After the rule's transformations, redacted as audit_redact_args says.", "$ref": "#/$defs/bytes" }
+        "value": { "description": "After the rule's transformations, redacted as audit_redact_args says (D219); at most 1,024 bytes.", "$ref": "#/$defs/bytes" }
       },
       "required": ["variable", "value"],
       "additionalProperties": false
