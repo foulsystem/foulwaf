@@ -31,6 +31,8 @@ opentelemetry_sdk.workspace = true
 opentelemetry-proto.workspace = true
 # D191: the rule metrics are encoded in the protobuf exposition.
 prost = { workspace = true, features = ["derive"] }
+# D223: the limit on open files, read at the start. D47: on Linux, the prctl that turns transparent huge pages off.
+rustix.workspace = true
 tracing-opentelemetry.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -48,10 +50,9 @@ tempfile.workspace = true
 libmimalloc-sys.workspace = true
 mimalloc.workspace = true
 
-# D47: the prctl that turns transparent huge pages off. D163: the process metrics.
+# D163: the process metrics.
 [target.'cfg(target_os = "linux")'.dependencies]
 metrics-process.workspace = true
-rustix.workspace = true
 
 [lints]
 workspace = true

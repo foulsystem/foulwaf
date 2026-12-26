@@ -56,6 +56,23 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_foulwaf-spoa"))
 }
 
+/// The soft limit on open files of [`binary_under_1024`]: the usual one, under which the default config must start.
+const OPEN_FILES: usize = 1024;
+
+/// The most `max_connections` that fits under [`OPEN_FILES`]: the agent keeps 192 for the rest (D223).
+const FITS: usize = OPEN_FILES - 192;
+
+/// The binary under a soft limit on open files of [`OPEN_FILES`] (D223): `sh` sets the limit and then becomes the
+/// binary, so the process a test signals is the agent.
+fn binary_under_1024() -> Command {
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!(r#"ulimit -S -n {OPEN_FILES} && exec "$0" "$@""#))
+        .arg(env!("CARGO_BIN_EXE_foulwaf-spoa"));
+    command
+}
+
 /// A loopback port nobody listens on, for the config. Another process can take it before the agent binds it, as
 /// another test's `free_addr` can return it once it is released: [`Agent::start`] then starts again on other ports.
 fn free_addr() -> SocketAddr {
@@ -77,7 +94,11 @@ fn check(config: &Path) -> Output {
 }
 
 fn check_with(config: &Path, env: &[(&str, &str)]) -> Output {
-    let output = binary()
+    check_from(binary(), config, env)
+}
+
+fn check_from(mut binary: Command, config: &Path, env: &[(&str, &str)]) -> Output {
+    let output = binary
         .arg("--check")
         .arg("--config")
         .arg(config)
@@ -252,10 +273,15 @@ impl Agent {
     /// Starts it on free ports with `log` (lines of config) and `rule`, and returns once `/readyz` says 200. An agent
     /// that exits because one of its ports was taken is started again on others, up to `ATTEMPTS` times.
     fn start(log: &str, rule: &str) -> Self {
+        Self::start_from(binary, log, rule)
+    }
+
+    /// [`start`](Self::start), with the command that runs the binary.
+    fn start_from(binary: fn() -> Command, log: &str, rule: &str) -> Self {
         const ATTEMPTS: usize = 5;
         let mut attempt = 1;
         loop {
-            match Self::try_start(log, rule) {
+            match Self::try_start(binary(), log, rule) {
                 Ok(agent) => return agent,
                 Err(stderr) if attempt < ATTEMPTS && stderr.contains("Address already in use") => {
                     attempt += 1;
@@ -266,12 +292,12 @@ impl Agent {
     }
 
     /// Starts it on free ports, and returns once `/readyz` says 200, or with its stderr once it has exited.
-    fn try_start(log: &str, rule: &str) -> Result<Self, String> {
+    fn try_start(mut binary: Command, log: &str, rule: &str) -> Result<Self, String> {
         let dir = tempfile::tempdir().expect("a directory");
         let (bind, metrics) = (free_addr(), free_addr());
         let config = config_in(&dir, &agent_config(bind, metrics, log, rule));
         let stderr = File::create(dir.path().join("stderr.log")).expect("a log file");
-        let child = binary()
+        let child = binary
             .arg("--config")
             .arg(config)
             .stdout(Stdio::null())
@@ -658,6 +684,43 @@ fn a_bad_rule_set_on_sighup_keeps_the_old_one_and_the_agent_up() {
     assert!(!stderr.contains('{'), "text, not JSON: {stderr}");
 }
 
+/// D223: a reload of a `max_connections` the limit on open files has no room for fails as a reload of a bad rule set
+/// does: the reason is logged, the old programs stay and the agent serves.
+#[test]
+fn a_max_connections_over_the_open_files_on_sighup_keeps_the_old_config_and_the_agent_up() {
+    let log = "log_level: info\nlog_format: console\n";
+    let mut agent = Agent::start_from(binary_under_1024, log, DENY);
+    let mut haproxy = agent.connect();
+    assert_eq!(var(&haproxy.request(), "action"), Some(&text("deny")));
+
+    // The rule changes too: a reload that went through would stop denying.
+    let over = FITS + 1;
+    agent.rewrite(&format!("{log}max_connections: {over}\n"), PASS);
+    agent.signal("HUP");
+    eventually("the failed reload to be logged", || {
+        agent.stderr().contains("reload failed").then_some(())
+    });
+    let stderr = agent.stderr();
+    assert!(
+        stderr.contains(&format!("`max_connections` {over} needs 1025 open files")),
+        "{stderr}"
+    );
+    assert_eq!(var(&haproxy.request(), "action"), Some(&text("deny")));
+
+    // The most that fits: the reload goes through, with a warning that the cap itself needs a restart.
+    agent.rewrite(&format!("{log}max_connections: {FITS}\n"), PASS);
+    agent.signal("HUP");
+    eventually("the reload to apply", || {
+        var(&haproxy.request(), "action").is_none().then_some(())
+    });
+    let stderr = agent.stderr();
+    assert!(stderr.contains("need a restart"), "{stderr}");
+
+    agent.signal("INT");
+    haproxy.goodbye();
+    assert_eq!(agent.exited().code(), Some(0), "{}", agent.stderr());
+}
+
 #[test]
 fn the_rule_profile_serves_the_costliest_rules_and_their_counters() {
     // Under `metrics:`, which `agent_config` writes just before.
@@ -842,6 +905,82 @@ fn a_second_stop_signal_during_the_drain_exits_1_at_once() {
         "{}",
         agent.stderr()
     );
+}
+
+/// The config of [`agent_config`]'s shape that no test serves, with `max_connections`.
+fn config_with_max_connections(dir: &tempfile::TempDir, max_connections: usize) -> PathBuf {
+    let text = format!(
+        "bind: 127.0.0.1:9000\nmax_connections: {max_connections}\n{}",
+        application(DENY)
+    );
+    config_in(dir, &text)
+}
+
+/// D223: the agent reads its limit on open files, and a `max_connections` that does not fit under it with what the
+/// agent needs besides is refused at the start, with both numbers and both remedies.
+#[test]
+fn a_max_connections_over_the_open_files_is_refused_at_start_with_exit_1() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut child = binary_under_1024()
+        .arg("--config")
+        .arg(config_with_max_connections(&dir, FITS + 1))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("runs");
+    // An agent that starts all the same serves until it is told to stop: the test fails, it does not wait for it.
+    let end = Instant::now() + ANSWER;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("polls the child") {
+            break status;
+        }
+        if Instant::now() >= end {
+            child.kill().expect("kills the agent");
+            child.wait().expect("reaps the agent");
+            panic!("the agent started");
+        }
+        sleep(POLL);
+    };
+    assert_eq!(status.code(), Some(1));
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("a piped stderr")
+        .read_to_string(&mut stderr)
+        .expect("UTF-8");
+    assert!(
+        stderr.contains(
+            "`max_connections` 833 needs 1025 open files, 192 of them for the rest of the agent, and the limit is \
+             1024: lower `max_connections` (the limit leaves it 832) or raise the limit"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn check_of_a_max_connections_over_the_open_files_exits_1_as_a_start_does() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let over = config_with_max_connections(&dir, FITS + 1);
+    let result = check_from(binary_under_1024(), &over, &[]);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(result.stdout, "");
+    assert!(
+        result.stderr.contains("the limit is 1024"),
+        "{}",
+        result.stderr
+    );
+
+    let fits = config_with_max_connections(&dir, FITS);
+    let result = check_from(binary_under_1024(), &fits, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
+}
+
+/// The example config, with the defaults it states, starts under the usual limit on open files.
+#[test]
+fn check_says_ok_on_the_example_config_under_1024_open_files() {
+    let result = check_from(binary_under_1024(), Path::new(EXAMPLE), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
 }
 
 #[test]

@@ -16,8 +16,9 @@ handshake_timeout: 2s
 # reached. HAProxy sees a connection that ends without AGENT-DISCONNECT and fails the streams it carried with an
 # `error` (the reference config denies with 504). A saturated reference deployment holds about 50 connections: each
 # carries up to 20 streams (`pipelining`), and a request lives at most `timeout processing`. Each connection takes a
-# file descriptor: keep `max_connections` plus the ops port's 128 and some margin under `ulimit -n`. Changing it
-# needs a restart.
+# file descriptor, and the agent keeps 192 for the rest (the ops port's 128 connections among them): a config whose
+# `max_connections` plus 192 is over the soft limit on open files (`ulimit -n`, `LimitNOFILE`) is refused at the
+# start, by `--check` and by a reload. Under a limit of 1,024 the most is 832. Changing it needs a restart.
 max_connections: 512
 
 # How long a connection past its handshake may go with no frame and no request in flight (default 2m, between 1s and

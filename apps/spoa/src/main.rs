@@ -9,6 +9,7 @@ use crate::cli::Command;
 
 mod app;
 mod cli;
+mod descriptors;
 mod logging;
 mod otlp;
 // With the allocator whose option it sets (D202).

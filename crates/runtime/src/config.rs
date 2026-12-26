@@ -437,7 +437,8 @@ pub struct Config {
     /// does not read it: the app does, as `bind`.
     pub max_in_flight: NonZeroUsize,
     /// `max_connections`: the SPOP connections the agent holds open at once; one over it is closed at its accept
-    /// (D223); default 512. The runtime does not read it: the app does, as `bind`.
+    /// (D223); default 512. The runtime does not read it: the app does, as `bind`, and refuses one its limit on open
+    /// files has no room for.
     pub max_connections: NonZeroUsize,
     /// `handshake_timeout`: how long a connection may take to send HAPROXY-HELLO (D223); default 2s. The runtime
     /// does not read it: the app does, as `bind`.

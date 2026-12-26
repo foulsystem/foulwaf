@@ -129,6 +129,9 @@ pub struct Error {
     source: io::Error,
 }
 
+/// The connections the endpoint serves at once (D106), which the agent's count of open files reserves (D223).
+pub const MAX_CONNECTIONS: usize = 128;
+
 /// The bounds of the endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -146,7 +149,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_connections: 128,
+            max_connections: MAX_CONNECTIONS,
             header_timeout: Duration::from_secs(5),
             lifetime: Duration::from_secs(60),
             grace: Duration::from_secs(2),
