@@ -23,6 +23,7 @@
 mod mutate;
 mod payload;
 mod place;
+mod sampling;
 mod skip;
 #[path = "../common/xss.rs"]
 mod xss;
@@ -76,40 +77,43 @@ impl Resolver for Rules {
 /// The program: compiled once for the process.
 fn program() -> &'static Program {
     static PROGRAM: OnceLock<Program> = OnceLock::new();
-    PROGRAM.get_or_init(|| {
-        let root = Path::new(WORKSPACE);
-        let crs = root.join("third_party/coreruleset");
-        let read = |path: &Path| fs::read(path).expect("a profile file reads");
-        let mut files = vec![
-            (
-                "coraza.conf-recommended".to_owned(),
-                read(&root.join("third_party/coraza.conf-recommended")),
-            ),
-            ("overrides.conf".to_owned(), OVERRIDES.as_bytes().to_vec()),
-            (
-                "crs-setup.conf.example".to_owned(),
-                read(&crs.join("crs-setup.conf.example")),
-            ),
-        ];
-        let mut rules: Vec<PathBuf> = fs::read_dir(crs.join("rules"))
-            .expect("the rules directory reads")
-            .map(|entry| entry.expect("an entry reads").path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "conf"))
-            .collect();
-        rules.sort();
-        for path in rules {
-            files.push((
-                path.file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                read(&path),
-            ));
-        }
-        let sources: Vec<Source<'_>> = files
-            .iter()
-            .map(|(name, text)| Source { name, text })
-            .collect();
-        Program::compile(&sources, &Rules(crs.join("rules"))).expect("the profile compiles")
-    })
+    PROGRAM.get_or_init(|| compile(OVERRIDES))
+}
+
+/// The oracle's profile with `overrides` for its second file.
+fn compile(overrides: &str) -> Program {
+    let root = Path::new(WORKSPACE);
+    let crs = root.join("third_party/coreruleset");
+    let read = |path: &Path| fs::read(path).expect("a profile file reads");
+    let mut files = vec![
+        (
+            "coraza.conf-recommended".to_owned(),
+            read(&root.join("third_party/coraza.conf-recommended")),
+        ),
+        ("overrides.conf".to_owned(), overrides.as_bytes().to_vec()),
+        (
+            "crs-setup.conf.example".to_owned(),
+            read(&crs.join("crs-setup.conf.example")),
+        ),
+    ];
+    let mut rules: Vec<PathBuf> = fs::read_dir(crs.join("rules"))
+        .expect("the rules directory reads")
+        .map(|entry| entry.expect("an entry reads").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "conf"))
+        .collect();
+    rules.sort();
+    for path in rules {
+        files.push((
+            path.file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            read(&path),
+        ));
+    }
+    let sources: Vec<Source<'_>> = files
+        .iter()
+        .map(|(name, text)| Source { name, text })
+        .collect();
+    Program::compile(&sources, &Rules(crs.join("rules"))).expect("the profile compiles")
 }
 
 /// The rules of `RESPONSE-980-CORRELATION.conf`, which run in phase 5. The oracle ends the transaction after phase 2
@@ -126,9 +130,15 @@ struct Answer {
     interruption: Option<(u32, u16)>,
 }
 
-/// The engine's answer, fed as coraza-spoa feeds Coraza: no body after an interruption in phase 1.
+/// The engine's answer, without an id: the CRS reads `UNIQUE_ID` only to sample, which this profile does not.
 fn ours(request: &Request) -> Answer {
-    let mut transaction = program().transaction(CLIENT, UniqueId::Absent, None);
+    answer(program(), request, UniqueId::Absent)
+}
+
+/// The answer of `program` to the request `id`, fed as coraza-spoa feeds Coraza: no body after an interruption in
+/// phase 1.
+fn answer(program: &Program, request: &Request, id: UniqueId<'_>) -> Answer {
+    let mut transaction = program.transaction(CLIENT, id, None);
     transaction.request_line(&request.method, &request.uri, b"HTTP/1.1");
     for (name, value) in &request.headers {
         transaction.request_header(name, value);
@@ -155,19 +165,24 @@ fn ours(request: &Request) -> Answer {
     }
 }
 
-/// Coraza's answer, from the oracle. `None` when the oracle leaves the request out of the comparison.
+/// Coraza's answer, from the oracle, under an id it draws. `None` when the oracle leaves the request out of the
+/// comparison.
 fn theirs(request: &Request) -> Result<Option<Answer>, Error> {
-    let Some(mut oracle) = shared() else {
-        return Ok(None);
-    };
-    let asked = ScoreRequest {
+    ask(&ScoreRequest {
         method: request.method.clone(),
         uri: request.uri.clone(),
         headers: request.headers.clone(),
         body: request.body.clone(),
-        truncated: false,
+        ..ScoreRequest::default()
+    })
+}
+
+/// Coraza's answer to `asked`. `None` when the oracle leaves the request out of the comparison.
+fn ask(asked: &ScoreRequest) -> Result<Option<Answer>, Error> {
+    let Some(mut oracle) = shared() else {
+        return Ok(None);
     };
-    match oracle.score(&asked) {
+    match oracle.score(asked) {
         Ok(score) => Ok(Some(Answer {
             score: score.inbound_score,
             matched: score.matched_rules,
