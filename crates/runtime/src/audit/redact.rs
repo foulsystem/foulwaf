@@ -162,11 +162,15 @@ impl Redaction {
     }
 
     /// `text` with the value of each `name=value` whose name hides it hidden, in one pass over the text. A name
-    /// starts after the last `&`, `?`, `;`, `=` or white space before its `=`; the value ends at the next `&` or,
-    /// with `to_end`, at the end of the text.
+    /// starts after the last `&` or `=` before its `=`, as the engine's does, and so holds any `;`, `?` or white
+    /// space; but not in a URI (`to_end` false), where the path ends at the first `?` and the name starts after it. The
+    /// value ends at the next `&` or, with `to_end`, at the end of the text.
     fn hide<'a>(&self, text: &'a [u8], to_end: bool) -> Cow<'a, [u8]> {
-        let is_delimiter =
-            |byte: u8| matches!(byte, b'&' | b'?' | b';' | b'=') || byte.is_ascii_whitespace();
+        let path_end = if to_end {
+            None
+        } else {
+            text.iter().position(|byte| *byte == b'?')
+        };
         let mut shown: Option<Vec<u8>> = None;
         // The first byte of `text` not yet copied to `shown`, and the first not yet read.
         let (mut copied, mut at) = (0, 0);
@@ -174,8 +178,13 @@ impl Redaction {
             let equals = at + offset;
             let start = text[..equals]
                 .iter()
-                .rposition(|byte| is_delimiter(*byte))
-                .map_or(0, |delimiter| delimiter + 1);
+                .rposition(|byte| matches!(byte, b'&' | b'='))
+                .map_or(0, |delimiter| delimiter + 1)
+                .max(
+                    path_end
+                        .filter(|end| *end < equals)
+                        .map_or(0, |end| end + 1),
+                );
             at = equals + 1;
             if !self.hides_name(&text[start..equals]) {
                 continue;

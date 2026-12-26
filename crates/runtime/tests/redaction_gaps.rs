@@ -282,3 +282,49 @@ fn a_chain_link_does_not_show_the_value_the_first_link_matched() {
         found.len()
     );
 }
+
+/// Three rules of our own, detecting only, that log what they read of the request: the URI after `t:urlDecodeUni`,
+/// the urlencoded body after it, and the request line. None reads an argument, so each shows its text, minus the
+/// hidden arguments it holds.
+const READS_TEXTS: &str = "SecRuleEngine DetectionOnly\n\
+     SecRequestBodyAccess On\n\
+     SecRule REQUEST_URI \"@rx .\" \"id:4,phase:2,pass,log,t:urlDecodeUni,msg:'m',logdata:'%{MATCHED_VAR}'\"\n\
+     SecRule REQUEST_BODY \"@rx .\" \"id:5,phase:2,pass,log,t:urlDecodeUni,msg:'m',logdata:'%{MATCHED_VAR}'\"\n\
+     SecRule REQUEST_LINE \"@rx .\" \"id:6,phase:2,pass,log,msg:'m',logdata:'%{MATCHED_VAR}'\"\n";
+
+/// D151, D219: a name runs from the last `&` or `=` before its `=` (from the first `?` in the URI) and holds what
+/// else the engine keeps in it: a `;`, a `?`, a space, a decoded space or `;`.
+#[test]
+fn a_name_holding_a_delimiter_hides_its_value() {
+    let found = leaks_under(
+        READS_TEXTS,
+        vec![
+            (
+                request("name-semicolon", "/l?pass;x=SEMIMARK4"),
+                "SEMIMARK4",
+            ),
+            (request("name-question", "/l?token?=QMARK6"), "QMARK6"),
+            (request("name-space", "/l?pass x=SPACEMARK"), "SPACEMARK"),
+            (
+                request("name-encoded-space", "/l?password%20x=SPACEMARK5&q=URIHIT"),
+                "SPACEMARK5",
+            ),
+            (
+                request("name-encoded-semicolon", "/l?password%3Bx=ENCSEMIMARK"),
+                "ENCSEMIMARK",
+            ),
+            (
+                form("name-body", URLENCODED, b"password%20x=BODYWS16&x=BODYHIT"),
+                "BODYWS16",
+            ),
+        ],
+    );
+    for leak in &found {
+        println!("LEAK {leak}");
+    }
+    assert!(
+        found.is_empty(),
+        "{} fields show a hidden value",
+        found.len()
+    );
+}
