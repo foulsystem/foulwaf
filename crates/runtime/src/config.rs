@@ -1267,8 +1267,8 @@ mod tests {
     }
 
     /// D220: `tracing-subscriber` 0.3.24 slices a directive at offsets shifted by its leading white space, which
-    /// panics before a non-ASCII character and takes a target for another (`directive.rs:143-155`). The setting reaches
-    /// it trimmed: the spaced form is the plain form.
+    /// panics before a non-ASCII character and takes a target for another. The setting reaches it trimmed: the spaced
+    /// form is the plain form.
     #[test]
     fn log_filter_directives_are_trimmed_before_tracing_subscriber_reads_them() {
         let filter = |text: &str| {
