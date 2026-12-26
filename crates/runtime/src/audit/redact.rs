@@ -1,6 +1,9 @@
 //! What an audit record hides (D79, D89, D151): the values of the headers `audit_redact` names, each cookie of a
 //! `Cookie` it names, and the values of the arguments whose name holds one of `audit_redact_args`, wherever the
-//! record would show them: the URI, the headers, the matches, and the `msg` and `logdata` a rule built from them.
+//! record would show them: the URI, the headers, the matches, and the texts of a rule that matched one. A rule
+//! copies what it matched into its `data` (and into a `msg` with a macro), in a form no search finds back (a
+//! capture, a transformed value), so such a rule writes `[redacted]` for them, and for the values of a chain's later
+//! links (D219).
 //!
 //! A header or cookie value a rule matched is kept: it is why the record exists (D89). An argument value redaction
 //! names is not: a password is a credential even when a rule matched it (D151).
