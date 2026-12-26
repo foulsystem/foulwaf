@@ -570,6 +570,22 @@ fn differences(
         format!("{:?}", sorted(&ours.part_headers)),
         format!("{:?}", sorted(&theirs.multipart_part_headers)),
     );
+    // What is not random is the order of the names: Coraza's `Map` lists a name's lines together, names by first arrival
+    // (`coraza v3.9.0:internal/collections/map.go:191-215`, D141, D143), as `Entries::group` does.
+    let names = |pairs: &[(Vec<u8>, Vec<u8>)]| {
+        let mut names: Vec<Vec<u8>> = pairs
+            .iter()
+            .map(|(name, _)| crate::transform::fold_key(name).into_owned())
+            .collect();
+        names.dedup();
+        names
+    };
+    check(
+        "MULTIPART_PART_HEADERS names",
+        names(&ours.part_headers) == names(&theirs.multipart_part_headers),
+        format!("{:?}", names(&ours.part_headers)),
+        format!("{:?}", names(&theirs.multipart_part_headers)),
+    );
     check(
         "MULTIPART_STRICT_ERROR",
         ours.strict_error == theirs.multipart_strict_error,
