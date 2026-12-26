@@ -104,7 +104,7 @@ fn unquoted(text: &[u8]) -> String {
 /// a character it escapes.
 fn escape(out: &mut String, c: char) {
     let _ = match u32::from(c) {
-        n if n < 0x20 || n == 0x7f => write!(out, "\\x{n:02x}"),
+        n @ (..=0x1f | 0x7f) => write!(out, "\\x{n:02x}"),
         n @ ..=0xffff => write!(out, "\\u{n:04x}"),
         n => write!(out, "\\U{n:08x}"),
     };
