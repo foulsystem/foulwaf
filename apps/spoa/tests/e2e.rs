@@ -735,6 +735,17 @@ fn log_filter_applies_on_sighup_and_shows_the_spans_of_a_request() {
             .contains("`log_filter` \"foulwaf=loud\"")
             .then_some(())
     });
+    // D220: the input of a fuzz crash, white space before a multibyte character, is refused like any bad filter, no panic.
+    let crash =
+        include_str!("../../../fuzz/seeds/runtime_config/log-filter-multibyte-after-space.yaml");
+    agent.rewrite(&format!("{crash}\n"), DENY);
+    agent.signal("HUP");
+    eventually("the reload of the crash input to be logged", || {
+        agent
+            .stderr()
+            .contains("`log_filter` \"1~W.1.4.0")
+            .then_some(())
+    });
     let seen = spans(&agent.stderr());
     agent.connect().request();
     eventually("the filter before to stay", || {
