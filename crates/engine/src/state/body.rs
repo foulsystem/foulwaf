@@ -208,8 +208,8 @@ impl Collections<'_> {
     /// error too, `SecArgumentsLimit exceeded` (`:1435-1453`): the flag is cleared around the processor, so that one
     /// the query or the path set earlier is told apart from the body's, and put back when the body dropped nothing.
     ///
-    /// The JSON and XML walks stop once `deadline` passed (D85), and no rule runs on what they gave. What the
-    /// processor filled is grouped by key once, when it is done (D141).
+    /// The JSON and XML walks and the multipart read stop once `deadline` passed (D85, D222), and no rule runs on what
+    /// they gave. What the processor filled is grouped by key once, when it is done (D141).
     pub(crate) fn process_body(&mut self, deadline: &mut Deadline) {
         if !self.body.config.access || self.body.buffer.is_empty() {
             return;
@@ -228,18 +228,25 @@ impl Collections<'_> {
         match processor {
             Processor::None => {}
             Processor::Unknown => self.fail_body(b"invalid body processor"),
-            Processor::Urlencoded => self.run_processor(Self::parse_urlencoded),
-            Processor::Json => self.run_processor(|this| this.parse_json(deadline)),
-            Processor::Xml => self.run_processor(|this| this.parse_xml(deadline)),
-            Processor::Multipart => self.run_processor(Self::parse_multipart),
+            Processor::Urlencoded => {
+                self.run_processor(deadline, |this, _| this.parse_urlencoded());
+            }
+            Processor::Json => self.run_processor(deadline, Self::parse_json),
+            Processor::Xml => self.run_processor(deadline, Self::parse_xml),
+            Processor::Multipart => self.run_processor(deadline, Self::parse_multipart),
         }
     }
 
-    /// Runs `parse` and records what it did to the argument limit and what it failed with.
-    fn run_processor(&mut self, parse: impl FnOnce(&mut Self) -> Option<Vec<u8>>) {
+    /// Runs `parse` and records what it did to the argument limit and what it failed with. Once `deadline` passed,
+    /// the lists are not grouped: no rule reads them (D85).
+    fn run_processor(
+        &mut self,
+        deadline: &mut Deadline,
+        parse: impl FnOnce(&mut Self, &mut Deadline) -> Option<Vec<u8>>,
+    ) {
         let limit_reached_before = self.flag(Variable::ArgumentsLimitReached);
         self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"0"));
-        let failure = parse(self);
+        let failure = parse(self, deadline);
         for filled in [
             &mut self.args_post,
             &mut self.xml,
@@ -248,6 +255,9 @@ impl Collections<'_> {
             &mut self.part_headers,
             &mut self.filename_charsets,
         ] {
+            if deadline.check() {
+                break;
+            }
             filled.group();
         }
         if self.flag(Variable::ArgumentsLimitReached) {
@@ -421,7 +431,7 @@ impl Collections<'_> {
     /// On a body the integration cut (D35), a header cut in the middle of its last line is not reported
     /// ([`super::multipart::read`]); the rest of what a cut causes Coraza itself tolerates once `INBOUND_DATA_ERROR`
     /// is set.
-    fn parse_multipart(&mut self) -> Option<Vec<u8>> {
+    fn parse_multipart(&mut self, deadline: &mut Deadline) -> Option<Vec<u8>> {
         let body = std::mem::take(&mut self.body.buffer);
         let cut = super::multipart::Cut {
             flagged: self.flag(Variable::InboundDataError),
@@ -437,7 +447,17 @@ impl Collections<'_> {
             .iter()
             .find(|entry| entry.folded() == b"content-type")
             .map_or_default(|entry| &*entry.value);
-        let parsed = super::multipart::read(&body, content_type, cut, limits);
+        let parsed = super::multipart::read(&body, content_type, cut, limits, deadline);
+        // Filling the collections takes a step for each header line, the most of what it fills; a deadline found passed,
+        // here or in the read, keeps nothing.
+        let lines: usize = parsed
+            .part_headers
+            .iter()
+            .map(|(_, lines)| lines.len())
+            .sum();
+        if deadline.step(lines) {
+            return None;
+        }
         // `addField` files each field under its PHP name too (D124; `coraza v3.9.0:internal/bodyprocessors/
         // multipart.go:373-375`).
         for (name, value) in parsed.fields {

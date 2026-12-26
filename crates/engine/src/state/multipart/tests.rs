@@ -1,7 +1,10 @@
 //! The `multipart` processor. Expectations cite Coraza (`coraza v3.9.0:path:line`) or Go (`go1.26.1:path:line`);
 //! `body/parity/multipart.rs` holds the rest of them against Coraza itself (D28).
 
+use std::time::Instant;
+
 use super::*;
+use crate::deadline::STEPS;
 
 const NOT_CUT: Cut = Cut {
     flagged: false,
@@ -19,7 +22,7 @@ const NO_LIMIT: Limits = Limits {
 };
 
 fn read(body: &[u8], content_type: &[u8], cut: Cut) -> Parsed {
-    super::read(body, content_type, cut, NO_LIMIT)
+    super::read(body, content_type, cut, NO_LIMIT, &mut Deadline::None)
 }
 
 fn origin(content_disposition: &[u8]) -> disposition::Origin {
@@ -691,4 +694,67 @@ fn a_scan_that_takes_no_step_ends_the_part() {
     let full = vec![b'a'; 5000];
     let body = read_part_body(&mut Window::new(&full), nothing);
     assert_eq!((body.bytes, body.end), (&b""[..], RawEnd::BufferFull));
+}
+
+/// A body of `parts` parts of `lines` header lines each, of distinct names `K0`, `K1`, ... and no `Content-Disposition`.
+fn parts_with_lines(parts: usize, lines: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    for _ in 0..parts {
+        body.extend_from_slice(b"--B\r\n");
+        for line in 0..lines {
+            body.extend_from_slice(format!("K{line}: v\r\n").as_bytes());
+        }
+        body.extend_from_slice(b"\r\nx\r\n");
+    }
+    body.extend_from_slice(b"--B--\r\n");
+    body
+}
+
+fn read_by(body: &[u8], deadline: &mut Deadline) -> Parsed {
+    super::read(body, FORM, NOT_CUT, NO_LIMIT, deadline)
+}
+
+/// D85, D143: a deadline found passed ends the read between two parts, with what the parts before it gave and no
+/// error.
+#[test]
+fn a_passed_deadline_ends_the_read_after_the_part_in_hand() {
+    let parsed = read_by(&parts_with_lines(3, 0), &mut Deadline::Passed);
+    assert_eq!((parsed.part_headers.len(), parsed.fields.len()), (1, 1));
+    assert_eq!(parsed.error, None);
+    assert!(!parsed.strict_error);
+}
+
+/// Without a deadline, or with one ahead, the read goes to the end.
+#[test]
+fn no_deadline_ends_nothing() {
+    let body = parts_with_lines(3, 0);
+    assert_eq!(read_by(&body, &mut Deadline::None).part_headers.len(), 3);
+    let ahead = Instant::now() + std::time::Duration::from_secs(3600);
+    let mut deadline = Deadline::new(Some(ahead));
+    assert_eq!(read_by(&body, &mut deadline).part_headers.len(), 3);
+    assert!(!deadline.passed());
+}
+
+/// A part is a step, and the clock is read every [`STEPS`] of them.
+#[test]
+fn the_clock_is_read_after_a_thousand_parts() {
+    let mut deadline = Deadline::new(Some(Instant::now()));
+    let parsed = read_by(&parts_with_lines(STEPS * 2, 0), &mut deadline);
+    assert_eq!(parsed.part_headers.len(), STEPS);
+    assert!(deadline.passed());
+}
+
+/// Each header line of a part is a step too: the part of ten thousand lines is as much work as ten thousand parts.
+#[test]
+fn the_header_lines_of_a_part_are_steps() {
+    let read = |lines: usize| {
+        let mut deadline = Deadline::new(Some(Instant::now()));
+        read_by(&parts_with_lines(3, lines), &mut deadline)
+            .part_headers
+            .len()
+    };
+    // The part and its lines are `STEPS` steps: the clock is read after it.
+    assert_eq!(read(STEPS - 1), 1);
+    // One step short, and the second part, with its own, makes up the batch.
+    assert_eq!(read(STEPS - 2), 2);
 }

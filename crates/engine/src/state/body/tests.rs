@@ -464,6 +464,84 @@ fn a_json_walk_past_the_deadline_keeps_nothing() {
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
 }
 
+/// A multipart request body of `parts` parts of one header line each, named `a` ...: processed under `deadline`.
+fn multipart_under<'s>(
+    snapshot: &'s Snapshot,
+    parts: usize,
+    deadline: &mut Deadline,
+) -> Collections<'s> {
+    let mut c = collections(snapshot, on());
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let mut body = Vec::new();
+    for _ in 0..parts {
+        body.extend_from_slice(b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n");
+    }
+    body.extend_from_slice(b"--B--\r\n");
+    c.write_body(&body, Partial::AsWritten)
+        .expect("under the limit");
+    c.process_body(deadline);
+    c
+}
+
+/// D85, D143: the read of a multipart body ends at the deadline, and the collections take nothing of it, as for JSON
+/// and XML. The parts are enough for the read to read the clock.
+#[test]
+fn a_multipart_read_past_the_deadline_keeps_nothing() {
+    let snap = Snapshot::new();
+    let mut deadline = Deadline::new(Some(Instant::now()));
+    let c = multipart_under(&snap, STEPS * 2, &mut deadline);
+    assert!(deadline.passed());
+    assert_eq!(c.part_headers.len(), 0);
+    assert_eq!(post(&c), []);
+    assert_eq!(scalar(&c, Variable::ReqbodyError), "0");
+}
+
+/// The lines of the parts are steps of the fill too: a read that ended just short of the batch finds the deadline
+/// passed in the fill, and the collections keep nothing of it.
+#[test]
+fn a_multipart_fill_past_the_deadline_keeps_no_header() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let lines = (0..STEPS - 2)
+        .map(|i| format!("K{i}: v\r\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let body = format!("--B\r\n{lines}\r\nx\r\n--B--\r\n");
+    c.write_body(body.as_bytes(), Partial::AsWritten)
+        .expect("under the limit");
+    // The read takes the part and its lines for `STEPS - 1` steps: it does not read the clock; the fill takes
+    // the lines as steps and does.
+    let mut deadline = Deadline::new(Some(Instant::now()));
+    c.process_body(&mut deadline);
+    assert!(deadline.passed());
+    assert_eq!(c.part_headers.len(), 0);
+    assert_eq!(post(&c), []);
+}
+
+/// A deadline ahead changes nothing: the multipart body is read whole and its lists grouped (D141).
+#[test]
+fn a_multipart_read_before_the_deadline_keeps_everything() {
+    let snap = Snapshot::new();
+    let ahead = Instant::now() + std::time::Duration::from_secs(3600);
+    let mut deadline = Deadline::new(Some(ahead));
+    let c = multipart_under(&snap, STEPS * 2, &mut deadline);
+    assert!(!deadline.passed());
+    assert_eq!(c.part_headers.len(), STEPS * 2);
+}
+
+/// A deadline that passed leaves the lists as they came, ungrouped: no rule reads them (D85).
+#[test]
+fn a_list_is_not_grouped_once_the_deadline_passed() {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
+    c.write_body(b"b=1&a=2&b=3", Partial::AsWritten)
+        .expect("under the limit");
+    c.process_body(&mut Deadline::Passed);
+    assert_eq!(post(&c), [pair("b", "1"), pair("a", "2"), pair("b", "3")]);
+}
+
 /// `xml.go:30-31`, `:377-378`: a malformed document is `REQBODY_ERROR` with Go's message after the processor's name,
 /// and keeps nothing.
 #[test]
