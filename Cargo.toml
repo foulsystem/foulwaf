@@ -19,7 +19,8 @@ mimalloc = "0.1.52"
 # D202: the option API of mimalloc, for the purge delay; `extended` is the feature that exports it. The version `mimalloc`
 # 0.1.52 resolves to.
 libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
-rustix = { version = "1.1.6", default-features = false, features = ["thread"] }
+# D47: `thread`, the prctl that turns transparent huge pages off. D223: `process`, the limit on open files (`getrlimit`).
+rustix = { version = "1.1.6", default-features = false, features = ["process", "thread"] }
 # The conformance runner reads go-ftw YAML (D44 for `serde-saphyr`) and writes its JSON report; it is not the engine (D12).
 # Binaries report errors through `anyhow`, libraries define theirs with `thiserror` (D39).
 anyhow = "1.0.105"

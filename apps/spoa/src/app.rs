@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use foulwaf_runtime::{
-    ANOMALY_SCORE_BUCKETS, Bind, ConfigFile, Gauges, RuleCosts, RuleProfiling, Runtime,
+    ANOMALY_SCORE_BUCKETS, Bind, Config, ConfigFile, Gauges, RuleCosts, RuleProfiling, Runtime,
 };
 use foulwaf_spoa::agent;
 use foulwaf_spoa::connection;
@@ -30,7 +30,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
 
-use crate::logging;
+use crate::{descriptors, logging};
 
 /// How often the exporter drains its histograms (its builder's own default).
 const UPKEEP: Duration = Duration::from_secs(5);
@@ -60,11 +60,14 @@ const GAUGE_IDLE_TIMEOUT: Duration = Duration::ZERO;
 ///
 /// # Errors
 ///
-/// The config cannot be read, parsed or compiled, or `out` or `err` cannot be written.
+/// The config cannot be read, parsed or compiled, or needs more open files than the process may have, or `out` or
+/// `err` cannot be written.
 pub(crate) fn check(path: &Path, out: &mut impl Write, err: &mut impl Write) -> anyhow::Result<()> {
     let file = ConfigFile::read(path)?;
-    // A start refuses a unix bind: so does a check, or it says ok to a config that does not run.
+    // A start refuses a unix bind and a `max_connections` over the limit on open files: so does a check, or it says
+    // ok to a config that does not run.
     tcp_addr(&file.config().bind)?;
+    open_files_fit(file.config())?;
     for warning in Runtime::check(&file)? {
         writeln!(err, "warning: {warning}")?;
     }
@@ -87,16 +90,27 @@ fn tcp_addr(bind: &Bind) -> anyhow::Result<SocketAddr> {
     }
 }
 
+/// Whether the open files `config` asks for fit under the soft limit of the process, read at each call (D223).
+///
+/// # Errors
+///
+/// `max_connections` and what the agent needs besides are over the limit.
+fn open_files_fit(config: &Config) -> Result<(), descriptors::OverLimit> {
+    descriptors::fit(descriptors::soft_limit(), config.max_connections)
+}
+
 /// Serves the config at `path` until SIGTERM or SIGINT (D106).
 ///
 /// # Errors
 ///
-/// The config does not load, or the agent cannot start: a unix `bind`, an address in use, a thread that does not
-/// start; or the accept loop fails, or a second stop signal comes during the drain.
+/// The config does not load, or the agent cannot start: a unix `bind`, a `max_connections` over the limit on open
+/// files, an address in use, a thread that does not start; or the accept loop fails, or a second stop signal comes
+/// during the drain.
 pub(crate) fn run(path: &Path) -> anyhow::Result<()> {
     let file = ConfigFile::read(path)?;
     let config = file.config();
     let addr = tcp_addr(&config.bind)?;
+    open_files_fit(config)?;
     let filter = logging::init(config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -383,6 +397,8 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
         let _ = rule_costs.set(costs);
     }
     runtime.on_config(move |config| filter.apply(config));
+    // A reload of a config that does not fit fails as one that does not parse: the old programs stay (D223).
+    runtime.require(|config| Ok(open_files_fit(config)?));
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;
