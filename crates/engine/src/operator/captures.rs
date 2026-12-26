@@ -12,7 +12,8 @@ pub(crate) const CAPACITY: usize = 10;
 /// A link with the `capture` action passes one `Captures` to [`Bound::matches`]; after a `true`, or after a `false`
 /// of a negated link whose operator matched (D140), it holds what Coraza writes to the transaction collection
 /// (`rx.go:245-273`): `TX:i` is set to group `i`, or to the empty string when the group did not take part in the
-/// match. A `TX:i` past the last group is left as it was. After a `false` of an operator that did not match it is empty.
+/// match. A `TX:i` past the last group is left as it was. An operator that does not match leaves the `Captures` as it
+/// was, which is empty because the evaluator passes a new one for each value it runs the operator on.
 ///
 /// The value borrows the collections or the transformation cache, and the writes take `&mut` of the collections, so
 /// the groups are copies (D57): one allocation per group of a matched capturing rule, and nothing on the rules that
@@ -51,20 +52,25 @@ impl Captures {
     }
 }
 
+/// What the tests read of the groups.
 #[cfg(test)]
 impl Captures {
+    /// How many groups it holds.
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether it holds no group.
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// The group `index`.
     pub(crate) fn get(&self, index: usize) -> Option<&[u8]> {
         self.0.get(index).map(Vec::as_slice)
     }
 
+    /// The groups, in index order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &[u8]> {
         self.0.iter().map(Vec::as_slice)
     }
