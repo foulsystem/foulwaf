@@ -1540,3 +1540,57 @@ async fn connection_does_not_time_out_a_hello_that_comes_in_time() {
     .await;
     result.expect("closed by the peer");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn connection_refuses_a_first_frame_over_the_size_of_a_hello_at_its_length() {
+    let hello = FrameSize::HELLO.get();
+    let (result, ()) = with_agent(20, async |mut peer, _| {
+        // Four bytes: the length alone, over the bound. Nothing of the body is on the wire, and the agent answers.
+        peer.send(&(hello + 1).to_be_bytes()).await;
+        peer.refused(9).await;
+    })
+    .await;
+    result.expect("a refusal is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn connection_waits_for_a_first_frame_of_the_size_of_a_hello() {
+    let bounds = Limits {
+        handshake_timeout: HANDSHAKE,
+        ..limits(20)
+    };
+    let (result, ()) = with_limits(bounds, async |mut peer, _| {
+        peer.send(&FrameSize::HELLO.get().to_be_bytes()).await;
+        // The length is allowed: it is the handshake's time that runs out, not the frame that is refused.
+        peer.refused(2).await;
+    })
+    .await;
+    result.expect("a timeout is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn connection_holds_frames_to_the_negotiated_size_once_it_is_known() {
+    let (result, ()) = with_agent(20, async |mut peer, mut requests| {
+        peer.handshake().await;
+        // Over the size a HELLO may have, under the 16380 bytes the handshake settled on.
+        let long = vec![b'x'; usize::try_from(FrameSize::HELLO.get()).expect("fits") * 4];
+        let headers = spec::hdrs_bin(&HEADERS);
+        peer.send(&spec::notify(
+            1,
+            1,
+            &[Spec {
+                name: "coraza-req",
+                args: vec![
+                    ("id", Data::String(&long)),
+                    ("headers", Data::Binary(&headers)),
+                ],
+            }],
+        ))
+        .await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        reply.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+    })
+    .await;
+    result.expect("closed by the peer");
+}

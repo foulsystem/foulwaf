@@ -603,7 +603,9 @@ where
     S: Submit,
 {
     let (read, write_half) = tokio::io::split(io);
-    let before = Codec::new(FrameSize::MAX);
+    // `spop` keeps no connection state: each half holds its size itself (D98). Until the handshake, a frame is held to
+    // what a HAPROXY-HELLO takes, so that a peer that has said nothing yet holds no megabyte (D223).
+    let before = Codec::new(FrameSize::HELLO);
     let mut reader = FrameReader {
         io: read,
         buf: BytesMut::new(),
@@ -625,7 +627,6 @@ where
     let Some(size) = shaken? else {
         return Ok(());
     };
-    // `spop` keeps no connection state: each half holds the negotiated size itself (D98).
     reader.codec = Codec::new(size);
     writer.codec = Codec::new(size);
     Session {
@@ -701,17 +702,9 @@ where
 {
     let span = tracing::debug_span!("spoe_connection", connection);
     quiet(
-        run(
-            io,
-            connection,
-            runtime,
-            load,
-            limits,
-            shutdown,
-            budget,
-        )
-        .instrument(span)
-        .await,
+        run(io, connection, runtime, load, limits, shutdown, budget)
+            .instrument(span)
+            .await,
     )
 }
 
