@@ -10,7 +10,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::*;
-use crate::connection::tests::{Fake, Peer, Sent, assert_goodbye, within};
+use crate::connection::tests::{Fake, Peer, Sent, assert_goodbye, limits, within};
 use crate::spec::{self, Data, FIN, Message as Spec, NOTIFY};
 use crate::telemetry::tests::{recorded, sample};
 use crate::testlog::capture;
@@ -131,13 +131,12 @@ impl Agent {
         let addr = listener.local_addr().expect("bound");
         let (sent, requests) = unbounded_channel();
         let shutdown = CancellationToken::new();
-        let limit = NonZeroUsize::new(4).expect("one or more");
         let load = Arc::new(Load::default());
         let task = tokio::spawn(run(
             listener,
             Arc::new(Fake(sent)),
             Arc::clone(&load),
-            limit,
+            limits(4),
             budget,
             shutdown.clone(),
         ));

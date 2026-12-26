@@ -10,6 +10,7 @@ use std::fmt;
 use std::io;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,6 +36,15 @@ const DEFAULT_MAX_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(19)
 /// The largest `max_in_flight` a file may set (D103): far over what HAProxy keeps in flight, and small enough that a
 /// typo cannot turn a connection into an unbounded queue.
 const MAX_IN_FLIGHT_LIMIT: usize = 65_535;
+
+/// The default `handshake_timeout` (D223): HAProxy sends HAPROXY-HELLO as soon as it is connected, and the reference
+/// `timeout connect` is 5s (D108), the ops port's header timeout too.
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The bounds of `handshake_timeout` (D223): under the lower, a slow network refuses a real HAProxy; over the upper, a
+/// stalled handshake holds its memory and its descriptor for a minute.
+const HANDSHAKE_TIMEOUT_RANGE: RangeInclusive<Duration> =
+    Duration::from_millis(100)..=Duration::from_secs(60);
 
 /// Why a config file could not be turned into a [`Config`].
 #[derive(Debug, thiserror::Error)]
@@ -410,6 +420,9 @@ pub struct Config {
     /// `max_in_flight`: the requests an integration holds in flight on one connection (D103); default 20. The runtime
     /// does not read it: the app does, as `bind`.
     pub max_in_flight: NonZeroUsize,
+    /// `handshake_timeout`: how long a connection may take to send HAPROXY-HELLO (D223); default 5s. The runtime
+    /// does not read it: the app does, as `bind`.
+    pub handshake_timeout: Duration,
     /// `queue_timeout`: how long a job may wait in the queue (D40); default `DEFAULT_QUEUE_TIMEOUT` (D85).
     pub queue_timeout: Duration,
     /// `audit_log`: where the audit lines go (D13); unset, there is no audit log.
@@ -594,6 +607,7 @@ struct RawConfig {
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
     max_in_flight: Option<NonZeroUsize>,
+    handshake_timeout: Option<Interval>,
     queue_timeout: Option<Interval>,
     evaluation_timeout: Option<Interval>,
     on_timeout: Option<OnTimeout>,
@@ -715,6 +729,13 @@ enum Invalid {
     EmptyName,
     #[error("`max_in_flight` {0} is over {MAX_IN_FLIGHT_LIMIT}")]
     MaxInFlight(usize),
+    #[error("`{key}` {value:?} is not between {min:?} and {max:?}")]
+    OutOfRange {
+        key: &'static str,
+        value: Duration,
+        min: Duration,
+        max: Duration,
+    },
     #[error("`log_filter` is empty: `off` keeps no log")]
     EmptyLogFilter,
     #[error("`log_filter` {value:?}: {reason}")]
@@ -933,6 +954,12 @@ impl Config {
         if max_in_flight.get() > MAX_IN_FLIGHT_LIMIT {
             return Err(Invalid::MaxInFlight(max_in_flight.get()));
         }
+        let handshake_timeout = within(
+            "handshake_timeout",
+            raw.handshake_timeout
+                .map_or(DEFAULT_HANDSHAKE_TIMEOUT, |interval| interval.0),
+            &HANDSHAKE_TIMEOUT_RANGE,
+        )?;
         let (metrics_bind, rule_profiling) = raw
             .metrics
             .map_or((None, RuleProfiling::default()), |metrics| {
@@ -951,6 +978,7 @@ impl Config {
             workers: raw.workers.unwrap_or_else(default_workers),
             queue_size: raw.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
             max_in_flight,
+            handshake_timeout,
             queue_timeout: raw
                 .queue_timeout
                 .map_or(DEFAULT_QUEUE_TIMEOUT, |interval| interval.0),
@@ -1001,6 +1029,24 @@ fn parse_bind(value: &str) -> Result<Bind, Invalid> {
         .parse()
         .map(Bind::Tcp)
         .map_err(|_| invalid("expected unix:///path or an IP address and port, like 0.0.0.0:9000"))
+}
+
+/// `value`, if the file's `key` allows it.
+fn within(
+    key: &'static str,
+    value: Duration,
+    range: &RangeInclusive<Duration>,
+) -> Result<Duration, Invalid> {
+    if range.contains(&value) {
+        Ok(value)
+    } else {
+        Err(Invalid::OutOfRange {
+            key,
+            value,
+            min: *range.start(),
+            max: *range.end(),
+        })
+    }
 }
 
 /// A positive duration written as an integer and a unit: `250ms`, `2s`, `5m`, `1h`.
@@ -1074,6 +1120,7 @@ mod tests {
         assert_eq!(config.queue_size.get(), 1024);
         assert_eq!(config.max_in_flight.get(), 20);
         assert_eq!(config.queue_timeout, DEFAULT_QUEUE_TIMEOUT);
+        assert_eq!(config.handshake_timeout, Duration::from_secs(5));
         assert!(config.workers.get() >= 1);
         assert_eq!(config.applications, Vec::new());
         assert_eq!(config.audit_log, None);
@@ -1161,6 +1208,7 @@ mod tests {
              workers: 3\n\
              queue_size: 8\n\
              max_in_flight: 5\n\
+             handshake_timeout: 750ms\n\
              queue_timeout: 1s\n\
              audit_log: /var/log/foulwaf/audit.jsonl\n\
              metrics:\n\x20 bind: 127.0.0.1:9100\n\
@@ -1170,6 +1218,7 @@ mod tests {
         assert_eq!(config.workers.get(), 3);
         assert_eq!(config.queue_size.get(), 8);
         assert_eq!(config.max_in_flight.get(), 5);
+        assert_eq!(config.handshake_timeout, Duration::from_millis(750));
         assert_eq!(config.queue_timeout, Duration::from_secs(1));
         assert_eq!(
             config.audit_log,
@@ -1480,6 +1529,17 @@ mod tests {
         let largest = parse("bind: 127.0.0.1:1\nmax_in_flight: 65535\n")
             .expect("the limit itself is allowed");
         assert_eq!(largest.max_in_flight.get(), 65_535);
+        assert!(
+            message("bind: 127.0.0.1:1\nhandshake_timeout: 99ms\n")
+                .contains("`handshake_timeout` 99ms is not between 100ms and 60s")
+        );
+        assert!(
+            message("bind: 127.0.0.1:1\nhandshake_timeout: 61s\n").contains("61s is not between")
+        );
+        for edge in ["100ms", "60s"] {
+            parse(&format!("bind: 127.0.0.1:1\nhandshake_timeout: {edge}\n"))
+                .expect("the bounds themselves are allowed");
+        }
         assert!(message("bind: 127.0.0.1:1\nlog_level: loud\n").contains("loud"));
         assert!(message("bind: 127.0.0.1:1\nqueue_timeout: 0ms\n").contains("must not be zero"));
         assert!(message("bind: 127.0.0.1:1\nqueue_timeout: 5\n").contains("no unit"));
@@ -1836,6 +1896,10 @@ mod properties {
             })
     }
 
+    fn handshake_timeout() -> impl Strategy<Value = (String, Duration)> {
+        (100..=60_000_u64).prop_map(|ms| (format!("{ms}ms"), Duration::from_millis(ms)))
+    }
+
     fn address() -> impl Strategy<Value = SocketAddr> {
         (any::<IpAddr>(), any::<u16>()).prop_map(SocketAddr::from)
     }
@@ -1949,6 +2013,7 @@ mod properties {
             workers in 1..512_usize,
             queue_size in 1..=MAX_IN_FLIGHT_LIMIT,
             max_in_flight in 1..65_536_usize,
+            handshake_timeout in handshake_timeout(),
             queue_timeout in interval(),
             evaluation_timeout in prop::option::of(interval()),
             on_timeout in on_timeout(),
@@ -2014,6 +2079,7 @@ mod properties {
             line(format!("workers: {workers}"));
             line(format!("queue_size: {queue_size}"));
             line(format!("max_in_flight: {max_in_flight}"));
+            line(format!("handshake_timeout: {}", handshake_timeout.0));
             line(format!("queue_timeout: {}", queue_timeout.0));
             if let Some((interval, _)) = &evaluation_timeout {
                 line(format!("evaluation_timeout: {interval}"));
@@ -2070,6 +2136,7 @@ mod properties {
                 workers: NonZeroUsize::new(workers).expect("one or more"),
                 queue_size: NonZeroUsize::new(queue_size).expect("one or more"),
                 max_in_flight: NonZeroUsize::new(max_in_flight).expect("one or more"),
+                handshake_timeout: handshake_timeout.1,
                 queue_timeout: queue_timeout.1,
                 audit_log: audit_log.map(|path| match path.as_str() {
                     "/dev/stdout" => AuditTarget::Stdout,

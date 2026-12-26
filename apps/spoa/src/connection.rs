@@ -63,6 +63,15 @@ const READ_CHUNK: usize = 4096;
 /// close in, a request that takes the whole of `queue_timeout` and `evaluation_timeout` being answered before it.
 pub const DRAIN_MARGIN: Duration = Duration::from_millis(250);
 
+/// The bounds on one connection (D103, D223).
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The NOTIFYs in flight at once.
+    pub max_in_flight: NonZeroUsize,
+    /// How long a connection may take from its accept to its AGENT-HELLO; a connection past it is closed.
+    pub handshake_timeout: Duration,
+}
+
 /// What the connection hands the runtime: a request, and a reply to await.
 ///
 /// [`Runtime`] is the one implementation; the tests stand in for it with replies they complete themselves (D28).
@@ -585,7 +594,7 @@ async fn run<IO, S>(
     connection: u64,
     runtime: &S,
     load: &Arc<Load>,
-    max_in_flight: NonZeroUsize,
+    limits: Limits,
     shutdown: &CancellationToken,
     budget: Duration,
 ) -> io::Result<()>
@@ -605,7 +614,15 @@ where
         buf: BytesMut::new(),
         codec: before,
     };
-    let Some(size) = handshake(connection, &mut reader, &mut writer).await? else {
+    let Ok(shaken) = timeout(
+        limits.handshake_timeout,
+        handshake(connection, &mut reader, &mut writer),
+    )
+    .await
+    else {
+        return late(connection, &mut writer).await;
+    };
+    let Some(size) = shaken? else {
         return Ok(());
     };
     // `spop` keeps no connection state: each half holds the negotiated size itself (D98).
@@ -616,7 +633,7 @@ where
         runtime,
         load,
         size,
-        max_in_flight: max_in_flight.get(),
+        max_in_flight: limits.max_in_flight.get(),
         shutdown,
         budget,
         draining: None,
@@ -626,6 +643,16 @@ where
     }
     .serve()
     .await
+}
+
+/// The handshake did not finish in time: AGENT-DISCONNECT 2, to a peer that may not read it (D223).
+async fn late<W: AsyncWrite + Unpin>(
+    connection: u64,
+    writer: &mut FrameWriter<W>,
+) -> io::Result<()> {
+    tracing::debug!(connection, "no HAPROXY-HELLO in time");
+    telemetry::disconnected(Side::Agent, StatusCode::Timeout);
+    writer.send(Box::new(farewell(StatusCode::Timeout))).await
 }
 
 /// A peer that went away is not an error to report.
@@ -645,8 +672,8 @@ fn quiet(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Serves one HAProxy connection on `io` until it ends: `connection` is the agent's number for it (D100), at most
-/// `max_in_flight` NOTIFYs are in flight at once, and `load` counts them (D162). When `shutdown` is cancelled, a
+/// Serves one HAProxy connection on `io` until it ends: `connection` is the agent's number for it (D100), `limits`
+/// bound it, and `load` counts its requests (D162). When `shutdown` is cancelled, a
 /// connection past its handshake goes on answering NOTIFYs, and sends AGENT-DISCONNECT 0 as soon as nothing is in
 /// flight and no frame is half read, or [`DRAIN_MARGIN`] before `budget` has passed since it saw the signal, answering
 /// nothing more; it then closes its write side and reads until HAProxy closes, for the rest of the budget at most. The
@@ -664,7 +691,7 @@ pub async fn serve<IO, S>(
     connection: u64,
     runtime: &S,
     load: &Arc<Load>,
-    max_in_flight: NonZeroUsize,
+    limits: Limits,
     shutdown: &CancellationToken,
     budget: Duration,
 ) -> io::Result<()>
@@ -679,7 +706,7 @@ where
             connection,
             runtime,
             load,
-            max_in_flight,
+            limits,
             shutdown,
             budget,
         )

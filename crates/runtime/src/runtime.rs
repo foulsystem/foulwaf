@@ -58,6 +58,10 @@ fn restart_required(started: &Config, new: &Config) -> Vec<&'static str> {
         ("workers", started.workers != new.workers),
         ("queue_size", started.queue_size != new.queue_size),
         ("max_in_flight", started.max_in_flight != new.max_in_flight),
+        (
+            "handshake_timeout",
+            started.handshake_timeout != new.handshake_timeout,
+        ),
         ("metrics.bind", started.metrics_bind != new.metrics_bind),
         (
             "metrics.rule_profile",

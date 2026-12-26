@@ -122,17 +122,35 @@ async fn with_agent_counted<T>(
     load: &Arc<Load>,
     script: impl AsyncFnOnce(Peer, UnboundedReceiver<Sent>) -> T,
 ) -> (io::Result<()>, T) {
+    with_bounds(limits(max_in_flight), shutdown, budget, load, script).await
+}
+
+/// Like [`with_agent_counted`], with the connection's `limits` as they are.
+async fn with_bounds<T>(
+    limits: Limits,
+    shutdown: &CancellationToken,
+    budget: Duration,
+    load: &Arc<Load>,
+    script: impl AsyncFnOnce(Peer, UnboundedReceiver<Sent>) -> T,
+) -> (io::Result<()>, T) {
     let (agent, io) = duplex();
     let (sent, requests) = unbounded_channel();
     let runtime = Fake(sent);
-    let limit = NonZeroUsize::new(max_in_flight).expect("one or more");
     within(async {
         tokio::join!(
-            serve(agent, 7, &runtime, load, limit, shutdown, budget),
+            serve(agent, 7, &runtime, load, limits, shutdown, budget),
             script(Peer { io }, requests)
         )
     })
     .await
+}
+
+/// The bounds of a test that does not care about the timeouts: far over the 30 s `within` allows.
+pub(crate) fn limits(max_in_flight: usize) -> Limits {
+    Limits {
+        max_in_flight: NonZeroUsize::new(max_in_flight).expect("one or more"),
+        handshake_timeout: Duration::from_secs(3600),
+    }
 }
 
 /// The drain's budget where a test does not care, long enough never to be reached by a test that works.
@@ -623,7 +641,7 @@ async fn serve_broken(stream: Broken) -> io::Result<()> {
         7,
         &Fake(sent),
         &Arc::default(),
-        NonZeroUsize::MIN,
+        limits(1),
         &CancellationToken::new(),
         BUDGET,
     ))
@@ -962,7 +980,7 @@ fn connection_serve_is_send() {
         0,
         &runtime,
         &Arc::default(),
-        NonZeroUsize::MIN,
+        limits(1),
         &CancellationToken::new(),
         BUDGET,
     ));
@@ -1130,15 +1148,7 @@ async fn connection_dropped_aborts_the_requests_in_flight() {
     let mut peer = Peer { io };
     let shutdown = CancellationToken::new();
     let load = Arc::default();
-    let serving = serve(
-        agent,
-        7,
-        &runtime,
-        &load,
-        NonZeroUsize::MIN,
-        &shutdown,
-        BUDGET,
-    );
+    let serving = serve(agent, 7, &runtime, &load, limits(1), &shutdown, BUDGET);
     let script = async {
         peer.handshake().await;
         peer.send(&coraza_req(1, 1, "")).await;
@@ -1345,16 +1355,7 @@ fn serving(
     let shutdown = shutdown.clone();
     let serving = Box::pin(async move {
         let load = Arc::default();
-        serve(
-            agent,
-            7,
-            &Fake(sent),
-            &load,
-            NonZeroUsize::MIN,
-            &shutdown,
-            budget,
-        )
-        .await
+        serve(agent, 7, &Fake(sent), &load, limits(1), &shutdown, budget).await
     });
     (serving, Peer { io }, requests)
 }
@@ -1453,15 +1454,7 @@ async fn drain_is_cut_short_by_the_caller_dropping_the_connection() {
     let mut peer = Peer { io };
     let shutdown = CancellationToken::new();
     let load = Arc::default();
-    let serving = serve(
-        agent,
-        7,
-        &runtime,
-        &load,
-        NonZeroUsize::MIN,
-        &shutdown,
-        BUDGET,
-    );
+    let serving = serve(agent, 7, &runtime, &load, limits(1), &shutdown, BUDGET);
     let script = async {
         peer.handshake().await;
         peer.send(&coraza_req(1, 1, "")).await;
@@ -1481,4 +1474,69 @@ async fn drain_is_cut_short_by_the_caller_dropping_the_connection() {
     settle().await;
     assert!(reply.is_closed(), "the task that awaited the reply is gone");
     peer.closed().await;
+}
+
+/// Runs `script` as HAProxy against a connection held to `limits`, on the paused clock these tests use: a timeout
+/// passes in no time, and `within` still fails a connection that hangs.
+async fn with_limits<T>(
+    limits: Limits,
+    script: impl AsyncFnOnce(Peer, UnboundedReceiver<Sent>) -> T,
+) -> (io::Result<()>, T) {
+    let load = Arc::new(Load::default());
+    with_bounds(limits, &CancellationToken::new(), BUDGET, &load, script).await
+}
+
+const HANDSHAKE: Duration = Duration::from_secs(5);
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn connection_closes_a_peer_that_sends_no_hello_in_time() {
+    let ((), metrics) = recorded(async |_| {
+        let began = Instant::now();
+        let bounds = Limits {
+            handshake_timeout: HANDSHAKE,
+            ..limits(20)
+        };
+        let (result, ()) = with_limits(bounds, async |mut peer, _| peer.refused(2).await).await;
+        result.expect("a timeout is the protocol");
+        assert_eq!(began.elapsed(), HANDSHAKE);
+    })
+    .await;
+    let timed_out = r#"foulwaf_spoe_disconnects_total{side="agent",status="2"}"#;
+    assert_eq!(sample(&metrics, timed_out), Some(1.0), "{metrics}");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn connection_closes_a_peer_that_stalls_inside_its_hello() {
+    let hello = spec::haproxy_hello(&spec::Hello::default());
+    let bounds = Limits {
+        handshake_timeout: HANDSHAKE,
+        ..limits(20)
+    };
+    let (result, ()) = with_limits(bounds, async |mut peer, _| {
+        // The prefix and the first bytes of the frame, never the rest.
+        peer.send(&hello[..hello.len() - 1]).await;
+        peer.refused(2).await;
+    })
+    .await;
+    result.expect("a timeout is the protocol");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn connection_does_not_time_out_a_hello_that_comes_in_time() {
+    let bounds = Limits {
+        handshake_timeout: HANDSHAKE,
+        ..limits(20)
+    };
+    let (result, ()) = with_limits(bounds, async |mut peer, mut requests| {
+        sleep(HANDSHAKE.saturating_sub(Duration::from_millis(1))).await;
+        peer.handshake().await;
+        // The handshake bound ends with the handshake: the connection lives on, past it.
+        sleep(HANDSHAKE * 4).await;
+        peer.send(&coraza_req(1, 1, "a")).await;
+        let (_, reply) = requests.recv().await.expect("submitted");
+        reply.send(Ok(Summary::default())).expect("awaited");
+        assert_eq!(peer.ack().await.stream_id, 1);
+    })
+    .await;
+    result.expect("closed by the peer");
 }
