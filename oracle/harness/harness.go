@@ -104,6 +104,15 @@ func (h *Harness) dispatch(line []byte) (any, error) {
 			return nil, newError(protocol.KindBadRequest, "invalid injection request: %v", err)
 		}
 		return h.injector.run(req)
+	case protocol.OpIPMatch:
+		var req protocol.IPMatchRequest
+		if err := decodeStrict(line, &req); err != nil {
+			return nil, err
+		}
+		if err := req.Validate(); err != nil {
+			return nil, newError(protocol.KindBadRequest, "invalid ipmatch request: %v", err)
+		}
+		return runIPMatch(req)
 	default:
 		return nil, newError(protocol.KindBadRequest, "unknown op %q", env.Op)
 	}

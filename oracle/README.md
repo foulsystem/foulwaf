@@ -1,6 +1,6 @@
 # oracle
 
-The Coraza differential oracle (D22). A Go process that answers four kinds of
+The Coraza differential oracle (D22). A Go process that answers five kinds of
 question with what Coraza (and, for `injection`, C libinjection) answers, so foulwaf's Rust code can be compared
 against it. `injection` needs a C compiler, because cgo builds libinjection (D62):
 
@@ -10,6 +10,7 @@ against it. `injection` needs a C compiler, because cgo builds libinjection (D62
 - `body`: what Coraza's request body intake and processors make of a body
   (`ARGS_POST`, the error and limit variables), without CRS.
 - `injection`: what Coraza's `@detectSQLi` and `@detectXSS`, and C libinjection v4.0.3, say of these bytes.
+- `ipmatch`: whether Coraza's `[!]@ipMatch <argument>` matches each of these values, or refuses to load the argument.
 
 The oracle is test-only. It never ships and no crate depends on it at build
 time (D22).
@@ -62,7 +63,7 @@ Validation:
 - A required field that is missing or `null` is a `bad_request` whose message
   names the field. Required: `name` (also non-empty) and `input` for
   `transform`; `method`, `uri`, `headers` and `body` for `score`; `headers` and
-  `body` for `body`; `inputs` for `injection`. An empty
+  `body` for `body`; `inputs` for `injection`; `argument` and `inputs` for `ipmatch`. An empty
   value (`""`, `[]`) is valid.
 
 What the oracle does not enforce, because Go's `encoding/json` decides:
@@ -209,6 +210,18 @@ empty list and empty values are valid; `null` is a `bad_request`). Response, one
 
 The two differ on some attribute names (D62). The Rust client's `Oracle::injection` batches the inputs.
 
+### `ipmatch`
+
+```json
+{"op":"ipmatch","argument":"MTAuMC4wLjAvOA==","negated":false,"inputs":["MTAuMS4yLjM="]}
+```
+
+Whether `SecRule ARGS_GET:x "[!]@ipMatch <argument>"` matches each input, with no CRS: `argument` is the text after
+the operator name, `negated` adds the `!`, `inputs` are base64 values. A WAF is compiled for each request, so the
+argument is what `ParseOperator` makes of it (`harness/ipmatch.go`). The reply is `{"matches":[true,false]}`, one
+verdict per input in order. An argument Coraza refuses to load is a `load` error; one holding a quote, a backslash, a
+line break or a NUL is a `bad_request`, because SecLang would read it. The Rust client's `Oracle::ip_match` sends it.
+
 ### Errors
 
 ```json
@@ -224,6 +237,7 @@ An error answers that line only; the process keeps serving. `kind`:
 | `excluded` | left out of the comparison by design (`truncated`) |
 | `not_configured` | `score` without a usable `FOULWAF_CRS_DIR` |
 | `coraza` | Coraza failed (CRS load error, body processing error; for `body`, the WAF or a phase failed) |
+| `load` | Coraza refused to load the rule `ipmatch` describes (an argument it rejects) |
 | `internal` | oracle bug, including a recovered panic |
 
 ## What `score` loads
@@ -260,7 +274,7 @@ connection, URI, headers, body, then phase 2.
 |---|---|
 | `main.go` | stdin/stdout loop |
 | `protocol/` | the wire types above, in Go |
-| `harness/` | `transform`, `score`, `body` and `injection` implementations |
+| `harness/` | `transform`, `score`, `body`, `injection` and `ipmatch` implementations |
 | `internal/clibinjection/` | cgo build of C libinjection v4.0.3 from `third_party/libinjection/` (D62) |
 | `corpus/` | D42 mutation x placement matrix; generators are M1 work, stubs return `ErrNotImplemented` |
 | `internal/crsfetch/` | test helper: finds or downloads CRS |
