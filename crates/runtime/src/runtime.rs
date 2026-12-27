@@ -382,7 +382,7 @@ impl Runtime {
         let selected = loaded
             .routes
             .iter()
-            .find(|chosen| chosen.route.matches(&request))
+            .find(|chosen| chosen.route.matches(&request, &loaded.lists))
             .map(|chosen| (&chosen.application, &chosen.meters))
             .or_else(|| request.application.as_deref().and_then(find))
             .or_else(|| config.default_application.as_deref().and_then(find));

@@ -991,7 +991,7 @@ impl Config {
         {
             return Err(Invalid::UnknownDefault(default.clone()));
         }
-        let routes = route::resolve(raw.routes, &applications)?;
+        let routes = route::resolve(raw.routes, &applications, &raw.lists)?;
         let audit_log = raw.audit_log.map(audit_target).transpose()?;
         let max_in_flight = raw.max_in_flight.unwrap_or(DEFAULT_MAX_IN_FLIGHT);
         if max_in_flight.get() > MAX_IN_FLIGHT_LIMIT {

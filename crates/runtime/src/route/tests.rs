@@ -76,7 +76,7 @@ fn route(conditions: &str) -> Route {
 }
 
 fn holds(conditions: &str, request: &Request) -> bool {
-    route(conditions).matches(request)
+    route(conditions).matches(request, &[])
 }
 
 #[test]
@@ -85,8 +85,8 @@ fn an_empty_match_holds_for_every_request() {
         .expect("an empty match is a route")
         .routes
         .remove(0);
-    assert!(catch_all.matches(&request()));
-    assert!(catch_all.matches(&with_uri("/anything?x=1")));
+    assert!(catch_all.matches(&request(), &[]));
+    assert!(catch_all.matches(&with_uri("/anything?x=1"), &[]));
 }
 
 #[test]
@@ -369,6 +369,65 @@ fn a_bare_address_is_one_address() {
     );
 }
 
+/// The lists `office` (192.0.2.0/24) and `guests` (`2001:db8::/32`), built, and the config that has them and the route
+/// `r`, with `conditions`.
+fn with_lists(conditions: &str) -> (Config, Vec<AddressSet>) {
+    let config = Config::from_yaml(
+        &format!(
+            "{}  - name: r\n    application: a\n    match: {{{conditions}}}\nlists:\n  - {{name: office, sources: [{{file: office}}]}}\n  - {{name: guests, sources: [{{file: guests}}]}}\n",
+            config("")
+        ),
+        Path::new("test.yaml"),
+    )
+    .expect("the config is valid");
+    let read = |path: &Path| match path.to_str() {
+        Some("office") => Ok(b"192.0.2.0/24".to_vec()),
+        _ => Ok(b"2001:db8::/32".to_vec()),
+    };
+    let lists = config
+        .lists
+        .iter()
+        .map(|list| list.build(Path::new(""), &read).expect("the file is read"))
+        .collect();
+    (config, lists)
+}
+
+#[test]
+fn a_client_list_holds_when_one_of_its_lists_holds_the_client() {
+    let elsewhere = with_client("198.51.100.1");
+    let guest = with_client("2001:db8::7");
+    for (conditions, office_holds, guest_holds) in [
+        ("client_list: office", true, false),
+        ("client_list: [guests]", false, true),
+        ("client_list: [guests, office]", true, true),
+        ("client_list: office, method: POST", false, false),
+    ] {
+        let (config, lists) = with_lists(conditions);
+        let matches = |request: &Request| config.routes[0].matches(request, &lists);
+        assert_eq!(matches(&request()), office_holds, "{conditions}");
+        assert_eq!(matches(&guest), guest_holds, "{conditions}");
+        assert!(!matches(&elsewhere), "{conditions}");
+    }
+}
+
+#[test]
+fn an_unknown_list_is_refused() {
+    let error = refused("  - name: x\n    application: a\n    match: {client_list: nope}\n");
+    assert!(
+        error.contains(r#"route "x": list "nope" is not among `lists`"#),
+        "{error}"
+    );
+}
+
+/// A `match` of a `client_list` alone is not the empty one, which only the last route may have.
+#[test]
+fn a_route_on_a_list_alone_may_come_before_another() {
+    let text = config("")
+        + "  - {name: x, application: a, match: {client_list: l}}\n  - {name: y, application: b, match: {}}\nlists: [{name: l, sources: [{file: f}]}]\n";
+    let config = Config::from_yaml(&text, Path::new("test.yaml")).expect("two routes");
+    assert_eq!(config.routes.len(), 2);
+}
+
 #[test]
 fn a_server_port_is_one_of_the_ports() {
     assert!(holds("server_port: 443", &request()));
@@ -467,7 +526,7 @@ fn the_conditions_not_built_yet_are_unknown_keys() {
             "{error}"
         );
     }
-    for key in ["client_list: bad", "country: {in: [FR]}", "asn: {in: [1]}"] {
+    for key in ["country: {in: [FR]}", "asn: {in: [1]}"] {
         let error = refused(&format!(
             "  - name: x\n    application: a\n    match:\n      {key}\n"
         ));
@@ -638,6 +697,8 @@ fn an_empty_list_or_value_is_refused() {
         "path: []",
         "method: []",
         "client: []",
+        "client_list: []",
+        "client_list:",
         "server_port: []",
         "method: ''",
         "proto: ''",
@@ -832,7 +893,7 @@ proptest! {
         let everything = route(
             "host: {regex: ''}\npath: {prefix: /}\nquery: {regex: ''}\nheader: {name: host, present: true}",
         );
-        let _ = everything.matches(&request);
-        let _ = route("host: {suffix: example.com}").matches(&request);
+        let _ = everything.matches(&request, &[]);
+        let _ = route("host: {suffix: example.com}").matches(&request, &[]);
     }
 }

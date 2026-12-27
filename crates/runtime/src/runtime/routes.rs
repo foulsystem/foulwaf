@@ -212,6 +212,33 @@ fn a_reload_with_a_bad_route_keeps_the_routes_it_had() {
     assert_eq!(runtime.stats().reload_failed, 3);
 }
 
+/// D81, D242: the file of a list is an input of the load, and the routes read what the active load read.
+#[test]
+fn a_route_on_a_list_follows_the_file_of_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    let listed = dir.path().join("office.txt");
+    let extra = "default_application: c\nlists: [{name: office, sources: [{file: office.txt}]}]\n";
+    let routes = "routes:\n  - {name: office, application: b, match: {client_list: office}}\n";
+    write(&path, &text(extra, false, routes));
+    write(&listed, "192.0.2.1\n");
+    let (runtime, rules) = start(ConfigFile::read(&path).unwrap());
+    assert_eq!(reached(&runtime, &rules, get(None, "/")), Ok(3));
+    assert!(!runtime.poll().unwrap().changed);
+
+    write(&listed, "192.0.2.1\n127.0.0.0/8\n");
+    assert!(runtime.poll().unwrap().changed);
+    assert_eq!(reached(&runtime, &rules, get(None, "/")), Ok(2));
+
+    let before = runtime.sha256();
+    std::fs::remove_file(&listed).unwrap();
+    let error = runtime.poll().unwrap_err();
+    assert!(matches!(error, LoadError::List { .. }), "{error}");
+    assert_eq!(runtime.sha256(), before);
+    assert_eq!(reached(&runtime, &rules, get(None, "/")), Ok(2));
+    assert_eq!(runtime.stats().reload_failed, 1);
+}
+
 #[test]
 fn the_audit_record_names_the_route_that_chose() {
     let dir = tempfile::tempdir().unwrap();
