@@ -112,3 +112,4 @@ Cargo.lock text
 fuzz/seeds/**     -text
 **/testdata/**    -text
 crates/crowdsec/tests/fixtures/v*/** -text
+crates/geoip/tests/fixtures/*-data/** -text

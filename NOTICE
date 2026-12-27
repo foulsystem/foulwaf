@@ -61,3 +61,7 @@ This product includes the source of libinjection (https://github.com/libinjectio
 `third_party/libinjection/` with its test vectors (`tests/*.txt`). The oracle builds it, and the vectors' inputs seed the
 fuzz targets (`fuzz/seeds/detect_sqli/`, `fuzz/seeds/detect_xss/`) and the differential test. Copyright (c) 2012-2016 Nick
 Galbreath, Copyright (c) 2017-2024 libinjection Contributors, licensed under the BSD 3-Clause License.
+
+This product includes test databases and their source data from MaxMind-DB (https://github.com/maxmind/MaxMind-DB) at
+commit 45a9156, vendored unchanged in `crates/geoip/tests/fixtures/`. Copyright (c) 2013-2026 MaxMind, Inc., licensed
+under the Apache License, Version 2.0, or the MIT License, at your option.
