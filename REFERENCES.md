@@ -15,6 +15,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 - [`docs/research/haproxy-2.8-n42.md`](docs/research/haproxy-2.8-n42.md): n42-gateway's Coraza SPOE hook, running it with an external HAProxy 3.2, and why 2.8/3.0 were dropped. **Read before** working on the agent's handshake, the configs, or revisiting D16, D19, D20, D37.
 - [`docs/research/rollout-detect.md`](docs/research/rollout-detect.md): the detect-mode rollout of D139: the sidecar's memory and CPU under the CRS, how to read detect mode from the metrics. **Read before** sizing the agent's deployment or revisiting D139.
 - [`docs/research/crowdsec.md`](docs/research/crowdsec.md): the CrowdSec LAPI stream from v1.7.0 to v1.8.3 and what one client for all of them does, the bouncer's contract, the ban-list data structure, the HTTP client's cost and effort. **Read before** touching `foulwaf-crowdsec` or revisiting D41, D230 or D232.
+- [`docs/research/geoip.md`](docs/research/geoip.md): the MaxMind DB format and what a reader must bound, the `maxminddb` crate's cost against an own reader, memory and lookup time with the GeoLite2 files, the reload, the files' terms, the names, where the lookup runs, the vendored test databases. **Read before** touching `foulwaf-geoip` or revisiting D234.
 - [`docs/research/waf-checker.md`](docs/research/waf-checker.md): waf-checker and GoTestWAF as oracles, and why neither runs in CI. **Read before** revisiting D42 or building the corpora of D22, D23 and D33.
 - [`docs/research/linker.md`](docs/research/linker.md): mold against lld on the musl targets, the measurement behind D48.
 - [`docs/research/coraza-v3.9.0-advisories.md`](docs/research/coraza-v3.9.0-advisories.md): the 117 advisories Coraza v3.9.0 fixes, each classed against our engine with its evidence, and the porting area it falls in. **Read before** moving the oracle to v3.9.0 or porting one of its fixes.
@@ -39,10 +40,13 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `git.haproxy.org/git/haproxy-3.2` | v3.2.17 (`33de3c9eb`), v3.2.29 | the empty path of an absolute-form `OPTIONS` left as it is (`src/http_htx.c:1877`; D110) |
 | `git.haproxy.org/git/haproxy-2.8` | v2.8.0, v2.8.32 | SPOE on 2.8, evidence for D16 (`src/flt_spoe.c`, `include/haproxy/channel-t.h`) and for D98 (ABORT belongs to fragmentation: `src/flt_spoe.c:585`, `:993`) |
 | `n42-gateway/n42-gateway` | v0.16.4 (production), v0.17.0; `upstream/master` `c2cd6303` | the Coraza SPOE templates (`rootfs/etc/templates/modsecurity/`), WAF annotations, HAProxy version per release, external HAProxy mode (D19); `c2cd6303` is the base of the drafts in `docs/upstream/n42-gateway/` (D20) |
-| `crowdsecurity/cs-haproxy-spoa-bouncer` | v0.4.1 (`f3a79a1`) | the bouncer foulwaf's ban list replaces: decision pulling, lookup, usage metrics (D41) |
+| `crowdsecurity/cs-haproxy-spoa-bouncer` | v0.4.1 (`f3a79a1`) | the bouncer foulwaf's ban list replaces: decision pulling, lookup, usage metrics (D41); its GeoIP lookup, `isocode` variable and file watch (`internal/geo/root.go`, `pkg/spoa/root.go:1200-1240`; D234) |
 | `crowdsecurity/go-cs-bouncer` | v0.0.21 | the LAPI stream client the bouncer uses (D41) |
 | `crowdsecurity/crowdsec` | v1.7.0 to v1.8.3 | the LAPI handlers and `pkg/models/localapi_swagger.yaml` (D41). Every release from v1.7.0 on is supported (D230); read in full at v1.7.0, v1.7.5, v1.7.8, v1.8.0 and v1.8.1, by its commits on the handlers at the others; answers recorded from v1.7.0, v1.7.8, v1.8.0, v1.8.1, v1.8.2 and v1.8.3 in `crates/crowdsec/tests/fixtures/` |
 | `gin-gonic/gin` | v1.10.0, v1.11.0 | the HTTP framework of the LAPI (CrowdSec's `go.mod` pins v1.10.0 at v1.7.0 and v1.11.0 from v1.7.8 on): what becomes of a failed write of an answer, which decides when the LAPI moves a client's cursor (`context.go`, `response_writer.go`; `docs/research/crowdsec.md` § The cursor, D232) |
+| `maxmind/MaxMind-DB` | `45a9156` (2026-12-25) | the MaxMind DB format (`MaxMind-DB-spec.md`, § Reader Resource Limits included) and the test databases vendored in `crates/geoip/tests/fixtures/` (D234) |
+| `maxmind/geoipupdate` | v8.0.0+230 (`9d0009b`) | how a GeoLite2 file is replaced on disk (`internal/geoipupdate/database/local_file_writer.go`) and the image's settings (`doc/docker.md`); D234's reload |
+| `oschwald/maxminddb-rust` | v0.34.1 (`cf5ba9e`) | the `maxminddb` crate's source: limits, `unsafe`, fuzz targets (`docs/research/geoip.md` § The reader) |
 | `SecH0us3/waf-checker` | 1.10.0 (`a293ce6`) | the WAF tester D42 takes ideas from |
 | `wallarm/gotestwaf` | v0.5.11 (`5daeba0`) | a WAF tester with an MIT corpus (D42) |
 | `spnngl/speculaire` | `397c06bd` | release profile, allocator, linker and CI tooling we copy (D27, D47, D48, D75) |
@@ -94,3 +98,4 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `sha1` | 0.11.0 | `t:sha1` (D12, D55): the digest Coraza takes from Go's `crypto/sha1` |
 | crate `ureq` | 3.6.1 | the LAPI client (D41), with its default features off and TLS behind a feature (D232), and the `http` list source (D81); not yet in `Cargo.lock`. The ranges need no crate: merged ranges and a binary search (D81) replaced D41's `prefix-trie` and `ipnet` |
 | crate `mimalloc` / `nix` | 0.1.52 / 0.32.0 (speculaire's pins at `397c06bd`) | the musl allocator and the `prctl` call (D47) |
+| crate `maxminddb` | 0.34.1 | a candidate reader of `foulwaf-geoip` (D234), measured and not chosen (`docs/TODECIDE.md`); not in `Cargo.lock` |
