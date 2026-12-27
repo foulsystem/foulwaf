@@ -189,6 +189,7 @@ impl State {
         for observer in &hooks.observers {
             observer(file.config());
         }
+        telemetry::lists(&loaded.lists);
         // Counted before the swap: whoever sees the new programs answer sees the reload counted too.
         self.counters.reload(ReloadResult::Reloaded);
         self.active.store(Arc::new(Active {
@@ -287,6 +288,7 @@ impl Runtime {
         let started = Instant::now();
         let loaded = loader::load(&file)?;
         telemetry::ruleset_load(started.elapsed());
+        telemetry::lists(&loaded.lists);
         let config = file.config();
         loaded.warnings.iter().for_each(Warning::log);
         let counters = Arc::new(Counters::default());

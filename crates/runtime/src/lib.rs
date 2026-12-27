@@ -4,10 +4,12 @@
 //! The runtime drives the engine and owns the I/O the engine must not do. It knows no proxy: an integration
 //! translates its wire contract into runtime calls.
 
+mod address;
 mod audit;
 mod config;
 mod disk;
 mod embedded;
+mod list;
 mod loader;
 mod pool;
 mod profile;
@@ -25,6 +27,7 @@ pub use config::{
 };
 /// The type of `Request::connection`, so that an integration builds a request without depending on the engine (D29).
 pub use foulwaf_engine::Connection;
+pub use list::{AddressSet, List};
 pub use loader::{ContentHash, LoadError, Refusal, Warning};
 pub use pool::Reply;
 pub use profile::RuleCosts;

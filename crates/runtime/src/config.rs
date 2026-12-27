@@ -20,6 +20,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Builder;
 
 use crate::disk::read_regular;
+use crate::list::{self, List};
 use crate::route::{self, Route};
 
 /// The default `queue_timeout`; with `DEFAULT_EVALUATION_TIMEOUT` it fits the reference `timeout processing` (D206).
@@ -430,6 +431,8 @@ pub struct Config {
     pub default_application: Option<String>,
     /// `applications`, in file order: those written in the config file and those read from application files.
     pub applications: Vec<Application>,
+    /// `lists`, in file order: named sets of addresses (D81, D242); none by default.
+    pub lists: Vec<List>,
     /// `routes`, in file order: the first that matches a request chooses its application (D77, D239); none by default.
     pub routes: Vec<Route>,
     /// `workers`: the evaluation threads; default the available parallelism.
@@ -631,6 +634,8 @@ struct RawConfig {
     #[serde(default)]
     applications: Vec<Entry>,
     #[serde(default)]
+    lists: Vec<List>,
+    #[serde(default)]
     routes: Vec<route::Written>,
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
@@ -753,6 +758,8 @@ enum Invalid {
     FileAlone(String),
     #[error("`default_application` {0:?} is not among `applications`")]
     UnknownDefault(String),
+    #[error(transparent)]
+    List(#[from] list::Error),
     #[error(transparent)]
     Route(#[from] route::Error),
     #[error("`audit_log` is an empty path")]
@@ -915,8 +922,8 @@ impl Resolved {
     }
 }
 
-/// How a file is read from disk: the application files (D107).
-type Reader<'captured> = dyn Fn(&Path) -> io::Result<Vec<u8>> + 'captured;
+/// How a file is read from disk: the application files (D107) and those of the lists (D242).
+pub(crate) type Reader<'captured> = dyn Fn(&Path) -> io::Result<Vec<u8>> + 'captured;
 
 /// Reads and parses the application file `path` (D107).
 fn read_application(path: PathBuf, read: &Reader<'_>) -> Result<Resolved, ConfigError> {
@@ -949,6 +956,7 @@ impl Config {
     /// Checks the rules between keys, and builds the config from `raw` and its applications, which are read and
     /// checked on their own.
     fn assemble(raw: RawConfig, resolved: Vec<Resolved>) -> Result<Self, Invalid> {
+        list::check(&raw.lists)?;
         let mut ignored = Vec::new();
         if raw.log_file.is_some() {
             ignored.push("log_file".to_owned());
@@ -1020,6 +1028,7 @@ impl Config {
             log_format: raw.log_format,
             default_application: raw.default_application,
             applications,
+            lists: raw.lists,
             routes,
             workers: raw.workers.unwrap_or_else(default_workers),
             queue_size: raw.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
@@ -2214,6 +2223,7 @@ mod properties {
                         file,
                     })
                     .collect(),
+                lists: Vec::new(),
                 routes: Vec::new(),
                 workers: NonZeroUsize::new(workers).expect("one or more"),
                 queue_size: NonZeroUsize::new(queue_size).expect("one or more"),

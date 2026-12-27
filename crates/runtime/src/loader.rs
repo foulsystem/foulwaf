@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -14,6 +14,7 @@ use crate::audit::Redaction;
 use crate::config::{AuditLevel, ConfigError, ConfigFile, OnTimeout};
 use crate::disk::read_regular;
 use crate::embedded;
+use crate::list::AddressSet;
 use crate::route::Route;
 use crate::telemetry::Meters;
 
@@ -60,6 +61,16 @@ pub enum LoadError {
     /// The config file, or an application file it names, could not be read or parsed.
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// A file of a list could not be read (D242).
+    #[error("list {list:?}: cannot read {}: {source}", path.display())]
+    List {
+        /// The list.
+        list: String,
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// An application's directives did not compile. The error names the file and line.
     #[error("application {application:?}: {source}")]
     Compile {
@@ -102,6 +113,19 @@ pub enum Warning {
     IgnoredKey(String),
     /// The config defines no application.
     NoApplication,
+    /// A list's file with entries that the list does not hold, or that gives it none (D81, D242).
+    ListSource {
+        /// The list.
+        list: String,
+        /// The file, as the config writes it.
+        file: String,
+        /// The entries the list took.
+        entries: u32,
+        /// The entries that are no address or range.
+        invalid: u32,
+        /// The entries broader than `min_prefix`.
+        too_broad: u32,
+    },
     /// Rules an application compiles and never runs: those of phases 3 and 4 (D4).
     PhasesNotEvaluated {
         /// The application.
@@ -128,6 +152,16 @@ impl fmt::Display for Warning {
             Self::NoApplication => {
                 f.write_str("the config defines no application: every request fails")
             }
+            Self::ListSource {
+                list,
+                file,
+                entries,
+                invalid,
+                too_broad,
+            } => write!(
+                f,
+                "list {list:?}: took {entries} entries of {file:?}, and skipped {invalid} that are no address or range and {too_broad} broader than `min_prefix`"
+            ),
             Self::PhasesNotEvaluated { application, rules } => match rules.len() {
                 1 => write!(
                     f,
@@ -150,7 +184,10 @@ impl Warning {
     pub(crate) fn log(&self) {
         match self {
             Self::IgnoredKey(key) => tracing::warn!(key, "ignored coraza-spoa key"),
-            Self::NoApplication | Self::PhasesNotEvaluated { .. } | Self::BodyGuard { .. } => {
+            Self::NoApplication
+            | Self::ListSource { .. }
+            | Self::PhasesNotEvaluated { .. }
+            | Self::BodyGuard { .. } => {
                 tracing::warn!("{self}");
             }
         }
@@ -224,6 +261,8 @@ pub(crate) struct Loaded {
     pub(crate) hash: ContentHash,
     pub(crate) hex: Arc<str>,
     pub(crate) applications: Vec<Arc<LoadedApplication>>,
+    /// The lists of the config, in its order (D81, D242).
+    pub(crate) lists: Vec<AddressSet>,
     /// The routes of the config, in its order (D77, D239).
     pub(crate) routes: Vec<LoadedRoute>,
     /// What the audit records hide, from `audit_redact` and `audit_redact_args` (D79, D151).
@@ -268,6 +307,9 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
     let resolver = DiskAndEmbedded::new(file.dir());
     let mut applications = Vec::with_capacity(file.config().applications.len());
     let mut warnings: Vec<Warning> = config_warnings(file).collect();
+    // Before the applications: a list that cannot be read costs no compile.
+    let lists = build_lists(file, &resolver)?;
+    warnings.extend(lists.iter().flat_map(AddressSet::warnings));
     for app in &file.config().applications {
         let name = match &app.file {
             Some(app_file) => {
@@ -355,6 +397,7 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
         hash,
         hex: Arc::from(hash.to_string()),
         applications,
+        lists,
         routes,
         redaction: Arc::new(Redaction::new(
             &file.config().audit_redact,
@@ -363,6 +406,23 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
         inputs,
         warnings,
     })
+}
+
+/// Builds the lists of `file`, whose files are inputs of the load (D81).
+fn build_lists(
+    file: &ConfigFile,
+    resolver: &DiskAndEmbedded<'_>,
+) -> Result<Vec<AddressSet>, LoadError> {
+    let read = |path: &Path| {
+        let bytes = read_regular(path)?;
+        resolver.record(&path.to_string_lossy(), &bytes);
+        Ok(bytes)
+    };
+    file.config()
+        .lists
+        .iter()
+        .map(|list| list.build(file.dir(), &read))
+        .collect()
 }
 
 /// The hash a load of `config` with `inputs` would give now: the config file is read again and so is every file
@@ -723,6 +783,60 @@ mod tests {
             std::fs::write(path, "z").unwrap();
         }
         assert!(current_hash(&config, &inputs).is_some());
+    }
+
+    /// D81: the file of a list is an input of the load, as an include is.
+    #[test]
+    fn a_file_of_a_list_moves_the_hash_and_fails_the_load_when_it_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("c.yaml");
+        let listed = dir.path().join("office.txt");
+        std::fs::write(
+            &config,
+            "bind: 127.0.0.1:1\nlists:\n  - {name: office, sources: [{file: office.txt}]}\n",
+        )
+        .unwrap();
+        let load_now = || load(&ConfigFile::read(&config).unwrap());
+        std::fs::write(&listed, "192.0.2.1\n").unwrap();
+        let loaded = load_now().unwrap();
+        assert_eq!(loaded.lists.len(), 1);
+        assert!(loaded.lists[0].contains([192, 0, 2, 1].into()));
+        assert_eq!(current_hash(&config, &loaded.inputs), Some(loaded.hash));
+        assert_eq!(loaded.warnings, [Warning::NoApplication]);
+
+        std::fs::write(&listed, "192.0.2.1\nnope\n").unwrap();
+        let changed = load_now().unwrap();
+        assert_ne!(changed.hash, loaded.hash);
+        assert_eq!(
+            current_hash(&config, &loaded.inputs),
+            Some(changed.hash),
+            "a poll of the old inputs sees the change"
+        );
+        let skipped = Warning::ListSource {
+            list: "office".to_owned(),
+            file: "office.txt".to_owned(),
+            entries: 1,
+            invalid: 1,
+            too_broad: 0,
+        };
+        assert_eq!(changed.warnings, [Warning::NoApplication, skipped.clone()]);
+        let log = logged(&skipped);
+        assert!(
+            log.contains("WARN") && log.contains("list \"office\": took 1 entries"),
+            "{log}"
+        );
+
+        std::fs::remove_file(&listed).unwrap();
+        let missing = load_now().unwrap_err().to_string();
+        std::os::unix::fs::symlink("/dev/null", &listed).unwrap();
+        let device = load_now().unwrap_err().to_string();
+        for error in [&missing, &device] {
+            assert!(
+                error.contains("list \"office\"") && error.contains("office.txt"),
+                "{error}"
+            );
+        }
+        assert!(device.contains("not a regular file"), "{device}");
     }
 
     #[test]

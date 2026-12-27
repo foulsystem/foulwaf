@@ -8,13 +8,13 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
-use std::net::IpAddr;
 use std::num::NonZeroU16;
 
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{self, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::address::Cidr;
 use crate::config::{Application, present};
 use crate::request::Request;
 
@@ -277,76 +277,6 @@ impl Header {
     }
 }
 
-/// An address range, with IPv4-mapped addresses read as IPv4 on both sides, as D81 does for lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cidr {
-    V4 { network: u32, mask: u32 },
-    V6 { network: u128, mask: u128 },
-}
-
-impl Cidr {
-    /// An address, which is a /32 or a /128, or a range; bits after the prefix are cleared.
-    fn parse(text: &str) -> Result<Self, Fault> {
-        let bad = || Fault::Address(text.to_owned());
-        let (address, prefix) = match text.split_once('/') {
-            Some((address, prefix))
-                if !prefix.is_empty() && prefix.bytes().all(|byte| byte.is_ascii_digit()) =>
-            {
-                (address, Some(prefix.parse::<u8>().map_err(|_| bad())?))
-            }
-            Some(_) => return Err(bad()),
-            None => (text, None),
-        };
-        let address: IpAddr = address.parse().map_err(|_| bad())?;
-        // A range inside `::ffff:0:0/96` is a range of IPv4; a wider one stays a range of IPv6 (D226).
-        let (address, prefix) = match address {
-            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-                Some(v4) if prefix.is_none_or(|prefix| prefix >= 96) => {
-                    (IpAddr::V4(v4), prefix.map(|prefix| prefix - 96))
-                }
-                _ => (address, prefix),
-            },
-            IpAddr::V4(_) => (address, prefix),
-        };
-        match address {
-            IpAddr::V4(address) => {
-                let width = prefix.unwrap_or(32);
-                if width > 32 {
-                    return Err(bad());
-                }
-                let mask = u32::MAX.checked_shl(32 - u32::from(width)).unwrap_or(0);
-                Ok(Self::V4 {
-                    network: u32::from(address) & mask,
-                    mask,
-                })
-            }
-            IpAddr::V6(address) => {
-                let width = prefix.unwrap_or(128);
-                if width > 128 {
-                    return Err(bad());
-                }
-                let mask = u128::MAX.checked_shl(128 - u32::from(width)).unwrap_or(0);
-                Ok(Self::V6 {
-                    network: u128::from(address) & mask,
-                    mask,
-                })
-            }
-        }
-    }
-
-    fn contains(self, address: IpAddr) -> bool {
-        match (self, address.to_canonical()) {
-            (Self::V4 { network, mask }, IpAddr::V4(address)) => {
-                u32::from(address) & mask == network
-            }
-            (Self::V6 { network, mask }, IpAddr::V6(address)) => {
-                u128::from(address) & mask == network
-            }
-            _ => false,
-        }
-    }
-}
-
 /// The host of a request: lowercase, without port or trailing dot (`[::1]:8080` is `[::1]`). `None` when there is
 /// no `Host` header, when one is no host, or when several name different hosts: no route is chosen on a host the
 /// proxy and the engine could read differently. HAProxy refuses such a request over HTTP/1 (h1.c, v3.5.0, 1156-1176)
@@ -550,8 +480,8 @@ impl TryFrom<&RawMatch> for Conditions {
             })?,
             proto: list("proto", raw.proto.as_ref(), |text| not_empty("proto", text))?,
             header: list("header", raw.header.as_ref(), |item| Header::try_from(item))?,
-            client: list("client", raw.client.as_ref(), |text| Cidr::parse(text))?,
-            server: list("server", raw.server.as_ref(), |text| Cidr::parse(text))?,
+            client: list("client", raw.client.as_ref(), |text| range(text))?,
+            server: list("server", raw.server.as_ref(), |text| range(text))?,
             server_port: list("server_port", raw.server_port.as_ref(), |&port| {
                 u16::try_from(port)
                     .ok()
@@ -581,6 +511,10 @@ fn not_empty(condition: &'static str, text: &str) -> Result<Box<[u8]>, Fault> {
     } else {
         Ok(text.as_bytes().into())
     }
+}
+
+fn range(text: &str) -> Result<Cidr, Fault> {
+    Cidr::parse(text).ok_or_else(|| Fault::Address(text.to_owned()))
 }
 
 /// A path to compare with: a `?` would never be in the path of a request.

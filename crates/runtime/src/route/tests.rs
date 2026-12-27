@@ -1,6 +1,6 @@
 //! The conditions, one test each, the load errors, and the properties of ranges and of the host suffix (D28).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use foulwaf_engine::Connection;
