@@ -6,11 +6,11 @@ Copied unchanged from [`maxmind/MaxMind-DB`](https://github.com/maxmind/MaxMind-
 
 | Directory | Kept | Of upstream's | Bytes |
 | --- | --- | --- | --- |
-| `test-data/` | 28 `.mmdb` | 52 | 283,632 |
+| `test-data/` | 27 `.mmdb` | 52 | 261,154 |
 | `bad-data/` | 51 `.mmdb` | 51 | 26,372 |
-| `source-data/` | 3 `.json` | 18 | 682,384 |
+| `source-data/` | 2 `.json` | 18 | 365,654 |
 
-With the two licences and upstream's two descriptions, 1,020,914 bytes.
+With the two licences and upstream's two descriptions, 681,706 bytes.
 
 ## Updating
 
@@ -18,27 +18,25 @@ Copy the same paths again from a newer commit of `maxmind/MaxMind-DB`, change th
 
 ## `source-data/`: what the databases hold
 
-Upstream writes each test database from a JSON file (`cmd/write-test-data`): a list of objects, each with one key, the network, whose value is the record. They are the expected values of the tests, independent of any reader.
+Upstream writes each test database from a JSON file (`cmd/write-test-data`): a list of objects, each with one key, the network, whose value is the record. They are the expected values of the tests, independent of any reader. The source of the City test database is not kept: D234 reads no City field, and at 316,730 bytes it was the largest file.
 
 | File | Networks | Database it is the source of |
 | --- | --- | --- |
 | `GeoLite2-Country-Test.json` | 244 (14 IPv4, 230 IPv6) | `test-data/GeoLite2-Country-Test.mmdb` |
-| `GeoLite2-City-Test.json` | 242 (12 IPv4, 230 IPv6) | `test-data/GeoLite2-City-Test.mmdb` |
 | `GeoLite2-ASN-Test.json` | 720 (490 IPv4, 230 IPv6) | `test-data/GeoLite2-ASN-Test.mmdb` |
 
 ## `test-data/`: databases a reader must read
 
 | File | What it proves |
 | --- | --- |
-| `GeoLite2-Country-Test.mmdb` | every field D234 reads from a Country record (`continent.code`, `country.iso_code`, `registered_country.iso_code`), for every network of its source; a City field is absent, not an error |
-| `GeoLite2-City-Test.mmdb` | every field D234 reads from a City record: the above and `subdivisions[].iso_code`, `city.names.en`, `postal.code`, `location.latitude`, `location.longitude`, `location.accuracy_radius`, `location.time_zone`; records with no city, no subdivision or two subdivisions |
-| `GeoLite2-ASN-Test.mmdb` | `autonomous_system_number` and `autonomous_system_organization`, for every network of its source |
+| `GeoLite2-Country-Test.mmdb` | every field D234 reads from a Country record (`continent.code`, `country.iso_code`, `registered_country.iso_code`), for every network of its source; two of its networks have a continent and no country, and 81.2.69.142 has a `country` (GB) that is not its `registered_country` (US); under `geo.asn` the file is a load error |
+| `GeoLite2-ASN-Test.mmdb` | `autonomous_system_number` and `autonomous_system_organization`, for every network of its source; under `geo.country` the file is a load error |
 | `MaxMind-DB-test-ipv4-24.mmdb`, `-28`, `-32` | the three record sizes, in a tree of IPv4 addresses (`ip_version` 4); an IPv6 address finds no record |
 | `MaxMind-DB-test-ipv6-24.mmdb`, `-28`, `-32` | the three record sizes, in a tree of IPv6 addresses |
 | `MaxMind-DB-test-mixed-24.mmdb`, `-28`, `-32` | an IPv4 address looked up in an IPv6 tree, from the node 96 zero bits down; the same record for `::a.b.c.d`, `::ffff:a.b.c.d` and `2002:aabb:ccdd::` where upstream aliases them |
 | `MaxMind-DB-no-ipv4-search-tree.mmdb` | an IPv6 tree with no IPv4 part: an IPv4 address ends on a record before 96 bits are read, and the record is a string, not a map |
-| `MaxMind-DB-string-value-entries.mmdb` | records that are strings: a reader of maps answers no field, not an error that stops it |
-| `MaxMind-DB-test-decoder.mmdb` | every data type and every size encoding (lengths of 29, 285 and 65,821 and more; the integer widths, zero-length integers, doubles, floats, booleans, bytes, nested maps and arrays), which the reader must skip without reading wrong |
+| `MaxMind-DB-string-value-entries.mmdb` | records that are strings where a map is expected: the file opens, and a lookup of a country or an AS is an error |
+| `MaxMind-DB-test-decoder.mmdb` | every data type and every size encoding (lengths of 29, 285 and 65,821 and more; the integer widths, zero-length integers, doubles, floats, booleans, bytes, nested maps and arrays): the reader decodes strings, unsigned integers, maps and pointers, and steps over each of the others by its length |
 | `MaxMind-DB-test-nested.mmdb` | maps and arrays nested several levels deep |
 | `MaxMind-DB-test-pointer-decoder.mmdb` | the four pointer sizes, in keys and in values |
 | `MaxMind-DB-test-metadata-pointers.mmdb` | pointers inside the metadata, which count from the start of the metadata |
@@ -47,8 +45,8 @@ Upstream writes each test database from a JSON file (`cmd/write-test-data`): a l
 
 | File | What it proves |
 | --- | --- |
+| `GeoLite2-City-Test.mmdb` | a valid City database, `database_type` `GeoLite2-City`: a load error under `geo.country` and under `geo.asn`, which names the key, the path and the type (D234); no lookup is expected of it |
 | `GeoIP2-City-Test-Invalid-Node-Count.mmdb` | a `node_count` whose tree would not fit in the file: refused at load |
-| `GeoIP2-City-Test-Broken-Double-Format.mmdb` | a double that is not 8 bytes long: that lookup fails, the others succeed |
 | `MaxMind-DB-test-broken-pointers-24.mmdb` | a pointer past the end of the data section: that lookup fails, without a read out of bounds |
 | `MaxMind-DB-test-broken-search-tree-24.mmdb` | a record of the tree that points outside it: that lookup fails |
 | `MaxMind-DB-test-pointer-decoder-dos.mmdb` | 451 bytes whose record is a fan-out of pointers 40 levels deep, 2^40 values for a reader that follows them all: the lookup ends in bounded time |
@@ -58,7 +56,7 @@ Upstream writes each test database from a JSON file (`cmd/write-test-data`): a l
 | `MaxMind-DB-test-metadata-payload-limit.mmdb` | a metadata section that describes 2,228,190 bytes of strings: refused at load, or loaded without copying them |
 | `MaxMind-DB-test-decode-path-shared-budget.mmdb` | the cost of walking to a field counts with the field's own: a reader that skips by length pays neither |
 
-Left out, with their reason: upstream's four files at a reader's exact limit (`MaxMind-DB-test-decoder-value-limit.mmdb`, `-over`, `-payload-limit`, `-payload-limit-over`: 2.7 MB together) pin the limits of a reader that counts values and bytes, which is one way of bounding a lookup and not the only one (`docs/research/geoip.md` § What a reader must bound); the `bytes` variants of the amplification files (`-dos.mmdb`, `-dos-worst-case.mmdb`) repeat the string one; the GeoIP2 databases of MaxMind's paid products hold fields D234 does not read.
+Left out, with their reason: upstream's four files at a reader's exact limit (`MaxMind-DB-test-decoder-value-limit.mmdb`, `-over`, `-payload-limit`, `-payload-limit-over`: 2.7 MB together) pin the limits of a reader that counts values and bytes, which is one way of bounding a lookup and not the only one (`docs/research/geoip.md` § What a reader must bound); the `bytes` variants of the amplification files (`-dos.mmdb`, `-dos-worst-case.mmdb`) repeat the string one; `GeoIP2-City-Test-Broken-Double-Format.mmdb` holds a double of 5 bytes, a fault for a reader that decodes doubles, and D234's reader steps over a double by its length; the GeoIP2 databases of MaxMind's paid products hold fields D234 does not read.
 
 ## `bad-data/`: files that crashed a reader
 
