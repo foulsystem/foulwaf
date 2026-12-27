@@ -1,13 +1,17 @@
 # Research: CrowdSec decisions in the SPOE agent
 
-Status: decided in D41.
+Status: decided in D41, D81 and D230.
 
 Sources: cs-haproxy-spoa-bouncer at tag `v0.4.1` (HEAD `f3a79a1`), go-cs-bouncer
-`v0.0.21` (from the Go module cache, the version the bouncer's `go.mod` pins),
-CrowdSec `v1.7.5` (LAPI handlers and `pkg/models/localapi_swagger.yaml`, read with
-`git show v1.7.5:<path>`), and crates.io on 2026-12-15. Bouncer citations are
-`v0.4.1:<path>:<line>`, go-cs-bouncer `csb:<file>:<line>`, CrowdSec
-`v1.7.5:<path>:<line>`. Numbers marked *(inferred)* were not measured.
+`v0.0.21` (the version the bouncer's `go.mod` pins), CrowdSec `v1.7.0` to `v1.8.3`
+(LAPI handlers and `pkg/models/localapi_swagger.yaml`, read with
+`git show <tag>:<path>`), the answers of six LAPI releases recorded in
+`crates/crowdsec/tests/fixtures/` (cited as `fixtures:<step>`), and crates.io on
+2026-12-15 and 2026-12-27. Bouncer citations are `v0.4.1:<path>:<line>`,
+go-cs-bouncer `csb:<file>:<line>`, CrowdSec `<tag>:<path>:<line>`, where a bare
+`decisions.go` is `pkg/apiserver/controllers/v1/decisions.go` and a bare
+`api_key.go` is `pkg/apiserver/middlewares/v1/api_key.go`. Numbers marked
+*(inferred)* were not measured.
 
 The question: how hard is it for foulwaf to pull CrowdSec's ban list and enforce
 it in the same SPOE agent that runs CRS, as cs-haproxy-spoa-bouncer does?
@@ -156,62 +160,375 @@ warning). The payload is one remediation component with `version`, `os`,
 
 | name | unit | labels | value |
 | --- | --- | --- | --- |
-| `active_decisions` | `ip` | `origin`, `ip_type` | gauge |
+| `active_decisions` | `ip` | `origin`, `ip_type`, `scope` | gauge |
 | `dropped` | `request` | `origin`, `ip_type` | delta since last push |
-| `processed` | `request` | `ip_type` | delta since last push |
+| `processed` | `request` | `origin`, `ip_type` | delta since last push |
 
 This is what `cscli metrics` shows per bouncer.
 
 ## The LAPI contract we need
 
-From `v1.7.5:pkg/models/localapi_swagger.yaml` and
-`v1.7.5:pkg/apiserver/controllers/v1/decisions.go`.
+foulwaf supports every LAPI release from v1.7.0 on, v1.7.x and v1.8.x, with one
+client and no version switch (D230). This section is what that takes: what the LAPI
+does, per release, read in its source and then recorded from six releases
+(`crates/crowdsec/tests/fixtures/README.md` lists the steps). Where the reading and
+a recording disagreed, the recording is what is written here, and
+[Read against recorded](#read-against-recorded) names the difference.
 
-- **Base path** `/v1` (`swagger.yaml:9`). Routes under API-key auth:
-  `GET|HEAD /v1/decisions`, `GET|HEAD /v1/decisions/stream`; `POST
-  /v1/usage-metrics` takes either API key or machine JWT
-  (`v1.7.5:pkg/apiserver/controllers/controller.go:139-151`).
-- **Auth.** Header `X-Api-Key` (`v1.7.5:pkg/apiserver/middlewares/v1/api_key.go:21`),
-  or a TLS client certificate whose OU is allowed; the bouncer is then registered
-  as `<CN>@<ip>` (`api_key.go:103`, `v1.7.5:pkg/apiserver/middlewares/v1/tls_auth.go:91-117`). go-cs-bouncer refuses
-  both at once (`csb:client.go:22-24`).
-- **`GET /v1/decisions/stream`** (`swagger.yaml:27-74`). Query parameters:
-  `startup` (bool: send every active decision), `scopes`, `origins`,
-  `scenarios_containing`, `scenarios_not_containing`, each comma-separated. Without
-  `scopes` the server uses `ip,range` (`decisions.go:414-417`). There is **no type
-  filter**: captcha and custom decisions arrive too.
-- **Response** `{"new": [Decision], "deleted": [Decision]}`
-  (`swagger.yaml:1159-1166`). Either list can be `null`: the handler starts with
-  empty lists but replaces them with `FormatDecisions(nil)`, a nil Go slice
-  (`decisions.go:330-388`). A `Decision` (`swagger.yaml:1086-1127`) as the stream
-  sends it has `id`, `uuid`, `origin`, `type`, `scope`, `value`, `duration`,
-  `scenario` (`decisions.go:19-38`). `duration` is a Go duration string, time left
-  rounded to the second, such as `3h59m58s`. Scopes seen in practice are `Ip`,
-  `Range` and `Country`; match them case-insensitively, as the bouncer does
-  (`v0.4.1:pkg/dataset/root.go:65`).
-- **Cursor.** Without `startup`, the server sends decisions created since the
-  bouncer's `LastPull` and those that expired or were deleted since `LastPull - 2s`
-  (`decisions.go:364-388`). `LastPull` lives on the server, per bouncer row, and
-  moves only after a successful answer (`decisions.go:425-431`). A key shared from
-  several client IPs gets one row per IP (`api_key.go:33-40`, `:166-200`).
-- **Big startups.** The startup answer is paged internally by 30,000 rows
-  (`decisions.go:143-200`); a feature flag streams it as chunked JSON
-  (`decisions.go:261-320`, `:419`). The client sees one JSON document either way.
-- **`POST /v1/usage-metrics`** (`swagger.yaml:709-738`): body `AllMetrics` with
-  one `remediation_components[]` entry (`:1194-1208`): `BaseMetrics` (`version`
-  and `utc_startup_timestamp` required, `os{name,version}`, `feature_flags`,
-  `metrics[]` of `{meta{window_size_seconds,utc_now_timestamp}, items[]}`, items
-  `{name,value,unit,labels}`) plus `type` and `name`
-  (`:1258-1351`). More than one component is a 400
-  (`v1.7.5:pkg/apiserver/controllers/v1/usagemetrics.go:140-163`); success is 201
-  (`:204`).
+| Release | Commit | Date | Read | Recorded |
+| --- | --- | --- | --- | --- |
+| v1.7.0 | `c3036e21` | 2025-09-01 | yes | yes |
+| v1.7.1 to v1.7.7 | | | the commits on the files below; v1.7.5 (`6787990e`) in full | no |
+| v1.7.8 | `63227459` | 2026-05-11 | yes | yes |
+| v1.8.0 | `cc76dbbc` | 2026-08-31 | yes | yes |
+| v1.8.1 | `909b5157` | 2026-09-03 | yes | yes |
+| v1.8.2 | `3d369d64` | 2026-10-26 | the commits on the files below | yes |
+| v1.8.3 | `8a7a1774` | 2026-12-04 | the commits on the files below | yes |
+
+The files: `pkg/apiserver/controllers/v1/decisions.go`,
+`pkg/apiserver/controllers/v1/usagemetrics.go`,
+`pkg/apiserver/controllers/controller.go`,
+`pkg/apiserver/middlewares/v1/api_key.go`, `pkg/database/decisions.go`,
+`pkg/database/decisionfilter.go`, `pkg/database/bouncers.go`,
+`pkg/models/localapi_swagger.yaml`, `pkg/fflag/crowdsec.go`. v1.7.8 is not an
+ancestor of v1.8.0: the v1.7 branch received backports after v1.8 forked.
+
+### Routes and authentication
+
+- **Base path** `/v1` (`v1.8.3:pkg/models/localapi_swagger.yaml:9`). Under the API
+  key: `GET|HEAD /v1/decisions` and `GET|HEAD /v1/decisions/stream`;
+  `POST /v1/usage-metrics` takes an API key or a machine JWT
+  (`v1.7.0:pkg/apiserver/controllers/controller.go:142-151`, `v1.8.3:…:149-158`).
+  Another method is a 405 with an `Allow` header and no body
+  (`fixtures:26-post-stream`).
+- **Key.** Header `X-Api-Key` (`v1.7.0:api_key.go:20`, `v1.8.1:api_key.go:21`),
+  compared by its SHA-512 (`v1.8.1:api_key.go:147`); or a TLS client certificate
+  whose OU is allowed, the bouncer then being `<CN>@<address>`
+  (`v1.8.1:api_key.go:87-134`). go-cs-bouncer refuses both at once
+  (`csb:client.go:22-24`).
+- **A wrong key or no key** is a 403 with `{"message":"access forbidden"}`
+  (`v1.8.1:api_key.go:236`; `fixtures:23-wrong-key`, `fixtures:24-no-key`), on
+  every route and release. No route answers 401 to a bouncer: the handlers' 401
+  `not allowed` (`v1.8.1:decisions.go:282`) needs a request that passed the
+  middleware without a bouncer, which the middleware does not produce.
+- **`User-Agent`.** The middleware splits it on `/` and stores the two parts as the
+  bouncer's type and version, which `cscli bouncers list` shows
+  (`v1.7.0:api_key.go:231-240`, `v1.8.1:api_key.go:261-270`); another shape is
+  logged as `bad user agent` and stored with the version `N/A`, and the request is
+  served. The bouncer sends `<name>/<version>`
+  (`v0.4.1:cmd/root.go:87`). The recordings send `foulwaf-fixtures/0.0.0` and the
+  LAPI lists type `foulwaf-fixtures`, version `0.0.0`
+  (`fixtures:40-shared-one-address`).
+- **`HEAD`** checks the key and nothing else: no address, no row created, no
+  cursor moved (`v1.8.1:api_key.go:151-165`, `v1.8.1:decisions.go:287-292`). The
+  answer is 200, `text/plain`, no body (`fixtures:18-head`). It is the way to test
+  a key without disturbing a stream.
+- **Compression.** The LAPI decompresses a gzip request and never compresses an
+  answer (`v1.8.3:pkg/apiserver/controllers/controller.go:106`,
+  `gzip.WithDecompressOnly()`; `fixtures:17-startup-gzip` has no
+  `Content-Encoding`).
+- **Rate limits.** None in the LAPI's routes on any release read. From v1.8.2 an
+  operator can cap the stream pulls in flight (`decisions_stream.max_concurrent_requests`,
+  0 by default, which is no limit): a pull that waits longer than `max_queue_wait`
+  (10 s) gets a **503 with no body**, and its cursor does not move
+  (`v1.8.2:pkg/csconfig/api.go:254-267`, `v1.8.2:decisions.go:276-296`).
+
+### What a bouncer is
+
+The LAPI keeps one row per bouncer, and the row holds the cursor. A row is found by
+**the key and the source address of the request**, in this order
+(`v1.8.1:api_key.go:136-217`; `v1.7.0:api_key.go:110-187`):
+
+1. the row with that key and that address (`SelectBouncerWithIP`,
+   `v1.8.1:api_key.go:167`);
+2. otherwise, when a row has that key: a new row named `<name>@<address>`, marked
+   `auto_created` (`v1.8.1:api_key.go:184-210`). The first request a key ever makes
+   finds its row with an empty address and gives it its own
+   (`v1.8.1:api_key.go:250-252`), so the first client keeps the name and each
+   other address gets a `<name>@<address>` row.
+
+So a key used from two addresses is two bouncers, each with its cursor, and a key
+used by two clients from one address is one bouncer, with one cursor. Both were
+recorded, with the same result on the six releases:
+
+- **One key, two addresses** (`fixtures:41-shared-two-addresses`): each client
+  gets every addition and every deletion; a `startup=true` by one does not disturb
+  the other. The LAPI lists `apart` and `apart@172.21.0.4`.
+- **One key, one address** (`fixtures:40-shared-one-address`): the client that
+  pulls first gets the delta and the other gets nothing, for an addition and for a
+  deletion; a `startup=true` by one moves the cursor past an addition the other
+  never sees. The second client keeps a ban list that is wrong until its next
+  startup.
+
+What follows for a deployment:
+
+- Pods that each have their own address (Wiremind: many HAProxy pods, one key) are
+  as many bouncers. Nothing is lost. The rows pile up as pods come and go, unless
+  the LAPI's `db_config.flush.bouncers_autodelete` removes the ones that stopped
+  pulling (`v1.8.3:pkg/csconfig/database.go:67`, `v1.8.3:pkg/database/flush.go:94-112`).
+- Two clients behind one address (two agents on a host, a NAT, a proxy in front of
+  the LAPI, **an agent beside a bouncer in the same pod with the bouncer's key**)
+  share a cursor and lose deltas. Each needs its own key.
+- The address is what gin's `ClientIP()` returns: behind a proxy the LAPI trusts
+  (`trusted_proxies`), the forwarded address; otherwise the proxy's.
+- Several LAPI replicas on one database share the rows, so the replica that
+  answers does not matter to the cursor.
+- v1.7.0 names the new row after the first row found with the key, so a third
+  address can be `<name>@<a>@<b>` (`v1.7.0:api_key.go:176`); v1.7.1 strips the
+  addresses first (`dbe9ff05`, `v1.8.1:api_key.go:41-56`, `:206`). Cosmetic.
+- Until v1.8.2, two first requests made at the same time from a new address race
+  to create the row and the loser is answered 403 once; v1.8.3 reads the row the
+  winner created (`523ecb54`, `v1.8.3:api_key.go:221-224`). A client makes its
+  first request alone and retries a 403.
+- `GET /v1/decisions` (live mode) sets the same row's `last_pull` when it is older
+  than a minute (`v1.7.0:decisions.go:77-78`, `v1.8.1:decisions.go:92-93`): a
+  client that mixes live queries with the stream loses deletions on every release
+  and additions on v1.7. foulwaf never calls it.
+
+### The stream
+
+`GET /v1/decisions/stream` (`v1.8.3:pkg/models/localapi_swagger.yaml:27-74`; the
+same lines since v1.7.0).
+
+| Parameter | Default | Effect |
+| --- | --- | --- |
+| `startup` | absent | only the value `true` counts (`v1.7.0:decisions.go:270`, `:334-335`, `v1.8.1:decisions.go:300-301`): every active decision, and every expired one still in the database |
+| `scopes` | `ip,range` (`v1.7.0:decisions.go:414-417`, `v1.8.1:decisions.go:295-298`) | comma-separated, any case; known: `ip`, `range`, `country`, `as` (`v1.7.0:pkg/database/decisionfilter.go:45-59`) |
+| `origins` | all | comma-separated, exact |
+| `scenarios_containing`, `scenarios_not_containing` | none | comma-separated, case-insensitive substrings |
+| `dedup` | on | not in the swagger; `dedup=false` turns the "longest decision" rule off (`v1.7.0:pkg/database/decisions.go:33`, `v1.8.1:…:36`) |
+
+The whole query string goes to the database filter
+(`v1.7.0:pkg/database/decisionfilter.go:38-104`, `v1.8.3:…:36-100`), so `type`,
+`value`, `ip`, `range`, `contains`, `simulated`, `limit`, `offset` and `id_gt` act
+on the stream too, undocumented; `limit` and `id_gt` are the LAPI's own paging keys
+and a client that sent them would break it. A key the filter does not know is
+ignored. `community_pull` and `additional_pull` are options of CrowdSec's Go client
+for the Central API (`v1.7.0:pkg/apiclient/decisions_service.go:32-55`), not
+parameters of the LAPI. There is no documented type filter: `captcha` and custom
+decisions arrive (`fixtures:07-delta-kinds`).
+
+**The answer** is one JSON document with the lists `new` and `deleted`
+(`v1.8.3:pkg/models/localapi_swagger.yaml:1162-1169`). A decision has, in this
+order on every release, `duration`, `id`, `origin`, `scenario`, `scope`, `type`,
+`uuid`, `value` (`v1.8.1:decisions.go:40-53`); the swagger's `until` and
+`simulated` (`:1089-1130`) are not sent. `duration` is a Go duration, the time left
+rounded to the second (`3h59m58s`; `0s` or negative in `deleted`). `scope` is `Ip`,
+`Range`, `Country` or `AS` as `cscli` writes them (`fixtures:08-startup-all-scopes`);
+match it case-insensitively, as the bouncer does (`v0.4.1:pkg/dataset/root.go:65`).
+An IPv4-mapped IPv6 address is stored and sent as written, `::ffff:192.0.2.3`,
+scope `Ip` (`fixtures:07-delta-kinds`).
+
+The framing and the punctuation differ between releases:
+
+| | v1.7.0 to v1.7.7 | v1.7.8 and v1.8.x |
+| --- | --- | --- |
+| Framing | `Content-Length`; `Transfer-Encoding: chunked` once the body is large (Go's HTTP server: `fixtures:50-startup-big`, 8.9 MB) | always `Transfer-Encoding: chunked` (`fixtures:16-startup-decisions-raw`) |
+| `Content-Type` | `application/json; charset=utf-8` | `application/json` |
+| An empty answer | `{"deleted":null,"new":null}` | `{"new": [], "deleted": []}` |
+| Key order | `deleted`, `new` | `new`, `deleted` |
+| An empty list | `null` | `[]` |
+| A database error | 500 `{"message":"…"}` | 200 and a well-formed document cut short (below) |
+| Where | `StreamDecisionNonChunked`, `v1.7.0:decisions.go:322-392` | `streamDecisions`, `v1.7.8:decisions.go:294-360`, `v1.8.1:decisions.go:229-275` |
+
+v1.7.0 to v1.7.7 answer in the right-hand form when the LAPI runs with
+`CROWDSEC_FEATURE_CHUNKED_DECISIONS_STREAM=true`
+(`v1.7.0:pkg/fflag/crowdsec.go:7`, `v1.7.0:decisions.go:419`). `ef8e8c5d` (#4413)
+made it the only form in v1.8.0 and `96da70cd` backported that to v1.7.8, where the
+flag is deprecated and does nothing (`v1.7.8:pkg/fflag/crowdsec.go:9`). No release
+has a configuration key that brings the left-hand form back.
+
+**A database error in the chunked form is not visible in the answer.** The status
+and `{"new": [` are sent before the first query. When the query of the active
+decisions fails, the handler closes the document with `], "deleted": []}`; when
+the query of the expired ones fails, with `]}` (`v1.8.1:decisions.go:236-241`,
+`:263-268`; `v1.7.8:decisions.go:308`, `:319`, `:331`, `:349`). The client gets
+200 and valid JSON holding fewer decisions than exist. Recorded with a filter the
+database layer refuses: 500 on v1.7.0, 200 with two empty lists from v1.7.8 on
+(`fixtures:25-stream-bad-filter`). The cursor does not move after such an answer
+(`v1.8.1:decisions.go:322-328`), so a delta repeats itself on the next pull and
+nothing is lost; a **startup** that is cut short looks like a smaller ban list.
+
+### The cursor
+
+| | v1.7.x | v1.8.x |
+| --- | --- | --- |
+| `new` in a delta | active decisions with `created_at` after the row's `last_pull` (`v1.7.0:pkg/database/decisions.go:195-203`, `v1.7.8:…:201-211`) | active decisions with an id above the row's `stream_cursor` (`v1.8.1:decisions.go:177-181`, `:236`; `d591245b`, #4620) |
+| `deleted` in a delta | decisions whose `until` is past and after `last_pull` minus two seconds (`v1.7.0:decisions.go:374-380`, `v1.7.8:decisions.go:339-346`) | the same (`v1.8.1:decisions.go:250-259`) |
+| Moved | `last_pull` becomes the time the request arrived, after a complete answer (`v1.7.0:decisions.go:425-431`, `v1.7.8:decisions.go:388-392`) | `stream_cursor` becomes the highest decision id, read before the answer is written, and `last_pull` as before (`v1.8.1:decisions.go:306`, `:322-328`, `v1.8.1:pkg/database/bouncers.go:143-146`) |
+| `startup=true` | every active decision, every expired one in the database; moves `last_pull` | the same with the cursor taken as 0 (`v1.8.1:decisions.go:314-318`); moves both |
+
+What the client can rely on, on every release:
+
+- A deleted decision (`cscli decisions delete`, or an alert deleted) has its
+  `until` set to the time of the deletion, so a deletion and an expiry are the
+  same thing to the stream: the decision comes in `deleted` on the first delta
+  after its end (`fixtures:04-delta-delete`, `fixtures:13-delta-expired`), and
+  again on every delta that starts within two seconds of the one before
+  (`fixtures:05a-delta-delete-again`, `fixtures:05b-delta-delete-lookback`), then
+  no more (`fixtures:06-delta-nothing`, `fixtures:14-delta-after-expired`). A
+  client that stops pulling for longer than a decision's life never hears of its
+  end from a delta: it expires the decision itself from `duration`.
+- A startup's `deleted` holds every expired decision the LAPI has not yet flushed
+  from its database, whatever its age (`fixtures:15-startup-decisions`). It is not
+  a list of what the client holds.
+- A delta right after a startup is empty (`fixtures:19-delta-after-startup`).
+- An answer that fails or is not read to its end leaves the cursor of v1.7's
+  non-chunked form where it was. In the chunked form the cursor moves once the
+  handler has written the document, whether or not the client received it: a
+  connection lost while the body is in flight loses that delta.
+
+What differs:
+
+- **v1.7 can skip a decision.** `created_at` is the clock of the LAPI replica that
+  inserted the alert and `last_pull` the clock of the replica that answered: a
+  decision committed after a pull started but stamped before it, or written by a
+  replica whose clock is behind, is never in a delta. The id cursor of v1.8 closes
+  this for one database (`v1.8.1:decisions.go:303-305`,
+  `v1.8.1:pkg/database/ent/schema/bouncer.go:33-36`). What is left on v1.8 is two
+  transactions that take their ids in one order and commit in the other, on a
+  database whose sequence allows it *(inferred from the code, not reproduced)*.
+- **v1.8 resends everything once.** A row that never pulled on v1.8 has cursor 0
+  (`v1.8.1:pkg/database/ent/schema/bouncer.go:36`), so the first delta after a
+  LAPI is upgraded from v1.7 holds every active decision in `new`; so does a delta
+  whose cursor is above the highest id, after a restore
+  (`v1.8.1:decisions.go:314-318`). Applying `new` must be idempotent.
+
+Neither is visible in the recordings: one client against one SQLite LAPI gets the
+same documents from v1.7.8 and v1.8.3.
+
+### The longest decision
+
+With `dedup` on, the LAPI sends, of the active decisions on one scope, type and
+value, only the one that ends last, whatever its origin (`longestDecisionForScopeTypeValue`,
+`v1.7.0:pkg/database/decisions.go:137-162`, `v1.8.1:…:159-184`):
+
+- `192.0.2.10` banned for 1 h by `cscli` and for 24 h by a list: only the list's
+  decision is sent (`fixtures:09-delta-two-origins`). The origin a client counts a
+  dropped request under is the origin of the longest decision.
+- `192.0.2.20` banned for 1 h, then for 8 h: only the second
+  (`fixtures:10-delta-short-long`). The bouncer keeps the longest per origin
+  itself (`v0.4.1:pkg/dataset/types.go:16-24`).
+- **The 8 h decision deleted by its id, the 1 h one still active: the delta is
+  empty** (`fixtures:11-delta-delete-longest`). The deletion is not sent, because
+  the deleted list keeps only values with no active decision; the 1 h decision is
+  not sent, because it is older than the cursor. The client goes on denying for
+  8 h what the LAPI denies for 1 h, until its next startup. On the six releases.
+
+With `dedup=false` the client gets every decision and every deletion
+(`fixtures:09-delta-two-origins-nodedup`, `fixtures:10-delta-short-long-nodedup`,
+`fixtures:11-delta-delete-longest-nodedup`) and can keep them by id. The cost is a
+larger startup where lists overlap. v1.8.2 fixed a neighbouring case, a simulated
+decision hiding a real ban on the same value (`d62718e3`, #4679,
+`v1.8.2:pkg/database/decisions.go:158-160`).
+
+### Size and time
+
+A startup with 50,000 imported addresses, per release
+(`fixtures:50-startup-big`; SQLite, one client, the LAPI in Docker on an arm64
+laptop): 8.94 MB, 179 bytes a decision, in 0.32 s to 0.47 s. The LAPI reads the
+decisions in pages of 30,000 (`v1.8.1:decisions.go:162`; configurable from v1.8.2,
+`decisions_stream.page_size`, `v1.8.2:pkg/csconfig/api.go:254-260`). v1.7.0 builds
+the whole answer before sending it: its memory rose by 60 MiB across the pull
+(94 to 155 MiB) and the first byte came after 0.42 s; the chunked releases stayed
+level and sent the first byte after 0.17 s to 0.25 s. The delta after it is 26 or
+27 bytes, in 25 ms on v1.7.0, 38 ms on v1.7.8 and 3 ms on v1.8.x.
+
+### Usage metrics
+
+`POST /v1/usage-metrics` (`v1.8.3:pkg/models/localapi_swagger.yaml:709-738`) did
+not change between v1.7.0 and v1.8.3 in what a bouncer sends or gets: the six
+releases answer the six recorded requests alike. The body is `AllMetrics` with one
+`remediation_components[]` entry (`:1197-1211`, `:1255-1270`): `BaseMetrics`
+(`:1271-1297`: `version` and `utc_startup_timestamp` required, `os{name,version}`,
+`feature_flags`, `metrics[]` of `{meta{window_size_seconds,utc_now_timestamp},
+items[]}`, items `{name,value,unit,labels}`) plus `type` and `name`. v1.7.1 added
+`os.family` (`cb886e00`), which the bouncer sends (`csb:metrics.go:62-66`) and
+v1.7.0 accepts.
+
+| Request | Answer | Fixture |
+| --- | --- | --- |
+| the bouncer's payload | 201, no body (`v1.8.3:pkg/apiserver/controllers/v1/usagemetrics.go:204`) | `30-usage-metrics` |
+| `{}` | 400 `Missing remediation component data` (`:141-142`) | `31-usage-metrics-empty` |
+| a component without `version` or `utc_startup_timestamp` | 422 `validation failure list: …` (`:149-152`) | `32-usage-metrics-invalid` |
+| two components | 400 `Payload has more than one remediation component` (`:163`) | `33-usage-metrics-two` |
+| not JSON | 400 with the parser's message (`:41`) | `34-usage-metrics-not-json` |
+| a wrong key | 403 `access forbidden` | `35-usage-metrics-wrong-key` |
+
+A 404 means a LAPI older than the route (before v1.7.0); the bouncer logs a warning
+and goes on (`csb:metrics.go:102-104`). A request under the API key finds the
+bouncer's row as the stream does, by key and address.
+
+### What differs, and what the client does
+
+| What differs | Releases | What the client does so that it does not matter |
+| --- | --- | --- |
+| `Content-Length` or chunked | chunked always from v1.7.8; before, by size or by flag | reads both framings on every answer |
+| `null` or `[]`, key order, spacing, `charset` | v1.7.0 to v1.7.7 against the rest | parses JSON by key; takes a `null`, absent or empty list as empty; ignores unknown keys; does not compare `Content-Type` |
+| a database error: 500, or 200 with a document cut short | 500 before v1.7.8 (without the flag); 200 after | takes any status but 200 as a failed pull and keeps its list; does not let one startup shrink the list without a second look (open: `docs/TODECIDE.md`) |
+| the delta cursor: a time, or a decision id | v1.7.x, v1.8.x | sends no cursor and keeps none: the LAPI holds it. Applies `new` idempotently, by decision id. Pulls again with `startup=true` on a period, which repairs what a v1.7 delta skipped |
+| 503 with no body from the stream | v1.8.2 on, when the operator sets a limit | a failed pull like another: keeps its list, retries with backoff |
+| 403 on the first requests of a new address | until v1.8.2 | makes the first request alone; retries a 403 like another failure and says so in the log |
+| the row's name on a third address | v1.7.0 | nothing |
+| the page size, the simulated-decision fix, the bulk sizes | v1.8.2 | nothing |
+
+What does not differ and the client still has to get right: one key per client
+behind one address; `dedup`; local expiry from `duration`; `startup=true` only as
+the literal `true`; a `User-Agent` of the form `<type>/<version>`; no call to
+`GET /v1/decisions`.
+
+How it is checked: the tests of `foulwaf-crowdsec` parse every recorded answer of
+every release and compare the fields that do not move between two recordings
+(the fixtures' README names them); `record.sh` records a new release with one more
+argument.
+
+### Read against recorded
+
+Where reading the source first gave another answer than the recording:
+
+- **v1.7.0 chunks a large answer.** The non-chunked handler calls `gctx.JSON`,
+  which reads as "`Content-Length` always". Go's HTTP server chunks a body it
+  cannot buffer: the 50,000-decision startup of v1.7.0 has
+  `Transfer-Encoding: chunked` (`fixtures:50-startup-big`). The client needs both
+  framings even for v1.7.0 alone.
+- **The cursor change of v1.8.0 changes no recorded answer.** The reading
+  predicted a different delta for two clients sharing a key; the recordings are
+  identical from v1.7.8 to v1.8.3, because the row, not the cursor's type, decides
+  who gets a delta.
+- **A filter error is a 200 on the chunked releases**, found by recording
+  (`fixtures:25-stream-bad-filter`), then confirmed in the source.
+- **The deletion of the longest decision is silent** with `dedup` on
+  (`fixtures:11-delta-delete-longest`), found by recording.
+
+### What this note said before and is not true
+
+For v1.8, and in three cases for v1.7 as well:
+
+- "Either list can be `null`": only on v1.7.0 to v1.7.7 without the flag. Since
+  v1.7.8 they are `[]`.
+- "the server sends decisions created since the bouncer's `LastPull`": v1.7 only.
+  v1.8 sends the decisions whose id is above the row's `stream_cursor`.
+- "`LastPull` […] moves only after a successful answer": in the chunked form it
+  moves after an answer the handler finished writing, received or not.
+- "a feature flag streams it as chunked JSON": the flag exists on v1.7.0 to v1.7.7
+  only; from v1.7.8 chunked is the only form.
+- "There is no type filter": none documented; `type=` reaches the database filter
+  on every release.
+- The routes were cited at `controller.go:139-151` of v1.7.5; they are at
+  `:142-151` in v1.7.0 and `:149-158` in v1.8.3.
+- The usage-metrics table gave `active_decisions` two labels and `processed` one:
+  the bouncer sends `origin`, `ip_type` and `scope` for the first and `origin` and
+  `ip_type` for the third (`v0.4.1:cmd/metrics.go:43-93`).
+- "Two foulwaf instances with the same key, seen by the LAPI from the same
+  address […] steal each other's deltas": true, and recorded; what was missing is
+  that the same holds for an agent and a bouncer sharing a key in one pod, and that
+  pods with their own addresses are safe on v1.7 as on v1.8.
 
 The minimal subset: `GET /v1/decisions/stream` with `startup=true` once, then
-without, every 10 s; API key over HTTP or HTTPS (custom CA, optional client
-certificate); keep `type == ban` on scopes `Ip` and `Range`; push usage metrics
-every 15 minutes. Live mode (`GET /v1/decisions?ip=` per request,
-`csb:live_bouncer.go:89-108`) is not worth it: it puts a LAPI round trip on the
-request path.
+without, every 10 s; an API key; keep `type == ban` on scopes `Ip` and `Range`;
+push usage metrics every 15 minutes. Live mode (`GET /v1/decisions?ip=` per
+request, `csb:live_bouncer.go:89-108`) is not worth it: it puts a LAPI round trip
+on the request path, and it moves the stream's cursor.
 
 ## Wire contract options
 
@@ -274,8 +591,8 @@ Snapshot candidates:
 
 | Structure | Lookup | Deps | Verdict for us |
 | --- | --- | --- | --- |
-| `HashMap<IpAddr, Hit>` for `Ip` + `prefix_trie::PrefixMap<Ipv4Net/Ipv6Net, Hit>` for `Range` (LPM via `get_lpm`) | O(1) + O(prefix depth; h ≤ 7 for IPv4, ≤ 26 for IPv6, from the crate's README) | `prefix-trie`, `ipnet` | **recommended**; mirrors the bouncer's `IPMap` + bart split |
-| Sorted, merged `Vec<(start, end, Hit)>` per family, binary search | O(log n), about 17 steps at 100k | none | fine too; overlapping ranges with different origins need splitting, which costs code |
+| `HashMap<IpAddr, Hit>` for `Ip` + `prefix_trie::PrefixMap<Ipv4Net/Ipv6Net, Hit>` for `Range` (LPM via `get_lpm`) | O(1) + O(prefix depth; h ≤ 7 for IPv4, ≤ 26 for IPv6, from the crate's README) | `prefix-trie`, `ipnet` | D41's choice, replaced by D81; mirrors the bouncer's `IPMap` + bart split |
+| Sorted, merged `Vec<(start, end, Hit)>` per family, binary search | O(log n), about 17 steps at 100k | none | **chosen (D81)**; overlapping ranges with different origins need splitting, which costs code |
 | `ip_network_table` (treebitmap) | LPM | 2 crates, last release 2021 | stale |
 | `iprange` | membership only, no value | last release 2022 | no origin for metrics |
 
@@ -290,12 +607,15 @@ crates.io, 2026-12-15:
 | `ipnet-trie` | 0.3.1 | 0.6M | 2026-07 | MIT | alternative |
 | `iptrie` | 0.11.2 | 0.2M | 2026-09 | MIT | alternative |
 | `arc-swap` | 1.9.5 | 472M | 2026-11 | MIT OR Apache-2.0 | snapshot swap; `RwLock<Arc<_>>` also works |
-| `ureq` | 3.6.0 | 313M | 2026-12 | MIT OR Apache-2.0 | blocking HTTP with rustls |
+| `ureq` | 3.6.0 (3.6.1 on 2026-12-27) | 313M | 2026-12 | MIT OR Apache-2.0 | blocking HTTP with rustls |
 
 (The Rust crate named `bart` is a template engine, not the Go trie.)
 
 The HTTP client should be blocking (`ureq`) on its own thread: the runtime has no
 async runtime dependency (D29). `reqwest` would pull tokio into the runtime.
+[What the HTTP client costs](#what-the-http-client-costs-2026-12-27) measures
+`ureq` in the release binary, with and without TLS, against a client written by
+hand.
 
 **No Rust CrowdSec client exists.** A crates.io search for `crowdsec` returns 8
 crates; none is a LAPI client. The only one mentioning CrowdSec,
@@ -303,6 +623,115 @@ crates; none is a LAPI client. The only one mentioning CrowdSec,
 CTI reputation API. The names `crowdsec`, `crowdsec-bouncer`, `crowdsec-client`,
 `crowdsec-rs`, `crowdsec-lapi` and `cs-bouncer` are free. The client is small
 enough to write: one GET, one POST, serde structs for six types.
+
+## What the HTTP client costs (2026-12-27)
+
+Measured on `origin/main` at `5b7ce6bf` (foulwaf 0.4.0) with throwaway code that is
+not in the tree: `foulwaf-crowdsec` got one function that pulls the stream once
+(`ureq` 3.6.1, an `X-Api-Key` header, timeouts, no redirect, the body read into
+serde structs by `serde_json`, which the workspace already has), and `foulwaf-spoa`
+called it behind a cargo feature, so that nothing of it is stripped as dead code.
+Each binary was built as the release is (`justfile:160-215`), natively for aarch64
+and under emulation for x86_64 on an arm64 host, and each pulled two decisions from
+a v1.8.3 LAPI.
+
+| Variant | aarch64 musl, bytes | over (a) | x86_64 musl, bytes | over (a) | `Cargo.lock` | Crates built | Unvetted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| (a) `origin/main` | 7,541,304 | | 8,347,648 | | 263 | 163 | 0 |
+| (b) `ureq`, no TLS | 7,840,952 | +299,648 (4.0 %) | 8,682,488 | +334,840 (4.0 %) | +3 | +3 | 3 |
+| (c) `ureq`, rustls, `ring` | 8,930,536 | +1,389,232 (18.4 %) | 10,030,768 | +1,683,120 (20.2 %) | +11 | +11 | 20 |
+| (d) `ureq`, rustls, `aws-lc-rs` | 10,239,544 | +2,698,240 (35.8 %) | 12,155,216 | +3,807,568 (45.6 %) | +17 | +15 | 26 |
+
+- **Bytes** are the stripped binary's, the file the release ships.
+- **`Cargo.lock`** counts packages. (b) adds `ureq`, `ureq-proto` and `utf8-zero`.
+  (c) adds `ring`, `rustls`, `rustls-pki-types`, `rustls-webpki`, `subtle`,
+  `untrusted`, `zeroize` and `windows-sys` 0.52.0, which `ring` names and Linux
+  never builds. (d) adds to those `aws-lc-rs`, `aws-lc-sys`, `cmake`, `dunce`,
+  `jobserver` and `pkg-config`; `ring` stays in the lock and is not built.
+- **Crates built** is what `cargo tree` lists for `foulwaf-spoa` and the target,
+  build dependencies included (165 for x86_64, with the same additions);
+  `foulwaf-crowdsec` itself is not counted. (c) builds a second `getrandom`
+  (0.2.17, already in the lock).
+- **Unvetted** is what `cargo vet --locked` reports missing `safe-to-deploy`: each
+  is an exemption to record (`just vet-exempt`, D95) or an audit to write. Ten of
+  the 20 and of the 26 are the Windows crates under `windows-sys` 0.52.0. `main`
+  passes with 58 crates audited, 17 partly and 182 exempted.
+- **Licences:** `cargo deny check licenses` passes on the four trees with
+  `deny.toml` as it is: its list already has ISC for `rustls-webpki` and
+  `untrusted` (D41), and BSD-3-Clause, which `subtle` and `aws-lc-sys` need.
+- **Toolchain:** `main` already needs a C compiler (`libmimalloc-sys`, through
+  `cc`). `ring` and `aws-lc-sys` compile C and assembly with the same compiler, the
+  image's gcc 15.2.0. No CMake, NASM, Perl or Go is in the image, and none was
+  needed: `aws-lc-sys` builds the `cmake` crate and does not run CMake on these
+  targets. The eight builds succeeded.
+- **Not measured:** the Mozilla roots (`webpki-roots`): (c) and (d) read the
+  authorities from a PEM file, which is what a private LAPI needs; `ureq`'s `gzip`
+  feature, which the LAPI never uses; the release runner's own x86_64 build.
+
+The commands, in `rust:1.100.1-alpine` (the image `justfile` pins, one container
+per architecture with `--platform`, the tree at `/src`, `mold file binutils git`
+added, `cargo-auditable` 0.7.8 installed):
+
+```sh
+export CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/target RUSTUP_TOOLCHAIN=1.100.1 SOURCE_DATE_EPOCH=0
+export CARGO_BUILD_TARGET="$(uname -m)-unknown-linux-musl"
+cargo auditable build --profile profiling --locked -p foulwaf-spoa --features crowdsec-probe
+objcopy --strip-all "/target/$CARGO_BUILD_TARGET/profiling/foulwaf-spoa" foulwaf-spoa
+stat -c %s foulwaf-spoa
+grep -c '^name = ' Cargo.lock
+cargo tree --locked -p foulwaf-spoa --features crowdsec-probe --target "$CARGO_BUILD_TARGET" \
+    -e normal,build --prefix none --format '{p}' | sed 's/ (.*//' | sort -u | wc -l
+# on the host, in each variant's tree
+cargo vet --locked
+cargo deny --all-features --locked check licenses
+```
+
+(a) is built without `--features`. The dependencies of `foulwaf-crowdsec` in each
+variant, beside `serde` and `serde_json`:
+
+```toml
+# (b)
+ureq = { version = "3.6.1", default-features = false }
+# (c)
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+# (d): (c) with "aws_lc_rs" in place of "ring"
+```
+
+### A client written by hand instead
+
+Wiremind's LAPI is reached in cleartext inside the cluster
+(`http://crowdsec-service.crowdsec.svc.cluster.local:8080`). For that case alone, a
+client over `std::net::TcpStream` has to cover:
+
+- an `http://host:port` URL and its resolution, a connect timeout per address, read
+  and write timeouts, and one deadline for the whole exchange;
+- one request per connection (`Connection: close`): `GET` with `Host`, `X-Api-Key`
+  and `User-Agent`; `POST` with `Content-Type` and `Content-Length` for the usage
+  metrics;
+- the status line and the headers, with a cap on their size and number, and an
+  interim 1xx answer skipped;
+- a body framed by `Content-Length`, by chunks (sizes in hexadecimal, chunk
+  extensions, trailers) or by the end of the connection, with a cap on its size:
+  the first two are needed on every release ([The stream](#the-stream)). An answer
+  with a `Content-Encoding` is refused, since the LAPI never compresses;
+- no redirect followed, no proxy, no connection reused, no TLS.
+
+That is about 300 to 350 lines and as many of tests *(inferred)*. The fixtures'
+`.headers` and `.raw` files are its test data, and the answer parser needs a fuzz
+target of its own (D22), `http_response`: arbitrary bytes in, a status, a framing
+and a body or a typed error out. It adds no crate and a small part of (b)'s
+300 KB.
+
+What it cannot do is HTTPS, so neither a LAPI across a network that is not trusted
+nor a client certificate, both of which D41 promises; and D81's `http` list source
+is `https` only, so `ureq` and rustls enter the binary with that source whatever
+the LAPI client is.
+
+No closed list governs a dependency of the runtime, of another crate under
+`crates/` or of an app: D12's list is the engine's. Such a dependency is named by
+the decision of the feature that needs it (D41 and D81 name `ureq`), and `just vet`
+(D95) and `just deny` (`deny.toml`) gate it.
 
 ## Effort
 
@@ -336,7 +765,8 @@ enough to write: one GET, one POST, serde structs for six types.
   holds 3.8k community-blocklist decisions (`v1.7.5:test/bats/08_metrics_bouncer.bats:237`),
   which is a test value. CrowdSec's public docs put the free community blocklist
   at about 15k IPs and paid blocklists far higher *(not verified in source)*. Size
-  for 100k to 1M. Per decision, about 180 bytes of JSON at startup and about 100
+  for 100k to 1M. Per decision, 179 bytes of JSON at startup
+  ([Size and time](#size-and-time)) and about 100
   bytes in the writer map *(inferred)*, plus a small snapshot entry: 100k decisions
   cost about 20 MB transient at startup and 10 to 15 MB steady *(inferred)*; 1M is
   ten times that. Two snapshots coexist briefly during a swap. Rebuilding a 100k
@@ -351,10 +781,18 @@ enough to write: one GET, one POST, serde structs for six types.
   open. Keep the last snapshot while the LAPI is away, and expire entries locally
   from `duration` so a long outage cannot keep bans forever. Retry with capped
   backoff. Count errors in `errors_total{kind="crowdsec"}` (D32).
-- **Shared cursors.** `LastPull` is per bouncer row on the server. Two foulwaf
-  instances with the same key, seen by the LAPI from the same address (same host,
-  NAT, a proxy in front of the LAPI), steal each other's deltas and drift apart.
-  Document one key per instance, or one per host.
+- **Shared cursors.** The cursor is per bouncer row on the server, and a row is a
+  key and a source address ([What a bouncer is](#what-a-bouncer-is)). Two clients
+  with the same key, seen by the LAPI from the same address (same host, same pod,
+  NAT, a proxy in front of the LAPI), steal each other's deltas and drift apart, on
+  v1.7 and on v1.8. Document one key per client behind one address; pods with their
+  own addresses can share a key.
+- **Silent gaps.** Three cases leave the list wrong with no error: a delta skipped
+  on v1.7, the deletion of a longest decision with `dedup` on, and a startup cut
+  short by a database error on the chunked releases ([The cursor](#the-cursor),
+  [The longest decision](#the-longest-decision), [The stream](#the-stream)). A
+  periodic `startup=true` repairs the first two; the third needs a guard
+  (`docs/TODECIDE.md`).
 - **Restart and reload.** A restart re-pulls with `startup=true`, which is
   correct. A reload that changes the `crowdsec:` section restarts the puller with
   `startup=true`; one that does not leaves it alone (D31's hash covers the file).
@@ -377,5 +815,5 @@ Handle`.
   `crowdsec:` section (a top-level key; D41 amends D30), starts the puller, reloads it (D31), records metrics (D32), and offers
   the check before a request enters the queue. The SPOE app only maps a hit to its
   answer and the extra variable. A separate crate rather than a module of the
-  runtime keeps `ureq`, rustls and the trie out of builds that do not want them;
+  runtime keeps the HTTP client and TLS out of builds that do not want them;
   D25's layout lists it under `crates/`.
