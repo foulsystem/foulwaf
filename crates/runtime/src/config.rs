@@ -20,6 +20,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Builder;
 
 use crate::disk::read_regular;
+use crate::route::{self, Route};
 
 /// The default `queue_timeout`; with `DEFAULT_EVALUATION_TIMEOUT` it fits the reference `timeout processing` (D206).
 const DEFAULT_QUEUE_TIMEOUT: Duration = Duration::from_millis(200);
@@ -429,6 +430,8 @@ pub struct Config {
     pub default_application: Option<String>,
     /// `applications`, in file order: those written in the config file and those read from application files.
     pub applications: Vec<Application>,
+    /// `routes`, in file order: the first that matches a request chooses its application (D77, D239); none by default.
+    pub routes: Vec<Route>,
     /// `workers`: the evaluation threads; default the available parallelism.
     pub workers: NonZeroUsize,
     /// `queue_size`: the slots of the evaluation queue and of the audit channel (D40); default 1024.
@@ -627,6 +630,8 @@ struct RawConfig {
     default_application: Option<String>,
     #[serde(default)]
     applications: Vec<Entry>,
+    #[serde(default)]
+    routes: Vec<route::Written>,
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
     max_in_flight: Option<NonZeroUsize>,
@@ -748,6 +753,8 @@ enum Invalid {
     FileAlone(String),
     #[error("`default_application` {0:?} is not among `applications`")]
     UnknownDefault(String),
+    #[error(transparent)]
+    Route(#[from] route::Error),
     #[error("`audit_log` is an empty path")]
     EmptyAuditLog,
     #[error("a list of names holds an empty one")]
@@ -795,7 +802,7 @@ fn log_filter<'de, D: de::Deserializer<'de>>(
 }
 
 /// Reads a key that is present, null or not, as `Some`: only an absent key is `None`.
-fn present<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn present<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
@@ -976,6 +983,7 @@ impl Config {
         {
             return Err(Invalid::UnknownDefault(default.clone()));
         }
+        let routes = route::resolve(raw.routes, &applications)?;
         let audit_log = raw.audit_log.map(audit_target).transpose()?;
         let max_in_flight = raw.max_in_flight.unwrap_or(DEFAULT_MAX_IN_FLIGHT);
         if max_in_flight.get() > MAX_IN_FLIGHT_LIMIT {
@@ -1012,6 +1020,7 @@ impl Config {
             log_format: raw.log_format,
             default_application: raw.default_application,
             applications,
+            routes,
             workers: raw.workers.unwrap_or_else(default_workers),
             queue_size: raw.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
             max_in_flight,
@@ -2205,6 +2214,7 @@ mod properties {
                         file,
                     })
                     .collect(),
+                routes: Vec::new(),
                 workers: NonZeroUsize::new(workers).expect("one or more"),
                 queue_size: NonZeroUsize::new(queue_size).expect("one or more"),
                 max_in_flight: NonZeroUsize::new(max_in_flight).expect("one or more"),

@@ -75,6 +75,7 @@ fn json_with(
     let origin = Origin {
         sha256: "h",
         application: "app",
+        route: None,
         level,
         slow_threshold: None,
         redaction,
@@ -196,6 +197,7 @@ fn the_record_has_the_shape_of_d89() {
     let origin = Origin {
         sha256: "deadbeef",
         application: "app",
+        route: None,
         level: None,
         slow_threshold: None,
         redaction: &Redaction::default(),
@@ -827,6 +829,7 @@ fn json_slow(
     let origin = Origin {
         sha256: "h",
         application: "app",
+        route: None,
         level,
         slow_threshold: threshold,
         redaction: &Redaction::default(),
@@ -878,6 +881,7 @@ fn the_slow_threshold_counts_the_evaluation_only() {
     let origin = Origin {
         sha256: "h",
         application: "app",
+        route: None,
         level: Some(AuditLevel::Relevant),
         slow_threshold: Some(Duration::from_millis(1)),
         redaction: &Redaction::default(),
@@ -889,4 +893,37 @@ fn the_slow_threshold_counts_the_evaluation_only() {
         record(at(0, 0), &origin, &request(), &evaluation, &answer, waited),
         None
     );
+}
+
+/// D239: the line names the route that chose the application, after it; without a route it has no `route` at all.
+#[test]
+fn a_route_is_named_when_one_chose_the_application() {
+    let evaluation = verdict(RuleEngine::On, Vec::new());
+    let line = |route| {
+        let origin = Origin {
+            sha256: "h",
+            application: "app",
+            route,
+            level: Some(AuditLevel::All),
+            slow_threshold: None,
+            redaction: &Redaction::default(),
+        };
+        let bytes = record(
+            at(0, 0),
+            &origin,
+            &request(),
+            &evaluation,
+            &Ok(Summary::default()),
+            Duration::ZERO,
+        )
+        .unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    let routed = line(Some("api"));
+    assert!(
+        routed.contains(r#""application":"app","route":"api","#),
+        "{routed}"
+    );
+    let plain = line(None);
+    assert!(!plain.contains("route"), "{plain}");
 }

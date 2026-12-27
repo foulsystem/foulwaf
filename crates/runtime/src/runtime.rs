@@ -358,6 +358,9 @@ impl Runtime {
 
     /// Queues `request` for evaluation. The reply is a one-shot channel: block on it with `recv`, or `.await` it.
     ///
+    /// The application is the one of the first route that matches; else the one `request` names; else the default
+    /// (D77, D239).
+    ///
     /// It carries an error at once, without queueing, when the application is unknown and there is no default, or
     /// when the queue is full; later, when the job expired in the queue, its evaluation panicked or failed, or it
     /// passed the application's `evaluation_timeout` with `on_timeout: error` (D85).
@@ -365,26 +368,30 @@ impl Runtime {
     pub fn submit(&self, request: Request) -> Reply {
         let active = self.state.active.load();
         let config = active.file.config();
+        let loaded = &active.loaded;
         let find = |wanted: &str| {
-            active
-                .loaded
+            loaded
                 .applications
                 .iter()
                 .find(|app| &*app.name == wanted)
+                .map(|app| (app, &app.meters))
         };
-        let selected = request
-            .application
-            .as_deref()
-            .and_then(find)
+        // The first route that matches, then the integration's name, then the default (D77, D239).
+        let selected = loaded
+            .routes
+            .iter()
+            .find(|chosen| chosen.route.matches(&request))
+            .map(|chosen| (&chosen.application, &chosen.meters))
+            .or_else(|| request.application.as_deref().and_then(find))
             .or_else(|| config.default_application.as_deref().and_then(find));
-        let Some(application) = selected else {
+        let Some((application, meters)) = selected else {
             let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
             self.state.counters.failure(&failure);
             return pool::failed(failure);
         };
-        self.state.counters.request(&application.meters);
+        self.state.counters.request(meters);
         let selected = Selected {
-            meters: Arc::clone(&application.meters),
+            meters: Arc::clone(meters),
             program: Arc::clone(&application.program),
             sha256: Arc::clone(&active.loaded.hex),
             evaluation_timeout: application.evaluation_timeout,
@@ -561,3 +568,6 @@ fn open_audit(target: Option<&AuditTarget>) -> Result<Option<Box<dyn Write + Sen
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod routes;

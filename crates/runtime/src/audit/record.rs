@@ -33,6 +33,8 @@ pub(crate) struct Origin<'a> {
     /// The active content hash (D31).
     pub(crate) sha256: &'a str,
     pub(crate) application: &'a str,
+    /// The route that chose the application, if one did (D239).
+    pub(crate) route: Option<&'a str>,
     /// `audit`, if the config sets it (D79).
     pub(crate) level: Option<AuditLevel>,
     /// `audit_slow_threshold`, if the config sets it (D152).
@@ -89,6 +91,7 @@ pub(crate) fn record(
         sha256: origin.sha256,
         id: &request.id,
         application: origin.application,
+        route: origin.route,
         reasons: [(relevant, "relevant"), (slow, "slow")]
             .into_iter()
             .filter_map(|(holds, reason)| holds.then_some(reason))
@@ -166,6 +169,9 @@ struct Record<'a> {
     sha256: &'a str,
     id: &'a str,
     application: &'a str,
+    /// The route that chose the application; absent when none did (D239).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route: Option<&'a str>,
     /// Why the line is written besides its level: `relevant` (D71), `slow` (D152); none when only the level wrote it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reasons: Vec<&'static str>,

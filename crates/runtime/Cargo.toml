@@ -18,6 +18,8 @@ arc-swap.workspace = true
 foulwaf-engine = { path = "../engine" }
 metrics.workspace = true
 oneshot.workspace = true
+# The conditions of `routes` (D77); the tests read the audit line with it too (D109).
+regex.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
@@ -30,8 +32,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-# go-ftw's rule-id regex over the audit line, as the HTTP check reads it (D109).
-regex.workspace = true
 tempfile.workspace = true
 # D205: the instructions and allocations of a request through the runtime, under gungraun (D112), with a recorder
 # that keeps its series as the agent's exporter does.

@@ -18,6 +18,10 @@
     },
     "id": { "description": "The request id (D71).", "type": "string" },
     "application": { "type": "string" },
+    "route": {
+      "description": "The route that chose the application (D239). Absent when no route did.",
+      "type": "string"
+    },
     "reasons": {
       "description": "Why the line is written besides its level (D152): relevant (D71), slow (audit_slow_threshold). Absent when only the level wrote it.",
       "type": "array",

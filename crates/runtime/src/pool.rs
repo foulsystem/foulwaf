@@ -125,7 +125,7 @@ impl Pool {
 
     /// Queues the request, or answers it at once when the queue is full.
     pub(crate) fn submit(&self, selected: Selected, request: Request, timeout: Duration) -> Reply {
-        let application = Arc::clone(selected.application());
+        let meters = Arc::clone(&selected.meters);
         let Some(sender) = &self.sender else {
             return failed(Failure::Stopped);
         };
@@ -148,7 +148,7 @@ impl Pool {
                     TrySendError::Disconnected(_) => Failure::Stopped,
                 };
                 self.counters
-                    .failed_transaction(&failure, &application, Duration::ZERO);
+                    .failed_transaction(&failure, &meters, Duration::ZERO);
                 failed(failure)
             }
         }
@@ -202,7 +202,7 @@ impl Worker {
         let answer = if waited > timeout {
             let failure = Failure::Expired;
             self.counters
-                .failed_transaction(&failure, selected.application(), waited);
+                .failed_transaction(&failure, &selected.meters, waited);
             Err(failure)
         } else {
             self.evaluate(&selected, &request, &parent, waited)
@@ -244,7 +244,7 @@ impl Worker {
                 Err(failure) => {
                     self.counters.failed_transaction(
                         &failure,
-                        selected.application(),
+                        &selected.meters,
                         waited + started.elapsed(),
                     );
                     return Err(failure);
@@ -257,6 +257,7 @@ impl Worker {
                 let origin = audit::Origin {
                     sha256: &selected.sha256,
                     application,
+                    route: selected.meters.route().map(|route| &**route),
                     level: selected.audit,
                     slow_threshold: selected.audit_slow_threshold,
                     redaction: &selected.redaction,
@@ -292,7 +293,7 @@ impl Worker {
                 let failure = Failure::Panicked;
                 self.counters.failed_transaction(
                     &failure,
-                    selected.application(),
+                    &selected.meters,
                     waited + started.elapsed(),
                 );
                 tracing::error!(
