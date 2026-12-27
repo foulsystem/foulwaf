@@ -185,7 +185,7 @@ jobs:
       - name: Install Valgrind
         env:
           # renovate: datasource=docker depName=ghcr.io/spnngl/images/valgrind
-          VALGRIND_VERSION: "3.28.1@sha256:d358fd2d6871f9f22966e5bece1fc55bcc775dd94b971cb276c1481bd5146a45"
+          VALGRIND_VERSION: "3.28.1@sha256:383554b7028b17077524519302763199637036c1c6f3f055c32c00e6dc5067ea"
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libc6-dbg
           id="$(docker create "ghcr.io/spnngl/images/valgrind:${VALGRIND_VERSION}")"
