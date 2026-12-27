@@ -180,6 +180,31 @@ fn check_prints_the_warnings_and_exits_0() {
     assert!(result.stdout.ends_with(": ok\n"), "{}", result.stdout);
 }
 
+/// D227: an application that reads bodies and has no rule on `INBOUND_DATA_ERROR` loads, with one warning more.
+#[test]
+fn check_warns_of_a_missing_body_guard_and_exits_0() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let unguarded = format!("SecRuleEngine On\nSecRequestBodyAccess On\n{DENY}");
+    let text = format!("bind: 127.0.0.1:9000\n{}", application(&unguarded));
+    let result = check(&config_in(&dir, &text));
+    assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
+    assert_eq!(
+        result.stderr,
+        "warning: application \"main\": SecRequestBodyAccess is On and no rule of phase 2 reads \
+         INBOUND_DATA_ERROR: a truncated body passes with what follows its cut not inspected; add the body guard \
+         (D224)\n"
+    );
+    assert!(result.stdout.ends_with(": ok\n"), "{}", result.stdout);
+
+    let guarded = format!(
+        "{unguarded}\nSecRule INBOUND_DATA_ERROR \"@eq 1\" \"id:10001,phase:2,deny,status:403\""
+    );
+    let text = format!("bind: 127.0.0.1:9000\n{}", application(&guarded));
+    let result = check(&config_in(&dir, &text));
+    assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
+    assert_eq!(result.stderr, "");
+}
+
 /// D213: the OS refusing the compile thread fails the load, it does not abort. `RUST_MIN_STACK` makes every
 /// stack `std` asks for 2^62 bytes, which no OS grants.
 #[test]
