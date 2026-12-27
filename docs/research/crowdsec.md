@@ -579,8 +579,8 @@ bouncer's row as the stream does, by key and address.
 | --- | --- | --- |
 | `Content-Length` or chunked | chunked always from v1.7.8; before, by size or by flag | reads both framings on every answer |
 | `null` or `[]`, key order, spacing, `charset` | v1.7.0 to v1.7.7 against the rest | parses JSON by key; takes a `null`, absent or empty list as empty; ignores unknown keys; does not compare `Content-Type` |
-| a database error: 500, or 200 with a document cut short | 500 before v1.7.8 (without the flag); 200 after | takes any status but 200 as a failed pull and keeps its list; what it does with a 200 startup far smaller than its list is open (`docs/TODECIDE.md`) |
-| the delta cursor: a time, or a decision id | v1.7.x, v1.8.x | sends no cursor and keeps none: the LAPI holds it. Applies `new` idempotently, by decision id. After a failed pull, pulls with `startup=true` (D232), which repairs a delta lost in flight; what a v1.7 delta skips without an error stays until a restart |
+| a database error: 500, or 200 with a document cut short | 500 before v1.7.8 (without the flag); 200 after | takes any status but 200 as a failed pull and keeps its list; a 200 startup replaces the list whatever it holds, one cut short included (D232) |
+| the delta cursor: a time, or a decision id | v1.7.x, v1.8.x | sends no cursor and keeps none: the LAPI holds it. Applies `new` idempotently, by decision id. After a failed pull, pulls with `startup=true` (D232), which repairs a delta lost in flight; what a v1.7 delta skips without an error stays until the next `startup=true` pull |
 | 503 with no body from the stream | v1.8.2 on, when the operator sets a limit | a failed pull like another: keeps its list and pulls again on D232's schedule |
 | 403 on the first requests of a new address | until v1.8.2 | makes the first request alone; takes a 403 as a failed pull like another and says so in the log |
 | the row's name on a third address | v1.7.0 | nothing |
@@ -640,7 +640,7 @@ For v1.8, and in three cases for v1.7 as well:
 
 The minimal subset: `GET /v1/decisions/stream` with `dedup=false`, with
 `startup=true` once and after a failed pull, without it every 10 s (D232); an API
-key; keep `type == ban` on scopes `Ip` and `Range`;
+key, over `http`; keep `type == ban` on scopes `Ip` and `Range`;
 push usage metrics every 15 minutes. Live mode (`GET /v1/decisions?ip=` per
 request, `csb:live_bouncer.go:89-108`) is not worth it: it puts a LAPI round trip
 on the request path, and it moves the stream's cursor.
@@ -843,9 +843,9 @@ nor a client certificate, both of which D41 promises; and D81's `http` list sour
 is `https` only, so `ureq` and rustls enter the binary with that source whatever
 the LAPI client is.
 
-**Decided (D232):** (b) in the default build and in the release; (c) behind a
-cargo feature that is off in both, because (c)'s 18 % to 20 % would take the
-binary over D33's size target by D232's estimate.
+**Decided (D232):** (b), in every build. The LAPI client has no TLS for now, so
+no client certificate either; (c)'s 18 % to 20 % would take the binary over
+D33's size target by D232's estimate.
 
 No closed list governs a dependency of the runtime, of another crate under
 `crates/` or of an app: D12's list is the engine's. Such a dependency is named by
@@ -856,7 +856,7 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
 
 | Part | Minimal (lines) | Notes |
 | --- | --- | --- |
-| LAPI client: stream GET, usage-metrics POST, API key, CA file, client cert, `insecure_skip_verify` | 200 | `ureq`; rustls behind a feature (D232) |
+| LAPI client: stream GET, usage-metrics POST, API key | 200 | `ureq`, no TLS (D232) |
 | Models, serde, duration parsing | 100 | tolerate `null` lists and unknown fields |
 | Store: writer map, snapshot build, lookup, IPv4-mapped normalisation | 250 | |
 | Puller thread: startup, interval, the pulls after a failure (D232), shutdown, reload | 150 | |
@@ -912,8 +912,9 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
   on v1.7, the deletion of a longest decision with `dedup` on, and a startup cut
   short by a database error on the chunked releases ([The cursor](#the-cursor),
   [The longest decision](#the-longest-decision), [The stream](#the-stream)). D232
-  closes the second with `dedup=false` and leaves the first to a restart of the
-  agent; the third is open (`docs/TODECIDE.md`).
+  closes the second with `dedup=false`, leaves the first to the next
+  `startup=true` pull and accepts the third: a startup replaces the list whatever
+  it holds.
 - **Restart and reload.** A restart re-pulls with `startup=true`, which is
   correct. A reload that changes the `crowdsec:` section restarts the puller with
   `startup=true`; one that does not leaves it alone (D31's hash covers the file).
