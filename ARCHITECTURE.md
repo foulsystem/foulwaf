@@ -13,8 +13,8 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 **Scope:**
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
 - request inspection only, phases 1–2, plus phase 5 for logging (D4);
-- allow and block lists of addresses, from files, URLs and CrowdSec, checked by routes before CRS (planned; D41, D81);
-- the country and the AS of the client address, from the operator's MaxMind DB files, in the audit record, in HAProxy variables and as route conditions (planned; D234);
+- allow and block lists of addresses, from files, URLs and CrowdSec, checked by each application before its CRS (planned; D41, D81, D240);
+- the country and the AS of the client address, from the operator's MaxMind DB files, in the audit record, in HAProxy variables, as route conditions and in an application's `allow` and `deny` (planned; D234, D240);
 - HAProxy 3.2 and later (D16), first deployed as a sidecar on n42-gateway v0.16.4, in detect mode (D139);
 - Linux on x86_64 and aarch64, as static musl binaries (D49);
 - other integrations later, on the same engine and runtime (D29);
@@ -44,7 +44,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *case* | *Planned.* A request and what its evaluation must match, read from JSON lines, records or go-ftw YAML (D88). |
 | *capture* | *Planned.* A record with the request's headers and body, written apart from the audit log (D80, D89). |
 | *replay* | *Planned.* Evaluating captures in process against a config, compared with their recorded verdict or another config (`foulwaf replay`, D80, D88, D90). |
-| *list* | *Planned.* A named set of addresses and ranges, filled from `file`, `http` or `crowdsec` sources, that routes match the client against (D81). |
+| *list* | *Planned.* A named set of addresses and ranges, filled from `file`, `http` or `crowdsec` sources, that an application's `allow` and `deny`, and routes, match the client against (D81, D240). |
 | *integration* | A binary in `apps/` that connects one proxy to the runtime by translating that proxy's *wire contract* (D29). |
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
 | *request* | The runtime's normalised input, `Request`: application name, id, connection, request line, headers, body and, for a truncated body, the size the client sent. Every integration decodes into it. |
@@ -121,9 +121,9 @@ The engine does no I/O and spawns no threads (D10, D12); the runtime and the int
 None of this is built; the decision holds the detail.
 
 - **The ruleset and the split of the engine (D87, D88).** A `Ruleset`, our resolved rule format, written as JSON lines, becomes the compiler's only input; the engine splits into `foulwaf-format` (our formats), `foulwaf-seclang` (the *frontend*: parser, and translation of the AST to a ruleset and back) and `foulwaf-engine` (compiler and evaluator). Today the compiler reads the parser's AST, in `foulwaf-engine`.
-- **Routes, shadow evaluation and lists (D77, D78, D81).** Routes choose the application in the runtime, before the integration's `app` argument, or answer `allow` or `deny`; a route's shadow applications evaluate its requests off the reply path; lists feed routes.
+- **Routes, shadow evaluation and lists (D77, D78, D81, D240).** Routes choose the application in the runtime, before the integration's `app` argument; a route's shadow applications evaluate its requests off the reply path. An application's `allow`, then its `deny`, answer by list, country or AS number before its program runs.
 - **CrowdSec (D41).** `foulwaf-crowdsec` pulls the ban list into a list source; `crates/crowdsec` holds only its doc comment.
-- **GeoIP (D234).** `foulwaf-geoip` reads MaxMind DB files and the runtime looks the client address up for the audit record, the reply's variables and the `country` and `asn` conditions of routes; `crates/geoip` holds only the test databases.
+- **GeoIP (D234).** `foulwaf-geoip` reads MaxMind DB files and the runtime looks the client address up for the audit record, the reply's variables and the `country` and `asn` conditions of routes and of an application's `allow` and `deny` (D240); `crates/geoip` holds only the test databases.
 - **Captures, cases and replay (D80, D88, D89).** The audit record gains a capture form, and the conformance and replay tools read cases.
 - **The `foulwaf` tool (D90).** `apps/cli`: `rules`, `cases`, `replay`, `check`; it replaces D80's `foulwaf-replay`.
 

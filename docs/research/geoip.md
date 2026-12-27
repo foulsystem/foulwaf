@@ -305,19 +305,17 @@ The values are what the probe printed for that address from the files of 2026-12
 
 An added variable breaks no HAProxy config. HAProxy registers the variables its configuration names and an agent "will never set new variables at runtime" (`v3.2.0:doc/SPOE.txt:411-413`): `set-var` of a name the config does not use goes through `vars_set_by_name_ifexist` and is dropped, unless the operator set `option force-set-var` (`v3.2.0:src/flt_spoe.c:705-708`, `doc/SPOE.txt:284-291`). D41 already adds a variable beside coraza-spoa's this way. The five variables of the example above take about 120 bytes of the ACK *(inferred from the encoding of `doc/SPOE.txt` § 3)*; when a frame has no room they are left out after `rule_ids`, which `apps/spoa/src/ack.rs:245-253` already cuts to what fits. The reference `haproxy.cfg` would show one use, as crowdsec-spoa's does.
 
-**The route conditions** (D77): `country`, on ISO 3166-1 alpha-2 codes, and `asn`, on AS numbers, each `in` or `not_in` a list that may name `unknown`; D234 states them. D77 has no negation, and "everything outside France" written without one is a route that sends `country: {in: [FR]}` to its application, placed before a route that denies, repeated for each application: `not_in` says it in one route.
+**The conditions** of a route (D77) and of an application's `allow` and `deny` (D240): `country`, on ISO 3166-1 alpha-2 codes, and `asn`, on AS numbers, each `in` or `not_in` a list that may name `unknown`; D234 states them. D77 has no negation, and "everything outside France" cannot be written with `in`: `not_in` says it.
 
 ```yaml
 routes:
-  - name: banned
-    match: {client_list: [crowdsec]}
-    action: deny
   - name: hosting
     match: {asn: {in: [64496, 64511]}}
     application: strict
-  - name: abroad
-    match: {country: {not_in: [FR, BE, unknown]}}
-    action: deny
+
+deny:
+  lists: [crowdsec]
+  country: {not_in: [FR, BE, unknown]}
 ```
 
 **The metrics**, in the form of D32, prefixed `foulwaf_`:
@@ -335,12 +333,12 @@ Read in the runtime at `168192c3`; routes and lists are not built, so the first 
 
 **Today.** `Runtime::submit` picks the application and queues the request (`crates/runtime/src/runtime.rs:365-396`). A worker of the pool evaluates it, builds the audit record and pushes it to the audit queue, and only then sends the reply (`crates/runtime/src/pool.rs:253`, `:264-272`, `:211`). The audit queue is a bounded channel of finished lines: a full queue drops the line and counts it (`crates/runtime/src/audit/mod.rs:27-33`). One thread, `foulwaf-audit`, writes them (`:63`), and on a stop it ends once every sender is gone and the channel is drained (`:38-39`); the runtime drops the poller, then the pool, then the writer (`crates/runtime/src/runtime.rs:246-250`).
 
-**With routes** (D77), `Runtime::submit` runs them on the integration's thread before the request is queued, and a route's `deny` or `allow` is answered there.
+**With routes, `allow` and `deny`** (D77, D240), `Runtime::submit` runs them on the integration's thread before the request is queued, and a match of `allow` or `deny` is answered there.
 
 **What D234's order needs:**
 
-1. **The lookup is made in `Runtime::submit`,** on the integration's thread, at the first `country` or `asn` condition the routes reach, or else when the routes are done. It costs 0.2 to 0.3 µs. Its result is owned (three two-letter codes and a number in place, one short string allocated) and travels with the job to the worker, which builds the record, and back in the summary to the integration, which encodes the variables.
-2. **A deny from a list is the exception.** When the route that matches has `action: deny` and a `client_list` condition, `submit` answers at once: it completes the reply and hands the audit queue an unfinished record (the request without its body, the route, the time, and the location if a condition placed before had already looked it up). It makes no lookup of its own. The reply carries no location variable, in every case, so that one rule describes it.
+1. **The lookup is made in `Runtime::submit`,** on the integration's thread, at the first `country` or `asn` condition reached, in a route or in the application's `allow` or `deny`, or else when these are done. It costs 0.2 to 0.3 µs. Its result is owned (three two-letter codes and a number in place, one short string allocated) and travels with the job to the worker, which builds the record, and back in the summary to the integration, which encodes the variables.
+2. **A deny from a list is the exception.** When a list of the application's `deny` holds the address, `submit` answers at once: it completes the reply and hands the audit queue an unfinished record (the request without its body, the route, the list, the time, and the location if a condition placed before had already looked it up). It makes no lookup of its own. The reply carries no location variable, in every case, so that one rule describes it.
 3. **The audit writer's thread finishes that record:** it looks the address up if nobody did, serialises the line and writes it. The queue then carries two kinds of items, a finished line or an unfinished record.
 4. **When the queue is full,** the unfinished record is dropped and counted as a full queue drops a line today. A flood of banned addresses loses audit lines, never memory or a reply.
 5. **When the agent stops,** the order stays (`crates/runtime/src/runtime.rs:246-250`): the runtime drops its own sender with the pool's, the writer drains the channel, and it holds its own reference to the databases, so every record already handed over is finished and written.
@@ -348,7 +346,7 @@ Read in the runtime at `168192c3`; routes and lists are not built, so the first 
 
 Why the writer and not another thread: the pool's queue is where requests wait, and a flood of denied requests must not take its places; a thread of its own would need a second queue with its own bound and its own shutdown order; the caller's thread is what the decision moves the work off. The price is that D71's sentence, "built by the evaluation thread so that the writer only does I/O", stops being true for these records: the writer does a lookup and a serialisation for each.
 
-**The consequence.** A request denied by a list has its location in the audit record and not in the variables. Every other request has it in both: a request a `country` or `asn` route denies, a request an `allow` route passes, and a request the pool refuses or fails, whose lookup was made before it was queued.
+**The consequence.** A request denied by a list has its location in the audit record and not in the variables. Every other request has it in both: a request denied by its country or AS number, a request `allow` passes, and a request the pool refuses or fails, whose lookup was made before it was queued.
 
 **What the deferral saves** is the lookup and the record's serialisation on the integration's thread for a denied address. The lookup is the smaller part: 0.2 to 0.3 µs.
 
@@ -376,7 +374,7 @@ After routes (D77) and the `file` source of lists (D81) exist, and before the Cr
 4. **The config and the load.** `geo:` in the config, the type check, the metrics of a load, `--check`. Tests: a missing file and a text file fail the load; `GeoLite2-ASN-Test.mmdb` under `country`, `GeoLite2-Country-Test.mmdb` under `asn` and `GeoLite2-City-Test.mmdb` under either fail it with an error that names the key, the path and the type; `--check` exits 1 on each.
 5. **The audit record.** The lookup in `Runtime::submit`, the result carried to the worker, `request.client.geo` and the schema. Tests: the record of a request from 81.2.69.142 against the Country and ASN test databases holds the fields of the source JSON; an address with no record has no `geo` object; the schema test accepts both.
 6. **The variables.** The summary carries the location and `apps/spoa` encodes it. Tests: the ACK of that request holds the five variables with their types; a frame too small drops them and keeps D101's; the existing ACK tests do not move; `e2e/` reads `txn.coraza.geo_country` in a header.
-7. **The route conditions.** `country` and `asn`, `in` and `not_in`. Tests: a route matches and does not match on each form of each; an address with no record is `not_in` a list, and `in` one that names `unknown`; a code of three letters, an empty list, both forms in one condition and a condition without its database fail the load.
+7. **The conditions.** `country` and `asn`, `in` and `not_in`, in a route and in `allow` and `deny`. Tests: each matches and does not match on each form of each; an address with no record is `not_in` a list, and `in` one that names `unknown`; a code of three letters, an empty list, both forms in one condition and a condition without its database fail the load.
 8. **The list deny.** The unfinished record and the writer's part. Tests: a request a list denies is answered with no location variable and its record has the location; with a full audit queue it is dropped and counted; a stop writes the records already handed over (the runtime's shuttle tests cover the order).
 9. **The reload.** The `stat` check, the swap, the metrics. Tests: a file replaced by a rename is loaded at the next check and lookups move to it; a corrupt replacement keeps the old database and counts an error; a file that did not change is not read.
 
