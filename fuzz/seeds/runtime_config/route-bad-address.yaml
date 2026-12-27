@@ -1,0 +1,8 @@
+bind: 127.0.0.1:9000
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+routes:
+  - name: r
+    application: main
+    match: {client: [10.0.0.0/33, 'x']}

@@ -1,0 +1,9 @@
+bind: 127.0.0.1:9000
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+routes:
+  - name: r
+    application: main
+    action: deny
+    match: {path: {prefix: /}}

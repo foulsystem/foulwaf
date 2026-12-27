@@ -661,6 +661,44 @@ fn the_runtime_config_seeds_with_an_application_file_read_it() {
     }
 }
 
+/// The seed with every condition of a route loads; the ones with a fault in a route (D77, D239) are refused, so that
+/// the fuzzer starts from both sides of each check.
+#[cfg(test)]
+#[test]
+fn the_runtime_config_seeds_with_routes_load_or_are_refused() {
+    let load = |seed: &[u8]| {
+        foulwaf_runtime::ConfigFile::from_bytes(PathBuf::from("/fuzz/fuzz.yaml"), seed.to_vec())
+    };
+    let routes = load(include_bytes!("../seeds/runtime_config/routes.yaml"))
+        .expect("the seed is a valid config");
+    assert_eq!(routes.config().routes.len(), 2);
+    for (seed, said) in [
+        (
+            &include_bytes!("../seeds/runtime_config/route-out-of-scope-key.yaml")[..],
+            "unknown field `action`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/route-bad-regex.yaml")[..],
+            "route \"r\"",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/route-bad-address.yaml")[..],
+            "10.0.0.0/33",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/route-unknown-application.yaml")[..],
+            "nope",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/route-bad-host-pattern.yaml")[..],
+            ".Example.com.:80",
+        ),
+    ] {
+        let error = load(seed).expect_err("the seed has a fault in its route");
+        assert!(error.to_string().contains(said), "{error}");
+    }
+}
+
 /// The config of [`audit_record`]: every record `verbose`, the default redaction, a rule that matches each argument,
 /// cookie and header and copies its name and value into `msg` and `logdata`, and two chains whose later link reads
 /// what the first matched, through `MATCHED_VAR` and through a `TX` capture.
