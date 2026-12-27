@@ -20,14 +20,21 @@ opt-level = 1
 # The lints of the root `Cargo.toml`, copied: this workspace cannot inherit them.
 [lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
 missing_docs = "warn"
-unreachable_pub = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
 unnameable_types = "warn"
+unreachable_pub = "warn"
+unused_lifetimes = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)', 'cfg(kani)'] }
 unsafe_code = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
+allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 expect_used = "deny"
 panic = "deny"
