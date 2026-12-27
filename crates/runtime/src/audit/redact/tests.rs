@@ -26,7 +26,7 @@ fn matched(variable: &'static str, key: &[u8], value: &[u8]) -> MatchedRule {
         matches: vec![MatchedValue {
             variable,
             key: Some(key.to_vec().into()),
-            value: value.to_vec(),
+            value: value.into(),
         }],
     }
 }
@@ -92,7 +92,7 @@ fn a_value_a_rule_matched_is_kept() {
         let found = MatchedValue {
             variable,
             key: Some(key.to_vec().into()),
-            value: value.to_vec(),
+            value: value.into(),
         };
         assert_eq!(redaction.match_value(&found, false).as_ref(), value);
     }
@@ -114,7 +114,7 @@ fn a_password_like_argument_loses_its_value() {
             let found = MatchedValue {
                 variable,
                 key: Some(key.as_bytes().to_vec().into()),
-                value: b"hunter2".to_vec(),
+                value: b"hunter2".as_slice().into(),
             };
             assert!(redaction.hides_match(&found), "{variable}:{key}");
             assert_eq!(text(&redaction.match_value(&found, false)), "[redacted]");
@@ -123,13 +123,13 @@ fn a_password_like_argument_loses_its_value() {
     let name = MatchedValue {
         variable: "ARGS_NAMES",
         key: Some(b"password".to_vec().into()),
-        value: b"password".to_vec(),
+        value: b"password".as_slice().into(),
     };
     assert!(!redaction.hides_match(&name));
     let user = MatchedValue {
         variable: "ARGS",
         key: Some(b"user".to_vec().into()),
-        value: b"bob".to_vec(),
+        value: b"bob".as_slice().into(),
     };
     assert!(!redaction.hides_match(&user));
     assert!(matches!(
@@ -211,7 +211,7 @@ fn a_derived_text_hides_what_follows_a_hidden_argument() {
         let found = MatchedValue {
             variable: "REQUEST_URI",
             key: None,
-            value: given.as_bytes().to_vec(),
+            value: given.as_bytes().into(),
         };
         assert_eq!(
             text(&redaction.match_value(&found, false)),
@@ -250,7 +250,7 @@ fn a_matched_vars_key_is_read_as_a_collection_and_a_name() {
     let found = |key: &[u8]| MatchedValue {
         variable: "MATCHED_VARS",
         key: Some(key.to_vec().into()),
-        value: b"v".to_vec(),
+        value: b"v".as_slice().into(),
     };
     // The colon is not in the name.
     assert!(!on(":a").hides_match(&found(b"ARGS:a")));
@@ -274,7 +274,7 @@ fn a_rule_that_matched_a_hidden_value_hides_its_texts() {
     rule.matches.push(MatchedValue {
         variable: "MATCHED_VARS",
         key: Some(b"ARGS:other".to_vec().into()),
-        value: b"x".to_vec(),
+        value: b"x".as_slice().into(),
     });
     assert!(redaction.hides_rule(&rule));
     assert_eq!(
@@ -322,7 +322,7 @@ fn a_hidden_rule_hides_every_value_that_is_not_an_arguments() {
         let found = MatchedValue {
             variable,
             key: key.map(|key| key.to_vec().into()),
-            value: b"bob".to_vec(),
+            value: b"bob".as_slice().into(),
         };
         assert_eq!(
             text(&redaction.match_value(&found, true)),

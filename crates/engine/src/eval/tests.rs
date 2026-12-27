@@ -2290,6 +2290,98 @@ SecRule ARGS "@streq v" "id:4,phase:2,pass,log"
     }
 }
 
+/// What logged rules keep of their matches is held once however many rules matched it: the keys, the values, which for
+/// `ARGS_NAMES` are the keys again, and the values a transformation changed. The elements of a JSON array each have a
+/// name as long as the path to it, so a copy per rule takes memory in proportion to the rules times those names (D238).
+#[test]
+fn the_keys_and_values_logged_rules_matched_are_held_once() {
+    let program = program(
+        r#"
+SecRuleEngine On
+SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:Content-Type "@beginsWith application/json" "id:1,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON"
+SecRule ARGS_NAMES "@contains Long" "id:2,phase:2,pass,log"
+SecRule ARGS_NAMES|ARGS "@rx ^(json|v|$)" "id:3,phase:2,pass,log"
+SecRule ARGS_NAMES "@contains long" "id:4,phase:2,pass,log,t:lowercase"
+SecRule ARGS_NAMES "@beginsWith json.long" "id:5,phase:2,pass,log,t:lowercase"
+"#,
+    );
+    let mut transaction = transaction(&program);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Host", b"example.test");
+    transaction.request_header(b"Content-Type", b"application/json");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    transaction
+        .request_body_chunk(br#"{"Long":["v","v","",""]}"#)
+        .expect("under the limit");
+    let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(ids(&verdict), [2, 3, 4, 5]);
+    // For each key or value, the addresses of the buffers that hold it.
+    let mut copies =
+        std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<*const u8>>::new();
+    for found in verdict.matched_rules.iter().flat_map(|rule| &rule.matches) {
+        let key = found.key.as_deref().expect("every match has a key");
+        for held in [key, &found.value] {
+            copies.entry(held).or_default().insert(held.as_ptr());
+        }
+    }
+    let held: Vec<(String, usize)> = copies
+        .iter()
+        .map(|(bytes, buffers)| (String::from_utf8_lossy(bytes).into_owned(), buffers.len()))
+        .collect();
+    let once = |bytes: &str| (bytes.to_owned(), 1);
+    assert_eq!(
+        held,
+        [
+            "",
+            "json.Long",
+            "json.Long.0",
+            "json.Long.1",
+            "json.Long.2",
+            "json.Long.3",
+            "json.long",
+            "json.long.0",
+            "json.long.1",
+            "json.long.2",
+            "json.long.3",
+            "v"
+        ]
+        .map(once)
+    );
+}
+
+/// A value equal to its own key takes the key's buffer, also when the key is the form name of a part, whose buffer the
+/// other keys and values do not use (D236, D238).
+#[test]
+fn a_value_equal_to_a_part_s_name_is_held_with_it() {
+    let program = program(
+        r#"
+SecRuleEngine On
+SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:Content-Type "@beginsWith multipart/" "id:1,phase:1,pass,nolog,ctl:requestBodyProcessor=MULTIPART"
+SecRule ARGS "@streq Aa" "id:2,phase:2,pass,log"
+"#,
+    );
+    let mut transaction = transaction(&program);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Host", b"example.test");
+    transaction.request_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    transaction
+        .request_body_chunk(
+            b"--B\r\nContent-Disposition: form-data; name=\"Aa\"\r\n\r\nAa\r\n--B--\r\n",
+        )
+        .expect("under the limit");
+    let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(ids(&verdict), [2]);
+    let found = &verdict.matched_rules[0].matches[0];
+    let key = found.key.as_ref().expect("an argument has a key");
+    assert_eq!(**key, *b"Aa");
+    assert!(std::sync::Arc::ptr_eq(key, &found.value));
+}
+
 /// The verdict can leave the thread that evaluated, as it could when its keys were copies: the shared key is an `Arc`,
 /// not the `Rc` of the transaction's collections (D236).
 #[test]

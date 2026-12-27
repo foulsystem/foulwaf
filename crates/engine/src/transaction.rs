@@ -110,11 +110,11 @@ pub struct MatchedValue {
     /// The variable, as SecLang names it: `ARGS`, `REQUEST_HEADERS`.
     pub variable: &'static str,
     /// The key the value was at, as the request spelled it, even empty; `None` for a value with none (a scalar, a
-    /// count). The matches at the form name of a multipart part, of every rule that logged them, keep one buffer
-    /// between them (D236).
+    /// count). Every match of the verdict that holds the same bytes, as a key or as a value, points at one buffer,
+    /// except that the form name of a multipart part has a buffer of its own as a key (D236, D238).
     pub key: Option<Arc<[u8]>>,
     /// The value the operator saw: after the rule's transformations.
-    pub value: Vec<u8>,
+    pub value: Arc<[u8]>,
 }
 
 /// What [`Transaction::process_logging`] returns: what the transaction decided and what it matched.

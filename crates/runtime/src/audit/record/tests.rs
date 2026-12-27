@@ -321,7 +321,7 @@ fn verbose_adds_the_headers_and_the_matches() {
     let found = MatchedValue {
         variable: "ARGS",
         key: Some(b"q".to_vec().into()),
-        value: b"1' or 1=1".to_vec(),
+        value: b"1' or 1=1".as_slice().into(),
     };
     let evaluation = verdict(RuleEngine::On, vec![rule(942_100, vec![found])]);
     for level in [AuditLevel::Relevant, AuditLevel::All] {
@@ -349,7 +349,7 @@ fn a_match_without_a_key_is_named_by_its_variable() {
     let found = MatchedValue {
         variable: "REQUEST_METHOD",
         key: None,
-        value: b"TRACE".to_vec(),
+        value: b"TRACE".as_slice().into(),
     };
     assert_eq!(variable_name(&found).0, b"REQUEST_METHOD".as_slice());
     let empty = MatchedValue {
@@ -366,7 +366,7 @@ fn each_match_at_a_hidden_name_is_hidden_and_a_key_that_is_not_utf8_is_base64() 
     let found = |variable, key: &[u8], value: &[u8]| MatchedValue {
         variable,
         key: Some(key.to_vec().into()),
-        value: value.to_vec(),
+        value: value.into(),
     };
     let password = found("ARGS", b"password", b"hunter2");
     let binary = found("ARGS_NAMES", b"\xff", b"\xff");
@@ -390,7 +390,7 @@ fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
     let found = MatchedValue {
         variable: "ARGS",
         key: Some(b"password".to_vec().into()),
-        value: b"hunter2".to_vec(),
+        value: b"hunter2".as_slice().into(),
     };
     let evaluation = verdict(
         RuleEngine::On,
@@ -427,7 +427,7 @@ fn a_literal_msg_of_a_hidden_rule_is_kept() {
     let found = || MatchedValue {
         variable: "ARGS",
         key: Some(b"password".to_vec().into()),
-        value: b"hunter2".to_vec(),
+        value: b"hunter2".as_slice().into(),
     };
     let evaluation = verdict(
         RuleEngine::On,
@@ -475,7 +475,7 @@ fn a_long_hidden_value_costs_time_in_proportion_to_its_size() {
     let found = MatchedValue {
         variable: "ARGS",
         key: Some(b"password".to_vec().into()),
-        value,
+        value: value.into(),
     };
     let evaluation = verdict(
         RuleEngine::On,
@@ -510,7 +510,7 @@ fn msg_data_and_matches_are_cut_where_the_record_writes_them() {
     let found = |value: String| MatchedValue {
         variable: "ARGS",
         key: Some(b"q".to_vec().into()),
-        value: value.into_bytes(),
+        value: value.into_bytes().into(),
     };
     let evaluation = verdict(
         RuleEngine::On,
@@ -549,7 +549,7 @@ fn the_name_of_a_match_is_cut_and_its_whole_key_decides_what_is_hidden() {
     let found = |key: Vec<u8>| MatchedValue {
         variable: "ARGS",
         key: Some(key.into()),
-        value: b"hunter2".to_vec(),
+        value: b"hunter2".as_slice().into(),
     };
     let recorded = |key: Vec<u8>| {
         let evaluation = verdict(RuleEngine::On, vec![rule(1, vec![found(key)])]);
@@ -608,7 +608,7 @@ fn what_the_lists_name_is_hidden_in_any_case_at_each_level() {
     let found = |variable, key: &[u8], value: &[u8]| MatchedValue {
         variable,
         key: Some(key.to_vec().into()),
-        value: value.to_vec(),
+        value: value.into(),
     };
     let evaluation = verdict(
         RuleEngine::On,

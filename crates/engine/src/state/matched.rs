@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -28,11 +29,11 @@ impl Key<'_> {
         }
     }
 
-    /// The key as a verdict keeps it: the one copy every logged match at a shared key points at, else a copy of its
-    /// own (D236).
-    fn kept(&self) -> Arc<[u8]> {
+    /// The key as a verdict keeps it: the one copy every logged match at a shared key points at, found without reading
+    /// the key (D236), else the one `kept` holds.
+    fn kept(&self, kept: &mut Kept) -> Arc<[u8]> {
         match self {
-            Self::Bytes(bytes) => Arc::from(&**bytes),
+            Self::Bytes(bytes) => kept.hold(bytes),
             Self::Shared(shared) => Arc::clone(shared.kept()),
         }
     }
@@ -41,6 +42,24 @@ impl Key<'_> {
 impl<'a> From<Cow<'a, [u8]>> for Key<'a> {
     fn from(bytes: Cow<'a, [u8]>) -> Self {
         Self::Bytes(bytes)
+    }
+}
+
+/// The keys and values the logged rules of a transaction matched, each held once: rules match the same values, and a
+/// copy per rule takes memory in proportion to the rules times the request (D238). Ordered, not hashed: a client picks
+/// the bytes, and an order needs no secret to stay fast.
+#[derive(Debug, Default)]
+pub(super) struct Kept(BTreeSet<Arc<[u8]>>);
+
+impl Kept {
+    /// The one copy of `bytes`, made on the first call for them.
+    fn hold(&mut self, bytes: &[u8]) -> Arc<[u8]> {
+        if let Some(held) = self.0.get(bytes) {
+            return Arc::clone(held);
+        }
+        let held = Arc::from(bytes);
+        self.0.insert(Arc::clone(&held));
+        held
     }
 }
 
@@ -99,13 +118,19 @@ impl<'a> Match<'a> {
         }
     }
 
-    /// The match as the verdict keeps it, made when a logged rule matched: a copy of its value and of its key, unless
-    /// the key is shared, which the verdict then shares too (D150, D236).
-    pub(crate) fn snapshot(&self) -> MatchedValue {
+    /// The match as the verdict keeps it, made when a logged rule matched: its key and its value, copied unless an
+    /// earlier match left the same bytes in `kept` (D150, D238). A value that is its own key, as in `ARGS_NAMES`, is
+    /// not looked up again.
+    pub(super) fn snapshot(&self, kept: &mut Kept) -> MatchedValue {
+        let key = self.key.as_ref().map(|key| key.kept(kept));
+        let value = match &key {
+            Some(key) if **key == *self.value => Arc::clone(key),
+            _ => kept.hold(&self.value),
+        };
         MatchedValue {
             variable: self.variable.name(),
-            key: self.key.as_ref().map(Key::kept),
-            value: self.value.to_vec(),
+            key,
+            value,
         }
     }
 

@@ -321,6 +321,7 @@ fn eval_op<'a>(
         });
     }
     if op.log {
+        let matches = state.collections.matched_values();
         state.push_matched_rule(MatchedRule {
             id: op.id.0,
             severity: op.severity,
@@ -328,7 +329,7 @@ fn eval_op<'a>(
             msg: picked.msg,
             msg_is_literal: picked.msg_is_literal,
             log_data: picked.log_data,
-            matches: state.collections.matched_values(),
+            matches,
         });
     }
     Ok(op.skip)
