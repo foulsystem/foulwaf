@@ -2179,8 +2179,52 @@ fn a_link_on_matched_vars_keeps_the_shared_name_it_selects() {
             collections.select(&target, &[], &mut lines);
             let name = shared_key(&lines[0]).joined(Variable::MultipartPartHeaders);
             assert_eq!(
-                name.map(std::rc::Rc::strong_count),
-                Some(1 + 3),
+                std::rc::Rc::strong_count(name),
+                1 + 3,
+                "one copy, held by the key and by the three matches"
+            );
+        },
+    );
+}
+
+/// The entries of a part sit under one name in several collections (D233), so the matches of several variables point
+/// at it, and each variable has its own name for them. An `ARGS` match whose name a rule read first does not leave
+/// the matches of the header lines to copy theirs, which is a copy of the form name per line (D143).
+#[test]
+fn the_matches_of_each_variable_at_a_part_s_name_share_one_name() {
+    after_a_part(
+        r#"SecRule ARGS "@streq v" "id:2,phase:2,pass,nolog,chain"
+    SecRule MATCHED_VARS "@unconditionalMatch" "t:none"
+SecRule MULTIPART_PART_HEADERS "@rx ^X" "id:3,phase:2,pass,nolog,chain"
+    SecRule MATCHED_VARS "@rx ^X-" "t:none""#,
+        Variable::MatchedVars,
+        |selected, collections| {
+            // The three matches of the last rule's first link, then the three of its second.
+            let [first, rest @ ..] = selected else {
+                panic!("no match");
+            };
+            assert_eq!(rest.len(), 5);
+            let name = shared_key(first);
+            assert_eq!(name.bytes(), b"MULTIPART_PART_HEADERS:Aa");
+            let again = shared_key(&rest[2]);
+            assert_eq!(again.bytes(), b"MATCHED_VARS:MULTIPART_PART_HEADERS:Aa");
+            for (at, matched) in rest.iter().enumerate() {
+                let expected = if at < 2 { name } else { again };
+                assert!(std::rc::Rc::ptr_eq(shared_key(matched), expected), "{at}");
+            }
+            // The part's key holds both names, the one the first rule read and the one the second did.
+            let target = target_of(Variable::Args);
+            let mut args = Vec::new();
+            collections.select(&target, &[], &mut args);
+            let key = shared_key(&args[0]);
+            assert_eq!(key.joined(Variable::Args).bytes(), b"ARGS:Aa");
+            assert!(std::rc::Rc::ptr_eq(
+                key.joined(Variable::MultipartPartHeaders),
+                name
+            ));
+            assert_eq!(
+                std::rc::Rc::strong_count(name),
+                1 + 3,
                 "one copy, held by the key and by the three matches"
             );
         },

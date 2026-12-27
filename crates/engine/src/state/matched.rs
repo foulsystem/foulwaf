@@ -57,11 +57,11 @@ pub(crate) struct Match<'a> {
 }
 
 impl<'a> Match<'a> {
-    /// The name the key shares with the other matches at it, if it is shared and this variable is the one that named it
+    /// The name the match shares with the other matches of its variable at the key, if the key is shared
     /// (`transaction.go:645-652`, D143).
     fn joined(&self) -> Option<&Rc<SharedName>> {
         match &self.key {
-            Some(Key::Shared(shared)) => shared.joined(self.variable),
+            Some(Key::Shared(shared)) => Some(shared.joined(self.variable)),
             _ => None,
         }
     }
