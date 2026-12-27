@@ -361,7 +361,11 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
                 Warning::BodyGuard {
                     application: of, ..
                 } if **of == **name => 1,
-                _ => 0,
+                // Named one by one: a new kind must say here whether the gauge counts it.
+                Warning::PhasesNotEvaluated { .. }
+                | Warning::BodyGuard { .. }
+                | Warning::IgnoredKey(_)
+                | Warning::NoApplication => 0,
             })
             .sum();
         gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(warned as f64);
