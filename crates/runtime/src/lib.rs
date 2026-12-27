@@ -4,6 +4,7 @@
 //! The runtime drives the engine and owns the I/O the engine must not do. It knows no proxy: an integration
 //! translates its wire contract into runtime calls.
 
+mod access;
 mod address;
 mod audit;
 mod config;

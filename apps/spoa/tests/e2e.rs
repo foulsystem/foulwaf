@@ -603,6 +603,82 @@ fn the_example_config_denies_with_the_recommended_rules() {
     assert_eq!(var(&malformed, "ruleid"), Some(&Value::Int(200_002)));
 }
 
+/// D15, D240: a client that a list denies gets the variables of any deny that no rule made, and one that a list allows
+/// those of a pass with nothing matched, whatever its request holds.
+#[test]
+fn a_list_denies_and_allows_with_the_variables_of_the_contract() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (banned, office) = (dir.path().join("banned"), dir.path().join("office"));
+    fs::write(&banned, "192.0.2.0/24\n").expect("writes the list");
+    fs::write(&office, "192.0.2.7\n").expect("writes the list");
+    let access = format!(
+        "lists:\n  - {{name: banned, sources: [{{file: {banned:?}}}]}}\n  - {{name: office, sources: [{{file: {office:?}}}]}}\nallow: {{lists: [office]}}\ndeny: {{lists: [banned]}}\n"
+    );
+    let agent = Agent::start(&access, DENY);
+    let mut haproxy = agent.connect();
+    let mut answer = |client: [u8; 4]| {
+        let ack = haproxy.request_with(vec![
+            ("id", Data::String(b"r1")),
+            ("src-ip", Data::Ipv4(client.into())),
+        ]);
+        let mut vars: Vec<(String, Value)> = ack
+            .vars
+            .into_iter()
+            .map(|var| (var.name, var.value))
+            .collect();
+        vars.sort_by(|one, other| one.0.cmp(&other.0));
+        vars
+    };
+    let named = |vars: &[(&str, Value)]| -> Vec<(String, Value)> {
+        vars.iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect()
+    };
+
+    assert_eq!(
+        answer([192, 0, 2, 1]),
+        named(&[
+            ("action", text("deny")),
+            ("anomaly_score", Value::Int(0)),
+            ("data", text("")),
+            ("id", text("r1")),
+            ("rule_ids", text("")),
+            ("ruleid", Value::Int(0)),
+            ("rules_hit", Value::Int(0)),
+            ("status", Value::Int(403)),
+        ])
+    );
+    // `x=bad`, which the rule denies for any other client.
+    assert_eq!(
+        answer([192, 0, 2, 7]),
+        named(&[
+            ("anomaly_score", Value::Int(0)),
+            ("id", text("r1")),
+            ("rule_ids", text("")),
+            ("rules_hit", Value::Int(0)),
+        ])
+    );
+    assert!(answer([198, 51, 100, 1]).contains(&("ruleid".to_owned(), Value::Int(1))));
+
+    let (_, metrics) = get(agent.metrics, "/metrics").expect("the metrics");
+    let count = |parts: &[&str]| {
+        metrics
+            .lines()
+            .filter(|line| parts.iter().all(|part| line.contains(part)))
+            .count()
+    };
+    let access = "foulwaf_access_total{";
+    assert_eq!(
+        count(&[access, "action=\"deny\"", "list=\"banned\"", "} 1"]),
+        1
+    );
+    assert_eq!(
+        count(&[access, "action=\"allow\"", "list=\"office\"", "} 1"]),
+        1
+    );
+    assert_eq!(count(&["foulwaf_list_entries{", "} 1"]), 2);
+}
+
 #[test]
 fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
     let json = "log_level: info\nlog_format: json\n";

@@ -22,12 +22,22 @@
       "description": "The route that chose the application (D239). Absent when no route did.",
       "type": "string"
     },
+    "access": {
+      "description": "What the application's allow or deny says of the client (D240): allow and deny answered the request without an evaluation, would_deny (log_only) let it go on. Absent when neither holds the client.",
+      "type": "object",
+      "properties": {
+        "action": { "enum": ["allow", "deny", "would_deny"] },
+        "list": { "description": "The first list of the block, in the order written, that holds the client.", "type": "string" }
+      },
+      "required": ["action"],
+      "additionalProperties": false
+    },
     "reasons": {
-      "description": "Why the line is written besides its level (D152): relevant (D71), slow (audit_slow_threshold). Absent when only the level wrote it.",
+      "description": "Why the line is written besides its level (D152): relevant (D71), slow (audit_slow_threshold), access (a deny or a would_deny, D240). Absent when only the level wrote it.",
       "type": "array",
-      "items": { "enum": ["relevant", "slow"] },
+      "items": { "enum": ["relevant", "slow", "access"] },
       "minItems": 1,
-      "maxItems": 2
+      "maxItems": 3
     },
     "request": { "$ref": "#/$defs/request" },
     "verdict": { "$ref": "#/$defs/verdict" },

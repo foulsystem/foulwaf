@@ -10,6 +10,7 @@ use std::time::Duration;
 use foulwaf_engine::{CompileError, Program, Resolver, Source};
 use sha2::{Digest, Sha256};
 
+use crate::access::Access;
 use crate::audit::Redaction;
 use crate::config::{AuditLevel, ConfigError, ConfigFile, OnTimeout};
 use crate::disk::read_regular;
@@ -243,6 +244,8 @@ pub(crate) struct LoadedApplication {
     pub(crate) on_timeout: OnTimeout,
     pub(crate) audit: Option<AuditLevel>,
     pub(crate) audit_slow_threshold: Option<Duration>,
+    /// Its `allow` and `deny`, on the lists of the same `Loaded` (D240).
+    pub(crate) access: Access,
 }
 
 /// A route of the config, with the handles of its metrics (D205, D239).
@@ -339,24 +342,7 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
                 application: app.name.clone(),
             });
         }
-        let mut rules = Vec::new();
-        let mut faults = Vec::new();
-        for warning in program.warnings() {
-            match warning {
-                foulwaf_engine::Warning::NotEvaluated(rule) => rules.push(rule),
-                foulwaf_engine::Warning::BodyGuard(fault) => faults.push(Warning::BodyGuard {
-                    application: app.name.clone(),
-                    fault,
-                }),
-            }
-        }
-        if !rules.is_empty() {
-            warnings.push(Warning::PhasesNotEvaluated {
-                application: app.name.clone(),
-                rules,
-            });
-        }
-        warnings.append(&mut faults);
+        warnings.extend(program_warnings(&app.name, &program));
         let application: Arc<str> = Arc::from(app.name.as_str());
         applications.push(Arc::new(LoadedApplication {
             name: Arc::clone(&application),
@@ -366,6 +352,7 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
             on_timeout: app.on_timeout,
             audit: app.audit,
             audit_slow_threshold: app.audit_slow_threshold,
+            access: app.access.clone(),
         }));
     }
     let routes = file
@@ -406,6 +393,26 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
         inputs,
         warnings,
     })
+}
+
+/// What the program of `application` warns of: the rules that never run, then the body guard.
+fn program_warnings(application: &str, program: &Program) -> Vec<Warning> {
+    let mut rules = Vec::new();
+    let mut faults = Vec::new();
+    for warning in program.warnings() {
+        match warning {
+            foulwaf_engine::Warning::NotEvaluated(rule) => rules.push(rule),
+            foulwaf_engine::Warning::BodyGuard(fault) => faults.push(Warning::BodyGuard {
+                application: application.to_owned(),
+                fault,
+            }),
+        }
+    }
+    let deferred = (!rules.is_empty()).then(|| Warning::PhasesNotEvaluated {
+        application: application.to_owned(),
+        rules,
+    });
+    deferred.into_iter().chain(faults).collect()
 }
 
 /// Builds the lists of `file`, whose files are inputs of the load (D81).

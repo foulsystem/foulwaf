@@ -12,10 +12,10 @@ use foulwaf_engine::{Connection, RuleProfile};
 use super::*;
 use crate::request::Evaluation;
 
-const WAIT: Duration = Duration::from_secs(10);
+pub(super) const WAIT: Duration = Duration::from_secs(10);
 
 /// An application named `name` with `rules` rules of phase 2.
-fn application(name: &str, rules: usize) -> String {
+pub(super) fn application(name: &str, rules: usize) -> String {
     let directives: Vec<String> = (1..=rules)
         .map(|id| format!(r#"SecRule ARGS "@rx x" "id:{id},phase:2,pass""#))
         .collect();
@@ -40,7 +40,7 @@ fn text(extra: &str, with_d: bool, routes: &str) -> String {
 }
 
 /// A runtime that sends the number of rules of the program each evaluation ran.
-fn start(file: ConfigFile) -> (Runtime, Receiver<usize>) {
+pub(super) fn start(file: ConfigFile) -> (Runtime, Receiver<usize>) {
     let (ran, rules) = mpsc::channel();
     let ran: Sender<usize> = ran;
     let evaluator: Arc<Evaluator> = Arc::new(
@@ -53,7 +53,7 @@ fn start(file: ConfigFile) -> (Runtime, Receiver<usize>) {
     (runtime, rules)
 }
 
-fn started(text: &str) -> (Runtime, Receiver<usize>) {
+pub(super) fn started(text: &str) -> (Runtime, Receiver<usize>) {
     let file = ConfigFile::from_bytes(
         PathBuf::from("/nonexistent/foulwaf.yaml"),
         text.as_bytes().to_vec(),
@@ -62,7 +62,7 @@ fn started(text: &str) -> (Runtime, Receiver<usize>) {
     start(file)
 }
 
-fn get(application: Option<&str>, path: &str) -> Request {
+pub(super) fn get(application: Option<&str>, path: &str) -> Request {
     Request {
         application: application.map(str::to_owned),
         id: "t".to_owned(),
@@ -144,7 +144,7 @@ fn a_config_without_routes_chooses_as_it_did() {
     assert_eq!(reached(&runtime, &rules, get(None, "/api")), Ok(3));
 }
 
-fn write(path: &Path, text: &str) {
+pub(super) fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 

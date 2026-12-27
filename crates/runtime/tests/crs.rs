@@ -561,6 +561,52 @@ fn each_level_writes_records_that_hold_to_the_schema() {
     );
 }
 
+/// D240: the records of the requests a list answers, and of one it only reports, hold to the schema. `allow` and `deny`
+/// answer an attack without CRS; `log_only` leaves it to CRS.
+#[test]
+fn the_records_of_a_list_hold_to_the_schema() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let listed = dir.path().join("local");
+    std::fs::write(&listed, "127.0.0.1\n").expect("the list is written");
+    let lists =
+        format!("audit: verbose\nlists: [{{name: local, sources: [{{file: {listed:?}}}]}}]\n");
+    for (block, action, denied_by, reasons) in [
+        ("allow: {lists: local}", "allow", None, None),
+        (
+            "deny: {lists: local}",
+            "deny",
+            Some(0),
+            Some(serde_json::json!(["access"])),
+        ),
+        (
+            "deny: {lists: local, log_only: true}",
+            "would_deny",
+            Some(949_110),
+            Some(serde_json::json!(["relevant", "access"])),
+        ),
+    ] {
+        let sink = Sink::default();
+        let runtime = start(&format!("{lists}{block}\n"), "", Some(sink.clone()));
+        let summary = answer(&runtime, "attack", SQLI);
+        assert_eq!(
+            summary.denial.map(|denial| denial.rule_id),
+            denied_by,
+            "{block}"
+        );
+        drop(runtime);
+        let text = sink.text();
+        let record: serde_json::Value =
+            serde_json::from_str(text.trim_end()).expect("one JSON line");
+        assert_eq!(schema::errors(&record), Vec::<String>::new(), "{record}");
+        assert_eq!(
+            record["access"],
+            serde_json::json!({"action": action, "list": "local"}),
+            "{record}"
+        );
+        assert_eq!(record.get("reasons"), reasons.as_ref(), "{record}");
+    }
+}
+
 /// A transaction that takes `audit_slow_threshold` or longer is logged at `relevant` though no rule matched, with the
 /// reason `slow` and the time of each phase (D152). Five hundred arguments, each read by every rule of CRS that reads
 /// `ARGS`, take more than a millisecond on any host.

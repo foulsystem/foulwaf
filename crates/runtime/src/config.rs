@@ -19,6 +19,7 @@ use serde::de::{self, IgnoredAny};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Builder;
 
+use crate::access::{self, Access, Blocks, WrittenAllow, WrittenDeny};
 use crate::disk::read_regular;
 use crate::list::{self, List};
 use crate::route::{self, Route};
@@ -408,6 +409,8 @@ pub struct Application {
     /// `audit_slow_threshold`, the application's or else the top-level one: a transaction whose evaluation takes
     /// this long or longer is logged whatever its level (D152). Unset, none is logged for its time.
     pub audit_slow_threshold: Option<Duration>,
+    /// `allow` and `deny`, each the application's or else the top-level one (D240).
+    pub(crate) access: Access,
     /// The application file it was read from, or none for an application written in the config file (D107).
     pub(crate) file: Option<ApplicationFile>,
 }
@@ -498,15 +501,15 @@ impl Config {
             serde_saphyr::from_str(text).map_err(|source| parse_error(path, source))?;
         let dir = dir_of(path);
         let entries = std::mem::take(&mut raw.applications);
-        let mut applications: Vec<Resolved> = Vec::with_capacity(entries.len());
+        let mut applications: Vec<(Resolved, Blocks)> = Vec::with_capacity(entries.len());
         for entry in entries {
             let resolved = match entry {
                 Entry::Inline(fields) => Resolved { fields, file: None },
                 Entry::File(file) => read_application(dir.join(file), read)?,
             };
-            if let Some(first) = applications
+            if let Some((first, _)) = applications
                 .iter()
-                .find(|known| known.fields.name.0 == resolved.fields.name.0)
+                .find(|(known, _)| known.fields.name.0 == resolved.fields.name.0)
             {
                 let error = Invalid::DuplicateApplication {
                     name: resolved.fields.name.0.clone(),
@@ -514,7 +517,16 @@ impl Config {
                 };
                 return Err(rejected(resolved.origin(path), error));
             }
-            applications.push(resolved);
+            let fields = &resolved.fields;
+            let blocks = Blocks::resolve(fields.allow.as_ref(), fields.deny.as_ref(), &raw.lists)
+                .map_err(|error| {
+                let name = fields.name.0.clone();
+                rejected(
+                    resolved.origin(path),
+                    Invalid::ApplicationAccess { name, error },
+                )
+            })?;
+            applications.push((resolved, blocks));
         }
         Self::assemble(raw, applications).map_err(|error| rejected(path, error))
     }
@@ -635,6 +647,10 @@ struct RawConfig {
     applications: Vec<Entry>,
     #[serde(default)]
     lists: Vec<List>,
+    #[serde(default, deserialize_with = "present")]
+    allow: Option<WrittenAllow>,
+    #[serde(default, deserialize_with = "present")]
+    deny: Option<WrittenDeny>,
     #[serde(default)]
     routes: Vec<route::Written>,
     workers: Option<NonZeroUsize>,
@@ -670,6 +686,10 @@ struct RawApplication {
     on_timeout: Option<OnTimeout>,
     audit: Option<AuditLevel>,
     audit_slow_threshold: Option<Interval>,
+    #[serde(default, deserialize_with = "present")]
+    allow: Option<WrittenAllow>,
+    #[serde(default, deserialize_with = "present")]
+    deny: Option<WrittenDeny>,
     response_check: Option<IgnoredAny>,
     transaction_ttl_ms: Option<IgnoredAny>,
     log_level: Option<IgnoredAny>,
@@ -689,6 +709,10 @@ struct Fields {
     on_timeout: Option<OnTimeout>,
     audit: Option<AuditLevel>,
     audit_slow_threshold: Option<Interval>,
+    #[serde(default, deserialize_with = "present")]
+    allow: Option<WrittenAllow>,
+    #[serde(default, deserialize_with = "present")]
+    deny: Option<WrittenDeny>,
     response_check: Option<IgnoredAny>,
     transaction_ttl_ms: Option<IgnoredAny>,
     log_level: Option<IgnoredAny>,
@@ -761,6 +785,10 @@ enum Invalid {
     #[error(transparent)]
     List(#[from] list::Error),
     #[error(transparent)]
+    Access(#[from] access::Error),
+    #[error("application {name:?}: {error}")]
+    ApplicationAccess { name: String, error: access::Error },
+    #[error(transparent)]
     Route(#[from] route::Error),
     #[error("`audit_log` is an empty path")]
     EmptyAuditLog,
@@ -832,7 +860,7 @@ fn set_keys(
 
 impl RawApplication {
     /// The keys other than `file`.
-    fn other_keys(&self) -> [(&'static str, bool); 11] {
+    fn other_keys(&self) -> [(&'static str, bool); 13] {
         [
             ("name", self.name.is_some()),
             ("directives", self.directives.is_some()),
@@ -840,6 +868,8 @@ impl RawApplication {
             ("on_timeout", self.on_timeout.is_some()),
             ("audit", self.audit.is_some()),
             ("audit_slow_threshold", self.audit_slow_threshold.is_some()),
+            ("allow", self.allow.is_some()),
+            ("deny", self.deny.is_some()),
             ("response_check", self.response_check.is_some()),
             ("transaction_ttl_ms", self.transaction_ttl_ms.is_some()),
             ("log_level", self.log_level.is_some()),
@@ -877,6 +907,8 @@ impl Fields {
             on_timeout: raw.on_timeout,
             audit: raw.audit,
             audit_slow_threshold: raw.audit_slow_threshold,
+            allow: raw.allow,
+            deny: raw.deny,
             response_check: raw.response_check,
             transaction_ttl_ms: raw.transaction_ttl_ms,
             log_level: raw.log_level,
@@ -955,14 +987,15 @@ fn rejected(path: &Path, reason: impl fmt::Display) -> ConfigError {
 impl Config {
     /// Checks the rules between keys, and builds the config from `raw` and its applications, which are read and
     /// checked on their own.
-    fn assemble(raw: RawConfig, resolved: Vec<Resolved>) -> Result<Self, Invalid> {
+    fn assemble(raw: RawConfig, resolved: Vec<(Resolved, Blocks)>) -> Result<Self, Invalid> {
         list::check(&raw.lists)?;
+        let default_access = Blocks::resolve(raw.allow.as_ref(), raw.deny.as_ref(), &raw.lists)?;
         let mut ignored = Vec::new();
         if raw.log_file.is_some() {
             ignored.push("log_file".to_owned());
         }
         let mut applications = Vec::with_capacity(resolved.len());
-        for Resolved { fields, file } in resolved {
+        for (Resolved { fields, file }, blocks) in resolved {
             ignored.extend(fields.ignored_keys().map(|key| {
                 let name = &fields.name.0;
                 match &file {
@@ -983,6 +1016,7 @@ impl Config {
                     .audit_slow_threshold
                     .or(raw.audit_slow_threshold)
                     .map(|interval| interval.0),
+                access: blocks.or(&default_access),
                 file,
             });
         }
@@ -2220,6 +2254,7 @@ mod properties {
                         on_timeout: written.on_timeout.or(on_timeout).map_or(OnTimeout::Error, |(_, answer)| answer),
                         audit: None,
                         audit_slow_threshold: None,
+                        access: Access::default(),
                         file,
                     })
                     .collect(),
