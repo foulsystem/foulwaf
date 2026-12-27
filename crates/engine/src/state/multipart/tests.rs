@@ -41,7 +41,7 @@ fn fields(parsed: &Parsed) -> Vec<(String, String)> {
     parsed
         .fields
         .iter()
-        .map(|(name, value)| (text(name), text(value)))
+        .map(|(name, value)| (text(name.bytes()), text(value)))
         .collect()
 }
 
@@ -49,7 +49,7 @@ fn files(parsed: &Parsed) -> Vec<(String, String)> {
     parsed
         .files
         .iter()
-        .map(|(name, file)| (text(name), text(file)))
+        .map(|(name, file)| (text(name.bytes()), text(file)))
         .collect()
 }
 
@@ -79,7 +79,7 @@ fn a_part_with_a_file_name_is_a_file_and_only_its_size_counts() {
         b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nhello\r\n--B\r\nContent-Disposition: form-data; name=\"g\"\r\n\r\nxy\r\n--B--\r\n",
     );
     assert_eq!(files(&parsed), [("f".to_owned(), "a.txt".to_owned())]);
-    assert_eq!(parsed.files_names, [b"f".to_vec()]);
+    assert_eq!(files_names(&parsed), ["f"]);
     assert_eq!(fields(&parsed), [("g".to_owned(), "xy".to_owned())]);
     assert_eq!(parsed.combined_size, Some(7));
 }
@@ -114,7 +114,7 @@ fn the_headers_of_a_part_are_listed_under_its_name() {
             "X-A: 2"
         ]
     );
-    assert!(parsed.part_headers.iter().all(|(name, _)| name == b"a"));
+    assert_eq!(header_names(&parsed), ["a"]);
     // A header sent twice is `MULTIPART_DUPLICATE_PART_HEADER`, which is a strict error (`:83-90`).
     assert!(parsed.duplicate_part_header);
     assert!(parsed.strict_error);
@@ -865,7 +865,23 @@ fn header_names(parsed: &Parsed) -> Vec<String> {
     parsed
         .part_headers
         .iter()
-        .map(|(name, _)| text(name))
+        .map(|(name, _)| text(name.bytes()))
+        .collect()
+}
+
+fn files_names(parsed: &Parsed) -> Vec<String> {
+    parsed
+        .files_names
+        .iter()
+        .map(|name| text(name.bytes()))
+        .collect()
+}
+
+fn charsets(parsed: &Parsed) -> Vec<(String, String)> {
+    parsed
+        .filename_charsets
+        .iter()
+        .map(|(name, charset)| (text(name.bytes()), text(charset)))
         .collect()
 }
 
@@ -894,12 +910,9 @@ fn a_file_part_past_the_upload_file_limit_is_not_stored() {
             pair("past", "ab")
         ]
     );
-    assert_eq!(all.files_names, [&b"a"[..], b"b", b"past"]);
+    assert_eq!(files_names(&all), ["a", "b", "past"]);
     assert_eq!(header_names(&all), ["a", "b", "past", "q"]);
-    assert_eq!(
-        all.filename_charsets,
-        [(b"past".to_vec(), b"utf-8".to_vec())]
-    );
+    assert_eq!(charsets(&all), [pair("past", "utf-8")]);
     assert_eq!(fields(&all), [pair("past", "xyz"), pair("q", "1")]);
     assert_eq!(all.combined_size, Some(6));
     assert!(!all.file_limit_exceeded);
@@ -909,9 +922,9 @@ fn a_file_part_past_the_upload_file_limit_is_not_stored() {
     assert!(parsed.file_limit_exceeded);
     assert!(parsed.strict_error);
     assert_eq!(files(&parsed), [pair("a", "a.txt"), pair("b", "b.txt")]);
-    assert_eq!(parsed.files_names, [&b"a"[..], b"b"]);
+    assert_eq!(files_names(&parsed), ["a", "b"]);
     assert_eq!(header_names(&parsed), ["a", "b", "q"]);
-    assert_eq!(parsed.filename_charsets, []);
+    assert_eq!(charsets(&parsed), []);
     assert_eq!(fields(&parsed), [pair("q", "1")]);
     // The two files, the file past the limit and the field, as with no limit.
     assert_eq!(parsed.combined_size, Some(6));
@@ -923,7 +936,7 @@ fn the_last_file_the_limit_allows_is_stored() {
     let body = format!("{}{}{FIELD_Q}--B--\r\n", file("a"), file("b"));
     let parsed = under(10, Some(2), body.as_bytes());
     assert_eq!(files(&parsed), [pair("a", "a.txt"), pair("b", "b.txt")]);
-    assert_eq!(parsed.files_names, [&b"a"[..], b"b"]);
+    assert_eq!(files_names(&parsed), ["a", "b"]);
     assert_eq!(header_names(&parsed), ["a", "b", "q"]);
     assert_eq!(parsed.combined_size, Some(3));
     assert!(!parsed.file_limit_exceeded);

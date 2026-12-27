@@ -2129,7 +2129,8 @@ fn shared_key<'a>(
 
 /// The header lines of a multipart part share the part's form name, which can be as long as the part's headers, and a
 /// match of a line points at it: a copy per matched line takes memory in proportion to the lines times the name
-/// (D143). Each line is held by its entry and by its match, and the name by nothing else.
+/// (D143). The name is held by the entry of each line, by the match of each, and by the part's entry in `ARGS_POST`
+/// (D233).
 #[test]
 fn a_match_of_a_part_header_line_points_at_the_shared_form_name() {
     after_a_part(
@@ -2138,7 +2139,10 @@ fn a_match_of_a_part_header_line_points_at_the_shared_form_name() {
         |selected, _| {
             // `Content-Disposition` and the three lines, of which the rule matches the three that start with `X`.
             assert_eq!(selected.len(), 4);
-            assert_eq!(std::rc::Rc::strong_count(shared_key(&selected[0])), 4 + 3);
+            assert_eq!(
+                std::rc::Rc::strong_count(shared_key(&selected[0])),
+                4 + 3 + 1
+            );
         },
     );
 }

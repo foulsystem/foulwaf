@@ -43,9 +43,11 @@ mod window;
 mod tests;
 
 use std::num::NonZeroUsize;
+use std::rc::Rc;
 
 use self::header::Header;
 use self::reader::{Ending, NextError, Part, Reader};
+use super::entries::{Name, SharedName};
 use crate::deadline::Deadline;
 
 /// The limits the configuration sets on a body's parts.
@@ -85,7 +87,8 @@ impl Limits {
     }
 }
 
-/// What the processor found, whole or up to the point it failed.
+/// What the processor found, whole or up to the point it failed. Everything a part is filed under its form name
+/// points at one copy of the name (D233).
 #[derive(Debug, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -93,17 +96,17 @@ impl Limits {
 )]
 pub(super) struct Parsed {
     /// `ARGS_POST`: the form name and the content of each field.
-    pub(super) fields: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) fields: Vec<(Rc<SharedName>, Vec<u8>)>,
     /// `FILES`: the form name and a file name of each file part within `SecUploadFileLimit`.
-    pub(super) files: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) files: Vec<(Rc<SharedName>, Vec<u8>)>,
     /// `FILES_NAMES`: the form name of each file part within `SecUploadFileLimit`.
-    pub(super) files_names: Vec<Vec<u8>>,
+    pub(super) files_names: Vec<Rc<SharedName>>,
     /// `MULTIPART_PART_HEADERS`: the form name of each part and its `Key: value` lines, which are as many as 10000: the
     /// name is kept once for them all (D143). Go's map gives a part's headers in a random order; they come here in
     /// the order they were read. A file part past `SecUploadFileLimit` has none here (D225).
-    pub(super) part_headers: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    pub(super) part_headers: Vec<(Rc<SharedName>, Vec<Vec<u8>>)>,
     /// `MULTIPART_FILENAME_CHARSET`: the form name of the part and the charset its `filename*` declares.
-    pub(super) filename_charsets: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) filename_charsets: Vec<(Rc<SharedName>, Vec<u8>)>,
     /// `FILES_COMBINED_SIZE`, once a part was read: the content of every part, the file parts past
     /// `SecUploadFileLimit` included (D231).
     pub(super) combined_size: Option<u64>,
@@ -181,19 +184,23 @@ impl Fields {
 
     /// `addCountedField` and `addField` (`multipart.go:373-385`): a quoted-printable value is added decoded too, when
     /// that differs; the decoding keeps what it read up to an error.
-    fn add(&mut self, parsed: &mut Parsed, name: Vec<u8>, value: &[u8], quoted_printable: bool) {
+    fn add(
+        &mut self,
+        parsed: &mut Parsed,
+        name: &Rc<SharedName>,
+        value: &[u8],
+        quoted_printable: bool,
+    ) {
         if !self.count(parsed) {
             return;
         }
+        parsed.fields.push((Rc::clone(name), value.to_vec()));
         if quoted_printable {
             let decoded = qp::decode(value);
             if decoded != value {
-                parsed.fields.push((name.clone(), value.to_vec()));
-                parsed.fields.push((name, decoded));
-                return;
+                parsed.fields.push((Rc::clone(name), decoded));
             }
         }
-        parsed.fields.push((name, value.to_vec()));
     }
 }
 
@@ -358,10 +365,9 @@ struct Tally {
 }
 
 /// What becomes of a part once it is checked (D225).
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fate {
-    /// The part is recorded in the collections.
-    Stored,
+    /// The part is recorded in the collections, under its form name: one copy of it for all it is filed under (D233).
+    Stored(Rc<SharedName>),
     /// A file part past `SecUploadFileLimit`: checked and counted as any other, its size included, and recorded in no
     /// collection.
     Skipped,
@@ -369,13 +375,8 @@ enum Fate {
 
 /// Checks the headers of a part and, when the part is [`Fate::Stored`], records them under its form name
 /// (`multipart.go:136-160`); tells whether one makes the body a strict error. `Err` is the error the loop returns.
-fn read_headers(
-    parsed: &mut Parsed,
-    name: &[u8],
-    header: &Header,
-    fate: Fate,
-) -> Result<bool, Vec<u8>> {
-    let stored = fate == Fate::Stored;
+fn read_headers(parsed: &mut Parsed, header: &Header, fate: &Fate) -> Result<bool, Vec<u8>> {
+    let stored = matches!(fate, Fate::Stored(_));
     let mut duplicate_header = false;
     let mut invalid_header_name = false;
     let mut nested_multipart = false;
@@ -394,8 +395,8 @@ fn read_headers(
             }
         }
     }
-    if stored {
-        parsed.part_headers.push((name.to_vec(), lines));
+    if let Fate::Stored(name) = fate {
+        parsed.part_headers.push((Rc::clone(name), lines));
     }
     if invalid_header_name {
         return Err(b"multipart: invalid part header name (contains a space)".to_vec());
@@ -431,17 +432,17 @@ fn read_part(
     {
         Fate::Skipped
     } else {
-        Fate::Stored
+        Fate::Stored(Name::shared(name))
     };
-    let header_strict = read_headers(parsed, &name, &part.header, fate)?;
+    let header_strict = read_headers(parsed, &part.header, &fate)?;
     parsed.duplicate_part_header |= origin.duplicate_param;
     parsed.invalid_quoting |= origin.invalid_quoting;
-    if fate == Fate::Stored
+    if let Fate::Stored(name) = &fate
         && let Some(charset) = &origin.charset
     {
         parsed
             .filename_charsets
-            .push((name.clone(), charset.clone()));
+            .push((Rc::clone(name), charset.clone()));
     }
     // Go decodes a quoted-printable part, and other readers may decode any transfer encoding.
     let transfer_encoding = part.header.get(b"Content-Transfer-Encoding");
@@ -461,8 +462,8 @@ fn read_part(
             parsed.file_limit_exceeded = true;
             parsed.strict_error = true;
         }
-        Fate::Stored if is_file => tally.files = tally.files.saturating_add(1),
-        Fate::Stored => {}
+        Fate::Stored(_) if is_file => tally.files = tally.files.saturating_add(1),
+        Fate::Stored(_) => {}
     }
     let last = match Ending::from(part.body.end) {
         Ending::Done => false,
@@ -478,32 +479,32 @@ fn read_part(
         .size
         .saturating_add(u64::try_from(content.len()).unwrap_or(u64::MAX));
     parsed.combined_size = Some(tally.size);
-    if fate == Fate::Skipped {
+    let Fate::Stored(name) = fate else {
         // Go reads the part as a field too: Coraza counts it against `SecArgumentsLimit` (`multipart.go:290-294`), and
         // `ARGUMENTS_LIMIT_REACHED` is its flag.
         if origin.also_field {
             fields.count(parsed);
         }
         return Ok(last);
-    }
+    };
     if !is_file {
-        fields.add(parsed, name, content, quoted_printable);
+        fields.add(parsed, &name, content, quoted_printable);
         return Ok(last);
     }
     // Go reads the part as a field too: its content is one.
     if origin.also_field {
-        fields.add(parsed, name.clone(), content, quoted_printable);
+        fields.add(parsed, &name, content, quoted_printable);
     }
     // The content of a file is not kept, its size counts; each reading of its name is filed under the form name.
-    parsed.files.push((name.clone(), filename.clone()));
+    parsed.files.push((Rc::clone(&name), filename.clone()));
     if !origin.alt_filename.is_empty() && origin.alt_filename != *filename {
         parsed
             .files
-            .push((name.clone(), origin.alt_filename.clone()));
+            .push((Rc::clone(&name), origin.alt_filename.clone()));
     }
     let unescaped = &origin.unescaped_filename;
     if !unescaped.is_empty() && *unescaped != origin.filename && *unescaped != origin.alt_filename {
-        parsed.files.push((name.clone(), unescaped.clone()));
+        parsed.files.push((Rc::clone(&name), unescaped.clone()));
     }
     parsed.files_names.push(name);
     Ok(last)
