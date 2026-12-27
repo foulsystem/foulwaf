@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D234, D235, D239)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D234, D235, D239, D242)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -169,7 +169,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
 
 
-## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235, D240)
+## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235, D240, D242)
 
 - **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
   - **Sources:** a list is the union of its sources:
@@ -196,7 +196,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a config holding an application kept empty on purpose must drop it or give it a rule.
 - **Revisit when:** an application needs to run phase 5 rules only.
 
-## D83: `--check` validates a config without starting (amended by D90, D106, D213, D227, D234)
+## D83: `--check` validates a config without starting (amended by D90, D106, D213, D227, D234, D242)
 
 - **Decision:** every binary takes `--check --config <file>`. It loads the config as a start would (parse, compile every application, routes, the `file` sources of lists), without binding, fetching an `http` or `crowdsec` source, or starting a thread. It prints the warnings (D4) and the errors, and exits 0 when the load succeeds, 1 when it fails. The runtime exposes it as `Runtime::check(ConfigFile) -> Result<Vec<Warning>, LoadError>`.
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
@@ -623,7 +623,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** the fields of a City database; CrowdSec's country- and AS-scoped decisions (D41 takes `Ip` and `Range`); downloading or updating a database; `@geoLookup` and the `GEO` collection, which CRS does not use (D2); databases with another schema, such as IPinfo Lite's.
 - **Revisit when:** a deployment needs a field left out, or a database with another schema; a compatible database is refused for its type; a City database is wanted, whose 50 MB would reopen mapping the file; the location of a list deny is wanted in HAProxy; or CrowdSec's country and AS decisions are wanted.
 
-## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240)
+## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240, D242)
 
 - **Decision:** nothing of this is built; it lands with the lists (D81) and the CrowdSec source (D41).
   - **A CrowdSec source only fills its list.** The agent does not push usage metrics to the LAPI (`POST /v1/usage-metrics`), and a deny sets no variable naming the decision's type and origin. A request denied through a list that CrowdSec fills is a route deny like another (D77).
@@ -669,7 +669,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** the number of rules and of matches in a record (`docs/TODECIDE.md`), and the names of `request.headers`.
 - **Revisit when:** an operator needs a longer name to find the field, or to tell a cut name from a whole one.
 
-## D239: Routes choose the application: what is built, and what D77 left open (amends D77, D32, D205)
+## D239: Routes choose the application: what is built, and what D77 left open (amends D77, D32, D205; amended by D242)
 
 - **Decision:** `routes:` is built in the runtime for the conditions and the application of D77; the `shadow` and `shadow_sample` keys (D78), `client_list` (D81), `country` and `asn` (D234) are not, and stay unknown keys that fail the load, as does the `action` that D240 took out of D77. A route has `name`, `match` and `application`, all three required.
   - **Where:** `crates/runtime/src/route.rs` parses a route once, at load, into typed matchers and resolves its application to its index among the config's applications; a request looks up no name for a route. `Runtime::submit` takes the first route that matches, then the integration's name, then `default_application`, then `UnknownApplication`. The routes and the applications of one config are in the same `Loaded`, so a reload applies them in one swap and a refused reload keeps both.
@@ -691,7 +691,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** `shadow` and `shadow_sample`, `client_list`, `country` and `asn`; a negated condition.
 - **Revisit when:** an operator needs a route on a header's absence or on a negation; a route list long enough that a linear pass shows in `bench/`.
 
-## D240: An application allows and denies by list, country and AS number; routes only choose it (amends D41, D77, D79, D81, D82, D85, D151, D234, D235)
+## D240: An application allows and denies by list, country and AS number; routes only choose it (amends D41, D77, D79, D81, D82, D85, D151, D234, D235; amended by D242)
 
 - **Decision:** nothing of this is built; it lands with the lists (D81), then GeoIP (D234).
   - **Routes choose an application and nothing else.** D77's `action` goes, and every route has an `application`. `client_list` (D81), `country` and `asn` (D234) stay conditions of a route, to pick an application.
@@ -726,3 +726,46 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - whoever fills an `allow` list exempts any address from CRS (D81's cost).
 - **Amends:** D41, whose ban check is an application's `deny`. D77, which loses `action`. D79 and D151, whose record and levels gain `access`. D81, whose lists are read by applications too. D82, for the deliberate pass-through. D85's `on_timeout: deny` enforces only under `On`, and this `deny` does not follow it. D234, whose block and allow lists of countries move here. D235, for the field and the metric that name a list.
 - **Revisit when:** one application must enforce one list while it tries another, which one `log_only` per block cannot say; or a request must be allowed or denied by more than its address.
+
+## D242: Lists from files, and an application's `allow` and `deny` by list: what is built, and what D81 and D240 left open (amends D32, D81, D83, D235, D239, D240)
+
+- **Decision:** the `file` source of D81, the `client_list` condition of D77 and the `lists` entry of D240's `allow` and `deny` are built. The `http` and `crowdsec` sources, `country` and `asn` are not, and stay unknown keys that fail the load with the key, its line and the keys that exist.
+  - **Shape:** `lists:` is a YAML list, as `applications` and `routes` are:
+
+    ```yaml
+    lists:
+      - name: office
+        sources: [{file: office.txt}]
+      - name: spamhaus-drop
+        sources:
+          - {file: /var/lib/foulwaf/drop_v4.json, format: jsonl, field: cidr}
+          - {file: /var/lib/foulwaf/drop_v6.json, format: jsonl, field: cidr}
+    allow: {lists: office}
+    deny: {lists: [spamhaus-drop], log_only: true}
+    ```
+
+    `format` is `text` unless set. `min_prefix` is the list's; a family it does not name keeps the default, `/8` for IPv4 and `/29` for IPv6, where D81 has `/32`. A relative `file` is relative to the directory of the config file, as an application's `file` is (D107). `lists` and `client_list` take a name or a list of names.
+  - **Where:** `crates/runtime/src/address.rs` parses an address or a range, for a route and for a list; `list.rs` reads and searches the lists; `access.rs` holds the blocks, resolved at load to the lists' places in the config. A load reads the lists before it compiles a program. They are in the same `Loaded` as the routes and the applications, so a reload swaps all three at once and a refused reload keeps all three.
+  - **Entries:** a blank line and a comment are no entries. In `text`, a line whose second word is an address or a range, or starts with `/`, is an entry that is no address: `192.0.2.0 /24`, or the first and the last address of a range, would be read as one address. A byte order mark at the start of a file is skipped. In `jsonl`, neither is an object without the key `field`; a line that is no object, or whose `field` is no text, is an entry that is no address. A range of IPv4-mapped addresses is read as D239 reads it, before `min_prefix` is checked. An empty file is an empty list.
+  - **Skipped entries warn,** and so does a source that gives no entry: one more warning of the load for each such source, with the list, the file and the counts of entries taken, invalid and too broad, logged and printed by `--check` (D83).
+  - **Load errors** besides D240's: a list with no name, a name used twice, no source, the same `file` twice in one list (its two series would be one), `field` without `jsonl` and the reverse, a `min_prefix` past the address, a file that cannot be read, an `allow` or `deny` with no value, and a `deny` that has `log_only` and no `lists`: as it replaces the default whole, it would drop the default's lists without saying so.
+  - **Answer:** a deny is a summary with status 403 and no rule: `rule_id` 0, no rule ids, score 0. Over SPOE it is the deny of D38 and D101 with the variables of any other: `action` `deny`, `status` 403, `ruleid` 0, an empty `data`, `rules_hit` 0, `anomaly_score` 0, an empty `rule_ids`. An allow sets what a request that matched no rule sets. The wire contract is D15's, unchanged.
+  - **A request answered without an evaluation** counts in `requests_total`, in `transactions_total` (`outcome` `deny` or `allow`, `suspicious="false"`, and `mode="enforce"` whatever `SecRuleEngine` says, which does not reach it) and, with a time of 0, in `handle_spoe_duration_seconds`. It is not in `inbound_anomaly_score`, `queue_wait_seconds` or `evaluation_duration_seconds`.
+  - **Its record** is built on the integration's thread. A panic there fails that request alone, as on a worker (D40). A `would_deny` whose request then expires, panics or meets a full queue has no record, as any such request.
+  - **Metrics:** `foulwaf_list_entries{list,source}` is what a source gives before the merge. `foulwaf_list_rejected_total{list,source,reason}` has `reason` `invalid` or `too_broad`. `foulwaf_list_build_seconds{list}` is the time to read, parse and merge. `source` is `file` as written. The last two are recorded by each load that becomes active, not by `--check` or a refused reload.
+  - **Trace:** `notify` records neither `route` nor `access` yet (D235, D240): the span is the integration's, and the runtime does not hand it either.
+- **Because:**
+  - A list read when the config is parsed would live as long as the config first read, which the process keeps; read by the load, it goes with the programs it replaces.
+  - A deny file in the wrong format is an empty list, and nothing else would say so before an attack.
+  - Spamhaus's `drop_v6.json` has 20 of its 91 ranges broader than /32, up to a /29 (2026-12-27): with D81's default, a list of it would leave a fifth of it out. Each Spamhaus file ends with an object of metadata: counted as an entry, it would warn at each load and hide a second bad line behind an expected one.
+  - `transactions_total` still adds up to the requests answered, so a rate of denials holds the ones of a list; and coraza-spoa records a latency for every message. The other three histograms describe evaluations: zeros from a banned client's flood would pull their quantiles down.
+- **Cost:**
+  - A list of 100,000 IPv4 and 100,000 IPv6 addresses holds 4.0 MB: 8 and 32 bytes a range. Its build peaks at 12.4 MB from `text` (5.1 MB) and 16.8 MB from `jsonl` (9.5 MB), and takes 20 ms and 47 ms, reading included. A lookup takes 15 ns in IPv4 and 25 ns in IPv6, and allocates nothing (release, Apple M5, macOS, Rust 1.100.1, median of 21 passes over 100,000 shuffled addresses).
+  - A changed list file is a changed config: every program compiles again, and the records' `sha256` moves. Each check of `reload.check_interval` reads every list file whole.
+  - A file written in place can be read half written; the operator replaces it with a rename.
+  - One wrong entry of IPv6 can hold eight times what D81 let it. An object that lacks `field` by mistake goes unseen, unless its file gives no entry at all.
+  - A denied client writes a record for each request, and no queue slows it: past the speed of the disk, its records push those of other clients out of the audit log. Of 1,000 attacks sent meanwhile, 1,000 were kept at about 50,000 denials a second and 804 at about 200,000 (release, macOS, a file, `queue_size` 1,024). The attacks are answered all the same.
+  - An address the integration does not send is `0.0.0.0` (D239), which a list whose `min_prefix` lets `0.0.0.0/8` in can hold.
+- **Tests (D28):** `list::tests` (formats, counts, bounds, load errors, and `a_lookup_is_a_scan_of_every_range`, the lookup against a scan of the parsed ranges); `access::tests`; `route::tests::a_client_list_holds_when_one_of_its_lists_holds_the_client`; `runtime::access` (`allow_and_deny_answer_at_once_and_no_evaluation_runs`, `detection_only_does_not_soften_a_deny`, `a_reload_swaps_the_lists_the_routes_and_the_applications_together`, the levels of the record); `loader::tests::a_file_of_a_list_moves_the_hash_and_fails_the_load_when_it_cannot_be_read`; `tests/metrics.rs`; `tests/crs.rs::the_records_of_a_list_hold_to_the_schema`; `apps/spoa/tests/e2e.rs::a_list_denies_and_allows_with_the_variables_of_the_contract`; the fuzz target `list_file`, which also requires that a line that is an address is held, and the `runtime_config` seeds `lists.yaml`, `list-*.yaml`, `deny-*.yaml` and `route-unknown-list.yaml` (D22).
+- **Amends:** D81, D240 and D235, built in part and with the readings above; D81 also for the default `min_prefix` of IPv6. D32, for the metrics and for what a request with no evaluation records. D83, for the warning. D239, whose `client_list` is no longer an unknown key.
+- **Revisit when:** a list changes so often that compiling the programs again for it shows, which the `http` source will need solved (D81 swaps a list alone); or a trace must show why a request was not evaluated.

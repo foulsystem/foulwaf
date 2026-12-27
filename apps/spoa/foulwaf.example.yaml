@@ -83,6 +83,51 @@ audit_redact: [authorization, proxy-authorization, cookie, set-cookie]
 # The default:
 audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 
+# Lists: named sets of IPv4 and IPv6 addresses and ranges, each the union of its sources (D81, D242). The `allow` and
+# `deny` below and the `client_list` of a route name them.
+#
+#   name         unique and not empty: the `list` of the audit record and of the metrics.
+#   sources      files; a relative `file` is relative to this file's directory.
+#     format: text   (the default) the first word of each line; `#` and `;` start a comment. A line of two addresses, or
+#                    with a space before its `/24`, is refused as no address.
+#     format: jsonl  a JSON object a line, with the address at its key `field`; one without that key is ignored.
+#   min_prefix   the shortest prefixes the list takes, by default `{ipv4: 8, ipv6: 29}`.
+#
+# An entry that is no address or range, or is broader than `min_prefix`, is left out, warned of at each load and by
+# `--check`, and counted in `foulwaf_list_rejected_total`. A file that gives no address is an empty list, with a warning.
+# A file that cannot be read fails the load, and a reload keeps the lists it had.
+#
+# A changed file applies at the next reload, on SIGHUP or within `reload.check_interval`, which is off by default: set it,
+# or signal the agent after each update. Replace the file with a rename, or a reload may read half of it.
+# reload:
+#   check_interval: 30s
+#
+# lists:
+#   - name: office
+#     sources:
+#       - {file: office.txt}
+#   - name: spamhaus-drop
+#     sources:
+#       - {file: /var/lib/foulwaf/drop_v4.json, format: jsonl, field: cidr}
+#       - {file: /var/lib/foulwaf/drop_v6.json, format: jsonl, field: cidr}
+
+# `allow` and `deny` answer a request by the list that holds its client, before it is queued and without its program
+# (D240). A client of an `allow` list passes; otherwise one of a `deny` list is denied with 403. The client is the
+# address HAProxy sends as `src-ip`: behind another proxy, that proxy until HAProxy restores the real one
+# (`http-request set-src`).
+#
+# Whoever fills an `allow` list exempts any address from CRS: nothing inspects what these clients send. Allow only files
+# that you alone write, never a feed.
+#
+# `log_only: true` on `deny` records the match and leaves the answer to the program: use it to try a list.
+# `SecRuleEngine` does not reach these blocks: under `DetectionOnly`, `deny` still denies.
+#
+# At the top level they are the default of every application. An application that sets one replaces that one whole, so
+# repeat the lists you want to keep; `deny: {}` drops the default. Each match counts in `foulwaf_access_total`, and a
+# deny is in the audit log at every level.
+# allow: {lists: office}
+# deny: {lists: [spamhaus-drop], log_only: true}
+
 default_application: main
 applications:
   - name: main
@@ -127,9 +172,9 @@ applications:
 # `foulwaf_transactions_total`, empty when none chose), an `application` (it must exist) and a `match`, whose conditions
 # must all hold. A condition given a list holds when one item does; none is a negation, and none may be empty.
 #
-# All but `client`, `server` and `server_port` are what the client sends, so a client can choose or avoid a route by its
-# `Host`, a header, or another way to write a path (`/x/../v1/`, `/%761/`). Do not give weaker rules to a route on them
-# unless HAProxy enforces the same condition.
+# All but `client`, `client_list`, `server` and `server_port` are what the client sends, so a client can choose or
+# avoid a route by its `Host`, a header, or another way to write a path (`/x/../v1/`, `/%761/`). Do not give weaker
+# rules to a route on them unless HAProxy enforces the same condition.
 #
 #   host         `exact`, `suffix` (on a label: `example.com` holds for `a.example.com`, not for `badexample.com`; no
 #                leading dot) or `regex`, on the `Host` header without its port or trailing dot, lowercase. A request
@@ -140,6 +185,7 @@ applications:
 #   client, server, server_port  addresses or ranges (`10.0.0.0/8`, `2001:db8::/32`) and ports of the connection. An
 #                IPv4-mapped IPv6 address is read as IPv4. Behind another proxy, `client` is that proxy until HAProxy
 #                restores the real address (`http-request set-src`).
+#   client_list  names of `lists`, holding when one of them holds the client.
 #
 # A regex runs before the request is queued, so no timeout bounds it. It takes linear time, but `\w`, `\d` and counted
 # repetitions are slow on a long target: prefer `prefix`, or write `[0-9]`.
