@@ -57,13 +57,25 @@ pub(crate) enum Name<'a> {
 pub(crate) struct SharedName {
     name: Box<[u8]>,
     folded: Option<Box<[u8]>>,
-    /// `VARIABLE:name`, the name a match at this key shows, for the variable that first asked: one copy for every
-    /// match at the key, as Coraza keeps one `matchedVarName` for the matches of a long key
+    /// `VARIABLE:name`, the name a match at this key shows, for each variable that asked: one copy for every match of
+    /// the variable at the key, as Coraza keeps one `matchedVarName` for the matches of a long key
     /// (`coraza v3.9.0:internal/corazawaf/transaction.go:645-652`, D143).
-    joined: OnceCell<(Variable, Rc<SharedName>)>,
+    joined: OnceCell<Joined>,
     /// The name PHP files an argument sent under this one under, when it is another one (D124): one copy for every
-    /// alias of the entries at the key (D233).
+    /// alias of the entries at the key (D233). It depends on the key alone, so whoever asks first builds it for all.
     alias: OnceCell<Option<Rc<SharedName>>>,
+}
+
+/// The name a match of `variable` at a key shows, and after it those of the variables that asked later.
+///
+/// The entries of a multipart part sit under one key in several collections (D233), so several variables ask: the
+/// list is as long as the variables whose matches at the key had their name read, and the first of them, which is the
+/// only one for a key in one collection, costs no allocation besides its name.
+#[derive(Debug, PartialEq, Eq)]
+struct Joined {
+    variable: Variable,
+    name: Rc<SharedName>,
+    next: OnceCell<Box<Joined>>,
 }
 
 impl SharedName {
@@ -76,14 +88,18 @@ impl SharedName {
         self.folded.as_deref().unwrap_or(&self.name)
     }
 
-    /// `variable:name`, built on the first call and shared after it; `None` when another variable built it first, and
-    /// the caller keeps its own.
-    pub(crate) fn joined(&self, variable: Variable) -> Option<&Rc<SharedName>> {
-        let (first, joined) = self.joined.get_or_init(|| {
-            let joined = [variable.name().as_bytes(), b":", self.bytes()].concat();
-            (variable, Name::shared(joined))
-        });
-        (*first == variable).then_some(joined)
+    /// `variable:name`, built on the first call for `variable` and shared after it.
+    pub(crate) fn joined(&self, variable: Variable) -> &Rc<SharedName> {
+        let join = || Joined {
+            variable,
+            name: Name::shared([variable.name().as_bytes(), b":", self.bytes()].concat()),
+            next: OnceCell::new(),
+        };
+        let mut joined = self.joined.get_or_init(join);
+        while joined.variable != variable {
+            joined = joined.next.get_or_init(|| Box::new(join()));
+        }
+        &joined.name
     }
 
     /// The PHP name of the key ([`php_name`](super::target::php_name)), built on the first call and shared after it;
@@ -609,6 +625,27 @@ mod tests {
             long < short * 20 + std::time::Duration::from_millis(5),
             "one byte took {short:?}, 1 MiB took {long:?}"
         );
+    }
+
+    /// D233: a key that sits in several collections has one `VARIABLE:name` for each variable whose matches are named,
+    /// whichever asked first.
+    #[test]
+    fn a_shared_name_is_joined_once_for_each_variable() {
+        let name = Name::shared(b"Aa".to_vec());
+        let asked = [
+            (Variable::Args, &b"ARGS:Aa"[..]),
+            (Variable::Files, b"FILES:Aa"),
+            (Variable::MultipartPartHeaders, b"MULTIPART_PART_HEADERS:Aa"),
+        ];
+        let first: Vec<_> = asked
+            .iter()
+            .map(|(variable, _)| Rc::clone(name.joined(*variable)))
+            .collect();
+        for ((variable, expected), joined) in asked.iter().zip(&first) {
+            assert_eq!(joined.bytes(), *expected);
+            assert!(Rc::ptr_eq(name.joined(*variable), joined), "{expected:?}");
+        }
+        assert_eq!(name.joined(Variable::Args).folded(), b"args:aa");
     }
 
     #[test]
