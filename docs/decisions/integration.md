@@ -195,7 +195,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** a chunked body that fills HAProxy's buffer is inspected as whole. A client's own U+FFFD in a STRING is refused (D98). Two replicas can give the same id to different requests, since the default is `<connection>-<stream>-<frame>` with no prefix. A config that misspells `coraza-req` gets no evaluation and no error from the agent: HAProxy's rule on `txn.coraza.rules_hit` denies every request (D37), where a rule on `error` alone passed them with no `txn.coraza.id` to show it.
 - **Revisit when:** `spop` exposes the raw bytes of a STRING (nbari/spop#17): the U+FFFD refusal goes. Or a config needs the chunked case: then HAProxy must tell the agent, in an argument of its own.
 
-## D101: The ACK's variables and error codes (amends D15)
+## D101: The ACK's variables and error codes (amends D15; amended by D234)
 
 - **Decision:** the ACK is `set-var` actions of scope `txn`, named and typed as coraza-spoa sets them (`381ab07:internal/agent.go:132-135`, `internal/application.go:672-730`), so HAProxy reads `txn.coraza.<name>` (D15). `apps/spoa/src/ack.rs` builds it from the runtime's `Result<Summary, Failure>`, a `BadMessage`, or nothing for an ignored NOTIFY (D100):
 

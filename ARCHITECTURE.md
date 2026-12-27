@@ -14,6 +14,7 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
 - request inspection only, phases 1–2, plus phase 5 for logging (D4);
 - allow and block lists of addresses, from files, URLs and CrowdSec, checked by routes before CRS (planned; D41, D81);
+- the country, the city and the AS of the client address, from the operator's MaxMind DB files, in the audit record, in HAProxy variables and as route conditions (planned; D234);
 - HAProxy 3.2 and later (D16), first deployed as a sidecar on n42-gateway v0.16.4, in detect mode (D139);
 - Linux on x86_64 and aarch64, as static musl binaries (D49);
 - other integrations later, on the same engine and runtime (D29);
@@ -122,6 +123,7 @@ None of this is built; the decision holds the detail.
 - **The ruleset and the split of the engine (D87, D88).** A `Ruleset`, our resolved rule format, written as JSON lines, becomes the compiler's only input; the engine splits into `foulwaf-format` (our formats), `foulwaf-seclang` (the *frontend*: parser, and translation of the AST to a ruleset and back) and `foulwaf-engine` (compiler and evaluator). Today the compiler reads the parser's AST, in `foulwaf-engine`.
 - **Routes, shadow evaluation and lists (D77, D78, D81).** Routes choose the application in the runtime, before the integration's `app` argument, or answer `allow` or `deny`; a route's shadow applications evaluate its requests off the reply path; lists feed routes.
 - **CrowdSec (D41).** `foulwaf-crowdsec` pulls the ban list into a list source; `crates/crowdsec` holds only its doc comment.
+- **GeoIP (D234).** `foulwaf-geoip` reads MaxMind DB files and the runtime looks the client address up for the audit record, the reply's variables and the `country` and `asn` conditions of routes; `crates/geoip` holds only the test databases.
 - **Captures, cases and replay (D80, D88, D89).** The audit record gains a capture form, and the conformance and replay tools read cases.
 - **The `foulwaf` tool (D90).** `apps/cli`: `rules`, `cases`, `replay`, `check`; it replaces D80's `foulwaf-replay`.
 
