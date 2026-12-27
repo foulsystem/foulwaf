@@ -357,14 +357,24 @@ struct Tally {
     size: u64,
 }
 
-/// Checks the headers of a part and, when the part is `stored`, records them under its form name
+/// What becomes of a part once it is checked (D225).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// The part is recorded in the collections.
+    Stored,
+    /// A file part past `SecUploadFileLimit`: checked and counted as any other, recorded nowhere.
+    Skipped,
+}
+
+/// Checks the headers of a part and, when the part is [`Fate::Stored`], records them under its form name
 /// (`multipart.go:136-160`); tells whether one makes the body a strict error. `Err` is the error the loop returns.
 fn read_headers(
     parsed: &mut Parsed,
     name: &[u8],
     header: &Header,
-    stored: bool,
+    fate: Fate,
 ) -> Result<bool, Vec<u8>> {
+    let stored = fate == Fate::Stored;
     let mut duplicate_header = false;
     let mut invalid_header_name = false;
     let mut nested_multipart = false;
@@ -412,14 +422,21 @@ fn read_part(
         &origin.filename
     };
     let is_file = !filename.is_empty() && !origin.not_file;
-    let past_limit = is_file
+    let fate = if is_file
         && tally
             .file_limit
-            .is_some_and(|limit| tally.files >= limit.get());
-    let header_strict = read_headers(parsed, &name, &part.header, !past_limit)?;
+            .is_some_and(|limit| tally.files >= limit.get())
+    {
+        Fate::Skipped
+    } else {
+        Fate::Stored
+    };
+    let header_strict = read_headers(parsed, &name, &part.header, fate)?;
     parsed.duplicate_part_header |= origin.duplicate_param;
     parsed.invalid_quoting |= origin.invalid_quoting;
-    if !past_limit && let Some(charset) = &origin.charset {
+    if fate == Fate::Stored
+        && let Some(charset) = &origin.charset
+    {
         parsed
             .filename_charsets
             .push((name.clone(), charset.clone()));
@@ -437,11 +454,13 @@ fn read_part(
         parsed.strict_error = true;
     }
 
-    if past_limit {
-        parsed.file_limit_exceeded = true;
-        parsed.strict_error = true;
-    } else if is_file {
-        tally.files = tally.files.saturating_add(1);
+    match fate {
+        Fate::Skipped => {
+            parsed.file_limit_exceeded = true;
+            parsed.strict_error = true;
+        }
+        Fate::Stored if is_file => tally.files = tally.files.saturating_add(1),
+        Fate::Stored => {}
     }
     let last = match Ending::from(part.body.end) {
         Ending::Done => false,
@@ -451,7 +470,7 @@ fn read_part(
         }
         Ending::Failed(message) => return Err(message),
     };
-    if past_limit {
+    if fate == Fate::Skipped {
         // Go reads the part as a field too: Coraza counts it against `SecArgumentsLimit` (`multipart.go:290-294`), and
         // `ARGUMENTS_LIMIT_REACHED` is its flag.
         if origin.also_field {
