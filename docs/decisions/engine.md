@@ -738,7 +738,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** a later feature that needs the server's end adds it again, where it is read. The routes of D77 (`server`, `server_port`) and the `server` of D89's record read the connection's server end, and the code has no routes yet. An audit log that reads the audit flag ports `auditMark` then.
 - **Revisit when:** a route or a record reads the server's address or port: add the fields to the runtime's `Request`, not to the engine's `Connection`; an engine variable needs `REMOTE_PORT`, `SERVER_ADDR` or `SERVER_PORT`; the audit log reads the audit flag; a rule needs `ver`.
 
-## D143: A multipart body is read in linear time and a part's name is stored once (amends D85; amended by D222, D225)
+## D143: A multipart body is read in linear time and a part's name is stored once (amends D85; amended by D222, D225, D233)
 
 - **Decision:** the multipart processor costs time linear in the body, and memory linear in it, however the body is shaped, so D85's deadline does not check it.
   - **Header keys:** a part's header keeps its keys in a list and a `BTreeMap` index from the key to its place (`state/multipart/header.rs`), as Go keeps them in a map; a key sent twice is found in `O(log k)`, not by comparing it with each earlier key.
@@ -992,7 +992,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** `grouped_order` calls `same` twice per entry and allocates nothing more: the `Vec` of the starts of the blocks is D141's `Vec` of the indices, with fewer of them. A deadline read costs one clock read per 1024 steps; a transaction with no deadline pays the comparison of an enum. A multipart body past the deadline gives no `ARGS_POST` and no `FILES`, where it gave the parts read before (no rule runs on them: D85).
 - **Revisit when:** a profile with a deadline shows the scans before the first part (`lines::*`) or one part's header block taking more than a millisecond per MB; a keyed collection gets entries whose keys are equal bytes at different addresses in long runs (then a hash or an interned name).
 
-## D225: A multipart body has at most the parts and header lines its limits allow, past them it is a body error, and a file part past `SecUploadFileLimit` is not stored (amends D68, D128, D143, D222; amended by D231)
+## D225: A multipart body has at most the parts and header lines its limits allow, past them it is a body error, and a file part past `SecUploadFileLimit` is not stored (amends D68, D128, D143, D222; amended by D231, D233)
 
 - **Decision:**
   - **Parts.** A body has at most `SecArgumentsLimit` + `SecUploadFileLimit` parts: a part is a field or a file, and a field past the first limit and a file past the second are already an error (D123, D128). With `SecUploadFileLimit 0` the files are allowed as many as the fields. At `coraza.conf-recommended`'s 1000 and 100, 1100 parts. `Limits::parts` (`state/multipart.rs`). The cap bounds the parts that are read, and the two limits what is stored of them: at most `SecUploadFileLimit` files (below) and at most `SecArgumentsLimit` fields (D128), so 100 files and 1000 fields of at most 1100 parts read. The header lines of a field past `SecArgumentsLimit` are stored as before, within the budget below.
@@ -1150,3 +1150,90 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** Coraza counts them: it discards the bytes of a file past the limit and adds their number to the total (`coraza v3.9.0:internal/bodyprocessors/multipart.go:278-289`). CRS rule 920410 compares `FILES_COMBINED_SIZE` with `tx.combined_file_sizes` (`coreruleset v4.32.0:rules/REQUEST-920-PROTOCOL-ENFORCEMENT.conf:921-939`), so leaving the bytes out let a body split over more files than the limit stay under a threshold it is over in Coraza. The total is a counter: counting costs no memory, which is what D225 bounds.
 - **Tests:** `a_file_part_past_the_upload_file_limit_is_not_stored` (the total is the one of the same body under no limit), `a_file_part_past_the_upload_file_limit_fills_no_collection` (204 for a hundred files of two bytes, the three bytes past the limit and a field), and `a_file_past_the_upload_file_limit_is_stored_in_coraza_and_not_here`, which no longer rewrites Coraza's total before comparing: 104 in both.
 - **Revisit when:** Coraza stops counting them.
+
+## D233: The entries of a multipart part share one copy of its form name (amends D143, D225)
+
+- **Decision:** a part's form name is allocated once, when the part is read, and every entry the part fills points at that copy: its fields in `ARGS_POST`, its file names in `FILES`, its entry of `FILES_NAMES`, its header lines in `MULTIPART_PART_HEADERS` and its charset in `MULTIPART_FILENAME_CHARSET`. The copy is D143's `Rc<SharedName>`, which holds the name as sent and its lowercase form, when lowercasing changes it. It now holds the name PHP files the part under too, when that is another name (D124): a second `SharedName`, built by the first entry that needs it and pointed at by every alias of the part's entries (`SharedName::alias`, `state/entries.rs`).
+  - **Where.** `read_part` (`state/multipart.rs`) builds the name (`Fate::Stored(Rc<SharedName>)`) for a part that is stored, and none for a file part past `SecUploadFileLimit` (D225). The lists of `multipart::Parsed` carry the pointer where they carried a `Vec<u8>` of the name. `parse_multipart` (`state/body.rs`) files fields and files with `Entries::push_shared_argument`, which is `push_argument` for a key other entries share, and header lines and charsets with D143's `push_shared`. `push_argument` and the other body processors are unchanged.
+  - **What a rule sees** is unchanged, byte for byte: the collections, the order of their entries and of their aliases, each key and its lowercase form, each value and its identity, and the name of a match (`Match::name`). A match of any of these entries now points at the part's name (`matched::Key::Shared`) where it copied it, and the text of `MATCHED_VAR_NAME` and of `MATCHED_VARS`' key is the same.
+  - **Why `Rc`.** A transaction is owned by one thread (D10) and already was not `Send`: `Collections` has held `Rc<SharedName>` since D143, and the runtime opens, feeds and drops a transaction inside one job of an evaluation thread (`crates/runtime/src/request.rs`, `evaluate`). An `Arc` would pay an atomic counter for a property nothing uses.
+- **What it amends:**
+  - D143 shares the name among the header lines of a part, for `MULTIPART_PART_HEADERS` alone, and `multipart::Parsed::part_headers` groups the lines under a name it owns. The name is now shared among all the entries of the part, in the five collections, and `Parsed` holds the pointer.
+  - D225 measures 27 copies of the name for the worst shape, 27 times the body (337.0 MiB for 13,107,200 bytes), and says nothing there cuts it. It is 7 copies and 7.0 times the body (87.5 MiB): the tables below replace D225's table of the long things, its table of the file parts and its count of the copies. D225's `Revisit when` named this change; its caps, its two differences from Coraza and its other measurements stand.
+  - D7 and D57 stand as written: a value from the body is its entry's own, an entry keeps its key as sent and a lowercase copy only when lowercasing changes it, and nothing that was borrowed from the request is now copied.
+- **Because:** the body cap bounds what a name can be and nothing else did, so the heap of a transaction was 27 times its body at the worst, 337 MiB for the 13 MB of `coraza.conf-recommended` and 3.4 GiB for the 128 MB the engine takes when no directive says (D225). Coraza's entries of a part share the one Go string of its name (`coraza v3.9.0:internal/collections/map.go:235-246`), so the copies were this engine's own and bought nothing: a rule cannot tell a shared key from a copied one. The type was there (D143): the read is now the only place that allocates the name of a part, and the first entry filed under it the only one that allocates its PHP name.
+- **The 7 buffers left** for D225's worst shape (a file part whose name has upper-case letters and that PHP renames, with a file name of two readings, a charset and a content Go reads as a field too: 8 entries, 2 of them header lines, and 5 aliases):
+
+  | buffer | held by | why it stays |
+  | --- | --- | --- |
+  | the name as sent | the 8 entries, through one pointer each | the key (D57) |
+  | its lowercase form | the same | the key a lookup compares (D57) |
+  | its PHP name | the 5 aliases | the key of the alias (D124) |
+  | the PHP name's lowercase form | the same | the key a lookup compares |
+  | the value of `FILES_NAMES` | its entry | the value is the name, and a value is its entry's own `Cow<[u8]>` (D57): pointing at the name needs a third form of value, which every reader of a value in every collection would have to tell apart |
+  | the alias's copy of that value | the alias of that entry | the same; `Entries::file` copies an owned value for its alias, for every argument of every body |
+  | the `Content-Disposition` line | its entry of `MULTIPART_PART_HEADERS` | other bytes, which hold the name; Coraza builds the line too (`coraza v3.9.0:internal/bodyprocessors/multipart.go:153`) |
+
+  A name PHP keeps has no alias: 4 buffers with upper-case letters, 3 without. A lower-case name PHP renames has 5.
+- **Not shared elsewhere:** the other collections have nothing to share by this path. An urlencoded pair and a JSON value are one entry and at most one alias, under two different strings; two pairs with the same name (`a=1&a=2`) could share it only through a lookup of the earlier names, which is another code path and a cost for every pair. XML's keys are static. A cookie or a header is one entry, borrowed from the request (D7).
+- **Tests:** `state::body::tests::the_entries_of_a_part_share_one_copy_of_its_name` counts the distinct buffers at least as long as the name among the keys, the lowercase keys and the values of every entry and alias of the five collections: 7, 5, 4 and 3 for the four shapes above; it counted 27 for the first before this change. The parity tests against Coraza (`state/body/parity/`) and the tests of the processor assert what they asserted; those of `state/multipart/tests.rs` read `Parsed`'s names through helpers, and `a_match_of_a_part_header_line_points_at_the_shared_form_name` counts one more holder of the name, the part's entry of `ARGS_POST`. `just conformance`: 5,365 of 5,402 passing, as before. `just mutants-diff origin/main`: 25 mutants, 23 caught, 2 unviable, none missed.
+- **Measured** (2026-12-27, an Apple M5, macOS; D225's method and harness: release, phase 2 of one transaction under `SecArgumentsLimit 1000`, `SecUploadFileLimit` 100, `SecRequestBodyLimit 13107200`, no deadline, a counting allocator; the heap peak above the body's buffer; `origin/main` at `0165ce21` against this change). Bodies of 100 parts that share 13 MB, each part with one long thing, D225's rows in its order:
+
+  | the long thing | its form | before | times the body | after | times the body |
+  | --- | --- | --- | --- | --- | --- |
+  | form name of a file part | upper case, renamed by PHP; a file name of two readings and a charset; the content read as a field too, quoted-printable | 337.0 MiB | 27.0 | 87.5 MiB | 7.0 |
+  | | the same name; a file name of three readings and a charset | 287.1 MiB | 23.0 | 87.5 MiB | 7.0 |
+  | | upper case, renamed by PHP | 162.2 MiB | 13.0 | 87.4 MiB | 7.0 |
+  | | lower case, renamed by PHP | 99.9 MiB | 8.0 | 62.5 MiB | 5.0 |
+  | | upper case, kept by PHP | 99.8 MiB | 8.0 | 49.9 MiB | 4.0 |
+  | | lower case, kept by PHP (`a[aaa…]` costs the same) | 62.4 MiB | 5.0 | 37.5 MiB | 3.0 |
+  | name of a field | upper case, renamed by PHP; quoted-printable content that decodes to other bytes | 137.3 MiB | 11.0 | 62.5 MiB | 5.0 |
+  | | upper case, renamed by PHP | 87.4 MiB | 7.0 | 62.4 MiB | 5.0 |
+  | | lower case, renamed by PHP | 49.9 MiB | 4.0 | 37.5 MiB | 3.0 |
+  | | lower case, kept by PHP | 37.6 MiB | 3.0 | 25.1 MiB | 2.0 |
+  | file name | three readings, under a form name PHP renames | 62.5 MiB | 5.0 | 62.5 MiB | 5.0 |
+  | | one reading, under a form name PHP renames | 37.5 MiB | 3.0 | 37.5 MiB | 3.0 |
+  | | one reading | 25.2 MiB | 2.0 | 25.2 MiB | 2.0 |
+  | charset of a `filename*` | | 25.2 MiB | 2.0 | 25.2 MiB | 2.0 |
+  | value of a field | quoted-printable that decodes to other bytes, under a name PHP renames | 50.0 MiB | 4.0 | 50.0 MiB | 4.0 |
+  | | under a name PHP renames | 25.0 MiB | 2.0 | 25.0 MiB | 2.0 |
+  | | under a name PHP keeps | 12.5 MiB | 1.0 | 12.5 MiB | 1.0 |
+
+  The rows of a long name fall by the copies they lose; the rows of a long file name, charset or value do not move (within 0.04 %), since a value is still its entry's own. The worst shape, in bytes and by the number of file parts:
+
+  | body | file parts | before | times the body | after | times the body |
+  | --- | --- | --- | --- | --- | --- |
+  | 1 MB | 100 | 27,770,959 B | 26.5 | 7,316,511 B | 7.0 |
+  | 1 MB | 1 | 28,307,410 B | 27.0 | 7,341,002 B | 7.0 |
+  | 13 MB | 100 | 353,355,860 B | 27.0 | 91,727,412 B | 7.0 |
+  | 13 MB | 1 (a name of 10.4 MB, the most a part's header takes, D68) | 281,341,907 B | 21.5 | 72,942,539 B | 5.6 |
+  | 13 MB | 101 | 349,851,260 B | 26.7 | 90,818,812 B | 6.9 |
+  | 13 MB | 200 | 176,408,660 B | 13.5 | 45,852,212 B | 3.5 |
+  | 13 MB | 1100 | 31,631,960 B | 2.4 | 8,317,512 B | 0.6 |
+
+  A body that is one part with a long field name peaks at 3.0 times at 1 MB, where D225 has 4.0; a long file name or charset in one part stays at 4.0. The allocations of phase 2 fall or stay, for every shape measured: 9,337 to 7,435 for the worst shape at 13 MB, 4,108 to 4,008 for 100 fields with long names, 2,215 unchanged for 100 fields under short names PHP renames.
+
+  The bodies at D225's caps and past them keep their constants, with what the pointers cost (1 MB each): 1100 parts of 16 lines, the most the caps allow, 5,382,168 to 5,399,768 B (16 B for each part, the cell of the alias in `SharedName`); file parts past the limit, 49,543 to 51,135 B; empty parts past the cap, 221,219 to 260,067 B; parts of 10000 header lines, past the budget, 1,682,183 to 1,682,199 B. A part under a short name PHP renames takes about 105 B more (the `SharedName` of its alias): 26,213,116 to 26,223,632 B for 100 of them.
+
+  Instructions of phase 2 (Callgrind in D112's container, the harness built with the release profile of the workspace, fat LTO and one codegen unit; aarch64 Linux):
+
+  | body | before | after | change |
+  | --- | --- | --- | --- |
+  | 8 fields under short names, 2 KiB | 528,722 | 523,962 | -0.90 % |
+  | 8 fields under short names PHP renames, 2 KiB | 534,967 | 533,491 | -0.28 % |
+  | 4 fields under names of 250 bytes, 2 KiB | 662,672 | 640,330 | -3.4 % |
+  | 4 files under names of 100 bytes, 2 KiB | 741,721 | 678,962 | -8.5 % |
+  | 4 files of the worst shape, 2 KiB | 1,266,021 | 827,971 | -34.6 % |
+  | 100 fields with long values, 1 MiB | 45,694,495 | 44,647,416 | -2.3 % |
+  | 100 files of the worst shape, 1 MiB | 669,956,352 | 281,582,132 | -58.0 % |
+  | 100 files of the worst shape, 13 MiB | 8,470,402,543 | 3,517,687,524 | -58.5 % |
+  | file parts past the limit, 1 MiB | 57,864,639 | 58,126,411 | +0.45 % |
+  | 1100 parts of 16 lines, 1 MiB | 129,602,661 | 128,963,409 | -0.49 % |
+  | one part of 10000 lines, 1 MiB | 127,062,776 | 126,938,179 | -0.10 % |
+  | parts of 10000 header lines, past the budget, 1 MiB | 97,196,032 | 98,454,152 | +1.29 % |
+  | empty parts past the cap, 1 MiB | 89,351,897 | 91,746,356 | +2.68 % |
+
+  The last two are bodies the caps refuse, and what they gain is in the scan of the body's lines that precedes the first part (`state/multipart/lines.rs`, which this change does not touch): of the 2,394,459 instructions the empty parts gain, 1.9 million are on that scan's lines, the one line `previous_bare_lf = terminated && !cr` going from 838,851 to 1,887,412, and every other hot line of the file counts the same on both sides. That is the compiler's layout of an inlined loop and not work this change adds; it was not traced further. Without LTO the same two bodies move by +2.42 % and +0.24 %. `just gungraun-diff origin/main`, whose cases hold no multipart body (D112, D204, D205): the 16 cases move by -0.03 % to +0.18 % in instructions, and none by a byte or a block allocated.
+- **Cost:** `SharedName` is 16 bytes larger, for every part and every name of a match built at a shared key, and a part under a name PHP renames allocates a second one where it allocated a bare key (the same number of allocations, about 105 bytes more). The names are built during the read and no longer after it, so the caps' constants above rise by up to 39 KB. The name of a part now lives as long as any entry or match that points at it, which was already so for the header lines (D143). The value of `FILES_NAMES` and its alias's copy remain: 2 of the 7.
+- **Out of scope:** the copies of a long value (4 times the body at the worst, unchanged); sharing a value between an entry and its alias, which would take the worst name to 6 times the body, or 5 with `FILES_NAMES` pointing at the name, and changes the type of a value in every collection; names of urlencoded, JSON and XML arguments, cookies and headers, as said above; a multipart case in the gungraun benchmarks.
+- **Revisit when:** a transaction's memory must stay under 7 times its body (then a value an entry and its alias share, and `FILES_NAMES` pointing at the name); a profile shows the two scans of `lines.rs` slower in a release than on `main` (then look at how the loop is laid out, not at this change); a second processor files several entries under one name.
