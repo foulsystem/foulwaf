@@ -111,7 +111,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Revisit when:** the audit log must be lossless: apply back-pressure instead.
 
 
-## D41: CrowdSec ban list, minimal (amends D29, D30, D32; amended by D81)
+## D41: CrowdSec ban list, minimal (amends D29, D30, D32; amended by D81, D230)
 
 - **Decision:** a crate `foulwaf-crowdsec` (`crates/crowdsec`), wired in by `foulwaf-runtime` behind a `crowdsec` cargo feature and configured under a `crowdsec:` key (D30):
   - pulls decisions from the CrowdSec LAPI with `GET /v1/decisions/stream` only: `startup=true` once, then deltas every 10 s by default; API key or client certificate; blocking `ureq` on its own thread, since the runtime has no async executor (D29);
@@ -413,3 +413,20 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - the guard rests on `internal.htx.has_eom`, which HAProxy's documentation says must never be used in production and may change, be renamed or be removed in any release (quoted above), and on the way `req.body_size` is computed. Both are validated on HAProxy 3.2.x only, the version `e2e/cut-body.sh` and `just haproxy-check` pin (`.github/workflows/haproxy.yml`); `req.body_size` is computed otherwise in later versions (`v3.2.0:src/http_fetch.c:661-725` adds `htx->extra` to the data held; `v3.5.0:src/http_fetch.c:758-768` reads `sc->sedesc->kip`). A deployment on another version runs `e2e/cut-body.sh` against it first. If the fetch is removed or renamed, `haproxy -c` refuses the configuration ("unknown fetch method", exit 1, checked on 3.2.29 with the name misspelt), so HAProxy does not start or reload on it: loud, and `just haproxy-check` and the e2e fail on the bump. If it stays and its meaning changes, nothing is loud, and it fails one of two ways: a miss, if the flag is set for a message that was cut (the payload past the window passes with 200; the e2e's attack checks fail), or whole bodies denied, if it is not set for a message read whole (the e2e's harmless-body, segment and body-less checks fail);
 - **Revisit when:** HAProxy exposes a supported fetch that says it buffered the whole message, or D15 allows an argument for it (`docs/TODECIDE.md`), either of which would replace `internal.htx.has_eom`; a second HAProxy version is deployed; or large bodies must be inspected whole (D14).
 
+## D230: The LAPI releases the ban list supports, and how that is checked (amends D41)
+
+- **Decision:**
+  - **Range:** `foulwaf-crowdsec` works against every CrowdSec LAPI release from v1.7.0 on, v1.7.x and v1.8.x, with one client: it does not detect the LAPI's version and has no setting that names it.
+  - **What the client does so that the releases' differences do not matter** (the differences, cited and recorded: `docs/research/crowdsec.md` § What differs, and what the client does):
+    - it reads an answer framed by `Content-Length` and one framed in chunks, whatever the release;
+    - it takes `new` and `deleted` by key, each `null`, absent or a list, and ignores a key it does not know;
+    - it keeps no cursor and sends none: the LAPI holds it, as a time on v1.7 and as a decision id on v1.8. It applies `new` by decision id, so that a decision sent twice changes nothing (v1.8 resends every active decision once after an upgrade from v1.7);
+    - any status but 200 is a failed pull that leaves the list as it was: 403, 500, and the bodiless 503 of v1.8.2's limit on concurrent pulls;
+    - its `User-Agent` is `foulwaf/<version>`, the `<type>/<version>` form the LAPI stores;
+    - it never calls `GET /v1/decisions`, which moves the cursor the stream reads.
+  - **How it is checked:** `crates/crowdsec/tests/fixtures/<tag>/` holds the answers of real LAPIs, recorded by `record.sh` beside them and kept as received. Recorded: v1.7.0, v1.7.8, v1.8.0, v1.8.1, v1.8.2 and v1.8.3. The crate's tests read every recorded answer of every release and compare the fields that do not move between two recordings (the fixtures' `README.md` names them); they are the oracle the client is written against (D28). A release is supported once it is recorded and the tests pass: the first and the newest patch release of each minor, and any release whose notes or diff touch the stream.
+  - **The shared key, stated as measured:** D41's cost "two instances sharing one API key from the same address steal each other's deltas" holds on every release recorded, v1.8 included, and for any two clients, a CrowdSec bouncer beside the agent included: the LAPI keeps one cursor per key and source address. Clients with their own addresses can share a key.
+- **Because:** the user wants one agent for deployments that pin different CrowdSec releases (Wiremind's image is v1.8.2), and a LAPI is upgraded on its own schedule, so an agent tied to one release would break on an upgrade it does not control. Between v1.7.0 and v1.8.3 the stream changed its framing, its punctuation, its behaviour on a database error and its cursor (v1.7.8 and v1.8.0), and none of that is in the swagger file, which is identical: only recordings show it, and they contradicted the reading of the source in four places (`docs/research/crowdsec.md` § Read against recorded).
+- **Cost:** a recording needs Docker and about a minute and a half per release, and is not run in CI: the fixtures are committed. Ids, UUIDs, durations and dates differ from one recording to the next, so the tests compare fields, not bytes.
+- **Out of scope:** LAPIs before v1.7.0; what the client does about the three cases that leave the list wrong without an error (a delta skipped on v1.7, the deletion of the longest decision with `dedup` on, a startup cut short by a database error), which are open in `docs/TODECIDE.md`; the HTTP client itself (D41's `ureq`, measured in `docs/research/crowdsec.md` § What the HTTP client costs).
+- **Revisit when:** CrowdSec releases v1.9 or a v2 API, or a recorded release fails the tests.
