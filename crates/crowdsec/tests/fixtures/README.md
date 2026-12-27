@@ -2,7 +2,7 @@
 
 What six CrowdSec LAPI releases answered to one fixed sequence of `cscli` commands and pulls: the oracle the `foulwaf-crowdsec` tests are written against (D28, D230). `docs/research/crowdsec.md` reads them: what differs between the releases, and what the client does about it.
 
-Recorded on 2026-12-27 from the Docker Hub images `crowdsecurity/crowdsec:<tag>`, on SQLite, without an agent and without the Central API:
+Recorded on 2026-12-27 from the Docker Hub images `crowdsecurity/crowdsec:<tag>`, each pulled by the digest `record.sh` holds for it (`image`), on SQLite, without an agent and without the Central API:
 
 | Directory | `cscli version` | Commit |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ Recorded on 2026-12-27 from the Docker Hub images `crowdsecurity/crowdsec:<tag>`
 crates/crowdsec/tests/fixtures/record.sh v1.7.0 v1.7.8 v1.8.0 v1.8.1 v1.8.2 v1.8.3
 ```
 
-It needs Docker and `jq`, takes about a minute and a half per tag, replaces the tag's directory, and removes the containers and the network it creates (`foulwaf-cs-*`). A new release is one more argument. The API keys in the script (`fixture-key-*`) are values of the recording, not secrets.
+It needs Docker and `jq`, takes about a minute per tag once the image is pulled, replaces the tag's directory, and removes the containers and the network it creates (`foulwaf-cs-*`). A new release is one more argument and one more line in the script's `image`, which holds the digest each tag is pulled by (the digest of the image's index, the same on every architecture) and refuses a tag it does not list. The API keys in the script (`fixture-key-*`) are values of the recording, not secrets.
 
 ## What is in a file
 
@@ -44,9 +44,9 @@ A test compares the fields that do not move: the status, the header names, `Cont
 | `30-usage-metrics.request.json` | its two timestamps |
 | the addresses in `4*.txt` | what Docker gave the two clients |
 | `created_at`, `updated_at`, `last_pull` in `4*.txt` | the time of the recording |
-| `50-startup-big.txt` | every time and memory figure; the body's size within a few bytes |
+| `5*.txt` | every time and memory figure; the body's size within a few bytes |
 
-The memory figures of `50-startup-big.txt` are `docker stats` readings of the LAPI's container, page cache included: the figure before the import goes from 23 MiB to 254 MiB between two releases for that reason. Only the change across the startup pull says something.
+The memory figures of `5*.txt` are single `docker stats` readings of the LAPI's container, page cache included: the figure before the import goes from 21 MiB to 161 MiB between two releases for that reason, and the same release gives another figure on the next recording. They show the order of magnitude and no more.
 
 ## The steps
 
@@ -95,7 +95,12 @@ Every request sends `User-Agent: foulwaf-fixtures/0.0.0`. Unless said otherwise 
 | `35-usage-metrics-wrong-key` | a key the LAPI does not know | 403 |
 | `40-shared-one-address.txt` | bouncer `shared`: two clients, A and B, with one key from one address | B gets neither the addition nor the deletion A got; a startup by B hides an addition from A |
 | `41-shared-two-addresses.txt` | bouncer `apart`: the same from two addresses | each gets everything; the LAPI created `apart@<address>` for the second |
-| `50-startup-big` | bouncer `big`, `?startup=true` after an import of 50,000 addresses | the headers, the size (8.9 MB), the time and the LAPI's memory; the body is not kept |
+| `50-startup-big` | bouncer `big`, `?startup=true` after an import of 50,000 addresses (`10.0.0.0` to `10.0.195.79`, 24 h) | the headers, the size (8.9 MB), the time and the LAPI's memory; the body is not kept, here and below |
+| `51-startup-big-nodedup` | the same with `&dedup=false` | the same size within 1 KB: with one decision a value, `dedup` changes nothing |
+| `52-startup-big-overlap` | `?startup=true` after a second import on the same 50,000 addresses, for 48 h | one decision a value, the 48 h one: 9.3 MB |
+| `52-startup-big-overlap-nodedup` | the same with `&dedup=false` | both decisions of every value: 100,000 decisions, 18.2 MB, twice the size |
+
+The three `5*` steps after the first also count the decisions of the answer (`startup decisions`), from a pull of their own. The count is 7 or 8 over the imported ones: the decisions the earlier steps left. `docs/research/crowdsec.md` § Size and time has the figures of the six releases.
 
 ## Licence
 

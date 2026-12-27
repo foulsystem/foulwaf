@@ -1,0 +1,5 @@
+startup body, bytes: 8941830
+startup time to first byte, seconds: 0.185231
+startup time, seconds: 0.385298
+LAPI memory after the startup pull: 60.15MiB / 7.748GiB
+startup decisions: 50008

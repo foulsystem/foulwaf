@@ -1,0 +1,8 @@
+decisions imported again, on the same addresses: 50000
+import time, seconds: 4
+LAPI memory after the import: 91.62MiB / 7.748GiB
+startup body, bytes: 9252222
+startup time to first byte, seconds: 0.222933
+startup time, seconds: 0.384486
+LAPI memory after the startup pull: 45.89MiB / 7.748GiB
+startup decisions: 50007
