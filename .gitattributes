@@ -111,3 +111,4 @@ Cargo.lock text
 # Fuzz seeds and test data are byte-exact: CRLF, NUL and invalid UTF-8 are the test.
 fuzz/seeds/**     -text
 **/testdata/**    -text
+crates/crowdsec/tests/fixtures/v*/** -text
