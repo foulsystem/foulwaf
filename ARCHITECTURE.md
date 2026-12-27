@@ -14,7 +14,7 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 - the CRS profile: what CRS v4, its setup file, its documented exclusion mechanisms and `coraza.conf-recommended` use; any other directive, operator, action or variable fails at load (D2, D3, D5);
 - request inspection only, phases 1–2, plus phase 5 for logging (D4);
 - allow and block lists of addresses, from files, URLs and CrowdSec, checked by routes before CRS (planned; D41, D81);
-- the country, the city and the AS of the client address, from the operator's MaxMind DB files, in the audit record, in HAProxy variables and as route conditions (planned; D234);
+- the country and the AS of the client address, from the operator's MaxMind DB files, in the audit record, in HAProxy variables and as route conditions (planned; D234);
 - HAProxy 3.2 and later (D16), first deployed as a sidecar on n42-gateway v0.16.4, in detect mode (D139);
 - Linux on x86_64 and aarch64, as static musl binaries (D49);
 - other integrations later, on the same engine and runtime (D29);
