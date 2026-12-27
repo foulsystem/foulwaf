@@ -89,8 +89,14 @@ applications:
     evaluation_timeout: 100ms
     audit: verbose
     directives: |
+      # Coraza's recommended configuration, compiled into the binary (D30). It reads request bodies
+      # (`SecRequestBodyAccess On`, which the body guard below needs), bounds them, and denies a body its processor
+      # cannot parse (rule 200002) or a multipart body that is not strict (rule 200003). `--check` warns that one of
+      # its rules never runs: rule 200012 reads the response, which the agent is not sent (D4).
+      Include @coraza.conf-recommended
+      # The file sets `SecRuleEngine DetectionOnly`, and the last `SecRuleEngine` wins: this line, after the `Include`,
+      # makes the application deny. Without it, a rule that denies only logs.
       SecRuleEngine On
-      SecRequestBodyAccess On
 
       # The body guard (D224): deny a request whose body is larger than what HAProxy sent the agent, which is at most
       # `tune.bufsize - tune.maxrewrite` (about 15 KB) of headers and body together, and which a client can shrink to
@@ -98,7 +104,9 @@ applications:
       # rule logs and the request passes. Keep it in every application, with CRS too: its own rules never see what the
       # agent was not sent. It costs large uploads: they are refused until HAProxy's `tune.bufsize` is raised to hold
       # them (`haproxy/haproxy.cfg`), up to the agent's 1 MiB frame, or the guard is opted out of, with the next line
-      # (a body is then inspected as far as it goes, and what follows its cut is not inspected).
+      # (a body is then inspected as far as it goes, and what follows its cut is not inspected). An application that
+      # reads bodies and has no rule of phase 2 on `INBOUND_DATA_ERROR` is warned of at each load (D227): to opt out
+      # without the warning, make this rule `pass` instead of removing it, and it logs each body it lets through.
       SecRule INBOUND_DATA_ERROR "@eq 1" "id:10001,phase:2,deny,status:403,log,msg:'The request body is larger than the agent was sent'"
       # SecRuleRemoveById 10001
 
