@@ -375,11 +375,23 @@ fn the_header_lines_of_a_part_share_its_name() {
     }
 }
 
-/// The buffers of at least `least` bytes that the five collections of a multipart body hold for a file part named
-/// `name`, whose file name has two readings and a charset and whose content Go reads as a field too, raw and decoded:
-/// the shape D225 measured at 27 copies of the name. A buffer is a key, its lowercase form or a value, entries and
-/// PHP aliases alike, and one that several entries point at counts once.
-fn buffers_of_a_part(name: &str, least: usize) -> usize {
+/// The distinct buffers among `buffers`: one that several holders point at counts once.
+fn distinct<'b>(buffers: impl Iterator<Item = &'b [u8]>) -> Vec<(*const u8, usize)> {
+    let mut distinct: Vec<_> = buffers
+        .map(|buffer| (buffer.as_ptr(), buffer.len()))
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    distinct
+}
+
+/// The buffers of at least `least` bytes that a transaction holds for a file part named `name`, whose file name has
+/// two readings and a charset and whose content Go reads as a field too, raw and decoded: the shape D225 measured at
+/// 27 copies of the name. First those of the five collections the part fills: a key, its lowercase form or a value,
+/// entries and PHP aliases alike. Then those of the names of the matches, `VARIABLE:name` and its lowercase form, once
+/// every variable has matched every key it shows and a rule has read the name of each match.
+fn buffers_of_a_part(name: &str, least: usize) -> (usize, usize) {
+    use crate::compile::ir::{RegexId, Selector, Target};
     let snap = Snapshot::new();
     let mut c = collections(&snap, on());
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
@@ -402,15 +414,66 @@ fn buffers_of_a_part(name: &str, least: usize) -> usize {
     let entries: Vec<_> = lists.iter().flat_map(|list| list.iter_with(true)).collect();
     let aliased = entries.iter().any(|entry| &*entry.name != name.as_bytes());
     assert_eq!(entries.len(), if aliased { 13 } else { 8 });
-    let mut buffers: Vec<(*const u8, usize)> = entries
-        .iter()
-        .flat_map(|entry| [&*entry.name, entry.folded(), &*entry.value])
-        .filter(|buffer| buffer.len() >= least)
-        .map(|buffer| (buffer.as_ptr(), buffer.len()))
+    let stored = distinct(
+        entries
+            .iter()
+            .flat_map(|entry| [&*entry.name, entry.folded(), &*entry.value])
+            .filter(|buffer| buffer.len() >= least),
+    );
+    // Every variable there is, whole and by a selector that takes every key, which the PHP aliases answer too, shows
+    // no buffer but those: a collection that the list above does not name holds no copy of its own.
+    let every_key = [regex::bytes::Regex::new("").expect("a pattern")];
+    let targets: Vec<_> = Variable::all()
+        .flat_map(|variable| {
+            [None, Some(Selector::Regex(RegexId(0)))].map(|selector| Target {
+                variable,
+                count: false,
+                selector,
+                exceptions: Box::new([]),
+            })
+        })
         .collect();
-    buffers.sort_unstable();
-    buffers.dedup();
-    buffers.len()
+    let mut matches = Vec::new();
+    {
+        let mut selected = Vec::new();
+        for target in &targets {
+            c.select(target, &every_key, &mut selected);
+            for shown in &selected {
+                let own = distinct(
+                    [shown.key.bytes(), shown.value.bytes()]
+                        .into_iter()
+                        .filter(|buffer| buffer.len() >= least),
+                )
+                .into_iter()
+                .any(|buffer| !stored.contains(&buffer));
+                assert!(!own, "{:?} shows a buffer of its own", target.variable);
+                if shown.key.bytes().len() >= least {
+                    matches.push((target.variable, shown.key.key()));
+                }
+            }
+        }
+    }
+    // A match of each, as the evaluator records it, and the name of each read as a link on `MATCHED_VARS` reads it.
+    let made = matches.len();
+    for (variable, key) in matches {
+        c.record_match(variable, Some(key), Cow::Borrowed(b""));
+    }
+    let read: Vec<_> = c
+        .matched_vars
+        .iter()
+        .flat_map(|matched| match matched.folded() {
+            Cow::Borrowed(folded) => [matched.name(), folded],
+            Cow::Owned(_) => panic!("a match keeps a lowercase copy of its name"),
+        })
+        .collect();
+    assert_eq!(read.len(), made.saturating_mul(2));
+    let joined = distinct(read.into_iter());
+    assert!(
+        joined.len() < made,
+        "{} names for {made} matches",
+        joined.len()
+    );
+    (stored.len(), joined.len())
 }
 
 /// D233: every entry a part fills, in `ARGS_POST`, `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS` and
@@ -419,21 +482,30 @@ fn buffers_of_a_part(name: &str, least: usize) -> usize {
 /// (`coraza v3.9.0:internal/collections/map.go:235-246`). What is left besides those is the value of `FILES_NAMES`,
 /// which is the name, the copy of that value its PHP alias holds, and the `Content-Disposition` line. D225 counted
 /// 27 copies for the first shape.
+///
+/// The names of the matches are not among those: a rule that reads the name of a match makes `VARIABLE:name` and its
+/// lowercase form, once for the variable and the key however many matches the variable has there (D143). The part's
+/// entries are under its name for six variables (`ARGS`, `ARGS_NAMES`, `FILES`, `FILES_NAMES`,
+/// `MULTIPART_PART_HEADERS`, `MULTIPART_FILENAME_CHARSET`) and under its PHP name for the first four.
 #[test]
 fn the_entries_of_a_part_share_one_copy_of_its_name() {
     let long = "A".repeat(200);
     let lower = long.to_lowercase();
-    for (name, copies) in [
+    for (name, copies, names) in [
         // Upper case, renamed by PHP: the four forms.
-        (format!("A.{long}"), 7),
+        (format!("A.{long}"), 7, 2 * (6 + 4)),
         // Lower case, renamed by PHP: the name and its PHP name.
-        (format!("a.{lower}"), 5),
+        (format!("a.{lower}"), 5, 2 * (6 + 4)),
         // Upper case, kept by PHP: the name and its lowercase form, and no alias to copy the value.
-        (long.clone(), 4),
+        (long.clone(), 4, 2 * 6),
         // Lower case, kept by PHP: the name alone.
-        (lower.clone(), 3),
+        (lower.clone(), 3, 2 * 6),
     ] {
-        assert_eq!(buffers_of_a_part(&name, name.len()), copies, "{name}");
+        assert_eq!(
+            buffers_of_a_part(&name, name.len()),
+            (copies, names),
+            "{name}"
+        );
     }
 }
 
