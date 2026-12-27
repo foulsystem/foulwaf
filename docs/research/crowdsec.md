@@ -641,7 +641,7 @@ For v1.8, and in three cases for v1.7 as well:
 The minimal subset: `GET /v1/decisions/stream` with `dedup=false`, with
 `startup=true` once and after a failed pull, without it every 10 s (D232); an API
 key, over `http`; keep `type == ban` on scopes `Ip` and `Range`;
-push usage metrics every 15 minutes. Live mode (`GET /v1/decisions?ip=` per
+no usage metrics (D235). Live mode (`GET /v1/decisions?ip=` per
 request, `csb:live_bouncer.go:89-108`) is not worth it: it puts a LAPI round trip
 on the request path, and it moves the stream's cursor.
 
@@ -657,10 +657,9 @@ on the request path, and it moves the stream's cursor.
 `spoe-message coraza-req args app=hdr(host) id=unique-id src-ip=src ... event
 on-backend-http-request` (`docs/research/experiments/n42-haproxy32/out/default/spoe-modsecurity.conf:19-21`),
 so production needs no template change. A banned IP gets the normal deny answer
-(`action=deny`, `status=403`, D38) and HAProxy's existing deny rule applies. Add
-one variable, for example `txn.coraza.crowdsec` set to the decision type and origin,
-so logs and dashboards can tell a ban from a CRS block; HAProxy ignores variables
-it does not read. In detect mode the ban is only logged, which gives D19's
+(`action=deny`, `status=403`, D38) and HAProxy's existing deny rule applies. No
+variable names the decision: the audit line names the list that matched (D235).
+In detect mode the ban is only logged, which gives D19's
 shadow rollout for free. The ban check runs before the request enters the queue,
 so a banned flood costs a hash lookup, not a CRS evaluation.
 
@@ -686,7 +685,7 @@ PROXY protocol). The bouncer has the same constraint. HAProxy may hand over IPv4
 | Feature | Lines in the bouncer | Verdict for us |
 | --- | --- | --- |
 | Ban on `Ip` and `Range` | dataset about 1.2k, mostly concurrency plumbing | **build** |
-| Usage metrics to LAPI | about 230 | **build**: without it, `cscli metrics` shows nothing |
+| Usage metrics to LAPI | about 230 | skip (D235): `cscli metrics` shows nothing for foulwaf; its own metrics hold the counts |
 | Captcha | about 1.1k Go, plus templates and HAProxy rules | skip; treat `captcha` as `ban` or ignore, by config |
 | AppSec forwarding and challenges | about 520 Go, plus a second HTTP listener | skip: it is a second WAF, and foulwaf is the WAF |
 | Country decisions, GeoIP | about 270, plus MaxMind databases | skip in v1; `Country` decisions are ignored and counted |
@@ -860,10 +859,10 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
 | Models, serde, duration parsing | 100 | tolerate `null` lists and unknown fields |
 | Store: writer map, snapshot build, lookup, IPv4-mapped normalisation | 250 | |
 | Puller thread: startup, interval, the pulls after a failure (D232), shutdown, reload | 150 | |
-| Usage-metrics payload and deltas | 120 | |
+| Usage-metrics payload and deltas | 120 | not built (D235) |
 | Config section and validation | 80 | under a `crowdsec:` key (D30) |
 | `metrics` facade counters and gauges | 50 | |
-| SPOE glue: check before enqueue, extra variable | 50 | |
+| SPOE glue: check before enqueue, extra variable | 50 | no variable (D235) |
 | **Production total** | **about 1,000** | |
 | Tests: store table tests, fake LAPI over HTTP, one SPOE profile | 500 | |
 
