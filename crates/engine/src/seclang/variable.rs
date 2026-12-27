@@ -162,6 +162,15 @@ impl Variable {
     }
 }
 
+/// What the tests read of the table.
+#[cfg(test)]
+impl Variable {
+    /// Every variable.
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        VARIABLES.iter().map(|(_, variable, _)| *variable)
+    }
+}
+
 fn lookup(name: &str) -> Result<(Variable, Shape), Fault> {
     VARIABLES
         .iter()
