@@ -240,24 +240,63 @@ record() {
 
     log "$tag: a startup of $BIG decisions"
     memory() { docker stats --no-stream --format '{{.MemUsage}}' "$lapi"; }
+    # import_big <duration> <reason>: one decision of the `cscli-import` origin on each of the same $BIG addresses.
+    import_big() {
+        seq 0 $((BIG - 1)) | awk '{ printf "10.%d.%d.%d\n", int($1 / 65536), int($1 / 256) % 256, $1 % 256 }' \
+            | docker exec -i "$lapi" cscli decisions import -i - --format values --duration "$1" --reason "$2" > /dev/null
+    }
+    # big <step> <query>: the size and the time of one startup pull to stdout, its headers to <step>.headers.
+    big() {
+        docker exec "foulwaf-cs-$slug-c1" curl --silent --show-error --max-time 300 --user-agent "$AGENT" \
+            --dump-header /dev/stderr --output /dev/null --header "$(api_key big)" \
+            --write-out 'startup body, bytes: %{size_download}\nstartup time to first byte, seconds: %{time_starttransfer}\nstartup time, seconds: %{time_total}\n' \
+            "http://$lapi:8080/v1/decisions/stream$2" 2> "$out/$1.headers"
+    }
+    # count <query>: how many decisions that startup pull holds, from a pull of its own since `big` keeps no body.
+    count() {
+        local decisions
+        decisions="$(docker exec "foulwaf-cs-$slug-c1" curl --silent --show-error --max-time 300 --user-agent "$AGENT" \
+            --header "$(api_key big)" "http://$lapi:8080/v1/decisions/stream$1" | jq '.new | length')"
+        echo "startup decisions: $decisions"
+    }
     {
         echo "decisions imported: $BIG"
         echo "LAPI memory before the import: $(memory)"
         start=$SECONDS
-        seq 0 $((BIG - 1)) | awk '{ printf "10.%d.%d.%d\n", int($1 / 65536), int($1 / 256) % 256, $1 % 256 }' \
-            | docker exec -i "$lapi" cscli decisions import -i - --format values --duration 24h --reason fixture/big > /dev/null
+        import_big 24h fixture/big
         echo "import time, seconds: $((SECONDS - start))"
         echo "LAPI memory after the import: $(memory)"
-        docker exec "foulwaf-cs-$slug-c1" curl --silent --show-error --max-time 300 --user-agent "$AGENT" \
-            --dump-header /dev/stderr --output /dev/null --header "$(api_key big)" \
-            --write-out 'startup body, bytes: %{size_download}\nstartup time to first byte, seconds: %{time_starttransfer}\nstartup time, seconds: %{time_total}\n' \
-            "http://$lapi:8080/v1/decisions/stream?startup=true" 2> "$out/50-startup-big.headers"
+        big 50-startup-big '?startup=true'
         echo "LAPI memory after the startup pull: $(memory)"
         docker exec "foulwaf-cs-$slug-c1" curl --silent --show-error --max-time 300 --user-agent "$AGENT" \
             --output /dev/null --header "$(api_key big)" \
             --write-out 'delta after it, bytes: %{size_download}\ndelta after it, seconds: %{time_total}\n' \
             "http://$lapi:8080/v1/decisions/stream"
     } > "$out/50-startup-big.txt"
+
+    log "$tag: the same startup with dedup off, then both with an overlap"
+    # The overlap: a second decision on every one of the $BIG addresses, of the same origin (an import writes no
+    # other), for 48h where the first is for 24h. With dedup on the LAPI sends one decision a value, with it off both.
+    {
+        big 51-startup-big-nodedup '?startup=true&dedup=false'
+        echo "LAPI memory after the startup pull: $(memory)"
+        count '?startup=true&dedup=false'
+    } > "$out/51-startup-big-nodedup.txt"
+    {
+        echo "decisions imported again, on the same addresses: $BIG"
+        start=$SECONDS
+        import_big 48h fixture/big-again
+        echo "import time, seconds: $((SECONDS - start))"
+        echo "LAPI memory after the import: $(memory)"
+        big 52-startup-big-overlap '?startup=true'
+        echo "LAPI memory after the startup pull: $(memory)"
+        count '?startup=true'
+    } > "$out/52-startup-big-overlap.txt"
+    {
+        big 52-startup-big-overlap-nodedup '?startup=true&dedup=false'
+        echo "LAPI memory after the startup pull: $(memory)"
+        count '?startup=true&dedup=false'
+    } > "$out/52-startup-big-overlap-nodedup.txt"
 
     docker logs "$lapi" > "${TMPDIR:-/tmp}/foulwaf-cs-$slug-lapi.log" 2>&1 || true
     cleanup

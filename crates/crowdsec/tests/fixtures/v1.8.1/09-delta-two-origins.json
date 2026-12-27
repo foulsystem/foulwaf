@@ -1,1 +1,1 @@
-{"new": [{"duration":"23h59m59s","id":10,"origin":"cscli-import","scenario":"fixture/imported","scope":"Ip","type":"ban","uuid":"1a3c2a11-bc5e-4b57-b9f7-4923a03b1f8f","value":"192.0.2.10"}], "deleted": []}
+{"new": [{"duration":"23h59m59s","id":10,"origin":"cscli-import","scenario":"fixture/imported","scope":"Ip","type":"ban","uuid":"510c9813-2dd0-416c-9b9e-91d6ef99fcd0","value":"192.0.2.10"}], "deleted": []}

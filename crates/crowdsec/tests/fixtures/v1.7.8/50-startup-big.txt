@@ -1,10 +1,10 @@
 decisions imported: 50000
-LAPI memory before the import: 165.9MiB / 7.748GiB
-import time, seconds: 3
-LAPI memory after the import: 233.7MiB / 7.748GiB
+LAPI memory before the import: 161MiB / 7.748GiB
+import time, seconds: 4
+LAPI memory after the import: 229.5MiB / 7.748GiB
 startup body, bytes: 8941157
-startup time to first byte, seconds: 0.170809
-startup time, seconds: 0.323823
-LAPI memory after the startup pull: 232.4MiB / 7.748GiB
+startup time to first byte, seconds: 0.155924
+startup time, seconds: 0.309667
+LAPI memory after the startup pull: 186.7MiB / 7.748GiB
 delta after it, bytes: 26
-delta after it, seconds: 0.038480
+delta after it, seconds: 0.039081
