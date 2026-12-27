@@ -7,6 +7,11 @@
 //! Where the deadline falls inside a phase is tested in the engine's own unit tests (`eval::tests::deadline`, the
 //! body walks), which build the deadline by hand.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::thread::sleep;
 use std::time::{Duration, Instant};

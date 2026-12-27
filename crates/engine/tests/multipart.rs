@@ -2,6 +2,11 @@
 //! processor closes, each as `coraza v3.9.0:internal/bodyprocessors/multipart.go` answers it. A probe either reaches
 //! the field its payload hides in, or trips rule 200003, 200007 or 200016 of `coraza.conf-recommended`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr};
 

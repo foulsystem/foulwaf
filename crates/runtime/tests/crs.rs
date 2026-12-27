@@ -1,6 +1,11 @@
 //! The runtime over the real CRS: concurrent evaluation, the audit lines, a reload that changes a verdict, and the
 //! audit lines of the HTTP check's config as go-ftw reads them (D109), and the records each audit level writes.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 mod common;
 mod schema;
 

@@ -20,6 +20,11 @@
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it, or without the
 //! CRS, the tests skip locally and fail when `CI` is set.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 mod mutate;
 mod payload;
 mod place;

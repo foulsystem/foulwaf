@@ -1,6 +1,11 @@
 //! The limits of `coraza.conf-recommended` over the embedded CRS, end to end (D92): the argument limit, a truncated
 //! body, a size that reaches `SecRequestBodyLimit`, and `ProcessPartial`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 mod common;
 
 use std::time::Duration;

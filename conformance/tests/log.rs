@@ -1,6 +1,11 @@
 //! The error-log lines the runner renders, against Coraza's own (D217), and the regexes of the corpus against the
 //! `regex` crate.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};

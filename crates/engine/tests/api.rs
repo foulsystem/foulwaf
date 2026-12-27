@@ -1,5 +1,10 @@
 //! The public API of `ARCHITECTURE.md` § Engine API, as a caller drives it. A program with no rule matches nothing.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::net::{IpAddr, Ipv4Addr};
 
 use foulwaf_engine::{Connection, Outcome, Program, Resolver, Source, UniqueId};

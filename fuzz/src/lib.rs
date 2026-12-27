@@ -764,11 +764,12 @@ pub fn audit_record(data: &[u8]) {
             PathBuf::from("/fuzz/audit.yaml"),
             AUDIT_CONFIG.as_bytes().to_vec(),
         )
-        .expect("the config of audit_record is valid");
+        .unwrap_or_else(|error| unreachable!("the config of audit_record is valid: {error}"));
         let (sender, receiver) = std::sync::mpsc::channel();
         Audited {
-            runtime: Runtime::start_with_audit_sink(file, Box::new(Tap(sender)))
-                .expect("the config of audit_record compiles"),
+            runtime: Runtime::start_with_audit_sink(file, Box::new(Tap(sender))).unwrap_or_else(
+                |error| unreachable!("the config of audit_record compiles: {error}"),
+            ),
             lines: Mutex::new(receiver),
         }
     });
@@ -809,9 +810,9 @@ pub fn audit_record(data: &[u8]) {
         "building the audit record panicked"
     );
     if matches!(answer, Ok(Ok(_))) {
-        let line = lines
-            .recv_timeout(Duration::from_secs(10))
-            .expect("an answered request writes its record");
+        let line = lines.recv_timeout(Duration::from_secs(10));
+        assert!(line.is_ok(), "an answered request wrote no record");
+        let line = line.unwrap_or_default();
         assert!(
             !line.windows(MARKER.len()).any(|window| window == MARKER),
             "the record shows a hidden argument's value: {}",

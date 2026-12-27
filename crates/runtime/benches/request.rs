@@ -13,6 +13,10 @@
 //! requests, a first and a second. The runtime is leaked, so that no drop is
 //! measured, and its timeouts are an hour, so that valgrind's slowness cannot turn a request into a timeout.
 #![expect(missing_docs, reason = "gungraun's macros generate undocumented items")]
+#![expect(
+    clippy::expect_used,
+    reason = "a benchmark whose setup fails has nothing to measure"
+)]
 
 use std::fmt::Write as _;
 use std::hint::black_box;
