@@ -99,7 +99,7 @@ The engine mirrors Coraza's phase API, which integrations already understand:
 ```rust
 // `sources`: &[Source { name, text: &[u8] }], files already read; `resolver`: &dyn Resolver (D53). Immutable, Arc-able.
 let program = Program::compile(&sources, &resolver)?; // Err(CompileError::{Unsupported, Syntax, Unresolved, Invalid}), each with file and line
-for w in program.warnings() { /* phase 3-4 rules load and never run (D4): log one startup warning each */ }
+for w in program.warnings() { /* Warning::NotEvaluated: a phase 3-4 rule loads and never runs (D4); Warning::BodyGuard: the body guard cannot work (D227): log one startup warning each */ }
 let mut tx = program.transaction(Connection { client_addr }, UniqueId::Of(id), deadline); // `id`: &'r [u8], the request's id, which `UNIQUE_ID` holds, or `UniqueId::Absent` (D228); `deadline`: Option<Instant>, fixed for the transaction (D85); Transaction<'p, 'r>
 // or program.profiled_transaction(connection, id, deadline, &mut profile), `profile` from program.rule_profile() once: adds each rule's time and evaluations to it (D190)
 tx.request_line(method, uri, proto); // every argument is &'r [u8]: a client may send what is not UTF-8 (D7), and the buffers outlive `tx` (D57)
