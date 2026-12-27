@@ -14,7 +14,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 - [`docs/research/haproxy-spoe.md`](docs/research/haproxy-spoe.md): HAProxy integration options, SPOE on HAProxy 3.1+, the body limit, the agent. **Read before** working on the agent or revisiting D14–D18, D35, D37, D38.
 - [`docs/research/haproxy-2.8-n42.md`](docs/research/haproxy-2.8-n42.md): n42-gateway's Coraza SPOE hook, running it with an external HAProxy 3.2, and why 2.8/3.0 were dropped. **Read before** working on the agent's handshake, the configs, or revisiting D16, D19, D20, D37.
 - [`docs/research/rollout-detect.md`](docs/research/rollout-detect.md): the detect-mode rollout of D139: the sidecar's memory and CPU under the CRS, how to read detect mode from the metrics. **Read before** sizing the agent's deployment or revisiting D139.
-- [`docs/research/crowdsec.md`](docs/research/crowdsec.md): the CrowdSec LAPI stream from v1.7.0 to v1.8.3 and what one client for all of them does, the bouncer's contract, the ban-list data structure, the HTTP client's cost and effort. **Read before** touching `foulwaf-crowdsec` or revisiting D41.
+- [`docs/research/crowdsec.md`](docs/research/crowdsec.md): the CrowdSec LAPI stream from v1.7.0 to v1.8.3 and what one client for all of them does, the bouncer's contract, the ban-list data structure, the HTTP client's cost and effort. **Read before** touching `foulwaf-crowdsec` or revisiting D41, D230 or D232.
 - [`docs/research/waf-checker.md`](docs/research/waf-checker.md): waf-checker and GoTestWAF as oracles, and why neither runs in CI. **Read before** revisiting D42 or building the corpora of D22, D23 and D33.
 - [`docs/research/linker.md`](docs/research/linker.md): mold against lld on the musl targets, the measurement behind D48.
 - [`docs/research/coraza-v3.9.0-advisories.md`](docs/research/coraza-v3.9.0-advisories.md): the 117 advisories Coraza v3.9.0 fixes, each classed against our engine with its evidence, and the porting area it falls in. **Read before** moving the oracle to v3.9.0 or porting one of its fixes.
@@ -42,6 +42,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `crowdsecurity/cs-haproxy-spoa-bouncer` | v0.4.1 (`f3a79a1`) | the bouncer foulwaf's ban list replaces: decision pulling, lookup, usage metrics (D41) |
 | `crowdsecurity/go-cs-bouncer` | v0.0.21 | the LAPI stream client the bouncer uses (D41) |
 | `crowdsecurity/crowdsec` | v1.7.0 to v1.8.3 | the LAPI handlers and `pkg/models/localapi_swagger.yaml` (D41). Every release from v1.7.0 on is supported (D230); read in full at v1.7.0, v1.7.5, v1.7.8, v1.8.0 and v1.8.1, by its commits on the handlers at the others; answers recorded from v1.7.0, v1.7.8, v1.8.0, v1.8.1, v1.8.2 and v1.8.3 in `crates/crowdsec/tests/fixtures/` |
+| `gin-gonic/gin` | v1.10.0, v1.11.0 | the HTTP framework of the LAPI (CrowdSec's `go.mod` pins v1.10.0 at v1.7.0 and v1.11.0 from v1.7.8 on): what becomes of a failed write of an answer, which decides when the LAPI moves a client's cursor (`context.go`, `response_writer.go`; `docs/research/crowdsec.md` § The cursor, D232) |
 | `SecH0us3/waf-checker` | 1.10.0 (`a293ce6`) | the WAF tester D42 takes ideas from |
 | `wallarm/gotestwaf` | v0.5.11 (`5daeba0`) | a WAF tester with an MIT corpus (D42) |
 | `spnngl/speculaire` | `397c06bd` | release profile, allocator, linker and CI tooling we copy (D27, D47, D48, D75) |
@@ -91,5 +92,5 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `tokio` | 1.54.2 | the agent's runtime (D17, D103, D106): `src/signal/unix.rs:398` (`signal`); features `io-util`, `macros`, `net`, `rt`, `rt-multi-thread`, `signal`, `sync`, `time`, and `test-util` in the tests |
 | crate `serde_json` | 1.0.157 | the audit line's escaping of untrusted bytes (D71) |
 | crate `sha1` | 0.11.0 | `t:sha1` (D12, D55): the digest Coraza takes from Go's `crypto/sha1` |
-| crate `ureq` | 3.6.1 | the LAPI client (D41) and the `http` list source (D81); not yet in `Cargo.lock`. The ranges need no crate: merged ranges and a binary search (D81) replaced D41's `prefix-trie` and `ipnet` |
+| crate `ureq` | 3.6.1 | the LAPI client (D41), with its default features off and TLS behind a feature (D232), and the `http` list source (D81); not yet in `Cargo.lock`. The ranges need no crate: merged ranges and a binary search (D81) replaced D41's `prefix-trie` and `ipnet` |
 | crate `mimalloc` / `nix` | 0.1.52 / 0.32.0 (speculaire's pins at `397c06bd`) | the musl allocator and the `prctl` call (D47) |
