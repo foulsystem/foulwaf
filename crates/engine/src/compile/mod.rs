@@ -33,8 +33,8 @@ pub(crate) use tables::TableParts;
 
 use self::lower::{Lowering, Placed};
 use self::tables::Tables;
-use crate::program::{CompileError, Resolver, Warning};
-use crate::seclang::{LimitAction, Node, RuleEngine, RulePhase, Setting};
+use crate::program::{BodyGuardFault, CompileError, Resolver, UnevaluatedRule, Warning};
+use crate::seclang::{LimitAction, Node, RuleEngine, RulePhase, Setting, Variable};
 
 /// What compiling a rule set produced: immutable, and shared by every transaction.
 #[derive(Debug)]
@@ -42,7 +42,8 @@ pub(crate) struct Compiled {
     /// One op list per phase, in source order; `phases[0]` is phase 1. Those of phases 3 and 4 are empty: no
     /// transaction runs them (D53).
     pub(crate) phases: [Box<[Op]>; PHASES],
-    /// The rules of phases 3 and 4, which were compiled, so that a mistake in one is an error, then dropped.
+    /// The rules of phases 3 and 4, which were compiled, so that a mistake in one is an error, then dropped; then
+    /// the body guard that cannot work (D227).
     pub(crate) warnings: Vec<Warning>,
     pub(crate) tables: TableParts,
     /// The `TX` collection after the setup rules ran, keys lowercase (D9).
@@ -268,14 +269,23 @@ pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compi
     let mut warnings = Vec::new();
     for (ops, phase) in phases.iter_mut().zip(1_u8..) {
         if matches!(phase, 3 | 4) {
-            warnings.extend(std::mem::take(ops).iter().map(|op| Warning {
-                rule_id: op.id.0,
-                phase,
-                file: op.site.file.to_string(),
-                line: op.site.line,
+            warnings.extend(std::mem::take(ops).iter().map(|op| {
+                Warning::NotEvaluated(UnevaluatedRule {
+                    rule_id: op.id.0,
+                    phase,
+                    file: op.site.file.to_string(),
+                    line: op.site.line,
+                })
             }));
         }
     }
+    warnings.extend(
+        body_guard(
+            phases.get(1).map_or(&[], |ops| &**ops),
+            settings.body.access,
+        )
+        .map(Warning::BodyGuard),
+    );
     Ok(Compiled {
         phases,
         warnings,
@@ -284,6 +294,31 @@ pub(crate) fn compile(nodes: Vec<Node>, resolver: &dyn Resolver) -> Result<Compi
         settings,
         stats,
     })
+}
+
+/// Why the body guard of a program cannot work, when it cannot (D227).
+///
+/// The guard is a rule of phase 2, the only phase that follows the body and can still deny, with a link that reads
+/// the value of `INBOUND_DATA_ERROR`; its count is 1 with or without a truncated body. The variable is set only
+/// when `access` is on (`state/body.rs`, `mark_body_truncated`), so a guard and `access` work together or not at
+/// all. What the rule does on a match is not read: one that passes may log, or score for a later rule to deny, and
+/// under `DetectionOnly` the guard that denies does no more.
+fn body_guard(phase_2: &[Op], access: bool) -> Option<BodyGuardFault> {
+    let guard = phase_2.iter().find(|op| {
+        op.links
+            .iter()
+            .flat_map(|link| &link.targets)
+            .any(|target| target.variable == Variable::InboundDataError && !target.count)
+    });
+    match (guard, access) {
+        (None, true) => Some(BodyGuardFault::Missing),
+        (Some(op), false) => Some(BodyGuardFault::NeverFires {
+            rule_id: op.id.0,
+            file: op.site.file.to_string(),
+            line: op.site.line,
+        }),
+        (Some(_), true) | (None, false) => None,
+    }
 }
 
 /// A `skipAfter` waiting for its marker.

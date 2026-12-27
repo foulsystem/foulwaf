@@ -33,7 +33,9 @@ pub mod transform;
 pub use operator::libinjection;
 
 pub use profile::{RuleCost, RuleProfile};
-pub use program::{CompileError, Program, Resolver, Source, Warning};
+pub use program::{
+    BodyGuardFault, CompileError, Program, Resolver, Source, UnevaluatedRule, Warning,
+};
 // Public for the integrations that decode what Go code trims, as the agent's text headers (D102).
 pub use state::gostr::trim_unicode;
 pub use transaction::{

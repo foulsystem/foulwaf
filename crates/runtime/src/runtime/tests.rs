@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use foulwaf_engine::{Connection, RuleProfile};
+use foulwaf_engine::{BodyGuardFault, Connection, RuleProfile};
 
 use super::*;
 use crate::config::{ConfigError, LogLevel};
@@ -518,6 +518,83 @@ fn check_returns_the_warnings_of_a_config_that_loads() {
         "{warnings:?}"
     );
     assert!(warnings[1].to_string().contains("1 rules of phase 3 or 4"));
+}
+
+/// D224's rule.
+const GUARD: &str = r#"SecRule INBOUND_DATA_ERROR "@eq 1" "id:10001,phase:2,deny,status:403""#;
+
+#[test]
+fn check_warns_of_a_body_guard_that_cannot_work() {
+    let missing = Runtime::check(&config_file("", "SecRequestBodyAccess On")).unwrap();
+    assert_eq!(
+        missing,
+        [Warning::BodyGuard {
+            application: "main".to_owned(),
+            fault: BodyGuardFault::Missing,
+        }]
+    );
+    assert_eq!(
+        missing[0].to_string(),
+        "application \"main\": SecRequestBodyAccess is On and no rule of phase 2 reads INBOUND_DATA_ERROR: a \
+         truncated body passes with what follows its cut not inspected; add the body guard (D224)"
+    );
+
+    let never = Runtime::check(&config_file("", GUARD)).unwrap();
+    assert!(
+        matches!(&never[..], [Warning::BodyGuard { application, fault: BodyGuardFault::NeverFires { rule_id: 10_001, line: 1, .. } }]
+            if application == "main"),
+        "{never:?}"
+    );
+    assert_eq!(
+        never[0].to_string(),
+        "application \"main\": config:main:1: rule 10001 reads INBOUND_DATA_ERROR, which is never set while \
+         SecRequestBodyAccess is Off: the rule never matches and no body is inspected; set SecRequestBodyAccess \
+         On (D224)"
+    );
+}
+
+#[test]
+fn check_does_not_warn_of_a_body_guard_that_works_or_of_none_without_body_access() {
+    let guarded = config_file("", &format!("SecRequestBodyAccess On\n{GUARD}"));
+    assert_eq!(Runtime::check(&guarded).unwrap(), []);
+    assert_eq!(Runtime::check(&config_file("", "")).unwrap(), []);
+}
+
+#[test]
+fn check_warns_of_the_body_guard_after_the_rules_that_never_run() {
+    let file = config_file(
+        "",
+        &format!(
+            "SecRequestBodyAccess On\n{GUARD}\nSecRuleRemoveById 10001\nSecRule ARGS \"@rx y\" \"id:2,phase:3,pass\""
+        ),
+    );
+    let warnings = Runtime::check(&file).unwrap();
+    assert!(
+        matches!(&warnings[..], [Warning::PhasesNotEvaluated { rules, .. }, Warning::BodyGuard { fault: BodyGuardFault::Missing, .. }]
+            if rules.len() == 1),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn each_application_is_warned_of_its_own_body_guard() {
+    let text = format!(
+        "bind: 127.0.0.1:9000\napplications:\n  - name: open\n    directives: {:?}\n  - name: guarded\n    directives: {:?}\n",
+        format!("SecRequestBodyAccess On\n{RULE}"),
+        format!("SecRequestBodyAccess On\n{GUARD}"),
+    );
+    let file = ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        text.into_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        Runtime::check(&file).unwrap(),
+        [Warning::BodyGuard {
+            application: "open".to_owned(),
+            fault: BodyGuardFault::Missing,
+        }]
+    );
 }
 
 #[test]

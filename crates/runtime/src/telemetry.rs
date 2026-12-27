@@ -348,18 +348,23 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
         .set(1.0);
         gauge!("foulwaf_rules", "application" => Arc::clone(name))
             .set(application.program.request_ops() as f64);
-        let deferred: usize = loaded
+        // What the program of the application warns of: each rule of phases 3 and 4 (D4), and the body guard that
+        // cannot work (D227).
+        let warned: usize = loaded
             .warnings
             .iter()
-            .filter_map(|warning| match warning {
+            .map(|warning| match warning {
                 Warning::PhasesNotEvaluated {
                     application: of,
                     rules,
-                } if **of == **name => Some(rules.len()),
-                _ => None,
+                } if **of == **name => rules.len(),
+                Warning::BodyGuard {
+                    application: of, ..
+                } if **of == **name => 1,
+                _ => 0,
             })
             .sum();
-        gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(deferred as f64);
+        gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(warned as f64);
     }
 }
 
@@ -548,7 +553,7 @@ pub(crate) fn describe() {
     );
     describe_gauge!(
         "foulwaf_ruleset_warnings",
-        "Rules of the active program that are compiled and never run: phases 3 and 4."
+        "What the active program warns of: each rule of phases 3 and 4, compiled and never run, and a body guard that cannot work."
     );
     describe_gauge!("foulwaf_build_info", "The version of foulwaf: always 1.");
     describe_gauge!("foulwaf_workers", "Evaluation threads.");

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{config_text, crs_directives, request, write_config};
+use foulwaf_engine::BodyGuardFault;
 use foulwaf_runtime::{ConfigFile, Gauges, Request, Runtime, Warning};
 use metrics::{
     Counter, CounterFn, Gauge, GaugeFn, Histogram, HistogramFn, Key, KeyName, Metadata, Recorder,
@@ -149,6 +150,10 @@ fn the_runtime_records_the_metrics_of_d32() {
     write_with_bare(&path);
     let file = ConfigFile::read(&path).expect("the config is valid");
     let deferred = deferred_rules(&file);
+    assert!(
+        lacks_the_body_guard(&file),
+        "the stock CRS reads bodies and has no rule on INBOUND_DATA_ERROR"
+    );
     let runtime = Runtime::start(file).expect("the CRS compiles");
     let gauges = runtime.gauges();
     let sha256 = runtime.sha256().to_string();
@@ -313,7 +318,19 @@ fn deferred_rules(file: &ConfigFile) -> usize {
         .sum()
 }
 
-/// The gauges a publish set, D161's, for the CRS application `main` of `sha256` with `deferred` rules of phases 3 and 4.
+/// Whether `file` warns that the body guard of `main` is missing (D227).
+fn lacks_the_body_guard(file: &ConfigFile) -> bool {
+    Runtime::check(file)
+        .expect("the CRS compiles")
+        .iter()
+        .any(|warning| {
+            matches!(warning, Warning::BodyGuard { application, fault: BodyGuardFault::Missing }
+                if application == "main")
+        })
+}
+
+/// The gauges a publish set, D161's, for the CRS application `main` of `sha256` with `deferred` rules of phases 3 and
+/// 4 and no body guard.
 fn assert_gauges(levels: &BTreeMap<String, f64>, sha256: &str, deferred: usize) {
     let level = |name: &str| levels.get(name).copied();
     let version = env!("CARGO_PKG_VERSION");
@@ -342,7 +359,8 @@ fn assert_gauges(levels: &BTreeMap<String, f64>, sha256: &str, deferred: usize) 
     assert_eq!(
         level(&format!("foulwaf_ruleset_warnings{{{main}}}")),
         Some(f64::from(
-            u32::try_from(deferred).expect("a few hundred rules")
-        ))
+            u32::try_from(deferred).expect("a few hundred rules") + 1
+        )),
+        "each rule of phases 3 and 4, and the missing body guard"
     );
 }
