@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D235)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -98,7 +98,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Revisit when:** an operator needs the matched value or the headers in the line, or the log must be lossless (D40).
 
 
-## D77: Routes choose the application (amends D30, D69)
+## D77: Routes choose the application (amends D30, D69; amended by D235)
 
 - **Decision:** a top-level `routes:` list in the config (D30) chooses the application of each request inside the runtime.
   - **A route:** `name` (unique; it labels the audit line and the metrics), a `match` of conditions, and either an `application` (with the optional `shadow` and `shadow_sample` of D78) or an `action`. A route matches when every condition in its `match` holds; a condition given a list holds when one item does. An empty `match` matches every request, and is a load error unless the route is the last one.
@@ -169,7 +169,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
 
 
-## D81: Lists of addresses, from several sources (amends D41; amended by D232)
+## D81: Lists of addresses, from several sources (amends D41; amended by D232, D235)
 
 - **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
   - **Sources:** a list is the union of its sources:
@@ -388,7 +388,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - At `debug`, one line more per request; at `trace`, three more.
 - **Revisit when:** spans are exported elsewhere than the log (OpenTelemetry), or a step of the connection needs a line of its own.
 
-## D171: The spans of a request exported over OTLP, kept at its end (amends D30, D32, D170)
+## D171: The spans of a request exported over OTLP, kept at its end (amends D30, D32, D170; amended by D235)
 
 - **Decision:**
   - **Key:** `tracing` (amends D30); unset, nothing changes: no layer, no thread, no span recorded for export. Changing it needs a restart, which a reload reports as it does for `bind`.
@@ -569,3 +569,30 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The check is of what the program could do, so it passes a guard that cannot deny where it stands: one that a `ctl` removes on every request, one jumped by a `skipAfter`, one with an operator that never matches, a `pass` rule that neither logs nor scores. And it warns where nothing is at stake: an application with `SecRequestBodyAccess On` and `SecRuleEngine Off`, or behind a proxy that always sends the whole body, is told its guard is missing.
   - The example's `--check` is no longer silent: it prints the warning for rule 200012.
 - **Revisit when:** an operator needs the opt-out with neither the warning nor a `pass` rule (a setting of the application would then say so), or a dashboard needs the kinds apart (a `kind` label on the gauge), or a third kind of warning joins, or a `ctl:requestBodyAccess` is built (the load-time value is then no longer every request's).
+
+## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171)
+
+- **Decision:** nothing of this is built; it lands with the lists (D81) and the CrowdSec source (D41).
+  - **A CrowdSec source only fills its list.** The agent does not push usage metrics to the LAPI (`POST /v1/usage-metrics`), and a deny sets no variable naming the decision's type and origin. A request denied through a list that CrowdSec fills is a route deny like another (D77).
+  - **Which list matched.** A `client_list` condition (D77) reports the first of its lists, in the order written, that holds the client address. The summary and the audit line gain `list` beside `route` (D71), and `list_matches_total{list}` counts it.
+  - **Metrics of a list and of each source,** beside D81's `list_entries`, `list_fetch_total` and `list_rejected_total`:
+    - `list_fetch_seconds{list,source}`, a native histogram (D160), and `list_fetch_bytes_total{list,source}`;
+    - `list_last_success_timestamp_seconds{list,source}`, so that a list that stopped updating can be alerted on by its age;
+    - `list_build_seconds{list}`, the time to merge the sources and swap the list in;
+    - `list_fetch_total`'s `result` is one of `ok`, `not_modified`, `status`, `transport`, `parse`, `too_large`.
+  - **Metrics of a CrowdSec source.** D41's `crowdsec_synced`, `crowdsec_decisions{type,origin}` and `crowdsec_ignored_total{type,scope}` stay and gain the `list` label. A pull is a fetch of the metrics above. Added:
+    - `crowdsec_startup_pulls_total{list}`: one at the start, and each one after it is a failed pull or a reload (D232);
+    - `crowdsec_changes_total{list,change}`, `change` one of `new`, `deleted`, `expired` (dropped locally from its `duration`);
+    - `crowdsec_consecutive_failures{list}`, 0 while pulls succeed.
+
+    `origin`, `type` and `scope` come from the LAPI: each label keeps the first 32 distinct values it sees and reports the rest as `other`.
+  - **Logs** (`tracing`, D32): a failed pull or fetch is one `warn` line with the list, the source, the reason, the number of failures in a row and the delay to the next try; the first success after a failure is one `info` line; a `startup=true` pull is one `info` line with its decisions, entries, bytes and duration; a delta that changes the list is a `debug` line.
+  - **Spans** (D170, D171): `notify` records `route` and `list`, so an exported trace shows why a request was answered without an evaluation. A fetch is a span `list_fetch{list,source}` with a child `list_build`, the root of a trace of its own, exported under D171's rule: when it failed, took `slow` or more, or falls in `sample_ratio`.
+- **Because:** the user wants CrowdSec to do one thing, fill a list that stands on the same level as the lists the operator writes, and wants what happens to be observed through foulwaf's own metrics and traces. Usage metrics are what `cscli metrics` shows of a bouncer: the same counts are in Prometheus here, with the rest of the agent. The type and origin of a ban are in `crowdsec_decisions`; on a request, the list's name says as much as any other list's does.
+- **Cost:**
+  - `cscli metrics` shows nothing for foulwaf. The LAPI still stamps `last_pull` at each pull of the stream (`v1.8.1:pkg/database/bouncers.go:142-146`), which `cscli bouncers list` shows (`v1.8.1:cmd/crowdsec-cli/clibouncer/list.go:34-35`);
+  - HAProxy cannot tell a CrowdSec ban from another deny by a variable; the audit line's `list` tells them apart;
+  - `list` is a label on a per-request counter: its values are the lists of the config, as `route`'s are the routes;
+  - the OTLP exporter keeps a trace at the end of `notify` today (D171); a second kind of root span is more code in it.
+- **Out of scope:** location fields (GeoIP); an endpoint that answers whether an address is in a list, and from which source.
+- **Revisit when:** `cscli metrics` is wanted for foulwaf; an operator needs to ask why one address is denied without reading the audit log; a list's labels grow past what Prometheus should hold.
