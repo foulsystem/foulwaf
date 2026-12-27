@@ -263,7 +263,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** the check and the read are two system calls, so a file swapped between them is read as it then is. Closing that window needs an open that does not block, with `O_NONBLOCK`, a constant of `libc`, which the runtime does not depend on.
 - **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.
 
-## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219, D234)
+## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219, D234, D236)
 
 - **Decision:** the audit log writes D89's record at D79's levels, with these choices where the two leave one open or cannot be built yet.
   - **Record:** `v` (1), `ts`, `sha256`, `id`, `application`, `request` (`client` and `server`, each `address` and `port`; `method`, `uri`, `proto`; `headers` at `verbose`, a list of `[name, value]` in order; `body_len`; `body_truncated`), `verdict` (`action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout`, `rules`, each `id`, `severity`, `msg`, `data`, `tags` and, at `verbose`, `matches`), `queue_us`, `eval_us`. A field with nothing to say is left out, never `null`.
