@@ -104,8 +104,8 @@ pub(super) struct Parsed {
     pub(super) part_headers: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// `MULTIPART_FILENAME_CHARSET`: the form name of the part and the charset its `filename*` declares.
     pub(super) filename_charsets: Vec<(Vec<u8>, Vec<u8>)>,
-    /// `FILES_COMBINED_SIZE`, once a part was read: the content of every part but the file parts past
-    /// `SecUploadFileLimit` (D225).
+    /// `FILES_COMBINED_SIZE`, once a part was read: the content of every part, the file parts past
+    /// `SecUploadFileLimit` included (D231).
     pub(super) combined_size: Option<u64>,
     /// `ARGUMENTS_LIMIT_REACHED` is `1`: a field past `SecArgumentsLimit` was dropped.
     pub(super) arguments_limit_reached: bool,
@@ -362,7 +362,8 @@ struct Tally {
 enum Fate {
     /// The part is recorded in the collections.
     Stored,
-    /// A file part past `SecUploadFileLimit`: checked and counted as any other, recorded nowhere.
+    /// A file part past `SecUploadFileLimit`: checked and counted as any other, its size included, and recorded in no
+    /// collection.
     Skipped,
 }
 
@@ -406,7 +407,8 @@ fn read_headers(
 /// One part, after its header (`multipart.go:136-336`): `Ok(true)` ends the loop, `Err` is the error it returns.
 ///
 /// A file part past `SecUploadFileLimit` is checked as any other, so that every flag and error of the body is the one
-/// Coraza gives it, and nothing of it is stored (D225): no header line, no charset, no field, no file name, no size.
+/// Coraza gives it, and nothing of it is stored (D225): no header line, no charset, no field, no file name. Its size
+/// counts in `FILES_COMBINED_SIZE` (D231).
 fn read_part(
     parsed: &mut Parsed,
     fields: &mut Fields,
@@ -470,6 +472,12 @@ fn read_part(
         }
         Ending::Failed(message) => return Err(message),
     };
+    // The size of a file part past the limit counts too, as in Coraza (`multipart.go:278-289`, D231).
+    let content = part.body.bytes;
+    tally.size = tally
+        .size
+        .saturating_add(u64::try_from(content.len()).unwrap_or(u64::MAX));
+    parsed.combined_size = Some(tally.size);
     if fate == Fate::Skipped {
         // Go reads the part as a field too: Coraza counts it against `SecArgumentsLimit` (`multipart.go:290-294`), and
         // `ARGUMENTS_LIMIT_REACHED` is its flag.
@@ -478,11 +486,6 @@ fn read_part(
         }
         return Ok(last);
     }
-    let content = part.body.bytes;
-    tally.size = tally
-        .size
-        .saturating_add(u64::try_from(content.len()).unwrap_or(u64::MAX));
-    parsed.combined_size = Some(tally.size);
     if !is_file {
         fields.add(parsed, name, content, quoted_printable);
         return Ok(last);
