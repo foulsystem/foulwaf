@@ -351,12 +351,12 @@ fn a_match_without_a_key_is_named_by_its_variable() {
         key: None,
         value: b"TRACE".to_vec(),
     };
-    assert_eq!(variable_name(&found), b"REQUEST_METHOD");
+    assert_eq!(variable_name(&found).0, b"REQUEST_METHOD".as_slice());
     let empty = MatchedValue {
         key: Some(Vec::new().into()),
         ..found
     };
-    assert_eq!(variable_name(&empty), b"REQUEST_METHOD:");
+    assert_eq!(variable_name(&empty).0, b"REQUEST_METHOD:".as_slice());
 }
 
 /// D151, D236: redaction decides on the key of each match, so each match at a hidden argument's name has its value
@@ -540,6 +540,42 @@ fn msg_data_and_matches_are_cut_where_the_record_writes_them() {
     assert_eq!(text(&second["msg"]), long("", "a", 280));
     assert_eq!(text(&second["matches"][0]["value"]), long("y", "é", 1023));
     assert_eq!(text(&second["matches"][1]["value"]), long("", "c", 1024));
+}
+
+/// D237: the name of a match is cut where `msg` is, `VARIABLE:` included, and what redaction hides is decided on the
+/// whole key: a listed part past the cut still hides the value.
+#[test]
+fn the_name_of_a_match_is_cut_and_its_whole_key_decides_what_is_hidden() {
+    let found = |key: Vec<u8>| MatchedValue {
+        variable: "ARGS",
+        key: Some(key.into()),
+        value: b"hunter2".to_vec(),
+    };
+    let recorded = |key: Vec<u8>| {
+        let evaluation = verdict(RuleEngine::On, vec![rule(1, vec![found(key)])]);
+        let json = json_at(Some(AuditLevel::Verbose), &request(), &evaluation).unwrap();
+        json["verdict"]["rules"][0]["matches"][0].clone()
+    };
+    // `ARGS:` takes 5 of the 280 bytes.
+    let fits = "a".repeat(275);
+    assert_eq!(
+        recorded(fits.clone().into_bytes())["variable"],
+        format!("ARGS:{fits}")
+    );
+    let long = recorded(format!("{fits}b").into_bytes());
+    assert_eq!(long["variable"], format!("ARGS:{fits}"));
+    assert_eq!(long["value"], "hunter2");
+    // 137 characters of two bytes end at 279: the 138th would end at 281.
+    assert_eq!(
+        recorded("é".repeat(60_000).into_bytes())["variable"],
+        format!("ARGS:{}", "é".repeat(137))
+    );
+    // Bytes that are not UTF-8 are cut at the limit: 280 bytes are 376 characters of base64.
+    let raw = recorded(vec![0xff; 60_000]);
+    assert_eq!(raw["variable"]["base64"].as_str().unwrap().len(), 376);
+    let hidden = recorded(format!("{}password", "a".repeat(60_000)).into_bytes());
+    assert_eq!(hidden["variable"], format!("ARGS:{fits}"));
+    assert_eq!(hidden["value"], "[redacted]");
 }
 
 /// D219: only a character the limit splits is cut back; bytes that are not UTF-8 are cut at the limit, as they are.

@@ -138,7 +138,7 @@
     "match": {
       "type": "object",
       "properties": {
-        "variable": { "description": "VARIABLE or VARIABLE:key.", "$ref": "#/$defs/bytes" },
+        "variable": { "description": "VARIABLE or VARIABLE:key; at most 280 bytes (D237).", "$ref": "#/$defs/bytes" },
         "value": { "description": "After the rule's transformations, redacted as audit_redact_args says (D219); at most 1,024 bytes.", "$ref": "#/$defs/bytes" }
       },
       "required": ["variable", "value"],

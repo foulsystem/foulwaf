@@ -18,8 +18,9 @@ use crate::request::{Evaluation, Failure, Request, Summary};
 const VERSION: u8 = 1;
 
 /// Where a rule's `msg` and `data` are cut, as Coraza cuts them in its log lines (`maxSizeLogMessage`, v3.9.0:
-/// `internal/corazarules/rule_match.go:192`), and where a value of `matches` is (D219).
+/// `internal/corazarules/rule_match.go:192`), and where the name (D237) and the value (D219) of a match are.
 const MSG_LIMIT: usize = 280;
+const NAME_LIMIT: usize = 280;
 const MATCH_LIMIT: usize = 1024;
 
 /// The room a line starts with: a line of a simple request fits, a longer one grows the buffer once or twice, where
@@ -278,7 +279,7 @@ impl<'a> RulePart<'a> {
                 rule.matches
                     .iter()
                     .map(|found| MatchPart {
-                        variable: VariableName(found),
+                        variable: variable_name(found),
                         value: Bytes::bounded(redaction.match_value(found, hidden), MATCH_LIMIT),
                     })
                     .collect()
@@ -289,28 +290,19 @@ impl<'a> RulePart<'a> {
 
 #[derive(Serialize)]
 struct MatchPart<'a> {
-    variable: VariableName<'a>,
+    variable: Bytes<'a>,
     value: Bytes<'a>,
 }
 
-/// The name of a match as [`variable_name`] gives it, joined as it is written: the record holds one at a time, where
-/// one per match would hold the key of each, which may be as long as the body (D236).
-struct VariableName<'a>(&'a MatchedValue);
-
-impl Serialize for VariableName<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Bytes(Cow::Owned(variable_name(self.0))).serialize(serializer)
-    }
-}
-
-/// `ARGS:foo`, or `REQUEST_METHOD` for a variable with no key (D79).
-fn variable_name(found: &MatchedValue) -> Vec<u8> {
-    let mut name = found.variable.as_bytes().to_vec();
-    if let Some(key) = &found.key {
-        name.push(b':');
-        name.extend_from_slice(key);
-    }
-    name
+/// `ARGS:foo`, or `REQUEST_METHOD` for a variable with no key (D79), cut at `NAME_LIMIT` (D237).
+fn variable_name(found: &MatchedValue) -> Bytes<'_> {
+    let variable = found.variable.as_bytes();
+    let Some(key) = &found.key else {
+        return Bytes(Cow::Borrowed(variable));
+    };
+    // A key may be as long as the body and is written once per match: only what the cut can keep is copied.
+    let key = key.get(..NAME_LIMIT).unwrap_or(key);
+    Bytes::bounded(Cow::Owned([variable, b":", key].concat()), NAME_LIMIT)
 }
 
 /// A byte string as D88 writes it: a JSON string when it is UTF-8, else `{"base64": "…"}`, so no byte is lost.
