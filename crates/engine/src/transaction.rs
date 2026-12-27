@@ -110,8 +110,9 @@ pub struct MatchedValue {
     /// The variable, as SecLang names it: `ARGS`, `REQUEST_HEADERS`.
     pub variable: &'static str,
     /// The key the value was at, as the request spelled it, even empty; `None` for a value with none (a scalar, a
-    /// count).
-    pub key: Option<Vec<u8>>,
+    /// count). The matches at the form name of a multipart part, of every rule that logged them, keep one buffer
+    /// between them (D236).
+    pub key: Option<Arc<[u8]>>,
     /// The value the operator saw: after the rule's transformations.
     pub value: Vec<u8>,
 }

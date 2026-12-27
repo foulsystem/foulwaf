@@ -2237,6 +2237,67 @@ SecRule MULTIPART_PART_HEADERS "@rx ^X" "id:3,phase:2,pass,nolog,chain"
     );
 }
 
+/// A logged rule keeps the key of each match in the verdict, and the matches at the form name of a part keep one copy
+/// of it, those of every rule that logs them and of every variable that shows it: a copy per matched line takes memory
+/// in proportion to the lines times the name (D236). Two parts have two copies, and the keys are the names they hold.
+#[test]
+fn the_matches_of_logged_rules_at_a_part_s_name_share_one_copy_of_it() {
+    let program = program(
+        r#"
+SecRuleEngine On
+SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:Content-Type "@beginsWith multipart/" "id:1,phase:1,pass,nolog,ctl:requestBodyProcessor=MULTIPART"
+SecRule MULTIPART_PART_HEADERS "@rx ^X" "id:2,phase:2,pass,log"
+SecRule MULTIPART_PART_HEADERS "@rx ^X-[AB]" "id:3,phase:2,pass,log"
+SecRule ARGS "@streq v" "id:4,phase:2,pass,log"
+"#,
+    );
+    let mut transaction = transaction(&program);
+    transaction.request_line(b"POST", b"/", b"HTTP/1.1");
+    transaction.request_header(b"Host", b"example.test");
+    transaction.request_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let _ = transaction.process_request_headers().expect("phase 1"); // in the Verdict
+    transaction
+        .request_body_chunk(
+            b"--B\r\nContent-Disposition: form-data; name=\"Aa\"\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\n\r\nv\r\n\
+              --B\r\nContent-Disposition: form-data; name=\"Bb\"\r\nX-A: 1\r\n\r\nv\r\n--B--\r\n",
+        )
+        .expect("under the limit");
+    let _ = transaction.process_request_body().expect("phase 2"); // in the Verdict
+    let verdict = transaction.process_logging().expect("phase 5");
+    assert_eq!(ids(&verdict), [2, 3, 4]);
+    // For each key, the addresses of the buffers that hold it.
+    let mut copies =
+        std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<*const u8>>::new();
+    let mut keyed = 0;
+    for found in verdict.matched_rules.iter().flat_map(|rule| &rule.matches) {
+        let key = found.key.as_deref().expect("every match has a key");
+        copies.entry(key).or_default().insert(key.as_ptr());
+        keyed += 1;
+    }
+    // Rule 2 matched four lines, rule 3 three, rule 4 the two values.
+    assert_eq!(keyed, 4 + 3 + 2);
+    let names: Vec<&[u8]> = copies.keys().copied().collect();
+    assert_eq!(names, [b"Aa".as_slice(), b"Bb"]);
+    for (name, addresses) in &copies {
+        assert_eq!(
+            addresses.len(),
+            1,
+            "{} is held by {} buffers",
+            String::from_utf8_lossy(name),
+            addresses.len()
+        );
+    }
+}
+
+/// The verdict can leave the thread that evaluated, as it could when its keys were copies: the shared key is an `Arc`,
+/// not the `Rc` of the transaction's collections (D236).
+#[test]
+fn a_verdict_is_send_and_sync() {
+    fn check<T: Send + Sync>() {}
+    check::<Verdict>();
+}
+
 /// A rule that expands `%{MATCHED_VAR_NAME}` for each match reads the name of each: one copy of it, as above.
 #[test]
 fn a_macro_on_the_matched_var_name_builds_the_shared_name_once() {
