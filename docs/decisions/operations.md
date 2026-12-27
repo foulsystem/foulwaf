@@ -169,7 +169,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
 
 
-## D81: Lists of addresses, from several sources (amends D41)
+## D81: Lists of addresses, from several sources (amends D41; amended by D232)
 
 - **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
   - **Sources:** a list is the union of its sources:
