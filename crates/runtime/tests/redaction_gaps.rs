@@ -5,6 +5,11 @@
 //! Two shapes stay out, as D151 records: a value a rule read through another variable, which is hidden only as a
 //! `name=value` pair (rule 942134 copies it to `TX`), and the values of an XML body, which has no argument names.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 #[expect(dead_code, reason = "the tests use part of what they share")]
 mod common;
 

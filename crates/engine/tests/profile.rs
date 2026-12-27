@@ -1,6 +1,11 @@
 //! The rule profile through the public API (D190): what a profiled transaction counts and charges, and that an
 //! unprofiled one leaves a profile as it was.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};

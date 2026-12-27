@@ -1,6 +1,11 @@
 //! What the integration tests share: a config over the embedded CRS, requests, and a sink that keeps what the audit
 //! writer wrote.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 

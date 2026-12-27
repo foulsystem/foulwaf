@@ -4,6 +4,11 @@
 //! cookie, a header value, or a body that is no form. The suite's runner builds the request of every stage
 //! (`foulwaf_conformance::request`); this module reads the values out of them, decoded.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::collections::BTreeSet;
 use std::path::Path;
 

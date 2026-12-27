@@ -1,5 +1,10 @@
 //! The runner's request building against go-ftw's behaviour (`go-ftw v2.8.0`), with the corpus's own cases.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 mod common;
 
 use foulwaf_conformance::request::{BuildError, RawRequest, build};

@@ -13,6 +13,11 @@
 //! The oracle is built from `oracle/` (`just oracle`) or taken from `FOULWAF_ORACLE_BIN`. Without it the tests skip
 //! locally and fail when `CI` is set (`foulwaf_oracle_client`).
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::collections::BTreeSet;
 use std::path::Path;
 

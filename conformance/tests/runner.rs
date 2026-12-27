@@ -1,5 +1,10 @@
 //! Selection, the run against the engine, the skip list and the baseline.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 mod common;
 
 use foulwaf_conformance::baseline::Baseline;

@@ -1,6 +1,11 @@
 //! The request body through the public API (D59): limits, processor selection by header and by `ctl`, and what rules
 //! see. Expectations cite Coraza (`coraza v3.9.0:path:line`) or D59.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::net::{IpAddr, Ipv4Addr};
 
 use foulwaf_engine::{

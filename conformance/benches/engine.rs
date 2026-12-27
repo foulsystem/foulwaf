@@ -11,6 +11,10 @@
 //! one evaluation of the same request first, which checks what it matches and leaves the engine as a running agent's
 //! is (regex caches filled). The setup leaks what the measured function borrows, so that no drop is measured either.
 #![expect(missing_docs, reason = "gungraun's macros generate undocumented items")]
+#![expect(
+    clippy::expect_used,
+    reason = "a benchmark whose setup fails has nothing to measure"
+)]
 
 use std::collections::BTreeMap;
 use std::fs;

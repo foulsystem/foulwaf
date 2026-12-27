@@ -29,6 +29,7 @@ unsafe_code = "deny"
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 allow_attributes_without_reason = "deny"
+expect_used = "deny"
 panic = "deny"
 single_char_lifetime_names = "deny"
 unwrap_used = "deny"

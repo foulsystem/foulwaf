@@ -1,6 +1,11 @@
 //! The metric names and labels D32 promises, seen through a recorder this test installs globally (hence one test in
 //! this binary).
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};

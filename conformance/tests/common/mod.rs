@@ -1,5 +1,10 @@
 //! Shared by the integration tests: the suite, loaded once.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

@@ -18,6 +18,11 @@
 //! The oracle is built from `oracle/` (`just oracle`; the C library needs a C compiler) or taken from
 //! `FOULWAF_ORACLE_BIN`. Without it the test skips locally and fails when `CI` is set.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 #[path = "common/xss.rs"]
 mod xss;
 

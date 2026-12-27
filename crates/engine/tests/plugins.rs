@@ -7,6 +7,11 @@
 //! `REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example:58-73` says where each kind of exclusion goes: `ctl` in a
 //! file before the rules, `SecRuleRemove*` and `SecRuleUpdate*` in one after them.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};

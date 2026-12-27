@@ -4,6 +4,11 @@
 //! (<https://json-schema.org/draft/2020-12/json-schema-validation>), and refuses a schema that uses any other: a
 //! keyword it would skip cannot pass a line it should fail.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a test helper fails its test by panicking"
+)]
+
 use std::net::IpAddr;
 
 use regex::Regex;
