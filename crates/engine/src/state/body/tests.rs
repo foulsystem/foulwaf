@@ -467,13 +467,7 @@ fn buffers_of_a_part(name: &str, least: usize) -> (usize, usize) {
         })
         .collect();
     assert_eq!(read.len(), made.saturating_mul(2));
-    let joined = distinct(read.into_iter());
-    assert!(
-        joined.len() < made,
-        "{} names for {made} matches",
-        joined.len()
-    );
-    (stored.len(), joined.len())
+    (stored.len(), distinct(read.into_iter()).len())
 }
 
 /// D233: every entry a part fills, in `ARGS_POST`, `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS` and
@@ -484,9 +478,8 @@ fn buffers_of_a_part(name: &str, least: usize) -> (usize, usize) {
 /// 27 copies for the first shape.
 ///
 /// The names of the matches are not among those: a rule that reads the name of a match makes `VARIABLE:name` and its
-/// lowercase form, once for the variable and the key however many matches the variable has there (D143). The part's
-/// entries are under its name for six variables (`ARGS`, `ARGS_NAMES`, `FILES`, `FILES_NAMES`,
-/// `MULTIPART_PART_HEADERS`, `MULTIPART_FILENAME_CHARSET`) and under its PHP name for the first four.
+/// lowercase form, once for the variable and the key (D233). The test records one match for each variable and key, so
+/// that the evaluator's tests (`eval::tests`) are the ones to show that many matches of one variable share it.
 #[test]
 fn the_entries_of_a_part_share_one_copy_of_its_name() {
     let long = "A".repeat(200);

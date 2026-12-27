@@ -2217,6 +2217,12 @@ SecRule MULTIPART_PART_HEADERS "@rx ^X" "id:3,phase:2,pass,nolog,chain"
             let mut args = Vec::new();
             collections.select(&target, &[], &mut args);
             let key = shared_key(&args[0]);
+            // In the order the rules asked: the `ARGS` rule matched and read the name of its match, which `joined`
+            // below would build on demand, so the list is read before it.
+            assert_eq!(
+                key.joined_variables(),
+                [Variable::Args, Variable::MultipartPartHeaders]
+            );
             assert_eq!(key.joined(Variable::Args).bytes(), b"ARGS:Aa");
             assert!(std::rc::Rc::ptr_eq(
                 key.joined(Variable::MultipartPartHeaders),

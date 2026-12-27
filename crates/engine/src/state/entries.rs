@@ -112,6 +112,18 @@ impl SharedName {
         &joined.name
     }
 
+    /// The variables that have asked for a `VARIABLE:name`, in the order they asked.
+    #[cfg(test)]
+    pub(crate) fn joined_variables(&self) -> Vec<Variable> {
+        let mut asked = Vec::new();
+        let mut next = self.joined.get();
+        while let Some(joined) = next {
+            asked.push(joined.variable);
+            next = joined.next.get().map(|next| &**next);
+        }
+        asked
+    }
+
     /// The PHP name of the key ([`php_name`](super::target::php_name)), built on the first call and shared after it;
     /// `None` for a name PHP keeps or drops.
     fn alias(&self) -> Option<&Rc<SharedName>> {
@@ -656,6 +668,14 @@ mod tests {
             assert!(Rc::ptr_eq(name.joined(*variable), joined), "{expected:?}");
         }
         assert_eq!(name.joined(Variable::Args).folded(), b"args:aa");
+        assert_eq!(
+            name.joined_variables(),
+            [
+                Variable::Args,
+                Variable::Files,
+                Variable::MultipartPartHeaders
+            ]
+        );
     }
 
     /// What a name has built does not make it another name.
