@@ -1,0 +1,9 @@
+bind: 127.0.0.1:9000
+default_application: main
+lists:
+  - name: l
+    sources: [{file: a}]
+    min_prefix: {ipv4: 33}
+applications:
+  - name: main
+    directives: "SecRuleEngine On"

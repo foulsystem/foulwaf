@@ -1,0 +1,9 @@
+bind: 127.0.0.1:9000
+default_application: main
+lists:
+  - name: office
+    sources: [{file: office.txt}]
+deny: {country: [XX]}
+applications:
+  - name: main
+    directives: "SecRuleEngine On"

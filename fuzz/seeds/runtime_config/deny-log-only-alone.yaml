@@ -1,0 +1,9 @@
+bind: 127.0.0.1:9000
+default_application: main
+lists:
+  - name: office
+    sources: [{file: office.txt}]
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+    deny: {log_only: true}

@@ -1,0 +1,24 @@
+bind: 127.0.0.1:9000
+default_application: main
+lists:
+  - name: office
+    sources: [{file: office.txt}]
+  - name: spamhaus-drop
+    sources:
+      - {file: /var/lib/lists/drop.txt, format: text}
+      - {file: /var/lib/lists/drop_v6.json, format: jsonl, field: cidr}
+    min_prefix: {ipv4: 7, ipv6: 29}
+allow: {lists: office}
+deny: {lists: [spamhaus-drop]}
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+    deny: {lists: [spamhaus-drop, office], log_only: true}
+  - name: api
+    directives: "SecRuleEngine On"
+    allow: {}
+    deny: {}
+routes:
+  - name: office
+    application: api
+    match: {client_list: [office, spamhaus-drop]}
