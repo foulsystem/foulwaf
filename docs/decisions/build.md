@@ -67,7 +67,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** agents converge fast against a machine-checkable target and drift without one. Both prior-art engines were AI-assisted: parapet reached about 94% in days and stalled; zentinel needed about 11 months and 17k lines for 97.7%. Review, not typing, is the bottleneck (`docs/roadmap.md`).
 - **Revisit when:** the long tail is done.
 
-## D39: Rust conventions (amends D12; amended by D72, D104)
+## D39: Rust conventions (amends D12; amended by D72, D104, D241)
 
 - **Decision:** following the rs-coding skill (`spnngl/agent-skills:skills/rust/rs-coding`):
   - **Toolchain:** edition 2024 and the `rust-toolchain.toml` pin of D24; a virtual workspace root with `resolver = "3"`.
@@ -422,3 +422,16 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** speculaire had the same job and fok needed a third. D94 calls the shared workflows at `@main` so that a change reaches every repository at once, and the search under `pipefail` is one such change. The called job starts with harden-runner, blocking all but `api.github.com`, as D94 asks of every job.
 - **Cost:** a change to the shared workflow changes this repository's alerts with no commit here.
 - **Revisit when:** foulwaf needs an alert the shared workflow's `push` input cannot say, such as a workflow followed on its pull requests.
+
+## D241: Named lifetimes, no `expect`, and `just lint` for agents (amends D39)
+
+- **Decision:**
+  - The workspace also denies `clippy::single_char_lifetime_names` and `clippy::expect_used`. A lifetime is named by a word for what is borrowed (`'program`, `'request`, `'config`), the same word for the same thing across modules; serde's `'de` stays. A file of test helpers or a benchmark that uses `expect` says so with one `#![expect]` at its top; `clippy.toml` already allows it in test functions.
+  - `just lint` runs the clippy of `just clippy` and prints one line per distinct diagnostic, `file:line:col lint message`. `just clippy` and CI are unchanged.
+  - `pattern_type_mismatch` and `default_numeric_fallback` stay off.
+- **Because:**
+  - `Transaction<'program, 'request>` says at each use what is borrowed, where `<'p, 'a>` sends the reader to the declaration. `expect` panics as `unwrap` does, which D39 denies.
+  - A probe of the two lints left out found 356 and 260 hits. The first asks for `&` and `ref` in patterns where match ergonomics already give the type, the second for a suffix on literals whose type is the default `i32` or `f64`: both make the code longer and stop no panic.
+  - Agents pay for each byte of output they read. Over the probe's 2,318 diagnostics, cargo's JSON took 1,956 bytes each, the rendered text 433 and one line 111.
+- **Cost:** longer signatures. The recipe leaves out clippy's help and suggested fix, which `just clippy` shows, and needs `jq`. `fuzz/Cargo.toml`, a workspace of its own, copies the lint table, so a lint is added in both files.
+- **Revisit when:** cargo or clippy prints one line per diagnostic with the lint's name (`--message-format=short` leaves the name out).
