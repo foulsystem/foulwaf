@@ -375,6 +375,68 @@ fn the_header_lines_of_a_part_share_its_name() {
     }
 }
 
+/// The buffers of at least `least` bytes that the five collections of a multipart body hold for a file part named
+/// `name`, whose file name has two readings and a charset and whose content Go reads as a field too, raw and decoded:
+/// the shape D225 measured at 27 copies of the name. A buffer is a key, its lowercase form or a value, entries and
+/// PHP aliases alike, and one that several entries point at counts once.
+fn buffers_of_a_part(name: &str, least: usize) -> usize {
+    let snap = Snapshot::new();
+    let mut c = collections(&snap, on());
+    c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
+    let body = format!(
+        "--B\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"\\ab\"; filename*=utf-8''\r\n\
+         Content-Transfer-Encoding: quoted-printable\r\n\r\n=41\r\n--B--\r\n"
+    );
+    c.write_body(body.as_bytes(), Partial::AsWritten)
+        .expect("under the limit");
+    c.process_body(&mut Deadline::new(None));
+    let lists = [
+        &c.args_post,
+        &c.files,
+        &c.files_names,
+        &c.part_headers,
+        &c.filename_charsets,
+    ];
+    // The content as sent and decoded, the two readings of the file name, the form name, each under the name and
+    // under its PHP name when it has one; the two header lines and the charset.
+    let entries: Vec<_> = lists.iter().flat_map(|list| list.iter_with(true)).collect();
+    let aliased = entries.iter().any(|entry| &*entry.name != name.as_bytes());
+    assert_eq!(entries.len(), if aliased { 13 } else { 8 });
+    let mut buffers: Vec<(*const u8, usize)> = entries
+        .iter()
+        .flat_map(|entry| [&*entry.name, entry.folded(), &*entry.value])
+        .filter(|buffer| buffer.len() >= least)
+        .map(|buffer| (buffer.as_ptr(), buffer.len()))
+        .collect();
+    buffers.sort_unstable();
+    buffers.dedup();
+    buffers.len()
+}
+
+/// D233: every entry a part fills, in `ARGS_POST`, `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS` and
+/// `MULTIPART_FILENAME_CHARSET`, points at one copy of its form name, of the name's lowercase form, of its PHP name
+/// and of that one's lowercase form, as Coraza's entries share one Go string
+/// (`coraza v3.9.0:internal/collections/map.go:235-246`). What is left besides those is the value of `FILES_NAMES`,
+/// which is the name, the copy of that value its PHP alias holds, and the `Content-Disposition` line. D225 counted
+/// 27 copies for the first shape.
+#[test]
+fn the_entries_of_a_part_share_one_copy_of_its_name() {
+    let long = "A".repeat(200);
+    let lower = long.to_lowercase();
+    for (name, copies) in [
+        // Upper case, renamed by PHP: the four forms.
+        (format!("A.{long}"), 7),
+        // Lower case, renamed by PHP: the name and its PHP name.
+        (format!("a.{lower}"), 5),
+        // Upper case, kept by PHP: the name and its lowercase form, and no alias to copy the value.
+        (long.clone(), 4),
+        // Lower case, kept by PHP: the name alone.
+        (lower.clone(), 3),
+    ] {
+        assert_eq!(buffers_of_a_part(&name, name.len()), copies, "{name}");
+    }
+}
+
 /// A body that fails sets `REQBODY_ERROR` with the processor's name and keeps what was read
 /// (`transaction.go:2169-2196`).
 #[test]

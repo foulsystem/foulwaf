@@ -458,27 +458,28 @@ impl Collections<'_> {
         if deadline.step(lines) {
             return None;
         }
+        // The entries of a part point at the one copy of its form name, and their aliases at the one of its PHP name
+        // (D233), as Coraza's share one Go string (`coraza v3.9.0:internal/collections/map.go:235-246`).
+        //
         // `addField` files each field under its PHP name too (D124; `coraza v3.9.0:internal/bodyprocessors/
         // multipart.go:373-375`).
         for (name, value) in parsed.fields {
             self.args_post
-                .push_argument(&mut self.ids, Cow::Owned(name), Cow::Owned(value));
+                .push_shared_argument(&mut self.ids, &name, Cow::Owned(value));
         }
         // `FILES` and `FILES_NAMES` are filed by form name, and under its PHP name too (`addFileEntry`, `coraza
         // v3.9.0:internal/bodyprocessors/multipart.go:387-393`).
         for (name, filename) in parsed.files {
             self.files
-                .push_argument(&mut self.ids, Cow::Owned(name), Cow::Owned(filename));
+                .push_shared_argument(&mut self.ids, &name, Cow::Owned(filename));
         }
+        // The value of `FILES_NAMES` is the name, and a value is the entry's own (D57): a copy.
         for name in parsed.files_names {
-            self.files_names.push_argument(
-                &mut self.ids,
-                Cow::Owned(name.clone()),
-                Cow::Owned(name),
-            );
+            let value = Cow::Owned(name.bytes().to_vec());
+            self.files_names
+                .push_shared_argument(&mut self.ids, &name, value);
         }
         for (name, lines) in parsed.part_headers {
-            let name = super::entries::Name::shared(name);
             for line in lines {
                 self.part_headers
                     .push_shared(&mut self.ids, &name, Cow::Owned(line));
@@ -486,7 +487,7 @@ impl Collections<'_> {
         }
         for (name, charset) in parsed.filename_charsets {
             self.filename_charsets
-                .push(&mut self.ids, Cow::Owned(name), Cow::Owned(charset));
+                .push_shared(&mut self.ids, &name, Cow::Owned(charset));
         }
         if let Some(size) = parsed.combined_size {
             self.set_scalar(

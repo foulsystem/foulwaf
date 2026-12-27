@@ -41,7 +41,8 @@ pub(crate) struct Stored<'a> {
 /// ([`Match`](super::matched::Match), D120).
 ///
 /// A key that many entries repeat is [`Name::shared`]: they point at one copy of it and of its folded form, and so do
-/// the matches of them ([`Key::Shared`](super::matched::Key), D143).
+/// the matches of them ([`Key::Shared`](super::matched::Key), D143). The entries of a multipart part repeat its form
+/// name so, in every collection the part fills (D233).
 #[derive(Debug)]
 pub(crate) enum Name<'a> {
     Own {
@@ -60,6 +61,9 @@ pub(crate) struct SharedName {
     /// match at the key, as Coraza keeps one `matchedVarName` for the matches of a long key
     /// (`coraza v3.9.0:internal/corazawaf/transaction.go:645-652`, D143).
     joined: OnceCell<(Variable, Rc<SharedName>)>,
+    /// The name PHP files an argument sent under this one under, when it is another one (D124): one copy for every
+    /// alias of the entries at the key (D233).
+    alias: OnceCell<Option<Rc<SharedName>>>,
 }
 
 impl SharedName {
@@ -80,6 +84,14 @@ impl SharedName {
             (variable, Name::shared(joined))
         });
         (*first == variable).then_some(joined)
+    }
+
+    /// The PHP name of the key ([`php_name`](super::target::php_name)), built on the first call and shared after it;
+    /// `None` for a name PHP keeps or drops.
+    fn alias(&self) -> Option<&Rc<SharedName>> {
+        self.alias
+            .get_or_init(|| super::target::php_name(&self.name).map(Name::shared))
+            .as_ref()
     }
 }
 
@@ -104,6 +116,7 @@ impl<'a> Name<'a> {
             name: name.into_boxed_slice(),
             folded,
             joined: OnceCell::new(),
+            alias: OnceCell::new(),
         })
     }
 
@@ -266,14 +279,36 @@ impl<'a> Entries<'a> {
         name: Cow<'a, [u8]>,
         value: Cow<'a, [u8]>,
     ) {
+        let alias = super::target::php_name(&name).map(|alias| Name::own(Cow::Owned(alias)));
+        self.file(ids, Name::own(name), alias, value);
+    }
+
+    /// [`Self::push_argument`] under a name other entries share: the aliases share its PHP name too, so the entries
+    /// of a part cost no copy of either (D233). The value is still copied for the alias.
+    pub(super) fn push_shared_argument(
+        &mut self,
+        ids: &mut Ids,
+        name: &Rc<SharedName>,
+        value: Cow<'a, [u8]>,
+    ) {
+        let alias = name.alias().map(|alias| Name::Shared(Rc::clone(alias)));
+        self.file(ids, Name::Shared(Rc::clone(name)), alias, value);
+    }
+
+    /// Appends an argument, and before it its alias when it has one, which is the same value with the same identity.
+    fn file(
+        &mut self,
+        ids: &mut Ids,
+        name: Name<'a>,
+        alias: Option<Name<'a>>,
+        value: Cow<'a, [u8]>,
+    ) {
         let value_id = ids.next();
-        if let Some(alias) = super::target::php_name(&name) {
-            let alias = Name::own(Cow::Owned(alias));
+        if let Some(alias) = alias {
             self.aliases
                 .push(Entry::new(alias, value.clone(), value_id, ids));
         }
-        self.entries
-            .push(Entry::new(Name::own(name), value, value_id, ids));
+        self.entries.push(Entry::new(name, value, value_id, ids));
     }
 
     /// The entries, without the aliases.
