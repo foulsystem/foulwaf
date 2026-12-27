@@ -107,6 +107,23 @@ pub(crate) fn check(lists: &[List]) -> Result<(), Error> {
     }
 }
 
+/// The places among `lists` of the lists `names` names, in the order of `names`; the first name of no list otherwise.
+pub(crate) fn find(names: &[String], lists: &[List]) -> Result<Vec<usize>, UnknownList> {
+    names
+        .iter()
+        .map(|name| {
+            lists
+                .iter()
+                .position(|list| list.name == *name)
+                .ok_or_else(|| UnknownList(name.clone()))
+        })
+        .collect()
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("list {0:?} is not among `lists`")]
+pub(crate) struct UnknownList(String);
+
 impl List {
     /// Reads and merges the sources. `dir` is the directory of the config file, and `read` supplies the files, so that
     /// a fuzz target reads no disk. An entry that is no address or range, or that `min_prefix` finds too broad, is left
@@ -264,6 +281,18 @@ impl AddressSet {
             IpAddr::V6(address) => self.v6.contains(u128::from(address)),
         }
     }
+}
+
+/// The first of the `chosen` places of `lists`, in their order, whose list holds `address`.
+pub(crate) fn first_holding<'lists>(
+    chosen: &[usize],
+    lists: &'lists [AddressSet],
+    address: IpAddr,
+) -> Option<&'lists AddressSet> {
+    chosen
+        .iter()
+        .filter_map(|&place| lists.get(place))
+        .find(|list| list.contains(address))
 }
 
 /// Ranges of numbers, ends included: sorted and disjoint.

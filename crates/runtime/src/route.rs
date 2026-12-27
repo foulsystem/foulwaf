@@ -16,6 +16,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::address::Cidr;
 use crate::config::{Application, present};
+use crate::list::{self, AddressSet, List, UnknownList};
 use crate::request::Request;
 
 #[cfg(test)]
@@ -27,6 +28,9 @@ mod tests;
 pub(crate) struct Written {
     name: String,
     application: String,
+    /// `client_list`, whose names are not yet looked up either.
+    client_list: Vec<String>,
+    /// The other conditions.
     conditions: Conditions,
 }
 
@@ -60,6 +64,8 @@ enum Fault {
     Duplicate,
     #[error("application {0:?} is not among `applications`")]
     UnknownApplication(String),
+    #[error(transparent)]
+    UnknownList(#[from] UnknownList),
     #[error(
         "an empty `match` holds for every request, so no route can follow it: only the last may have one"
     )]
@@ -106,6 +112,8 @@ struct Conditions {
     client: Vec<Cidr>,
     server: Vec<Cidr>,
     server_port: Vec<NonZeroU16>,
+    /// The places of the lists in `Config::lists`, which a load keeps in the order of the config.
+    client_list: Vec<usize>,
 }
 
 impl Conditions {
@@ -113,7 +121,7 @@ impl Conditions {
         *self == Self::default()
     }
 
-    fn holds(&self, request: &Request) -> bool {
+    fn holds(&self, request: &Request, lists: &[AddressSet]) -> bool {
         any_of(&self.method, |method| **method == *request.method)
             && any_of(&self.proto, |proto| **proto == *request.proto)
             && any_of(&self.server_port, |port| {
@@ -123,6 +131,9 @@ impl Conditions {
                 range.contains(request.connection.client_addr)
             })
             && any_of(&self.server, |range| range.contains(request.server.ip()))
+            && (self.client_list.is_empty()
+                || list::first_holding(&self.client_list, lists, request.connection.client_addr)
+                    .is_some())
             && self.target_holds(&request.uri)
             && any_of(&self.header, |header| header.holds(&request.headers))
             && self.host_holds(&request.headers)
@@ -153,17 +164,18 @@ fn any_of<T>(items: &[T], holds: impl FnMut(&T) -> bool) -> bool {
 }
 
 impl Route {
-    /// Whether every condition of the `match` holds for `request`.
-    pub(crate) fn matches(&self, request: &Request) -> bool {
-        self.conditions.holds(request)
+    /// Whether every condition of the `match` holds for `request`; `lists` are those of the route's config.
+    pub(crate) fn matches(&self, request: &Request, lists: &[AddressSet]) -> bool {
+        self.conditions.holds(request, lists)
     }
 }
 
-/// The routes of a config, in order, with what several of them must satisfy together: names, applications and
+/// The routes of a config, in order, with what several of them must satisfy together: names, applications, lists and
 /// order. Run once, at load.
 pub(crate) fn resolve(
     written: Vec<Written>,
     applications: &[Application],
+    lists: &[List],
 ) -> Result<Vec<Route>, Error> {
     let count = written.len();
     let mut names = HashSet::new();
@@ -182,13 +194,18 @@ pub(crate) fn resolve(
         else {
             return Err(fail(Fault::UnknownApplication(route.application.clone())));
         };
-        if route.conditions.is_empty() && position + 1 < count {
+        let conditions = Conditions {
+            client_list: list::find(&route.client_list, lists)
+                .map_err(|unknown| fail(unknown.into()))?,
+            ..route.conditions
+        };
+        if conditions.is_empty() && position + 1 < count {
             return Err(fail(Fault::NotLast));
         }
         routes.push(Route {
             name: route.name,
             application,
-            conditions: route.conditions,
+            conditions,
         });
     }
     Ok(routes)
@@ -355,6 +372,8 @@ struct RawMatch {
     server: Option<Many<String>>,
     #[serde(default, deserialize_with = "present")]
     server_port: Option<Many<u64>>,
+    #[serde(default, deserialize_with = "present")]
+    client_list: Option<Many<String>>,
 }
 
 #[derive(Deserialize)]
@@ -445,10 +464,15 @@ impl TryFrom<RawRoute> for Written {
         let Some(conditions) = &raw.r#match else {
             return Err(fail(Fault::MissingMatch));
         };
+        let client_list = list("client_list", conditions.client_list.as_ref(), |name| {
+            Ok(name.clone())
+        })
+        .map_err(fail)?;
         let conditions = Conditions::try_from(conditions).map_err(fail)?;
         Ok(Self {
             name: raw.name,
             application,
+            client_list,
             conditions,
         })
     }
@@ -488,6 +512,8 @@ impl TryFrom<&RawMatch> for Conditions {
                     .and_then(NonZeroU16::new)
                     .ok_or(Fault::Port(port))
             })?,
+            // Looked up by `resolve`, which has the lists.
+            client_list: Vec::new(),
         })
     }
 }
