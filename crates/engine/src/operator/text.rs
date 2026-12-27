@@ -47,7 +47,7 @@ mod tests {
     /// expected).
     #[test]
     fn coraza_testdata() {
-        type Rows<'a> = &'a [(&'a str, &'a str, bool)];
+        type Rows<'table> = &'table [(&'table str, &'table str, bool)];
         let tables: [(TextOperator, Rows<'_>); 5] = [
             (
                 TextOperator::Streq,

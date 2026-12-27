@@ -25,7 +25,7 @@ pub(crate) fn positive_count(histogram: &Histogram) -> i64 {
 }
 
 /// The value of the label `name` of `metric`.
-pub(crate) fn label<'a>(metric: &'a Metric, name: &str) -> Option<&'a str> {
+pub(crate) fn label<'metric>(metric: &'metric Metric, name: &str) -> Option<&'metric str> {
     metric
         .label
         .iter()
@@ -47,7 +47,10 @@ pub(crate) fn decode(mut bytes: &[u8]) -> Vec<Family> {
 }
 
 /// The family named `name` in `families`.
-pub(crate) fn family<'a>(families: &'a [Family], name: &str) -> Option<&'a Family> {
+pub(crate) fn family<'families>(
+    families: &'families [Family],
+    name: &str,
+) -> Option<&'families Family> {
     families
         .iter()
         .find(|family| family.name.as_deref() == Some(name))

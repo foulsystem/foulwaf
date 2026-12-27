@@ -30,23 +30,23 @@ use crate::transform::{Transformation, ValueId, apply_chain, fold_key};
 ///
 /// # The borrow contract (D57, D120)
 ///
-/// A `Selected<'s, 'a>` borrows the collections it came from (`'s` is the lifetime of the `&self` of
-/// [`Collections::select`]), and the key and the value are views, never copies. While any is alive, nothing may write
-/// the collections: every writer (`set_capture`, `record_match`, `tx_*`) takes `&mut`.
+/// A `Selected<'collections, 'request>` borrows the collections it came from (`'collections` is the lifetime of the
+/// `&self` of [`Collections::select`]), and the key and the value are views, never copies. While any is alive, nothing
+/// may write the collections: every writer (`set_capture`, `record_match`, `tx_*`) takes `&mut`.
 ///
-/// So the evaluator runs the operator on each borrowed value, and **only on a match** keeps what the writes need
-/// (the matched value, the key, the capture groups); when the loop over the selection ends, the borrow ends, and it
-/// writes from what it kept. A value that borrows the request or the program (`'a`, [`Text::Lasting`]) outlives the
-/// collections, so a match keeps the borrow; any other is copied. That is Coraza's `GetField`, which hands back a
-/// copy (`coraza v3.9.0:internal/corazawaf/transaction.go:741-824`) where this one copies only what matched and
-/// the request does not hold, a rare event (D51). The `Env` that lends the collections to the operators
-/// (`MacroSource`) is a shared borrow of the same data, so it too is built per link and dropped before the writes.
+/// So the evaluator runs the operator on each borrowed value, and **only on a match** keeps what the writes need (the
+/// matched value, the key, the capture groups); when the loop over the selection ends, the borrow ends, and it writes
+/// from what it kept. A value that borrows the request or the program (`'request`, [`Text::Lasting`]) outlives the
+/// collections, so a match keeps the borrow; any other is copied. That is Coraza's `GetField`, which hands back a copy
+/// (`coraza v3.9.0:internal/corazawaf/transaction.go:741-824`) where this one copies only what matched and the request
+/// does not hold, a rare event (D51). The `Env` that lends the collections to the operators (`MacroSource`) is a shared
+/// borrow of the same data, so it too is built per link and dropped before the writes.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Selected<'s, 'a> {
+pub(crate) struct Selected<'collections, 'request> {
     /// The key the value was stored under, as the request spelled it; empty for a variable with one value and
     /// for `&`, where it is the selector's key.
-    pub(crate) key: Text<'s, 'a>,
-    pub(crate) value: Text<'s, 'a>,
+    pub(crate) key: Text<'collections, 'request>,
+    pub(crate) value: Text<'collections, 'request>,
     /// The identity the transform cache keys the value on (D51); `None` for a value computed for this selection (a
     /// count, `ARGS_COMBINED_SIZE`, a variable nothing filled), which has no stored value to name.
     pub(crate) id: Option<ValueId>,
@@ -54,20 +54,20 @@ pub(crate) struct Selected<'s, 'a> {
 
 /// Selected bytes, by how long they live (D120).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Text<'s, 'a> {
+pub(crate) enum Text<'collections, 'request> {
     /// Bytes that outlive the collections: the request's, the program's, the setup snapshot's. A match keeps them
     /// as a borrow.
-    Lasting(&'a [u8]),
+    Lasting(&'request [u8]),
     /// Bytes the collections own (a decoded argument, a `TX` value a rule wrote), or bytes made for this selection or
     /// by a transformation. A match copies those it does not own.
-    Transient(Cow<'s, [u8]>),
+    Transient(Cow<'collections, [u8]>),
     /// A key that many entries share (D143). A match keeps it as a pointer ([`Text::key`]), a value copies it.
-    Shared(&'s Rc<SharedName>),
+    Shared(&'collections Rc<SharedName>),
 }
 
-impl<'s, 'a> Text<'s, 'a> {
+impl<'collections, 'request> Text<'collections, 'request> {
     /// A value the collections store: lasting when it borrows, transient when they own it.
-    pub(crate) fn of(value: &'s Cow<'a, [u8]>) -> Self {
+    pub(crate) fn of(value: &'collections Cow<'request, [u8]>) -> Self {
         match value {
             Cow::Borrowed(bytes) => Self::Lasting(bytes),
             Cow::Owned(bytes) => Self::Transient(Cow::Borrowed(bytes)),
@@ -75,7 +75,7 @@ impl<'s, 'a> Text<'s, 'a> {
     }
 
     /// A value made for this selection: lasting when it borrows.
-    fn made(value: Cow<'a, [u8]>) -> Self {
+    fn made(value: Cow<'request, [u8]>) -> Self {
         match value {
             Cow::Borrowed(bytes) => Self::Lasting(bytes),
             Cow::Owned(bytes) => Self::Transient(Cow::Owned(bytes)),
@@ -91,7 +91,7 @@ impl<'s, 'a> Text<'s, 'a> {
     }
 
     /// The same bytes, borrowed from `self` when they are transient.
-    pub(crate) fn reborrow(&self) -> Text<'_, 'a> {
+    pub(crate) fn reborrow(&self) -> Text<'_, 'request> {
         match self {
             Self::Lasting(bytes) => Text::Lasting(bytes),
             Self::Transient(bytes) => Text::Transient(Cow::Borrowed(bytes)),
@@ -101,7 +101,7 @@ impl<'s, 'a> Text<'s, 'a> {
 
     /// What `chain` makes of the bytes. A result that borrows lasting bytes (the chain left them alone, or cut a
     /// prefix) lasts too.
-    pub(crate) fn through(&self, chain: &[Transformation]) -> Text<'_, 'a> {
+    pub(crate) fn through(&self, chain: &[Transformation]) -> Text<'_, 'request> {
         match self {
             Self::Lasting(bytes) => Text::made(apply_chain(chain, bytes)),
             Self::Transient(bytes) => Text::Transient(apply_chain(chain, bytes)),
@@ -111,7 +111,7 @@ impl<'s, 'a> Text<'s, 'a> {
 
     /// The bytes, for a write that outlives the selection: lasting ones borrowed, transient ones copied unless they
     /// are owned already.
-    pub(crate) fn kept(self) -> Cow<'a, [u8]> {
+    pub(crate) fn kept(self) -> Cow<'request, [u8]> {
         match self {
             Self::Lasting(bytes) => Cow::Borrowed(bytes),
             Self::Transient(bytes) => Cow::Owned(bytes.into_owned()),
@@ -120,7 +120,7 @@ impl<'s, 'a> Text<'s, 'a> {
     }
 
     /// The bytes as the key of a match: lasting ones borrowed, shared ones as a pointer, the rest copied.
-    pub(crate) fn key(&self) -> Key<'a> {
+    pub(crate) fn key(&self) -> Key<'request> {
         match self {
             Self::Lasting(bytes) => Key::Bytes(Cow::Borrowed(bytes)),
             Self::Transient(bytes) => Key::Bytes(Cow::Owned(bytes.to_vec())),
@@ -130,9 +130,9 @@ impl<'s, 'a> Text<'s, 'a> {
 }
 
 /// The selector and the exceptions of a target, with the regexes they refer to.
-struct Filter<'t> {
-    target: &'t Target,
-    regexes: &'t [Regex],
+struct Filter<'target> {
+    target: &'target Target,
+    regexes: &'target [Regex],
 }
 
 impl Filter<'_> {
@@ -259,11 +259,11 @@ const fn home(variable: Variable) -> Home {
     }
 }
 
-impl<'a> Collections<'a> {
+impl<'request> Collections<'request> {
     /// The entries of a keyed list, in collection order, each list followed by its aliases when `aliases` is set
     /// (D124): `ARGS` is `ARGS_GET`, its aliases, `ARGS_POST`, its aliases, as Coraza concatenates the two
     /// (`coraza v3.9.0:internal/collections/concat.go:102-127`).
-    fn entries(&self, source: Source, aliases: bool) -> impl Iterator<Item = &Entry<'a>> {
+    fn entries(&self, source: Source, aliases: bool) -> impl Iterator<Item = &Entry<'request>> {
         let (first, second) = match source {
             Source::Args => (&self.args_get, Some(&self.args_post)),
             Source::ArgsGet => (&self.args_get, None),
@@ -362,11 +362,11 @@ impl<'a> Collections<'a> {
     /// program's regex table.
     ///
     /// The values borrow `self`: see the contract on [`Selected`].
-    pub(crate) fn select<'s>(
-        &'s self,
-        target: &'s Target,
+    pub(crate) fn select<'collections>(
+        &'collections self,
+        target: &'collections Target,
         regexes: &[Regex],
-        out: &mut Vec<Selected<'s, 'a>>,
+        out: &mut Vec<Selected<'collections, 'request>>,
     ) {
         out.clear();
         let filter = Filter { target, regexes };
@@ -404,7 +404,10 @@ impl<'a> Collections<'a> {
                 },
             }),
             Home::Tx => {
-                let push = |(key, slot): (&'s Cow<'a, [u8]>, &'s Slot<'a>)| {
+                let push = |(key, slot): (
+                    &'collections Cow<'request, [u8]>,
+                    &'collections Slot<'request>,
+                )| {
                     if filter.keeps(|| &**key) {
                         out.push(Selected {
                             key: Text::of(key),
@@ -457,11 +460,11 @@ impl<'a> Collections<'a> {
 }
 
 /// The entries `filter` keeps: their values, or their keys for a `*_NAMES` variable (the key is the value).
-fn push_entries<'s, 'a: 's>(
-    entries: impl Iterator<Item = &'s Entry<'a>>,
+fn push_entries<'collections, 'request: 'collections>(
+    entries: impl Iterator<Item = &'collections Entry<'request>>,
     names: bool,
     filter: &Filter<'_>,
-    out: &mut Vec<Selected<'s, 'a>>,
+    out: &mut Vec<Selected<'collections, 'request>>,
 ) {
     for entry in entries.filter(|entry| filter.keeps(|| entry.folded())) {
         let (value, id) = if names {
@@ -478,10 +481,10 @@ fn push_entries<'s, 'a: 's>(
 }
 
 /// The matches `filter` keeps, their names folded only if it compares them (D120).
-fn push_matched<'s, 'a: 's>(
-    matched: impl Iterator<Item = &'s Match<'a>>,
+fn push_matched<'collections, 'request: 'collections>(
+    matched: impl Iterator<Item = &'collections Match<'request>>,
     filter: &Filter<'_>,
-    out: &mut Vec<Selected<'s, 'a>>,
+    out: &mut Vec<Selected<'collections, 'request>>,
 ) {
     for matched in matched.filter(|matched| filter.keeps(|| matched.folded())) {
         out.push(Selected {

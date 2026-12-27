@@ -86,7 +86,7 @@ pub fn decode_binary(input: &[u8]) -> Result<Headers, BinaryError> {
 }
 
 /// One `<str>`: a length, then that many bytes. Moves `input` past it.
-fn read_str<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], BinaryError> {
+fn read_str<'input>(input: &mut &'input [u8]) -> Result<&'input [u8], BinaryError> {
     let len = usize::try_from(read_varint(input)?).map_err(|_| BinaryError::Truncated)?;
     let (bytes, rest) = input.split_at_checked(len).ok_or(BinaryError::Truncated)?;
     *input = rest;

@@ -316,7 +316,7 @@ impl Counters {
 }
 
 /// A worker counted in `foulwaf_workers_busy`, until it drops.
-pub(crate) struct Busy<'a>(&'a AtomicUsize);
+pub(crate) struct Busy<'count>(&'count AtomicUsize);
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {

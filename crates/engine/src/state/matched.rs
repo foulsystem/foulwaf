@@ -16,8 +16,8 @@ use crate::transform::{ValueId, fold_key};
 /// The key a match was made at, as the request spelled it (D120): borrowed or copied bytes, or a key that many entries
 /// share, which a match points at (D143).
 #[derive(Debug)]
-pub(crate) enum Key<'a> {
-    Bytes(Cow<'a, [u8]>),
+pub(crate) enum Key<'request> {
+    Bytes(Cow<'request, [u8]>),
     Shared(Rc<SharedName>),
 }
 
@@ -39,8 +39,8 @@ impl Key<'_> {
     }
 }
 
-impl<'a> From<Cow<'a, [u8]>> for Key<'a> {
-    fn from(bytes: Cow<'a, [u8]>) -> Self {
+impl<'request> From<Cow<'request, [u8]>> for Key<'request> {
+    fn from(bytes: Cow<'request, [u8]>) -> Self {
         Self::Bytes(bytes)
     }
 }
@@ -73,19 +73,19 @@ impl Kept {
 /// every rule that matches, and a rule looks `MATCHED_VARS` up by key or by regex almost never (CRS reads every
 /// match, or `MATCHED_VAR`), so [`Match::folded`] lowercases the name when a lookup asks for it (D120).
 #[derive(Debug)]
-pub(crate) struct Match<'a> {
+pub(crate) struct Match<'request> {
     variable: Variable,
     /// As the request spelled it, even empty; `None` for a value with no key (a scalar, a count).
-    key: Option<Key<'a>>,
+    key: Option<Key<'request>>,
     /// `NAME` or `NAME:key`, once read; unused for a shared key, whose [`SharedName::joined`] serves every match.
     name: OnceCell<Vec<u8>>,
-    pub(crate) value: Cow<'a, [u8]>,
+    pub(crate) value: Cow<'request, [u8]>,
     pub(crate) value_id: ValueId,
     /// The identity of the name as a value, for `MATCHED_VAR_NAME`.
     pub(crate) name_id: ValueId,
 }
 
-impl<'a> Match<'a> {
+impl<'request> Match<'request> {
     /// The name the match shares with the other matches of its variable at the key, if the key is shared
     /// (`transaction.go:645-652`, D143).
     fn joined(&self) -> Option<&Rc<SharedName>> {
@@ -111,7 +111,7 @@ impl<'a> Match<'a> {
 
     /// The name as the key of a selection: a pointer when the matches at the key share it, so that a link on
     /// `MATCHED_VARS` that matches each of them keeps no copy of it either (D143).
-    pub(crate) fn name_text(&self) -> Text<'_, 'a> {
+    pub(crate) fn name_text(&self) -> Text<'_, 'request> {
         match self.joined() {
             Some(joined) => Text::Shared(joined),
             None => Text::Transient(Cow::Borrowed(self.name())),
@@ -151,19 +151,19 @@ impl<'a> Match<'a> {
 /// list is grouped by [`MatchedVars::grouped`] where order is observable, when a link selects it; the first match
 /// and the first match of a name, which the macros read, are the same grouped or not.
 #[derive(Debug, Default)]
-pub(crate) struct MatchedVars<'a> {
-    matches: Vec<Match<'a>>,
+pub(crate) struct MatchedVars<'request> {
+    matches: Vec<Match<'request>>,
     /// The last match of an earlier rule: `MATCHED_VAR` and `MATCHED_VAR_NAME` outlive the reset of `MATCHED_VARS`.
-    previous: Option<Match<'a>>,
+    previous: Option<Match<'request>>,
 }
 
-impl<'a> MatchedVars<'a> {
+impl<'request> MatchedVars<'request> {
     pub(super) fn push(
         &mut self,
         ids: &mut Ids,
         variable: Variable,
-        key: Option<Key<'a>>,
-        value: Cow<'a, [u8]>,
+        key: Option<Key<'request>>,
+        value: Cow<'request, [u8]>,
     ) {
         self.matches.push(Match {
             variable,
@@ -184,12 +184,12 @@ impl<'a> MatchedVars<'a> {
     }
 
     /// `MATCHED_VARS` in the order the matches were made.
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Match<'a>> {
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Match<'request>> {
         self.matches.iter()
     }
 
     /// `MATCHED_VARS` as a rule lists it: grouped by name (D141), by [`grouped_order`]. O(n log n).
-    pub(crate) fn grouped(&self) -> Vec<&Match<'a>> {
+    pub(crate) fn grouped(&self) -> Vec<&Match<'request>> {
         let keys: Vec<_> = self.matches.iter().map(Match::folded).collect();
         grouped_order(&keys, |a, b| same_bytes(a, b))
             .into_iter()
@@ -198,7 +198,7 @@ impl<'a> MatchedVars<'a> {
     }
 
     /// The match `MATCHED_VAR` and `MATCHED_VAR_NAME` read: the last one, of this rule or of an earlier one.
-    pub(crate) fn last(&self) -> Option<&Match<'a>> {
+    pub(crate) fn last(&self) -> Option<&Match<'request>> {
         self.matches.last().or(self.previous.as_ref())
     }
 }

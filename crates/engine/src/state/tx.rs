@@ -58,17 +58,17 @@ pub(crate) fn stored(text: &[u8]) -> Cow<'static, [u8]> {
 /// A key's value and the identity the transform cache keys it by. A write gives the key a new identity, so a cached
 /// transformation of the old value is never read for the new one.
 #[derive(Debug)]
-pub(super) struct Slot<'a> {
-    pub(super) value: Cow<'a, [u8]>,
+pub(super) struct Slot<'request> {
+    pub(super) value: Cow<'request, [u8]>,
     pub(super) id: ValueId,
 }
 
 /// The `TX` collection of one transaction.
 #[derive(Debug, Default)]
-pub(crate) struct Tx<'a>(BTreeMap<Cow<'a, [u8]>, Slot<'a>>);
+pub(crate) struct Tx<'request>(BTreeMap<Cow<'request, [u8]>, Slot<'request>>);
 
-impl<'a> Tx<'a> {
-    pub(super) fn new(snapshot: &'a Snapshot, ids: &mut Ids) -> Self {
+impl<'request> Tx<'request> {
+    pub(super) fn new(snapshot: &'request Snapshot, ids: &mut Ids) -> Self {
         let mut tx = Self::default();
         for (key, value) in snapshot {
             tx.0.insert(
@@ -88,32 +88,37 @@ impl<'a> Tx<'a> {
     }
 
     /// The key `folded`, which is lowercase already, with its value and identity.
-    pub(super) fn entry(&self, folded: &[u8]) -> Option<(&Cow<'a, [u8]>, &Slot<'a>)> {
+    pub(super) fn entry(&self, folded: &[u8]) -> Option<(&Cow<'request, [u8]>, &Slot<'request>)> {
         self.0.get_key_value(folded)
     }
 
     /// Every key, in byte order of the lowercase key, with its value and identity.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (&Cow<'a, [u8]>, &Slot<'a>)> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&Cow<'request, [u8]>, &Slot<'request>)> {
         self.0.iter()
     }
 
-    pub(super) fn set(&mut self, ids: &mut Ids, key: &[u8], value: Cow<'a, [u8]>) {
+    pub(super) fn set(&mut self, ids: &mut Ids, key: &[u8], value: Cow<'request, [u8]>) {
         self.write(ids, key, value, |key| Cow::Owned(key.into_owned()));
     }
 
     /// [`Tx::set`] with a key that outlives the transaction (the program's, or a static one): a new key that is lowercase already is
     /// borrowed, not copied.
-    pub(super) fn set_lasting(&mut self, ids: &mut Ids, key: &'a [u8], value: Cow<'a, [u8]>) {
+    pub(super) fn set_lasting(
+        &mut self,
+        ids: &mut Ids,
+        key: &'request [u8],
+        value: Cow<'request, [u8]>,
+    ) {
         self.write(ids, key, value, std::convert::identity);
     }
 
     /// Writes `value` under `key`; a new key goes into the map as `keep` makes it of the lowercase key.
-    fn write<'k>(
+    fn write<'key>(
         &mut self,
         ids: &mut Ids,
-        key: &'k [u8],
-        value: Cow<'a, [u8]>,
-        keep: impl FnOnce(Cow<'k, [u8]>) -> Cow<'a, [u8]>,
+        key: &'key [u8],
+        value: Cow<'request, [u8]>,
+        keep: impl FnOnce(Cow<'key, [u8]>) -> Cow<'request, [u8]>,
     ) {
         let slot = Slot {
             value,

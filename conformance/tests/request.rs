@@ -20,7 +20,7 @@ fn input(keys: &str) -> Input {
     file.tests.remove(0).stages.remove(0).input
 }
 
-fn header<'a>(request: &'a RawRequest, name: &str) -> Option<&'a [u8]> {
+fn header<'request>(request: &'request RawRequest, name: &str) -> Option<&'request [u8]> {
     request
         .headers
         .iter()

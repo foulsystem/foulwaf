@@ -59,7 +59,7 @@ fn string(bytes: &[u8]) -> Vec<u8> {
 
 /// A typed value, one variant per type of the table of `SPOE.txt:644-656`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Data<'a> {
+pub(crate) enum Data<'frame> {
     Null,
     Bool(bool),
     Int32(i32),
@@ -69,8 +69,8 @@ pub(crate) enum Data<'a> {
     Ipv4(Ipv4Addr),
     Ipv6(Ipv6Addr),
     /// Raw bytes: the specification does not say STRING is UTF-8.
-    String(&'a [u8]),
-    Binary(&'a [u8]),
+    String(&'frame [u8]),
+    Binary(&'frame [u8]),
 }
 
 /// `TYPED-DATA: <TYPE:4 bits><FLAGS:4 bits><DATA>` (`SPOE.txt:640`).
@@ -129,11 +129,11 @@ pub(crate) fn frame(
 /// version 4 UUID made at start (`src/flt_spoe.c:1222`, `:345-349`, `src/tools.c:6021-6040`; `mux_spop.c:1430-1439`),
 /// and `healthcheck` only on a health-check connection (`mux_spop.c:1443-1449`), which has no engine id.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Hello<'a> {
-    pub(crate) supported_versions: &'a str,
+pub(crate) struct Hello<'frame> {
+    pub(crate) supported_versions: &'frame str,
     pub(crate) max_frame_size: u32,
-    pub(crate) capabilities: &'a str,
-    pub(crate) engine_id: Option<&'a str>,
+    pub(crate) capabilities: &'frame str,
+    pub(crate) engine_id: Option<&'frame str>,
     pub(crate) healthcheck: Option<bool>,
 }
 
@@ -183,9 +183,9 @@ pub(crate) fn haproxy_disconnect(status_code: u32, message: &str) -> Vec<u8> {
 /// One message of a NOTIFY: its name and its arguments, named or not (`SPOE.txt:694-702`). An unnamed argument has
 /// the empty name, and names may repeat.
 #[derive(Clone, Debug)]
-pub(crate) struct Message<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) args: Vec<(&'a str, Data<'a>)>,
+pub(crate) struct Message<'frame> {
+    pub(crate) name: &'frame str,
+    pub(crate) args: Vec<(&'frame str, Data<'frame>)>,
 }
 
 /// NOTIFY: `LIST-OF-MESSAGES: [ <MESSAGE-NAME> <NB-ARGS:1 byte> <KV-LIST> ... ]` (`SPOE.txt:694-695`, `:942-944`).
@@ -240,10 +240,10 @@ pub(crate) struct Ack {
 }
 
 /// A cursor over a frame. It panics on a short read, so a malformed ACK fails the test that built it.
-struct Reader<'a>(&'a [u8]);
+struct Reader<'frame>(&'frame [u8]);
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, count: usize) -> &'a [u8] {
+impl<'frame> Reader<'frame> {
+    fn take(&mut self, count: usize) -> &'frame [u8] {
         let (head, rest) = self.0.split_at_checked(count).expect("a whole read");
         self.0 = rest;
         head
@@ -272,7 +272,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn string(&mut self) -> &'a [u8] {
+    fn string(&mut self) -> &'frame [u8] {
         let length = usize::try_from(self.varint()).expect("fits");
         self.take(length)
     }
@@ -426,7 +426,7 @@ mod tests {
     }
 
     /// `spop`'s view of a value, for the values that are valid UTF-8.
-    fn as_spop<'a>(data: &Data<'a>) -> TypedDataRef<'a> {
+    fn as_spop<'frame>(data: &Data<'frame>) -> TypedDataRef<'frame> {
         match *data {
             Data::Null => TypedDataRef::Null,
             Data::Bool(v) => TypedDataRef::Bool(v),

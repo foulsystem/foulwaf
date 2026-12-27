@@ -45,7 +45,10 @@ pub(super) fn normalise_path_win(data: &[u8]) -> Transformed<'_> {
 /// colon followed by something other than a slash. `step` borrows only a prefix of what it is given, and keeps a bare
 /// drive and an empty value as they are, so splitting a bare drive too, which Go's `len(data) > 2` does not, changes
 /// nothing.
-fn after_drive<'a>(data: &'a [u8], step: impl FnOnce(&'a [u8]) -> Cow<'a, [u8]>) -> Cow<'a, [u8]> {
+fn after_drive<'input>(
+    data: &'input [u8],
+    step: impl FnOnce(&'input [u8]) -> Cow<'input, [u8]>,
+) -> Cow<'input, [u8]> {
     let drive_len = if has_drive(data) && data.get(2) != Some(&b'/') {
         2
     } else {

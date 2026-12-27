@@ -524,7 +524,7 @@ fn assert_process_metrics(metrics: &str) {
     }
 }
 
-fn var<'a>(ack: &'a spec::Ack, name: &str) -> Option<&'a Value> {
+fn var<'ack>(ack: &'ack spec::Ack, name: &str) -> Option<&'ack Value> {
     ack.vars
         .iter()
         .find(|var| var.name == name)

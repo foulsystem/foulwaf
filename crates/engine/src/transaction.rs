@@ -26,10 +26,10 @@ pub struct Connection {
 /// The engine draws none: it has no clock and no randomness (D10). The id is borrowed for the life of the
 /// transaction and never copied (D7).
 #[derive(Clone, Copy, Debug)]
-pub enum UniqueId<'r> {
+pub enum UniqueId<'request> {
     /// The id the caller knows the request by, kept byte for byte. Two requests should not share one: the CRS
     /// samples on its hash (rules 901410 and 901450), so requests with one id are all inspected or all skipped.
-    Of(&'r [u8]),
+    Of(&'request [u8]),
     /// No id: `UNIQUE_ID` is empty, as is `Of(b"")`. The CRS then draws the same number, 39, for every request, so
     /// a `tx.sampling_percentage` under 100 inspects all of them or none. For a caller that has no request to tell
     /// apart from another: a test, a fuzz target, a conformance run.
@@ -194,34 +194,34 @@ pub enum Error {
 
 /// One request's evaluation state, owned by one thread. Call the methods in the order of the phases.
 ///
-/// `'p` is the [`Program`] and `'r` the request: the request line and the headers are not copied, so the buffers
-/// handed to [`Transaction::request_line`] and [`Transaction::request_header`] must outlive the transaction (D57).
-/// Values derived from the body are owned, because chunks arrive across calls and none outlives its call.
-/// The program outlives the request (`'p: 'r`), because `TX` borrows the program's setup snapshot.
+/// `'program` is the [`Program`] and `'request` the request: the request line and the headers are not copied, so the
+/// buffers handed to [`Transaction::request_line`] and [`Transaction::request_header`] must outlive the transaction
+/// (D57). Values derived from the body are owned, because chunks arrive across calls and none outlives its call. The
+/// program outlives the request (`'program: 'request`), because `TX` borrows the program's setup snapshot.
 ///
 /// After an [`Error`] the transaction is good for nothing but to be dropped. After [`Outcome::DeadlineExceeded`] it
 /// is not an error: [`Transaction::process_logging`] returns the verdict so far.
 #[derive(Debug)]
-pub struct Transaction<'p: 'r, 'r> {
-    program: &'p Program,
-    state: State<'r>,
+pub struct Transaction<'program: 'request, 'request> {
+    program: &'program Program,
+    state: State<'request>,
     flow: Flow,
     /// The last phase that ran: what [`Transaction::run`] checks the order against.
     last_phase: Option<Phase>,
     /// The first phase the deadline stopped.
     deadline_exceeded: Option<Phase>,
     /// What the ops this transaction runs cost is added to, when the caller lent one (D190).
-    profile: Option<&'r mut RuleProfile>,
+    profile: Option<&'request mut RuleProfile>,
 }
 
-impl<'p: 'r, 'r> Transaction<'p, 'r> {
+impl<'program: 'request, 'request> Transaction<'program, 'request> {
     /// `profile`, when given, fits `program`.
     pub(crate) fn new(
-        program: &'p Program,
+        program: &'program Program,
         conn: Connection,
-        id: UniqueId<'r>,
+        id: UniqueId<'request>,
         deadline: Option<Instant>,
-        profile: Option<&'r mut RuleProfile>,
+        profile: Option<&'request mut RuleProfile>,
     ) -> Self {
         let compiled = program.compiled();
         Self {
@@ -241,18 +241,23 @@ impl<'p: 'r, 'r> Transaction<'p, 'r> {
     }
 
     /// Records the request line: method, request target as sent, and protocol (`HTTP/1.1`; empty if absent).
-    pub fn request_line(&mut self, method: &'r [u8], uri: &'r [u8], proto: &'r [u8]) {
+    pub fn request_line(
+        &mut self,
+        method: &'request [u8],
+        uri: &'request [u8],
+        proto: &'request [u8],
+    ) {
         self.state.collections.request_line(method, uri, proto);
     }
 
     /// Records one request header, in the order received.
-    pub fn request_header(&mut self, name: &'r [u8], value: &'r [u8]) {
+    pub fn request_header(&mut self, name: &'request [u8], value: &'request [u8]) {
         self.state.collections.add_header(name, value);
     }
 
     /// The variables, for the tests that compare them with Coraza's.
     #[cfg(test)]
-    pub(crate) const fn collections(&self) -> &crate::state::Collections<'r> {
+    pub(crate) const fn collections(&self) -> &crate::state::Collections<'request> {
         &self.state.collections
     }
 

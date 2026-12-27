@@ -17,24 +17,24 @@ use crate::transform::{TransformCache, Transformation, apply_chain};
 /// What the operator's answer on a value calls for, kept out of the selection so that the writes can borrow the
 /// collections mutably (D57, D120).
 #[derive(Debug)]
-pub(super) enum Hit<'a> {
+pub(super) enum Hit<'request> {
     /// The link matched the value.
-    Matched(Matched<'a>),
+    Matched(Matched<'request>),
     /// The link did not match the value, but its negated operator did, and wrote these groups first (D140).
     Captured(Vec<Vec<u8>>),
 }
 
 /// A value the link matched.
 #[derive(Debug)]
-pub(super) struct Matched<'a> {
+pub(super) struct Matched<'request> {
     /// The variable that matched and the key it matched at, which `MATCHED_VAR_NAME` joins: a borrow of the request or
     /// the program when the collections did not own the key, a pointer when many entries share it ([`Text::key`]).
     variable: Variable,
     /// `None` for a value that has no key (a scalar, a count), which `MATCHED_VAR_NAME` shows without a colon.
-    key: Option<Key<'a>>,
+    key: Option<Key<'request>>,
     /// The value the operator matched: transformed, if a `t:` changed it; a borrow of the request or the program when
     /// nothing changed it and the collections did not own it ([`Text::kept`]).
-    value: Cow<'a, [u8]>,
+    value: Cow<'request, [u8]>,
     /// The groups of `@rx`, when the link captures.
     captures: Vec<Vec<u8>>,
 }
@@ -51,12 +51,12 @@ pub(super) struct Matched<'a> {
 /// values stops at the deadline, not at its end. A link that matched before the deadline ends as matched: each hit
 /// is replayed, then counted as a step, and a deadline found after a hit ends the link there instead of failing it,
 /// so a deny rule that matched still interrupts. The deadline stays passed, and the next link or operation stops.
-pub(super) fn eval<'a>(
-    compiled: &'a Compiled,
+pub(super) fn eval<'request>(
+    compiled: &'request Compiled,
     op: &Op,
-    link: &'a Link,
+    link: &'request Link,
     single: bool,
-    state: &mut State<'a>,
+    state: &mut State<'request>,
     flow: &mut Flow,
     picked: &mut Picked,
 ) -> Result<bool, Stop> {
@@ -70,7 +70,7 @@ pub(super) fn eval<'a>(
     let mut matched = false;
     // Taken out of the flow while the hits are replayed, because replaying borrows the flow; put back, emptied, for the
     // next link (D51).
-    let mut hits: Vec<Hit<'a>> = std::mem::take(&mut flow.buffers.hits);
+    let mut hits: Vec<Hit<'request>> = std::mem::take(&mut flow.buffers.hits);
     for target in &link.targets {
         let collected = collect(compiled, op, link, target, state, flow, &mut hits);
         if matches!(collected, Err(Stop::DeadlineExceeded)) && matched {
@@ -99,14 +99,14 @@ pub(super) fn eval<'a>(
 
 /// The values of `target` the link's operator matches, in order, in `hits` (which it empties first). Nothing is
 /// written while it runs. It stops with [`Stop::DeadlineExceeded`] once the deadline passed.
-fn collect<'a>(
+fn collect<'request>(
     compiled: &Compiled,
     op: &Op,
     link: &Link,
-    target: &'a Target,
-    state: &mut State<'a>,
+    target: &'request Target,
+    state: &mut State<'request>,
     flow: &mut Flow,
-    hits: &mut Vec<Hit<'a>>,
+    hits: &mut Vec<Hit<'request>>,
 ) -> Result<(), Stop> {
     hits.clear();
     let State {
@@ -123,7 +123,7 @@ fn collect<'a>(
     // What `ctl:ruleRemoveTarget*` left of the target: `rule.go:272-286`, applied at each link as it is evaluated.
     let narrowed;
     // The selection borrows the collections, so the flow keeps its allocation, empty, between links (D51).
-    let mut selected: Vec<Selected<'_, 'a>> = std::mem::take(&mut flow.buffers.selected);
+    let mut selected: Vec<Selected<'_, 'request>> = std::mem::take(&mut flow.buffers.selected);
     match flow.overlay.view(op, target) {
         View::Unchanged(read) => collections.select(read, &tables.regexes, &mut selected),
         View::Narrowed(read) => {
@@ -160,16 +160,16 @@ fn recycle<T, U>(buffer: Vec<T>) -> Vec<U> {
     clippy::too_many_arguments,
     reason = "the pieces `collect` split out of the state and the flow around the borrowed selection"
 )]
-fn inspect<'a>(
+fn inspect<'request>(
     compiled: &Compiled,
     link: &Link,
-    target: &'a Target,
+    target: &'request Target,
     chain: &[Transformation],
-    selected: &[Selected<'_, 'a>],
+    selected: &[Selected<'_, 'request>],
     cache: &mut TransformCache,
     collections: &Collections<'_>,
     flow: &mut Flow,
-    hits: &mut Vec<Hit<'a>>,
+    hits: &mut Vec<Hit<'request>>,
 ) -> Result<(), Stop> {
     if selected.is_empty() {
         return Ok(());
@@ -248,11 +248,11 @@ fn inspect<'a>(
 /// v3.9.0:internal/corazawaf/transaction.go:538-547`, `rule.go:886-896`), so a negated `@rx` that matched the value, and
 /// so did not match the link, leaves `TX:n` all the same (D140). That is a hit with nothing but the groups, replayed in
 /// value order with the real ones.
-fn queue<'a>(
-    hits: &mut Vec<Hit<'a>>,
+fn queue<'request>(
+    hits: &mut Vec<Hit<'request>>,
     found: bool,
     groups: Vec<Vec<u8>>,
-    matched: impl FnOnce() -> Matched<'a>,
+    matched: impl FnOnce() -> Matched<'request>,
 ) {
     if found {
         hits.push(Hit::Matched(Matched {
@@ -266,7 +266,7 @@ fn queue<'a>(
 
 /// The selection of a target a `ctl` removed whole: no value, except that `&VARIABLE` still counts, and counts zero
 /// (`coraza v3.9.0:internal/corazawaf/transaction.go:813-821`).
-fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t, '_>>) {
+fn select_nothing<'target>(target: &'target Target, out: &mut Vec<Selected<'target, '_>>) {
     out.clear();
     if target.count {
         let key = target.selector_key().unwrap_or_default();
@@ -284,13 +284,13 @@ fn select_nothing<'t>(target: &'t Target, out: &mut Vec<Selected<'t, '_>>) {
     clippy::too_many_arguments,
     reason = "the pieces one replay reads and writes; a struct would only rename them"
 )]
-fn replay<'a>(
-    compiled: &'a Compiled,
+fn replay<'request>(
+    compiled: &'request Compiled,
     op: &Op,
     link: &Link,
     single: bool,
-    hit: Matched<'a>,
-    state: &mut State<'a>,
+    hit: Matched<'request>,
+    state: &mut State<'request>,
     flow: &mut Flow,
     picked: &mut Picked,
 ) -> Result<(), Error> {
@@ -318,7 +318,10 @@ fn set_captures(state: &mut State<'_>, groups: Vec<Vec<u8>>) {
 /// The key of a matched value as `MATCHED_VAR_NAME` shows it: a value of a collection has one, even empty; a count or
 /// a scalar has none unless it carries one (`coraza v3.9.0:internal/corazawaf/transaction.go:633-636`). The key of a count
 /// is its selector's, which the program holds.
-fn matched_key<'a>(target: &'a Target, key: &Text<'_, 'a>) -> Option<Key<'a>> {
+fn matched_key<'request>(
+    target: &'request Target,
+    key: &Text<'_, 'request>,
+) -> Option<Key<'request>> {
     if target.count {
         return target
             .selector_key()
@@ -328,11 +331,11 @@ fn matched_key<'a>(target: &'a Target, key: &Text<'_, 'a>) -> Option<Key<'a>> {
 }
 
 /// The link's non-disruptive actions, in source order.
-fn run_effects<'a>(
-    compiled: &'a Compiled,
+fn run_effects<'request>(
+    compiled: &'request Compiled,
     op: &Op,
     link: &Link,
-    state: &mut State<'a>,
+    state: &mut State<'request>,
     flow: &mut Flow,
 ) -> Result<(), Error> {
     for effect in &link.effects {

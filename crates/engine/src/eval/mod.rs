@@ -212,10 +212,10 @@ impl Flow {
 /// # Errors
 ///
 /// An [`Error`] when a rule reaches `initcol` or the program names a table entry it lacks.
-pub(crate) fn run_phase<'a>(
-    compiled: &'a Compiled,
+pub(crate) fn run_phase<'request>(
+    compiled: &'request Compiled,
     phase: PhaseSlot,
-    state: &mut State<'a>,
+    state: &mut State<'request>,
     flow: &mut Flow,
     meter: &mut impl Meter,
 ) -> Result<Outcome, Error> {
@@ -229,10 +229,10 @@ pub(crate) fn run_phase<'a>(
     }
 }
 
-fn run_ops<'a>(
-    compiled: &'a Compiled,
+fn run_ops<'request>(
+    compiled: &'request Compiled,
     phase: PhaseSlot,
-    state: &mut State<'a>,
+    state: &mut State<'request>,
     flow: &mut Flow,
     meter: &mut impl Meter,
 ) -> Result<(), Stop> {
@@ -286,11 +286,11 @@ struct Picked {
     reason = "the unprofiled evaluation costs what it did before profiles"
 )]
 #[inline(always)]
-fn eval_op<'a>(
-    compiled: &'a Compiled,
+fn eval_op<'request>(
+    compiled: &'request Compiled,
     phase: PhaseSlot,
-    op: &'a Op,
-    state: &mut State<'a>,
+    op: &'request Op,
+    state: &mut State<'request>,
     flow: &mut Flow,
 ) -> Result<Option<NonZeroUsize>, Stop> {
     let single = op.links.len() == 1;
@@ -380,12 +380,12 @@ fn template(compiled: &Compiled, id: crate::compile::ir::TemplateId) -> Result<&
 }
 
 /// Expands the template `id` into `scratch`; a template with no macro is not copied.
-fn expand<'a>(
-    compiled: &'a Compiled,
+fn expand<'text>(
+    compiled: &'text Compiled,
     id: crate::compile::ir::TemplateId,
     macros: &dyn MacroSource,
-    scratch: &'a mut Vec<u8>,
-) -> Result<&'a [u8], Error> {
+    scratch: &'text mut Vec<u8>,
+) -> Result<&'text [u8], Error> {
     Ok(crate::operator::expand(
         template(compiled, id)?,
         macros,

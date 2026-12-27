@@ -349,8 +349,8 @@ struct Own {
     clippy::struct_excessive_bools,
     reason = "each flag is one of the variables of `decodeXML`"
 )]
-struct Walk<'a> {
-    decoder: Decoder<'a>,
+struct Walk<'body> {
+    decoder: Decoder<'body>,
     depth: NonZeroUsize,
     limit: Option<NonZeroUsize>,
     attributes: Vec<Vec<u8>>,
@@ -367,8 +367,8 @@ struct Walk<'a> {
     subset: bool,
 }
 
-impl<'a> Walk<'a> {
-    fn new(body: &'a [u8], depth: NonZeroUsize, limit: Option<NonZeroUsize>) -> Self {
+impl<'body> Walk<'body> {
+    fn new(body: &'body [u8], depth: NonZeroUsize, limit: Option<NonZeroUsize>) -> Self {
         Self {
             decoder: Decoder::new(body),
             depth,
@@ -699,14 +699,14 @@ impl Name {
         Some(Self { start, end, colon })
     }
 
-    fn space<'i>(&self, input: &'i [u8]) -> &'i [u8] {
+    fn space<'body>(&self, input: &'body [u8]) -> &'body [u8] {
         match self.colon {
             Some(colon) => input.get(self.start..colon).unwrap_or_default(),
             None => b"",
         }
     }
 
-    fn local<'i>(&self, input: &'i [u8]) -> &'i [u8] {
+    fn local<'body>(&self, input: &'body [u8]) -> &'body [u8] {
         let start = self
             .colon
             .map_or(self.start, |colon| colon.saturating_add(1));
@@ -766,8 +766,8 @@ enum Token {
     Other,
 }
 
-struct Decoder<'a> {
-    input: &'a [u8],
+struct Decoder<'body> {
+    input: &'body [u8],
     at: usize,
     /// `d.line`, for the messages.
     line: usize,
@@ -786,8 +786,8 @@ struct Decoder<'a> {
     cut: Option<usize>,
 }
 
-impl<'a> Decoder<'a> {
-    fn new(input: &'a [u8]) -> Self {
+impl<'body> Decoder<'body> {
+    fn new(input: &'body [u8]) -> Self {
         Self {
             input,
             at: 0,
@@ -1523,7 +1523,7 @@ fn trim(text: &[u8]) -> &[u8] {
 }
 
 /// `procInst` (`xml.go:2049-2076`): the value of `param` in the text of a processing instruction, or empty.
-fn proc_inst<'s>(param: &[u8], text: &'s [u8]) -> &'s [u8] {
+fn proc_inst<'text>(param: &[u8], text: &'text [u8]) -> &'text [u8] {
     let mut wanted = param.to_vec();
     wanted.push(b'=');
     let mut index = 0_usize;

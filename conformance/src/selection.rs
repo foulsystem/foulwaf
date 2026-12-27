@@ -43,9 +43,9 @@ pub struct Excluded {
 
 /// The tests to run and the ones left out.
 #[derive(Debug)]
-pub struct Selection<'a> {
+pub struct Selection<'corpus> {
     /// The request-side tests, in corpus order.
-    pub selected: Vec<TestRef<'a>>,
+    pub selected: Vec<TestRef<'corpus>>,
     /// What was left out, per exclusion.
     pub excluded: Vec<Excluded>,
 }

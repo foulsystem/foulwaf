@@ -9,9 +9,9 @@
 //! This is the public API of ARCHITECTURE.md § Engine API: [`Program::compile`] compiles SecLang into a
 //! flat program per phase, and a [`Transaction`] evaluates a request against it (D58).
 //!
-//! Every method takes bytes: the request is whatever the client sent, not necessarily UTF-8. A `Transaction<'p, 'r>`
-//! borrows the [`Program`] for `'p` and the request bytes it is given for `'r`: the buffers must outlive the
-//! transaction (D57).
+//! Every method takes bytes: the request is whatever the client sent, not necessarily UTF-8. A
+//! `Transaction<'program, 'request>` borrows the [`Program`] for `'program` and the request bytes it is given for
+//! `'request`: the buffers must outlive the transaction (D57).
 
 #![forbid(unsafe_code)]
 

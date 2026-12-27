@@ -67,7 +67,9 @@ impl PhraseSet {
     /// `pmPatterns` (`pm.go:76-86`): each phrase as written, then its lower-cased form when that differs, the
     /// phrase is not ASCII, and it is UTF-8 (`strings.ToLower` would turn an invalid byte into U+FFFD, a phrase nobody
     /// wrote). The fold is Go's ([`to_lower`], with Go's case tables), not Rust's.
-    fn build<'p>(phrases: impl IntoIterator<Item = &'p [u8]>) -> Result<Self, BuildError> {
+    fn build<'phrase>(
+        phrases: impl IntoIterator<Item = &'phrase [u8]>,
+    ) -> Result<Self, BuildError> {
         let mut patterns: Vec<Vec<u8>> = Vec::new();
         for phrase in phrases {
             patterns.push(phrase.to_vec());

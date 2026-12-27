@@ -77,9 +77,9 @@ pub struct RuleCosts {
 
 /// The `/debug/rules` document (D190).
 #[derive(Serialize)]
-struct Top<'a> {
-    application: &'a str,
-    sha256: &'a str,
+struct Top<'config> {
+    application: &'config str,
+    sha256: &'config str,
     rules: Vec<TopRule>,
 }
 

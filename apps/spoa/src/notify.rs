@@ -133,31 +133,31 @@ fn request_id(sent: Option<&str>, ids: Ids) -> String {
 
 /// The arguments read so far, borrowed from the frame.
 #[derive(Default)]
-struct Parts<'a> {
-    app: Option<&'a str>,
-    id: Option<&'a str>,
+struct Parts<'frame> {
+    app: Option<&'frame str>,
+    id: Option<&'frame str>,
     src_ip: Option<IpAddr>,
     src_port: Option<u16>,
     dst_ip: Option<IpAddr>,
     dst_port: Option<u16>,
-    method: Option<&'a [u8]>,
-    url: Option<&'a [u8]>,
-    path: Option<&'a [u8]>,
-    query: Option<&'a [u8]>,
-    version: Option<&'a [u8]>,
+    method: Option<&'frame [u8]>,
+    url: Option<&'frame [u8]>,
+    path: Option<&'frame [u8]>,
+    query: Option<&'frame [u8]>,
+    version: Option<&'frame [u8]>,
     headers: Option<Headers>,
-    body: Option<&'a [u8]>,
+    body: Option<&'frame [u8]>,
     body_len: Option<u64>,
     body_size: Option<u64>,
 }
 
-impl<'a> Parts<'a> {
+impl<'frame> Parts<'frame> {
     /// Reads one argument. A NULL is the same as an argument that is not sent, whichever it is (HAProxy sends NULL
     /// when a fetch has no sample, `v3.2.0:include/haproxy/spoe.h:103-105`); an argument that comes again replaces the
     /// first, a NULL one included, which resets it to not sent: coraza-spoa's loop overwrites with nil (`381ab07:
     /// internal/application.go:108`, haproxy-go `v0.1.1:pkg/encoding/kvscanner.go:181`, `:194`). An unknown argument,
     /// `exportRuleIDs` and `detect-only` included, is ignored whatever its type.
-    fn take(&mut self, name: &str, value: TypedDataRef<'a>) -> Result<(), BadMessage> {
+    fn take(&mut self, name: &str, value: TypedDataRef<'frame>) -> Result<(), BadMessage> {
         let value = match value {
             TypedDataRef::Null => None,
             value => Some(value),
@@ -260,7 +260,10 @@ fn truncated(held: usize, body_len: Option<u64>, body_size: Option<u64>) -> Opti
 
 /// A STRING that is not inspected: an application name and a request id are names, and one with U+FFFD in it is still
 /// the name it is.
-fn string<'a>(argument: &'static str, value: TypedDataRef<'a>) -> Result<&'a str, BadMessage> {
+fn string<'frame>(
+    argument: &'static str,
+    value: TypedDataRef<'frame>,
+) -> Result<&'frame str, BadMessage> {
     match value {
         TypedDataRef::String(text) => Ok(text),
         _ => Err(BadMessage::WrongType {
@@ -273,7 +276,10 @@ fn string<'a>(argument: &'static str, value: TypedDataRef<'a>) -> Result<&'a str
 /// Bytes from a STRING or a BINARY. A STRING with U+FFFD is refused: `spop` 0.14.0 makes it from bytes that were not
 /// UTF-8 (D98), and the same text with the bytes `EF BF BD` is refused with it, which no HTTP value a config sends
 /// as STRING holds in practice.
-fn bytes<'a>(argument: &'static str, value: TypedDataRef<'a>) -> Result<&'a [u8], BadMessage> {
+fn bytes<'frame>(
+    argument: &'static str,
+    value: TypedDataRef<'frame>,
+) -> Result<&'frame [u8], BadMessage> {
     match value {
         TypedDataRef::String(text) if text.contains(char::REPLACEMENT_CHARACTER) => {
             Err(BadMessage::Lossy { argument })

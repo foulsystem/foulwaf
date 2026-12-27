@@ -59,16 +59,16 @@ pub(crate) use go::{fold_key, to_lower, to_lower_bytes};
 
 /// What one transformation gives back.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Transformed<'a> {
+pub struct Transformed<'input> {
     /// The output. Borrowed, as the whole input or a prefix of it, when no copy was needed.
-    pub value: Cow<'a, [u8]>,
+    pub value: Cow<'input, [u8]>,
     /// Coraza's `changed` flag for this transformation and this input.
     pub changed: bool,
 }
 
-impl<'a> Transformed<'a> {
+impl<'input> Transformed<'input> {
     /// The input as it is, with Coraza's flag unset.
-    const fn unchanged(input: &'a [u8]) -> Self {
+    const fn unchanged(input: &'input [u8]) -> Self {
         Self {
             value: Cow::Borrowed(input),
             changed: false,
@@ -76,7 +76,7 @@ impl<'a> Transformed<'a> {
     }
 
     /// An output whose flag is `data != transformedData` in Go: set when the bytes differ.
-    fn compared(input: &[u8], value: Cow<'a, [u8]>) -> Self {
+    fn compared(input: &[u8], value: Cow<'input, [u8]>) -> Self {
         let changed = value.as_ref() != input;
         Self { value, changed }
     }
@@ -259,7 +259,10 @@ impl Transformation {
 ///
 /// The output borrows from `input` as long as no step copies.
 #[must_use]
-pub(crate) fn apply_chain<'a>(chain: &[Transformation], input: &'a [u8]) -> Cow<'a, [u8]> {
+pub(crate) fn apply_chain<'input>(
+    chain: &[Transformation],
+    input: &'input [u8],
+) -> Cow<'input, [u8]> {
     let mut value = Cow::Borrowed(input);
     for step in chain {
         value = match value {

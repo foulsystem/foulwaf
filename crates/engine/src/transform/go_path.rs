@@ -16,7 +16,7 @@ pub(super) enum Cleaned {
 
 impl Cleaned {
     /// The cleaned path as bytes; `path` is what [`clean`] was given.
-    pub(super) fn bytes<'a>(&'a self, path: &'a [u8]) -> &'a [u8] {
+    pub(super) fn bytes<'path>(&'path self, path: &'path [u8]) -> &'path [u8] {
         match self {
             Self::Dot => b".",
             Self::Prefix(len) => path.get(..*len).unwrap_or_default(),
@@ -26,8 +26,8 @@ impl Cleaned {
 }
 
 /// `lazybuf` (`path.go:16-51`): the output, which stays a prefix of the input, and so unallocated, as long as it can.
-struct LazyBuf<'a> {
-    s: &'a [u8],
+struct LazyBuf<'path> {
+    s: &'path [u8],
     buf: Option<Vec<u8>>,
     w: usize,
 }

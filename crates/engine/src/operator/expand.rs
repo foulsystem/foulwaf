@@ -22,11 +22,11 @@ pub(crate) trait MacroSource {
 ///
 /// A template without macros borrows its text and leaves `scratch` alone; otherwise the expansion is built in
 /// `scratch`, which the caller keeps from one call to the next so that it stops allocating (D51).
-pub(crate) fn expand<'a>(
-    template: &'a Template,
+pub(crate) fn expand<'text>(
+    template: &'text Template,
     macros: &dyn MacroSource,
-    scratch: &'a mut Vec<u8>,
-) -> &'a [u8] {
+    scratch: &'text mut Vec<u8>,
+) -> &'text [u8] {
     if let Some(text) = literal(template) {
         return text;
     }

@@ -38,9 +38,9 @@ pub(super) struct Lowered {
 
 /// What lowering reads from outside the rule: the tables it interns into, the resolver and the phrase sets of the
 /// files it already read, by resolved name (`@pmFromFile` names repeat across rules, D61).
-pub(super) struct Lowering<'a> {
-    pub(super) tables: &'a mut Tables,
-    pub(super) resolver: &'a dyn Resolver,
+pub(super) struct Lowering<'compiler> {
+    pub(super) tables: &'compiler mut Tables,
+    pub(super) resolver: &'compiler dyn Resolver,
     pub(super) files: HashMap<String, Arc<PhraseSet>>,
 }
 

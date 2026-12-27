@@ -18,26 +18,26 @@ use crate::transaction::Error;
 
 /// The key a `setvar` writes.
 #[derive(Clone, Copy)]
-enum Key<'k, 'a> {
+enum Key<'key, 'request> {
     /// The program's text.
-    Lasting(&'a [u8]),
+    Lasting(&'request [u8]),
     /// A macro's expansion, in a buffer the next `setvar` reuses.
-    Expanded(&'k [u8]),
+    Expanded(&'key [u8]),
 }
 
-impl<'k, 'a: 'k> Key<'k, 'a> {
+impl<'key, 'request: 'key> Key<'key, 'request> {
     #[expect(
         clippy::match_same_arms,
         reason = "the bindings differ in lifetime, which an or-pattern cannot join"
     )]
-    const fn bytes(self) -> &'k [u8] {
+    const fn bytes(self) -> &'key [u8] {
         match self {
             Self::Lasting(key) => key,
             Self::Expanded(key) => key,
         }
     }
 
-    fn set(self, collections: &mut Collections<'a>, value: Cow<'a, [u8]>) {
+    fn set(self, collections: &mut Collections<'request>, value: Cow<'request, [u8]>) {
         match self {
             Self::Lasting(key) => collections.tx_set_lasting(key, value),
             Self::Expanded(key) => collections.tx_set(key, value),
@@ -45,11 +45,11 @@ impl<'k, 'a: 'k> Key<'k, 'a> {
     }
 }
 
-pub(super) fn run<'a>(
-    compiled: &'a Compiled,
+pub(super) fn run<'request>(
+    compiled: &'request Compiled,
     key: TemplateId,
     operation: SetVar,
-    collections: &mut Collections<'a>,
+    collections: &mut Collections<'request>,
     buffers: &mut Buffers,
 ) -> Result<(), Error> {
     let template = |id: TemplateId| {

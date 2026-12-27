@@ -98,7 +98,7 @@ pub struct EntryReport {
 }
 
 impl EntryReport {
-    fn all<'a>(entries: impl Iterator<Item = (TestId, &'a str)>) -> Vec<Self> {
+    fn all<'text>(entries: impl Iterator<Item = (TestId, &'text str)>) -> Vec<Self> {
         entries
             .map(|(id, reason)| Self {
                 test: id.to_string(),

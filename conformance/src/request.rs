@@ -347,7 +347,10 @@ fn split_crlf(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// `bytes` around the first `sep`, which is left out of both parts; `None` when it is not there. The slice
 /// counterpart of `str::split_once`.
-fn split_once_bytes<'a>(bytes: &'a [u8], sep: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
+fn split_once_bytes<'input>(
+    bytes: &'input [u8],
+    sep: &[u8],
+) -> Option<(&'input [u8], &'input [u8])> {
     if sep.is_empty() {
         return None;
     }

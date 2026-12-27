@@ -25,8 +25,8 @@ pub(super) enum Fault {
 
 /// A `bufio.Reader` of [`SIZE`] bytes over `data`.
 #[derive(Debug)]
-pub(super) struct Window<'a> {
-    data: &'a [u8],
+pub(super) struct Window<'body> {
+    data: &'body [u8],
     /// The first byte not read yet (`b.r`), as an offset in `data`.
     start: usize,
     /// The end of what the window holds (`b.w`).
@@ -35,8 +35,8 @@ pub(super) struct Window<'a> {
     eof: bool,
 }
 
-impl<'a> Window<'a> {
-    pub(super) const fn new(data: &'a [u8]) -> Self {
+impl<'body> Window<'body> {
+    pub(super) const fn new(data: &'body [u8]) -> Self {
         Self {
             data,
             start: 0,
@@ -51,7 +51,7 @@ impl<'a> Window<'a> {
     }
 
     /// The whole body.
-    pub(super) const fn source(&self) -> &'a [u8] {
+    pub(super) const fn source(&self) -> &'body [u8] {
         self.data
     }
 
@@ -65,12 +65,12 @@ impl<'a> Window<'a> {
         self.end
     }
 
-    fn slice(&self, from: usize, to: usize) -> &'a [u8] {
+    fn slice(&self, from: usize, to: usize) -> &'body [u8] {
         self.data.get(from..to).unwrap_or_default()
     }
 
     /// What the window holds, as `Peek(Buffered())` gives it.
-    pub(super) fn held(&self) -> &'a [u8] {
+    pub(super) fn held(&self) -> &'body [u8] {
         self.slice(self.start, self.end)
     }
 
@@ -91,7 +91,7 @@ impl<'a> Window<'a> {
     }
 
     /// `b.Peek(n)`.
-    pub(super) fn peek(&mut self, n: usize) -> (&'a [u8], Option<Fault>) {
+    pub(super) fn peek(&mut self, n: usize) -> (&'body [u8], Option<Fault>) {
         while self.buffered() < n && self.buffered() < SIZE && !self.eof {
             self.fill();
         }
@@ -132,7 +132,7 @@ impl<'a> Window<'a> {
 
     /// `b.ReadSlice(delim)`: up to and including the first `delim`; without one, what the window holds with the
     /// reason it stopped.
-    pub(super) fn read_slice(&mut self, delim: u8) -> (&'a [u8], Option<Fault>) {
+    pub(super) fn read_slice(&mut self, delim: u8) -> (&'body [u8], Option<Fault>) {
         let mut scanned = 0_usize;
         loop {
             let from = self.start.saturating_add(scanned);
@@ -163,7 +163,7 @@ impl<'a> Window<'a> {
 
     /// `b.ReadLine()`: a line without its end. `more` is `isPrefix`: the line went past the window, and what
     /// follows is its rest. `Err` is the end of the input with nothing read.
-    pub(super) fn read_line(&mut self) -> Result<(&'a [u8], bool), Fault> {
+    pub(super) fn read_line(&mut self) -> Result<(&'body [u8], bool), Fault> {
         let (line, fault) = self.read_slice(b'\n');
         if fault == Some(Fault::BufferFull) {
             // "\r\n" straddling the window: the "\r" goes back, for the next call to pair with its "\n".

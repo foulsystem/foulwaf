@@ -56,7 +56,7 @@ fn pair(name: &str, value: &str) -> (String, String) {
 }
 
 /// A request whose `Content-Type` is a form, with `body` in one chunk, processed.
-fn form<'s>(snapshot: &'s Snapshot, body: &[u8]) -> Collections<'s> {
+fn form<'snapshot>(snapshot: &'snapshot Snapshot, body: &[u8]) -> Collections<'snapshot> {
     let mut c = collections(snapshot, on());
     c.add_header(b"Content-Type", b"application/x-www-form-urlencoded");
     c.write_body(body, Partial::AsWritten)
@@ -215,7 +215,11 @@ fn the_ctl_form_names_the_processor() {
 
 /// A request whose processor is `JSON`, as rule 200001 of `coraza.conf-recommended` chooses it, with `body` in one
 /// chunk, processed.
-fn json<'s>(snapshot: &'s Snapshot, config: BodyConfig, body: &[u8]) -> Collections<'s> {
+fn json<'snapshot>(
+    snapshot: &'snapshot Snapshot,
+    config: BodyConfig,
+    body: &[u8],
+) -> Collections<'snapshot> {
     let mut c = collections(snapshot, config);
     c.set_body_processor("JSON");
     c.write_body(body, Partial::AsWritten)
@@ -376,7 +380,7 @@ fn the_header_lines_of_a_part_share_its_name() {
 }
 
 /// The distinct buffers among `buffers`: one that several holders point at counts once.
-fn distinct<'b>(buffers: impl Iterator<Item = &'b [u8]>) -> Vec<(*const u8, usize)> {
+fn distinct<'buffer>(buffers: impl Iterator<Item = &'buffer [u8]>) -> Vec<(*const u8, usize)> {
     let mut distinct: Vec<_> = buffers
         .map(|buffer| (buffer.as_ptr(), buffer.len()))
         .collect();
@@ -552,7 +556,11 @@ fn a_multipart_body_past_the_part_cap_is_a_body_error_and_holds_no_more_than_the
 
 /// A body of `files` file parts `f0`, `f1`, ... of two bytes each, then `more`, processed under the default
 /// `SecUploadFileLimit` of 100.
-fn uploads<'s>(snapshot: &'s Snapshot, files: usize, more: &[u8]) -> Collections<'s> {
+fn uploads<'snapshot>(
+    snapshot: &'snapshot Snapshot,
+    files: usize,
+    more: &[u8],
+) -> Collections<'snapshot> {
     let mut c = collections(snapshot, on());
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
     let mut body = Vec::new();
@@ -688,11 +696,11 @@ fn a_json_walk_past_the_deadline_keeps_nothing() {
 }
 
 /// A multipart request body of `parts` parts of one header line each, named `a` ...: processed under `deadline`.
-fn multipart_under<'s>(
-    snapshot: &'s Snapshot,
+fn multipart_under<'snapshot>(
+    snapshot: &'snapshot Snapshot,
     parts: usize,
     deadline: &mut Deadline,
-) -> Collections<'s> {
+) -> Collections<'snapshot> {
     let mut c = collections(snapshot, on());
     c.add_header(b"Content-Type", b"multipart/form-data; boundary=B");
     let mut body = Vec::new();
@@ -1057,13 +1065,13 @@ mod properties {
 
     /// `body` processed as `processor` (named by `Content-Type`, or by `ctl` when it is `None`), written in the
     /// chunks `cuts` makes.
-    fn processed<'s>(
-        snapshot: &'s Snapshot,
-        content_type: Option<&'s [u8]>,
+    fn processed<'request>(
+        snapshot: &'request Snapshot,
+        content_type: Option<&'request [u8]>,
         processor: &str,
         body: &[u8],
         cuts: &[prop::sample::Index],
-    ) -> Collections<'s> {
+    ) -> Collections<'request> {
         let mut c = collections(snapshot, on());
         match content_type {
             Some(content_type) => c.add_header(b"Content-Type", content_type),

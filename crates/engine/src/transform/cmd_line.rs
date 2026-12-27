@@ -65,7 +65,7 @@ pub(super) fn cmd_line(input: &[u8]) -> Transformed<'_> {
 }
 
 /// The copy, started from `input[..at]` when it is not yet (the output so far is the input before `at`).
-fn diverge<'a>(copy: &'a mut Option<Vec<u8>>, input: &[u8], at: usize) -> &'a mut Vec<u8> {
+fn diverge<'copy>(copy: &'copy mut Option<Vec<u8>>, input: &[u8], at: usize) -> &'copy mut Vec<u8> {
     copy.get_or_insert_with(|| input.get(..at).unwrap_or_default().to_vec())
 }
 

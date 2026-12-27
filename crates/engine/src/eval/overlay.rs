@@ -31,9 +31,9 @@ struct RemovedTarget {
 
 /// What a target reads once the overlay has been applied to it.
 #[derive(Debug)]
-pub(super) enum View<'t> {
+pub(super) enum View<'target> {
     /// The target as the program has it.
-    Unchanged(&'t Target),
+    Unchanged(&'target Target),
     /// The program's target with the transaction's exceptions added.
     Narrowed(Target),
     /// A `ctl` removed the whole variable: nothing is selected.
@@ -73,7 +73,7 @@ impl Overlay {
 
     /// What `target`, a target of a link of `op`, reads. Coraza adds to the rule's variable the exceptions whose
     /// variable is the very same one (`rule.go:230-248`, the lookup at `:237`), for every link of the chain, under the starter's id.
-    pub(super) fn view<'t>(&self, op: &Op, target: &'t Target) -> View<'t> {
+    pub(super) fn view<'target>(&self, op: &Op, target: &'target Target) -> View<'target> {
         let mut added = Vec::new();
         for removed in &self.targets {
             if removed.variable != target.variable || !removed.rules.selects(op) {

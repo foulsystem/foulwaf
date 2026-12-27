@@ -84,7 +84,10 @@ impl Header {
 }
 
 /// `textproto.Reader.readLineSlice(lim)`: one line of any length, without its end; `lim < 0` is no limit.
-fn read_line_slice<'a>(window: &mut Window<'a>, lim: i64) -> Result<Cow<'a, [u8]>, HeaderFault> {
+fn read_line_slice<'body>(
+    window: &mut Window<'body>,
+    lim: i64,
+) -> Result<Cow<'body, [u8]>, HeaderFault> {
     let mut joined: Option<Vec<u8>> = None;
     loop {
         let (piece, more) = window.read_line().map_err(|_| HeaderFault::Eof)?;
@@ -135,10 +138,10 @@ fn skip_space(window: &mut Window<'_>) -> usize {
 }
 
 /// `readContinuedLineSlice(lim, mustHaveFieldNameColon)`: a line and the lines folded into it.
-fn read_continued_line<'a>(
-    window: &mut Window<'a>,
+fn read_continued_line<'body>(
+    window: &mut Window<'body>,
     lim: i64,
-) -> Result<Cow<'a, [u8]>, HeaderFault> {
+) -> Result<Cow<'body, [u8]>, HeaderFault> {
     let line = read_line_slice(window, lim)?;
     if line.is_empty() {
         return Ok(line);

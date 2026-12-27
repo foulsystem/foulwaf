@@ -123,26 +123,26 @@ pub struct Target {
 
 /// What an ACK says.
 #[derive(Clone, Copy, Debug)]
-pub enum Answer<'a> {
+pub enum Answer<'reply> {
     /// The runtime's verdict for the request `id`.
     Verdict {
         /// The request's id, as the agent gave it to the runtime (D100).
-        id: &'a str,
+        id: &'reply str,
         /// The runtime's summary.
-        summary: &'a Summary,
+        summary: &'reply Summary,
     },
     /// The runtime had no verdict for the request `id`.
     Failed {
         /// The request's id.
-        id: &'a str,
+        id: &'reply str,
         /// Why.
-        failure: &'a Failure,
+        failure: &'reply Failure,
     },
     /// The NOTIFY was not read into a request. `id` is the one the agent has for it: HAProxy's, or the default
     /// (`notify::id`, D100).
     Bad {
         /// The NOTIFY's id.
-        id: &'a str,
+        id: &'reply str,
     },
     /// The NOTIFY holds no `coraza-req`: an ACK with no action, as coraza-spoa answers a message it does not know
     /// (D100).
