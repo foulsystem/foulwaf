@@ -58,6 +58,25 @@ fn check_prints_each_warning_and_still_succeeds() {
 }
 
 #[test]
+fn check_prints_the_body_guard_warning_on_one_line_and_still_succeeds() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let directives = format!("SecRequestBodyAccess On\n{RULE}");
+    let application = format!(
+        "default_application: main\napplications:\n  - name: main\n    directives: {directives:?}\n"
+    );
+    let path = write_config(&dir, "", &application);
+    let (result, out, err) = run_check(&path);
+    result.expect("warnings do not fail a check");
+    assert!(out.ends_with(": ok\n"), "{out}");
+    assert!(
+        err.starts_with("warning: application \"main\": SecRequestBodyAccess is On and no rule"),
+        "{err}"
+    );
+    assert!(err.ends_with("add the body guard (D224)\n"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+}
+
+#[test]
 fn check_of_a_config_that_does_not_compile_fails_with_the_cause_and_says_no_ok() {
     let dir = tempfile::tempdir().expect("a directory");
     let broken = "default_application: main\napplications:\n  - name: main\n    directives: \"SecRule ARGS @bogus x\"\n";
