@@ -140,6 +140,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "list_file"
+path = "fuzz_targets/list_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audit_record"
 path = "fuzz_targets/audit_record.rs"
 test = false

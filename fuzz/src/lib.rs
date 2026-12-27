@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -29,7 +29,7 @@ use tokio_util::codec::{Decoder, Encoder};
 use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId};
-use foulwaf_runtime::{ConfigFile, Denial, Failure, Request, Runtime, Summary};
+use foulwaf_runtime::{ConfigFile, Denial, Failure, List, Request, Runtime, Summary};
 use foulwaf_spoa::ack::{Answer, FrameSize, Target};
 use foulwaf_spoa::codec::{Codec, Error as CodecError};
 
@@ -69,6 +69,7 @@ targets!(
     request_line,
     cookies,
     runtime_config,
+    list_file,
     audit_record,
     spoa_headers,
     spoa_notify,
@@ -127,6 +128,50 @@ fn parse_runtime_config(data: &[u8]) -> usize {
         },
     ));
     reads.get()
+}
+
+/// The config of [`list_file`]: a list for each format.
+const LISTS_CONFIG: &str = "bind: 127.0.0.1:1
+lists:
+  - {name: text, sources: [{file: a}]}
+  - {name: jsonl, sources: [{file: a, format: jsonl, field: ip}]}
+";
+
+/// Arbitrary bytes as a file of a list (D81, D242), in both formats: every line is taken, skipped or counted, and
+/// never a panic (D10). A line of the `text` file that `std` reads as an address is in the list.
+///
+/// The seeds (`seeds/list_file/`) are the files of the tests of `crates/runtime/src/list/tests.rs`: comments, ranges,
+/// IPv4-mapped forms, entries too broad or that are no address, and the lines of a `jsonl` file.
+///
+/// # Panics
+///
+/// When the list does not hold an address of its file, which is the finding, or when the fixed config does not load.
+pub fn list_file(data: &[u8]) {
+    static CONFIG: OnceLock<ConfigFile> = OnceLock::new();
+    let file = CONFIG.get_or_init(|| {
+        ConfigFile::from_bytes(
+            PathBuf::from("/fuzz/lists.yaml"),
+            LISTS_CONFIG.as_bytes().to_vec(),
+        )
+        .unwrap_or_else(|error| unreachable!("the config of list_file is valid: {error}"))
+    });
+    let [text, jsonl] = &file.config().lists[..] else {
+        unreachable!("the config of list_file has two lists");
+    };
+    let build = |list: &List| {
+        list.build(Path::new("/fuzz"), &|_| Ok(data.to_vec()))
+            .unwrap_or_else(|error| unreachable!("the file is the input: {error}"))
+    };
+    drop(build(jsonl));
+    let text = build(text);
+    for line in data.split(|byte| *byte == b'\n') {
+        let address = std::str::from_utf8(line.trim_ascii())
+            .ok()
+            .and_then(|line| line.parse::<IpAddr>().ok());
+        if let Some(address) = address {
+            assert!(text.contains(address), "{address} is not in its list");
+        }
+    }
 }
 
 /// Arbitrary bytes as the `Accept` header of a scrape of `/metrics`: an exposition chosen, and never a panic (D22,
@@ -698,6 +743,51 @@ fn the_runtime_config_seeds_with_routes_load_or_are_refused() {
         ),
     ] {
         let error = load(seed).expect_err("the seed has a fault in its route");
+        assert!(error.to_string().contains(said), "{error}");
+    }
+}
+
+/// The seed with every key of `lists`, `allow`, `deny` and `client_list` loads; the ones with a fault in them (D242)
+/// are refused.
+#[cfg(test)]
+#[test]
+fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
+    let load =
+        |seed: &[u8]| ConfigFile::from_bytes(PathBuf::from("/fuzz/fuzz.yaml"), seed.to_vec());
+    let lists = load(include_bytes!("../seeds/runtime_config/lists.yaml"))
+        .expect("the seed is a valid config");
+    assert_eq!(lists.config().lists.len(), 2);
+    for (seed, said) in [
+        (
+            &include_bytes!("../seeds/runtime_config/list-unknown-source.yaml")[..],
+            "unknown field `http`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/list-jsonl-without-field.yaml")[..],
+            "needs `field`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/list-min-prefix-out-of-range.yaml")[..],
+            "`min_prefix` is over 32",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/route-unknown-list.yaml")[..],
+            "list \"nope\"",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/deny-unknown-list.yaml")[..],
+            "list \"nope\"",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/deny-log-only-alone.yaml")[..],
+            "`log_only` and no `lists`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/deny-out-of-scope-key.yaml")[..],
+            "unknown field `country`",
+        ),
+    ] {
+        let error = load(seed).expect_err("the seed has a fault");
         assert!(error.to_string().contains(said), "{error}");
     }
 }

@@ -1,0 +1,9 @@
+bind: 127.0.0.1:9000
+default_application: main
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+routes:
+  - name: r
+    application: main
+    match: {client_list: nope}
