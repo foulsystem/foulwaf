@@ -106,10 +106,15 @@ impl SharedName {
             next: OnceCell::new(),
         };
         let mut joined = self.joined.get_or_init(join);
-        while joined.variable != variable {
-            joined = joined.next.get_or_init(|| Box::new(join()));
+        loop {
+            if joined.variable == variable {
+                return &joined.name;
+            }
+            match joined.next.get() {
+                Some(next) => joined = next,
+                None => return &joined.next.get_or_init(|| Box::new(join())).name,
+            }
         }
-        &joined.name
     }
 
     /// The variables that have asked for a `VARIABLE:name`, in the order they asked.
