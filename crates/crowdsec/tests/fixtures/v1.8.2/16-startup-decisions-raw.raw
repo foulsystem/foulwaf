@@ -1,0 +1,8 @@
+4c9
+{"new": [{"duration":"3h59m46s","id":2,"origin":"cscli","scenario":"fixture/captcha","scope":"Ip","type":"captcha","uuid":"74dea9ba-64b5-4d44-9ce9-3e1be4f2f9ab","value":"192.0.2.2"},{"duration":"3h59m47s","id":5,"origin":"cscli","scenario":"fixture/range","scope":"Range","type":"ban","uuid":"102fe623-0681-4dc2-ae96-d4fdeaa6444c","value":"192.0.2.0/24"},{"duration":"3h59m47s","id":6,"origin":"cscli","scenario":"fixture/ipv6","scope":"Ip","type":"ban","uuid":"68ba9a78-151c-45bd-a6c8-bbc52c3bdf7e","value":"2001:db8::1"},{"duration":"3h59m47s","id":7,"origin":"cscli","scenario":"fixture/ipv6-range","scope":"Range","type":"ban","uuid":"bf8858a2-f8d3-40c9-bd24-d89c83a18818","value":"2001:db8:1::/48"},{"duration":"3h59m47s","id":8,"origin":"cscli","scenario":"fixture/mapped","scope":"Ip","type":"ban","uuid":"9e74a4a1-8804-4e02-b28f-b5d2c6343bb4","value":"::ffff:192.0.2.3"},{"duration":"23h59m48s","id":10,"origin":"cscli-import","scenario":"fixture/imported","scope":"Ip","type":"ban","uuid":"9f9739bb-7f3a-4ea7-aaf3-228ce290134f","value":"192.0.2.10"},{"duration":"59m48s","id":11,"origin":"cscli","scenario":"fixture/short","scope":"Ip","type":"ban","uuid":"bfff7dbd-9ab1-4fd7-bf3e-063e4da977a9","value":"192.0.2.20"}
+156
+], "deleted": [{"duration":"-16s","id":1,"origin":"cscli","scenario":"fixture/ban","scope":"Ip","type":"ban","uuid":"22d5ff49-c566-4004-994a-9778e3960543","value":"192.0.2.1"},{"duration":"-6s","id":13,"origin":"cscli","scenario":"fixture/expiring","scope":"Ip","type":"ban","uuid":"65fdda72-3846-4e63-a308-26f09cad1b01","value":"192.0.2.30"}
+2
+]}
+0
+

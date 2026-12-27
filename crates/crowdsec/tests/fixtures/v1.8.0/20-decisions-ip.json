@@ -1,0 +1,1 @@
+[{"duration":"59m48s","id":11,"origin":"cscli","scenario":"fixture/short","scope":"Ip","type":"ban","value":"192.0.2.20"},{"duration":"3h59m47s","id":5,"origin":"cscli","scenario":"fixture/range","scope":"Range","type":"ban","value":"192.0.2.0/24"}]

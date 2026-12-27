@@ -1,0 +1,1 @@
+{"new": [], "deleted": [{"duration":"-3s","id":13,"origin":"cscli","scenario":"fixture/expiring","scope":"Ip","type":"ban","uuid":"6f38cce9-3641-453d-9cb4-ec5791eb449b","value":"192.0.2.30"}]}
