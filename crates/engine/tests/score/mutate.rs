@@ -34,7 +34,7 @@ impl Rng {
         self.below(one_in) == 0
     }
 
-    fn pick<'a, T>(&mut self, from: &'a [T]) -> Option<&'a T> {
+    fn pick<'choices, T>(&mut self, from: &'choices [T]) -> Option<&'choices T> {
         from.get(self.below(from.len()))
     }
 }

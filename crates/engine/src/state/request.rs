@@ -7,13 +7,18 @@ use super::target::{QueryPairs, RequestTarget};
 use super::{Collections, Variable};
 use crate::transform::{fold_key, to_lower};
 
-impl<'a> Collections<'a> {
+impl<'request> Collections<'request> {
     /// `ProcessURI`: sets the request line variables from the method, the target and the protocol
     /// (`coraza v3.9.0:internal/corazawaf/transaction.go:989-1073`), and fills `ARGS_GET` from the query string.
     ///
     /// The protocol is whatever the client sent (`HTTP/1.1`), and may be empty; `REQUEST_LINE` joins the three with
     /// single spaces, so an empty protocol leaves a trailing space, as `fmt.Sprintf("%s %s %s")` does.
-    pub(crate) fn request_line(&mut self, method: &'a [u8], uri: &'a [u8], protocol: &'a [u8]) {
+    pub(crate) fn request_line(
+        &mut self,
+        method: &'request [u8],
+        uri: &'request [u8],
+        protocol: &'request [u8],
+    ) {
         self.set_scalar(Variable::RequestMethod, Cow::Borrowed(method));
         self.set_scalar(Variable::RequestProtocol, Cow::Borrowed(protocol));
         self.set_scalar(Variable::RequestUriRaw, Cow::Borrowed(uri));
@@ -35,7 +40,7 @@ impl<'a> Collections<'a> {
     /// `ExtractGetArguments`: the pairs of a query string, up to the argument limit, each also under its PHP name
     /// (D124). Cutting the list short sets `ARGUMENTS_LIMIT_REACHED` (`coraza v3.9.0:internal/corazawaf/
     /// transaction.go:906-928`).
-    fn extract_get_arguments(&mut self, query: &'a [u8]) {
+    fn extract_get_arguments(&mut self, query: &'request [u8]) {
         let found = QueryPairs::parse(query, self.argument_limit);
         for (name, value) in found.pairs {
             self.args_get.push_argument(&mut self.ids, name, value);
@@ -48,7 +53,11 @@ impl<'a> Collections<'a> {
 
     /// `AddPostRequestArgument`: one body argument, also under its PHP name (D124), unless the limit is reached
     /// (`coraza v3.9.0:internal/corazawaf/transaction.go:930-941`). The body processors are its callers.
-    pub(crate) fn add_post_argument(&mut self, name: Cow<'a, [u8]>, value: Cow<'a, [u8]>) {
+    pub(crate) fn add_post_argument(
+        &mut self,
+        name: Cow<'request, [u8]>,
+        value: Cow<'request, [u8]>,
+    ) {
         if self.args_post.len() >= self.argument_limit.get() {
             self.set_scalar(Variable::ArgumentsLimitReached, Cow::Borrowed(b"1"));
             return;
@@ -63,7 +72,7 @@ impl<'a> Collections<'a> {
     /// Several `Cookie` headers all count; once the headers are done ([`Self::end_headers`]) the cookies of one name
     /// sit together, in the order they came (D141). Coraza parses each header into a Go map, so the order of cookies
     /// with different names within a header is random there; no CRS rule depends on it.
-    pub(crate) fn add_header(&mut self, name: &'a [u8], value: &'a [u8]) {
+    pub(crate) fn add_header(&mut self, name: &'request [u8], value: &'request [u8]) {
         if name.is_empty() {
             return;
         }

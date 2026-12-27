@@ -48,16 +48,16 @@ impl From<RawEnd> for Ending {
 
 /// The raw bytes of a part, undecoded.
 #[derive(Debug)]
-pub(super) struct RawBody<'a> {
-    pub(super) bytes: &'a [u8],
+pub(super) struct RawBody<'body> {
+    pub(super) bytes: &'body [u8],
     pub(super) end: RawEnd,
 }
 
 /// A part: its header and its body.
 #[derive(Debug)]
-pub(super) struct Part<'a> {
+pub(super) struct Part<'body> {
     pub(super) header: Header,
-    pub(super) body: RawBody<'a>,
+    pub(super) body: RawBody<'body>,
 }
 
 /// Why `NextPart` gave no part.
@@ -74,8 +74,8 @@ pub(super) enum NextError {
     Failed(Vec<u8>),
 }
 
-pub(super) struct Reader<'a> {
-    window: Window<'a>,
+pub(super) struct Reader<'body> {
+    window: Window<'body>,
     /// `dashBoundary`: `--boundary`.
     dash_boundary: Vec<u8>,
     /// `dashBoundaryDash`: `--boundary--`.
@@ -92,8 +92,8 @@ pub(super) struct Reader<'a> {
     pulled: usize,
 }
 
-impl<'a> Reader<'a> {
-    pub(super) fn new(body: &'a [u8], boundary: &[u8]) -> Self {
+impl<'body> Reader<'body> {
+    pub(super) fn new(body: &'body [u8], boundary: &[u8]) -> Self {
         let mut dash_boundary = b"--".to_vec();
         dash_boundary.extend_from_slice(boundary);
         let mut dash_boundary_dash = dash_boundary.clone();
@@ -152,7 +152,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// [`NextError`], with Go's text.
-    pub(super) fn next_part(&mut self) -> Result<Part<'a>, NextError> {
+    pub(super) fn next_part(&mut self) -> Result<Part<'body>, NextError> {
         let header = self.next_header();
         self.pulled = self.window.pulled();
         let header = header?;
@@ -223,7 +223,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Runs `partReader.Read` until it gives its error, and returns what it gave.
-    fn read_body(&mut self) -> RawBody<'a> {
+    fn read_body(&mut self) -> RawBody<'body> {
         let Self {
             window,
             dash_boundary,
@@ -252,10 +252,10 @@ impl<'a> Reader<'a> {
 /// than the window holds, takes no step. `scanUntilBoundary` never does; this loop ends the part with the error of
 /// the read in the first case, and with `UnexpectedEof` in the second, so that a scan that did would end it, not hang
 /// the agent (D10).
-pub(super) fn read_part_body<'a>(
-    window: &mut Window<'a>,
+pub(super) fn read_part_body<'body>(
+    window: &mut Window<'body>,
     scan: impl Fn(&[u8], usize, Option<RawEnd>) -> (usize, Option<RawEnd>),
-) -> RawBody<'a> {
+) -> RawBody<'body> {
     let start = window.position();
     let mut total = 0_usize;
     let mut read_err: Option<RawEnd> = None;

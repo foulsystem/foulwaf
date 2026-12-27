@@ -29,17 +29,17 @@ const LINE: usize = 1024;
 
 /// Where a transaction ran, and how its application audits.
 #[derive(Debug)]
-pub(crate) struct Origin<'a> {
+pub(crate) struct Origin<'config> {
     /// The active content hash (D31).
-    pub(crate) sha256: &'a str,
-    pub(crate) application: &'a str,
+    pub(crate) sha256: &'config str,
+    pub(crate) application: &'config str,
     /// The route that chose the application, if one did (D239).
-    pub(crate) route: Option<&'a str>,
+    pub(crate) route: Option<&'config str>,
     /// `audit`, if the config sets it (D79).
     pub(crate) level: Option<AuditLevel>,
     /// `audit_slow_threshold`, if the config sets it (D152).
     pub(crate) slow_threshold: Option<Duration>,
-    pub(crate) redaction: &'a Redaction,
+    pub(crate) redaction: &'config Redaction,
 }
 
 /// The level a transaction is logged at: its application's, or else `all` when it ran under `DetectionOnly` and
@@ -163,20 +163,20 @@ pub(crate) fn record(
 }
 
 #[derive(Serialize)]
-struct Record<'a> {
+struct Record<'transaction> {
     v: u8,
     ts: Rfc3339,
-    sha256: &'a str,
-    id: &'a str,
-    application: &'a str,
+    sha256: &'transaction str,
+    id: &'transaction str,
+    application: &'transaction str,
     /// The route that chose the application; absent when none did (D239).
     #[serde(skip_serializing_if = "Option::is_none")]
-    route: Option<&'a str>,
+    route: Option<&'transaction str>,
     /// Why the line is written besides its level: `relevant` (D71), `slow` (D152); none when only the level wrote it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reasons: Vec<&'static str>,
-    request: RequestPart<'a>,
-    verdict: VerdictPart<'a>,
+    request: RequestPart<'transaction>,
+    verdict: VerdictPart<'transaction>,
     queue_us: u64,
     eval_us: u64,
     phases_us: Phases,
@@ -191,14 +191,14 @@ struct Phases {
 }
 
 #[derive(Serialize)]
-struct RequestPart<'a> {
+struct RequestPart<'transaction> {
     client: Peer,
     server: Peer,
-    method: Bytes<'a>,
-    uri: Bytes<'a>,
-    proto: Bytes<'a>,
+    method: Bytes<'transaction>,
+    uri: Bytes<'transaction>,
+    proto: Bytes<'transaction>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    headers: Option<Vec<[Bytes<'a>; 2]>>,
+    headers: Option<Vec<[Bytes<'transaction>; 2]>>,
     body_len: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     body_truncated: Option<u64>,
@@ -220,7 +220,7 @@ impl From<SocketAddr> for Peer {
 }
 
 #[derive(Serialize)]
-struct VerdictPart<'a> {
+struct VerdictPart<'transaction> {
     action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
@@ -232,7 +232,7 @@ struct VerdictPart<'a> {
     timeout: bool,
     blocking_score: u32,
     detection_score: u32,
-    rules: Vec<RulePart<'a>>,
+    rules: Vec<RulePart<'transaction>>,
 }
 
 #[derive(Serialize)]
@@ -252,22 +252,22 @@ impl From<Interruption> for WouldDeny {
 
 /// A matched rule. `id` comes first: the HTTP check reads the ids of `rules` as the `id`s that open an object (D109).
 #[derive(Serialize)]
-struct RulePart<'a> {
+struct RulePart<'rule> {
     id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     severity: Option<&'static str>,
-    msg: Bytes<'a>,
-    data: Bytes<'a>,
-    tags: &'a [Box<str>],
+    msg: Bytes<'rule>,
+    data: Bytes<'rule>,
+    tags: &'rule [Box<str>],
     #[serde(skip_serializing_if = "Option::is_none")]
-    matches: Option<Vec<MatchPart<'a>>>,
+    matches: Option<Vec<MatchPart<'rule>>>,
 }
 
-impl<'a> RulePart<'a> {
+impl<'rule> RulePart<'rule> {
     /// The rule as `verbose` writes it when `verbose`, else without its matches. A rule that matched a value
     /// redaction hides has its `data`, its `msg` unless that is literal text, and the values of its matches that
     /// are not an argument's hidden (D151, D219); `msg` and `data` are cut at `MSG_LIMIT`, a value at `MATCH_LIMIT` (D219).
-    fn of(rule: &'a MatchedRule, redaction: &Redaction, verbose: bool) -> Self {
+    fn of(rule: &'rule MatchedRule, redaction: &Redaction, verbose: bool) -> Self {
         let hidden = redaction.hides_rule(rule);
         // A literal `msg` holds no request data: it is the rule's text, kept as it is.
         let msg = if rule.msg_is_literal {
@@ -295,9 +295,9 @@ impl<'a> RulePart<'a> {
 }
 
 #[derive(Serialize)]
-struct MatchPart<'a> {
-    variable: Bytes<'a>,
-    value: Bytes<'a>,
+struct MatchPart<'rule> {
+    variable: Bytes<'rule>,
+    value: Bytes<'rule>,
 }
 
 /// `ARGS:foo`, or `REQUEST_METHOD` for a variable with no key (D79), cut at `NAME_LIMIT` (D237).
@@ -312,12 +312,12 @@ fn variable_name(found: &MatchedValue) -> Bytes<'_> {
 }
 
 /// A byte string as D88 writes it: a JSON string when it is UTF-8, else `{"base64": "…"}`, so no byte is lost.
-pub(super) struct Bytes<'a>(pub(super) Cow<'a, [u8]>);
+pub(super) struct Bytes<'bytes>(pub(super) Cow<'bytes, [u8]>);
 
-impl<'a> Bytes<'a> {
+impl<'bytes> Bytes<'bytes> {
     /// At most `limit` bytes of `bytes`, cut back to the start of the character the limit splits, so that a text that
     /// was a JSON string stays one; bytes that are not UTF-8 are cut at the limit (D219).
-    pub(super) fn bounded(bytes: Cow<'a, [u8]>, limit: usize) -> Self {
+    pub(super) fn bounded(bytes: Cow<'bytes, [u8]>, limit: usize) -> Self {
         if bytes.len() <= limit {
             return Self(bytes);
         }
@@ -335,8 +335,8 @@ impl<'a> Bytes<'a> {
     }
 }
 
-impl<'a> From<&'a Vec<u8>> for Bytes<'a> {
-    fn from(bytes: &'a Vec<u8>) -> Self {
+impl<'bytes> From<&'bytes Vec<u8>> for Bytes<'bytes> {
+    fn from(bytes: &'bytes Vec<u8>) -> Self {
         Self(Cow::Borrowed(bytes))
     }
 }

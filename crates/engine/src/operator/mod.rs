@@ -42,10 +42,10 @@ use crate::compile::ir::{Link, Matcher};
 ///
 /// `macros` is a shared borrow of the collections (D57), so an `Env` is built per link, after the selection and before
 /// the writes the match calls for, and dropped before them; see [`Selected`](crate::state::select::Selected).
-pub(crate) struct Env<'a> {
+pub(crate) struct Env<'collections> {
     /// The program's tables: `Matcher` holds ids into them.
-    pub(crate) tables: &'a TableParts,
-    pub(crate) macros: &'a dyn MacroSource,
+    pub(crate) tables: &'collections TableParts,
+    pub(crate) macros: &'collections dyn MacroSource,
 }
 
 /// The scratch space an evaluation expands operands into and folds values into; keep one per transaction and it
@@ -84,7 +84,11 @@ impl Matcher {
 
     /// The operand of `@eq`, `@streq` and the like, macros expanded; `None` for the operators with none, and for an
     /// id the tables do not hold.
-    fn operand<'o>(&self, env: &'o Env<'_>, buffer: &'o mut Vec<u8>) -> Option<&'o [u8]> {
+    fn operand<'operand>(
+        &self,
+        env: &'operand Env<'_>,
+        buffer: &'operand mut Vec<u8>,
+    ) -> Option<&'operand [u8]> {
         match self {
             Self::Numeric { operand, .. } | Self::Text { operand, .. } => {
                 let template = env.tables.templates.get(operand.0)?;
@@ -151,17 +155,21 @@ impl Matcher {
 /// calls `Expand`, or `expandFitting`, which skips an expansion too long to match, `macro_fit.go:17-24`): the result is
 /// the same as long as nothing writes the collections in between, which holds because the evaluator writes only after
 /// the selection (D57).
-pub(crate) struct Bound<'o> {
-    link: &'o Link,
-    tables: &'o TableParts,
-    operand: Option<&'o [u8]>,
-    folds: &'o mut Folds,
+pub(crate) struct Bound<'link> {
+    link: &'link Link,
+    tables: &'link TableParts,
+    operand: Option<&'link [u8]>,
+    folds: &'link mut Folds,
 }
 
 impl Link {
     /// Expands the operand once, for every value the link will inspect. `env` and `scratch` stay borrowed while the
     /// result is alive.
-    pub(crate) fn bind<'o>(&'o self, env: &'o Env<'_>, scratch: &'o mut Scratch) -> Bound<'o> {
+    pub(crate) fn bind<'link>(
+        &'link self,
+        env: &'link Env<'_>,
+        scratch: &'link mut Scratch,
+    ) -> Bound<'link> {
         let Scratch { operand, folds } = scratch;
         Bound {
             link: self,

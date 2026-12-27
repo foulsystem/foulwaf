@@ -21,22 +21,22 @@ use std::num::NonZeroUsize;
 
 /// What a request target gave: the values of five variables.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct RequestTarget<'a> {
+pub(super) struct RequestTarget<'request> {
     /// `REQUEST_URI`: the target without its scheme, authority and raw fragment, percent-decoded once.
-    pub(super) request_uri: Cow<'a, [u8]>,
+    pub(super) request_uri: Cow<'request, [u8]>,
     /// `REQUEST_FILENAME`: the path, percent-decoded once; `/` when an absolute-form target has none, empty for a
     /// `CONNECT` authority.
-    pub(super) path: Cow<'a, [u8]>,
+    pub(super) path: Cow<'request, [u8]>,
     /// `QUERY_STRING`: what follows the first `?`, as sent.
-    pub(super) query: &'a [u8],
+    pub(super) query: &'request [u8],
     /// `URI_PARSE_ERROR`: a raw `#`, a target Go rejects, an opaque target (`scheme:rest`), or a `CONNECT` authority
     /// that names no host.
     pub(super) parse_error: bool,
 }
 
-impl<'a> RequestTarget<'a> {
+impl<'request> RequestTarget<'request> {
     /// Splits a request target, as `ProcessURI` does.
-    pub(super) fn parse(method: &[u8], uri: &'a [u8]) -> Self {
+    pub(super) fn parse(method: &[u8], uri: &'request [u8]) -> Self {
         let (sent, fragment) = Sent::strip_raw_fragment(uri);
         let mut target = if method == b"CONNECT" && !sent.head.starts_with(b"/") {
             Self::connect(sent)
@@ -49,7 +49,7 @@ impl<'a> RequestTarget<'a> {
 
     /// `ConnectTarget` and the `authorityForm` branch: a target with neither `/` nor `?` is a bare `host:port`, kept
     /// (decoded) as `REQUEST_URI`, with no path or query; any other is read as `http://` and the target.
-    fn connect(sent: Sent<'a>) -> Self {
+    fn connect(sent: Sent<'request>) -> Self {
         if sent.query.is_some() || sent.head.contains(&b'/') {
             let origin = match sent.head.iter().position(|&byte| byte == b'/') {
                 Some(slash) => Origin::Suffix(sent.head.get(slash..).unwrap_or_default()),
@@ -75,7 +75,11 @@ impl<'a> RequestTarget<'a> {
 
     /// The branches of `ProcessURI` that read a path: Go's, the fallback split of the origin-form text when Go
     /// fails, and the decoded rest of an opaque target.
-    fn read(sent: Sent<'a>, origin: Origin<'a>, parsed: Option<Parsed<'a>>) -> Self {
+    fn read(
+        sent: Sent<'request>,
+        origin: Origin<'request>,
+        parsed: Option<Parsed<'request>>,
+    ) -> Self {
         let (path, parse_error) = match parsed {
             None => (percent_decode(Cow::Borrowed(origin.path())), true),
             Some(Parsed::Opaque(opaque)) => (percent_decode(Cow::Borrowed(opaque)), true),
@@ -93,7 +97,7 @@ impl<'a> RequestTarget<'a> {
 
     /// `REQUEST_BASENAME`: what follows the last `/` or `\`, or the whole path when nothing follows it
     /// (`/foo/` gives `/foo/`), as `ProcessURI` does.
-    pub(super) fn basename(&self) -> Cow<'a, [u8]> {
+    pub(super) fn basename(&self) -> Cow<'request, [u8]> {
         match &self.path {
             Cow::Borrowed(path) => Cow::Borrowed(basename_of(path)),
             Cow::Owned(path) => Cow::Owned(basename_of(path).to_vec()),
@@ -112,21 +116,21 @@ fn basename_of(path: &[u8]) -> &[u8] {
 
 /// The target after `StripRawFragment`, cut at its first `?`.
 #[derive(Clone, Copy)]
-struct Sent<'a> {
+struct Sent<'request> {
     /// The target as sent.
-    uri: &'a [u8],
+    uri: &'request [u8],
     /// What precedes the first `?`, without a raw `#` and what follows it.
-    head: &'a [u8],
+    head: &'request [u8],
     /// What follows the first `?`, a `#` in it included.
-    query: Option<&'a [u8]>,
+    query: Option<&'request [u8]>,
     /// The query follows the head in `uri`: no fragment was cut between them.
     query_follows_head: bool,
 }
 
-impl<'a> Sent<'a> {
+impl<'request> Sent<'request> {
     /// `StripRawFragment`: a `#` before the first `?` drops what follows it up to that `?`; a `#` after it stays in
     /// the query. Either is a raw `#`, which a request target cannot hold: the second value flags it.
-    fn strip_raw_fragment(uri: &'a [u8]) -> (Self, bool) {
+    fn strip_raw_fragment(uri: &'request [u8]) -> (Self, bool) {
         let (head, query) = cut(uri, b'?').map_or((uri, None), |(head, query)| (head, Some(query)));
         let stripped = cut(head, b'#').map(|(head, _)| head);
         let sent = Self {
@@ -145,7 +149,7 @@ impl<'a> Sent<'a> {
     }
 
     /// The text `OriginFormTarget` gives: the path of `origin` and the query; borrowed when the target holds it.
-    fn origin_text(self, origin: Origin<'a>) -> Cow<'a, [u8]> {
+    fn origin_text(self, origin: Origin<'request>) -> Cow<'request, [u8]> {
         let path = origin.path();
         let Some(query) = self.query else {
             return Cow::Borrowed(path);
@@ -166,13 +170,13 @@ impl<'a> Sent<'a> {
 
 /// The path part of `OriginFormTarget`: a suffix of the head, or a `/` the target does not hold.
 #[derive(Clone, Copy)]
-enum Origin<'a> {
-    Suffix(&'a [u8]),
+enum Origin<'request> {
+    Suffix(&'request [u8]),
     Root,
 }
 
-impl<'a> Origin<'a> {
-    fn path(self) -> &'a [u8] {
+impl<'request> Origin<'request> {
+    fn path(self) -> &'request [u8] {
         match self {
             Origin::Suffix(path) => path,
             Origin::Root => b"/",
@@ -198,11 +202,11 @@ fn origin_form(head: &[u8]) -> Origin<'_> {
 
 /// What `url.ParseRequestURI` keeps of a target it accepts.
 #[derive(Clone, Copy)]
-enum Parsed<'a> {
+enum Parsed<'request> {
     /// `Path`, before `unescape`; empty for `scheme:` and `scheme://host`.
-    Path(&'a [u8]),
+    Path(&'request [u8]),
     /// `Opaque`, never empty: the rest of `scheme:rest`.
-    Opaque(&'a [u8]),
+    Opaque(&'request [u8]),
 }
 
 /// Go's `url.ParseRequestURI`; `None` is an error.
@@ -232,7 +236,10 @@ fn parse_request_uri(sent: Sent<'_>) -> Option<Parsed<'_>> {
 }
 
 /// The `//authority/path` branch of `parse`: the authority ends at the first `/`.
-fn parse_hierarchical<'a>(scheme: &[u8], after_slashes: &'a [u8]) -> Option<Parsed<'a>> {
+fn parse_hierarchical<'request>(
+    scheme: &[u8],
+    after_slashes: &'request [u8],
+) -> Option<Parsed<'request>> {
     let (authority, path) = match after_slashes.iter().position(|&byte| byte == b'/') {
         Some(slash) => after_slashes.split_at_checked(slash)?,
         None => (after_slashes, &b""[..]),
@@ -268,7 +275,7 @@ fn split_scheme(uri: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// `parseAuthority`: the host, after the last `@`, when the authority is valid.
-fn parse_authority<'a>(scheme: &[u8], authority: &'a [u8]) -> Option<&'a [u8]> {
+fn parse_authority<'request>(scheme: &[u8], authority: &'request [u8]) -> Option<&'request [u8]> {
     let (userinfo, host) = match authority.iter().rposition(|&byte| byte == b'@') {
         Some(at) => {
             let (userinfo, from_at) = authority.split_at_checked(at)?;
@@ -478,20 +485,20 @@ fn percent_decode(text: Cow<'_, [u8]>) -> Cow<'_, [u8]> {
     }
 }
 
-type Pair<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
+type Pair<'request> = (Cow<'request, [u8]>, Cow<'request, [u8]>);
 
 /// The key/value pairs of a query string, in order, and whether the limit cut the list short.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct QueryPairs<'a> {
-    pub(super) pairs: Vec<Pair<'a>>,
+pub(super) struct QueryPairs<'request> {
+    pub(super) pairs: Vec<Pair<'request>>,
     pub(super) truncated: bool,
 }
 
-impl<'a> QueryPairs<'a> {
+impl<'request> QueryPairs<'request> {
     /// `ParseQueryOrdered(query, '&', limit)`, `coraza v3.9.0:internal/url/url.go:36-63`: an empty piece is skipped
     /// before the limit is checked, so a trailing `&` never reports truncation; a piece splits at its first `=`; both
     /// halves go through form decoding.
-    pub(super) fn parse(query: &'a [u8], limit: NonZeroUsize) -> Self {
+    pub(super) fn parse(query: &'request [u8], limit: NonZeroUsize) -> Self {
         let mut found = Self::default();
         for piece in query
             .split(|&b| b == b'&')
@@ -548,7 +555,7 @@ mod tests {
         connect_or_get("GET", uri)
     }
 
-    fn connect_or_get<'a>(method: &str, uri: &'a str) -> RequestTarget<'a> {
+    fn connect_or_get<'request>(method: &str, uri: &'request str) -> RequestTarget<'request> {
         RequestTarget::parse(method.as_bytes(), uri.as_bytes())
     }
 

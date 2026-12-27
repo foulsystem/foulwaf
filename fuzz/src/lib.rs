@@ -335,7 +335,10 @@ fn frame_summary(frame: &dyn SpopFrame) -> String {
 /// When a refusal has a status the codec does not give, when the codec reports an I/O error (it reads a buffer), when
 /// it asks for more bytes while a whole frame is in the buffer, or when the end of the stream leaves bytes with no
 /// refusal.
-fn codec_run<'a>(max_frame_size: FrameSize, chunks: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
+fn codec_run<'stream>(
+    max_frame_size: FrameSize,
+    chunks: impl Iterator<Item = &'stream [u8]>,
+) -> Vec<String> {
     let mut codec = Codec::new(max_frame_size);
     let mut buf = BytesMut::new();
     let mut seen = Vec::new();
@@ -408,7 +411,7 @@ pub fn spoa_codec(data: &[u8]) {
 const PM_RULE: &[u8] = b"SecRule ARGS \"@pmFromFile phrases.data\" \"id:1,phase:2,pass\"\n";
 
 /// Serves the fuzz input as the one file the rule names.
-struct PhraseFile<'a>(&'a [u8]);
+struct PhraseFile<'input>(&'input [u8]);
 
 impl Resolver for PhraseFile<'_> {
     fn resolve(&self, _name: &str) -> Option<Vec<u8>> {
@@ -534,7 +537,7 @@ const CLIENT: Connection = Connection {
 
 /// The program of `rules`, compiled on first use; `None` when it does not compile, which skips every input (the smoke
 /// test `the_targets_rules_compile` checks that the rules of each target do compile).
-fn compiled<'a>(cell: &'a OnceLock<Option<Program>>, rules: &str) -> Option<&'a Program> {
+fn compiled<'cell>(cell: &'cell OnceLock<Option<Program>>, rules: &str) -> Option<&'cell Program> {
     cell.get_or_init(|| {
         let source = Source {
             name: "fuzz.conf",

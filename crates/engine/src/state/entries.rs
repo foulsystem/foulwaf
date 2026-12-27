@@ -29,8 +29,8 @@ impl Ids {
 
 /// A value the transaction stores, with its identity.
 #[derive(Debug)]
-pub(crate) struct Stored<'a> {
-    pub(crate) value: Cow<'a, [u8]>,
+pub(crate) struct Stored<'request> {
+    pub(crate) value: Cow<'request, [u8]>,
     pub(crate) id: ValueId,
 }
 
@@ -45,9 +45,9 @@ pub(crate) struct Stored<'a> {
 /// the matches of them ([`Key::Shared`](super::matched::Key), D143). The entries of a multipart part repeat its form
 /// name so, in every collection the part fills (D233).
 #[derive(Debug)]
-pub(crate) enum Name<'a> {
+pub(crate) enum Name<'request> {
     Own {
-        name: Cow<'a, [u8]>,
+        name: Cow<'request, [u8]>,
         folded: Option<Box<[u8]>>,
     },
     Shared(Rc<SharedName>),
@@ -155,8 +155,8 @@ fn folded_copy(name: &[u8]) -> Option<Box<[u8]>> {
     }
 }
 
-impl<'a> Name<'a> {
-    fn own(name: Cow<'a, [u8]>) -> Self {
+impl<'request> Name<'request> {
+    fn own(name: Cow<'request, [u8]>) -> Self {
         let folded = folded_copy(&name);
         Self::Own { name, folded }
     }
@@ -174,7 +174,7 @@ impl<'a> Name<'a> {
     }
 
     /// The key, borrowed from the request when it was.
-    pub(crate) fn cow(&self) -> Cow<'a, [u8]> {
+    pub(crate) fn cow(&self) -> Cow<'request, [u8]> {
         match self {
             Self::Own { name, .. } => name.clone(),
             Self::Shared(shared) => Cow::Owned(shared.bytes().to_vec()),
@@ -190,7 +190,7 @@ impl<'a> Name<'a> {
     }
 
     /// The key as a value the collections store, to name a selection.
-    pub(super) fn text(&self) -> Text<'_, 'a> {
+    pub(super) fn text(&self) -> Text<'_, 'request> {
         match self {
             Self::Own { name, .. } => Text::of(name),
             Self::Shared(shared) => Text::Shared(shared),
@@ -215,9 +215,9 @@ impl Deref for Name<'_> {
 /// counts its bytes (`coraza v3.9.0:internal/collections/map.go`, which stores `Key_` as given and matches on the
 /// lowercased key). Lookups use [`Entry::folded`].
 #[derive(Debug)]
-pub(crate) struct Entry<'a> {
-    pub(crate) name: Name<'a>,
-    pub(crate) value: Cow<'a, [u8]>,
+pub(crate) struct Entry<'request> {
+    pub(crate) name: Name<'request>,
+    pub(crate) value: Cow<'request, [u8]>,
     pub(crate) value_id: ValueId,
     /// The identity of the key as a value, for the `*_NAMES` views.
     pub(crate) name_id: ValueId,
@@ -241,9 +241,9 @@ impl Entry<'_> {
 /// lookup by key and a name listing see them, [`Entries::iter`], [`Entries::len`] and so the sizes and the limits do
 /// not.
 #[derive(Debug, Default)]
-pub(crate) struct Entries<'a> {
-    entries: Vec<Entry<'a>>,
-    aliases: Vec<Entry<'a>>,
+pub(crate) struct Entries<'request> {
+    entries: Vec<Entry<'request>>,
+    aliases: Vec<Entry<'request>>,
 }
 
 /// Whether two keys are the same bytes at the same address: then they are equal, and no byte of either is read to say
@@ -289,9 +289,14 @@ pub(super) fn grouped_order<K: Ord>(keys: &[K], same: impl Fn(&K, &K) -> bool) -
         .collect()
 }
 
-impl<'a> Entries<'a> {
+impl<'request> Entries<'request> {
     /// Appends an entry. The list is not grouped until [`Self::group`].
-    pub(super) fn push(&mut self, ids: &mut Ids, name: Cow<'a, [u8]>, value: Cow<'a, [u8]>) {
+    pub(super) fn push(
+        &mut self,
+        ids: &mut Ids,
+        name: Cow<'request, [u8]>,
+        value: Cow<'request, [u8]>,
+    ) {
         self.entries
             .push(Entry::new(Name::own(name), value, ids.next(), ids));
     }
@@ -301,7 +306,7 @@ impl<'a> Entries<'a> {
         &mut self,
         ids: &mut Ids,
         name: &Rc<SharedName>,
-        value: Cow<'a, [u8]>,
+        value: Cow<'request, [u8]>,
     ) {
         let name = Name::Shared(Rc::clone(name));
         self.entries.push(Entry::new(name, value, ids.next(), ids));
@@ -312,7 +317,7 @@ impl<'a> Entries<'a> {
     pub(super) fn group(&mut self) {
         let keys: Vec<&[u8]> = self.entries.iter().map(Entry::folded).collect();
         let order = grouped_order(&keys, |a, b| same_bytes(a, b));
-        let mut slots: Vec<Option<Entry<'a>>> = std::mem::take(&mut self.entries)
+        let mut slots: Vec<Option<Entry<'request>>> = std::mem::take(&mut self.entries)
             .into_iter()
             .map(Some)
             .collect();
@@ -329,8 +334,8 @@ impl<'a> Entries<'a> {
     pub(super) fn push_argument(
         &mut self,
         ids: &mut Ids,
-        name: Cow<'a, [u8]>,
-        value: Cow<'a, [u8]>,
+        name: Cow<'request, [u8]>,
+        value: Cow<'request, [u8]>,
     ) {
         let alias = super::target::php_name(&name).map(|alias| Name::own(Cow::Owned(alias)));
         self.file(ids, Name::own(name), alias, value);
@@ -342,7 +347,7 @@ impl<'a> Entries<'a> {
         &mut self,
         ids: &mut Ids,
         name: &Rc<SharedName>,
-        value: Cow<'a, [u8]>,
+        value: Cow<'request, [u8]>,
     ) {
         let alias = name.alias().map(|alias| Name::Shared(Rc::clone(alias)));
         self.file(ids, Name::Shared(Rc::clone(name)), alias, value);
@@ -352,9 +357,9 @@ impl<'a> Entries<'a> {
     fn file(
         &mut self,
         ids: &mut Ids,
-        name: Name<'a>,
-        alias: Option<Name<'a>>,
-        value: Cow<'a, [u8]>,
+        name: Name<'request>,
+        alias: Option<Name<'request>>,
+        value: Cow<'request, [u8]>,
     ) {
         let value_id = ids.next();
         if let Some(alias) = alias {
@@ -365,7 +370,7 @@ impl<'a> Entries<'a> {
     }
 
     /// The entries, without the aliases.
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Entry<'a>> {
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Entry<'request>> {
         self.entries.iter()
     }
 
@@ -373,7 +378,10 @@ impl<'a> Entries<'a> {
     pub(crate) fn iter_with(
         &self,
         aliases: bool,
-    ) -> std::iter::Chain<std::slice::Iter<'_, Entry<'a>>, std::slice::Iter<'_, Entry<'a>>> {
+    ) -> std::iter::Chain<
+        std::slice::Iter<'_, Entry<'request>>,
+        std::slice::Iter<'_, Entry<'request>>,
+    > {
         let aliases = if aliases {
             self.aliases.as_slice()
         } else {
@@ -388,8 +396,13 @@ impl<'a> Entries<'a> {
     }
 }
 
-impl<'a> Entry<'a> {
-    fn new(name: Name<'a>, value: Cow<'a, [u8]>, value_id: ValueId, ids: &mut Ids) -> Self {
+impl<'request> Entry<'request> {
+    fn new(
+        name: Name<'request>,
+        value: Cow<'request, [u8]>,
+        value_id: ValueId,
+        ids: &mut Ids,
+    ) -> Self {
         Self {
             name,
             value,
@@ -509,10 +522,10 @@ mod tests {
 
     /// A key that counts each comparison of its content, as [`grouped_order`] makes them: `content` is what `Ord` and
     /// `Eq` read, `identity` what the test's `same` reads.
-    struct Counted<'c> {
+    struct Counted<'counter> {
         content: u8,
         identity: u32,
-        compared: &'c std::cell::Cell<usize>,
+        compared: &'counter std::cell::Cell<usize>,
     }
 
     impl PartialEq for Counted<'_> {

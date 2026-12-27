@@ -51,7 +51,10 @@ const CONN: Connection = Connection {
     client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
 };
 
-fn request<'a>(transaction: &mut Transaction<'a, 'a>, headers: &[(&'a [u8], &'a [u8])]) {
+fn request<'request>(
+    transaction: &mut Transaction<'request, 'request>,
+    headers: &[(&'request [u8], &'request [u8])],
+) {
     transaction.request_line(b"POST", b"/", b"HTTP/1.1");
     transaction.request_header(b"Host", b"localhost");
     for (name, value) in headers {

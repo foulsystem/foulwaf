@@ -94,11 +94,11 @@ pub(crate) struct Limits {
 /// An entry is emitted before the failure is known: a body that fails still gives what its valid part holds, and
 /// a rule can act on it. Once `deadline` passed (D85) the walk and the check end, and the outcome is the default:
 /// no rule runs on what the walk gave.
-pub(crate) fn flatten<'a>(
-    body: &'a [u8],
+pub(crate) fn flatten<'body>(
+    body: &'body [u8],
     limits: Limits,
     deadline: &mut Deadline,
-    emit: impl FnMut(&[u8], Cow<'a, [u8]>),
+    emit: impl FnMut(&[u8], Cow<'body, [u8]>),
 ) -> Outcome {
     let walked = Walk::new(body.len(), limits, emit).run(body, deadline);
     if walked.error.is_some() || deadline.passed() {
@@ -145,7 +145,7 @@ struct Walk<F> {
     lengths: usize,
 }
 
-impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
+impl<'body, F: FnMut(&[u8], Cow<'body, [u8]>)> Walk<F> {
     fn new(body_len: usize, limits: Limits, emit: F) -> Self {
         let cap = limits
             .arguments
@@ -169,7 +169,7 @@ impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
     }
 
     /// The walk, and the outcome of a failure: truncated if a limit cut any container still open short.
-    fn run(mut self, body: &'a [u8], deadline: &mut Deadline) -> Outcome {
+    fn run(mut self, body: &'body [u8], deadline: &mut Deadline) -> Outcome {
         let mut stack = Vec::new();
         let walked = match lexer::parse(body) {
             None => Ok(Outcome::default()),
@@ -190,7 +190,7 @@ impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
     }
 
     /// A body that is one value and no container is an array of it (`json.go:331-339`).
-    fn scalar(&mut self, value: Cow<'a, [u8]>) -> Result<Outcome, Error> {
+    fn scalar(&mut self, value: Cow<'body, [u8]>) -> Result<Outcome, Error> {
         self.name.extend_from_slice(b".0");
         self.leaf(value)?;
         self.name.truncate(ROOT.len());
@@ -206,7 +206,7 @@ impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
     /// the walk went over, so that the clock is read as often as a long token or a run of stray bytes costs.
     fn walk(
         &mut self,
-        json: &'a [u8],
+        json: &'body [u8],
         stack: &mut Vec<Frame>,
         deadline: &mut Deadline,
     ) -> Result<Outcome, Error> {
@@ -307,7 +307,7 @@ impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
     }
 
     /// `leaf` (`json.go:273-293`): one value under the name.
-    fn leaf(&mut self, value: Cow<'a, [u8]>) -> Result<(), Error> {
+    fn leaf(&mut self, value: Cow<'body, [u8]>) -> Result<(), Error> {
         let added = self.add(value)?;
         self.arguments = self.arguments.saturating_add(added);
         Ok(())
@@ -328,7 +328,7 @@ impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
 
     /// Emits `value` under the name, then under its folded form when that differs, and gives how many entries that
     /// is; or none, if they do not fit in the budget.
-    fn add(&mut self, value: Cow<'a, [u8]>) -> Result<usize, Error> {
+    fn add(&mut self, value: Cow<'body, [u8]>) -> Result<usize, Error> {
         let folded = folded(&self.name);
         let cost = self.name.len().saturating_add(value.len()).saturating_add(
             folded
@@ -354,9 +354,9 @@ impl<'a, F: FnMut(&[u8], Cow<'a, [u8]>)> Walk<F> {
 }
 
 /// What the walk finds next in an open container (`json.go:400-434`).
-enum Next<'a> {
+enum Next<'body> {
     /// An item whose value starts at the index, with its name if the container is an object.
-    Item(usize, Cow<'a, [u8]>),
+    Item(usize, Cow<'body, [u8]>),
     /// The `}` or `]` at the index closes the container.
     Close(usize),
     /// The body ends first, or a name is cut short.

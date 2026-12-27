@@ -182,9 +182,9 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
 }
 
 /// What a frame after the handshake asks of the agent.
-enum Event<'a> {
+enum Event<'frame> {
     Notify {
-        messages: &'a [Message],
+        messages: &'frame [Message],
         stream: u64,
         frame: u64,
     },
@@ -363,13 +363,13 @@ async fn finish(id: String, reply: Reply, target: Target) -> Ack {
 }
 
 /// The connection after the handshake: what it reads, what it writes, and the requests the runtime holds.
-struct Session<'a, S, R, W> {
+struct Session<'agent, S, R, W> {
     connection: u64,
-    runtime: &'a S,
-    load: &'a Arc<Load>,
+    runtime: &'agent S,
+    load: &'agent Arc<Load>,
     size: FrameSize,
     max_in_flight: usize,
-    shutdown: &'a CancellationToken,
+    shutdown: &'agent CancellationToken,
     /// The budget of the drain, from the moment this connection sees the shutdown signal.
     budget: Duration,
     /// When this connection saw the shutdown signal, if it has.

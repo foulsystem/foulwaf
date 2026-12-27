@@ -21,7 +21,7 @@ fn terminated_lines(body: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// `bytes.Trim(text, set)`.
-fn trim<'a>(text: &'a [u8], set: &[u8]) -> &'a [u8] {
+fn trim<'text>(text: &'text [u8], set: &[u8]) -> &'text [u8] {
     let start = text
         .iter()
         .position(|byte| !set.contains(byte))

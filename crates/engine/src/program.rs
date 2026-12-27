@@ -9,11 +9,11 @@ use crate::transaction::{Connection, Transaction, UniqueId};
 
 /// One SecLang source file, as the runtime reads it.
 #[derive(Clone, Copy, Debug)]
-pub struct Source<'a> {
+pub struct Source<'text> {
     /// The name errors cite: the path, or a label for generated sources.
-    pub name: &'a str,
+    pub name: &'text str,
     /// The file's bytes.
-    pub text: &'a [u8],
+    pub text: &'text [u8],
 }
 
 /// Finds the files a SecLang source refers to (`Include`, `@pmFromFile`). The engine never touches the file system
@@ -232,12 +232,12 @@ impl Program {
     /// no deadline. Past it, a phase returns [`Outcome::DeadlineExceeded`](crate::Outcome::DeadlineExceeded) and no
     /// later phase runs a rule. How often the clock is read is D85's.
     #[must_use]
-    pub fn transaction<'p: 'r, 'r>(
-        &'p self,
+    pub fn transaction<'program: 'request, 'request>(
+        &'program self,
         conn: Connection,
-        id: UniqueId<'r>,
+        id: UniqueId<'request>,
         deadline: Option<Instant>,
-    ) -> Transaction<'p, 'r> {
+    ) -> Transaction<'program, 'request> {
         Transaction::new(self, conn, id, deadline, None)
     }
 
@@ -245,13 +245,13 @@ impl Program {
     /// runs to `profile` (D190). A profile built for another program is rebuilt for this one first, which allocates
     /// and drops what it held: keep one profile per program.
     #[must_use]
-    pub fn profiled_transaction<'p: 'r, 'r>(
-        &'p self,
+    pub fn profiled_transaction<'program: 'request, 'request>(
+        &'program self,
         conn: Connection,
-        id: UniqueId<'r>,
+        id: UniqueId<'request>,
         deadline: Option<Instant>,
-        profile: &'r mut RuleProfile,
-    ) -> Transaction<'p, 'r> {
+        profile: &'request mut RuleProfile,
+    ) -> Transaction<'program, 'request> {
         if !profile.fits(&self.compiled) {
             *profile = self.rule_profile();
         }

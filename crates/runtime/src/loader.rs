@@ -391,10 +391,10 @@ pub(crate) fn current_hash(config_path: &Path, inputs: &[Input]) -> Option<Conte
 
 /// D31's hash: the config file, then every input in load order, each as its length-prefixed name and
 /// length-prefixed contents (here the contents' own digest, so that a poll hashes an embedded file never).
-fn content_hash<'a>(
+fn content_hash<'name>(
     config_path: &Path,
     config_bytes: &[u8],
-    inputs: impl Iterator<Item = (&'a str, [u8; 32])>,
+    inputs: impl Iterator<Item = (&'name str, [u8; 32])>,
 ) -> ContentHash {
     let mut hasher = Sha256::new();
     let mut field = |bytes: &[u8]| {
@@ -411,15 +411,15 @@ fn content_hash<'a>(
 }
 
 /// Resolves `@…` names from the embedded CRS (D30) and every other name from disk, and records each file it supplies.
-struct DiskAndEmbedded<'a> {
-    config_dir: &'a Path,
+struct DiskAndEmbedded<'config> {
+    config_dir: &'config Path,
     inputs: RefCell<Vec<Input>>,
     /// The first pattern of an application's own directives that matched no file, which fails its load (D91).
     unmatched: RefCell<Option<String>>,
 }
 
-impl<'a> DiskAndEmbedded<'a> {
-    fn new(config_dir: &'a Path) -> Self {
+impl<'config> DiskAndEmbedded<'config> {
+    fn new(config_dir: &'config Path) -> Self {
         Self {
             config_dir,
             inputs: RefCell::new(Vec::new()),

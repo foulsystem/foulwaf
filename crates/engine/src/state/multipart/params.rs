@@ -12,17 +12,17 @@ use crate::state::gostr::trim_unicode;
 
 /// The segments of a parameter list: split at each `;` outside quotes (`forEachParam`). The last segment comes even
 /// when it is empty.
-pub(super) struct Segments<'a> {
-    text: &'a [u8],
+pub(super) struct Segments<'text> {
+    text: &'text [u8],
     start: usize,
     index: usize,
     in_quotes: bool,
     done: bool,
 }
 
-impl<'a> Segments<'a> {
+impl<'text> Segments<'text> {
     /// The segments of `text`: one per `;` and the last one, so at most one more than its bytes.
-    pub(super) fn new(text: &'a [u8]) -> Take<Self> {
+    pub(super) fn new(text: &'text [u8]) -> Take<Self> {
         Self {
             text,
             start: 0,
@@ -34,10 +34,10 @@ impl<'a> Segments<'a> {
     }
 }
 
-impl<'a> Iterator for Segments<'a> {
-    type Item = &'a [u8];
+impl<'text> Iterator for Segments<'text> {
+    type Item = &'text [u8];
 
-    fn next(&mut self) -> Option<&'a [u8]> {
+    fn next(&mut self) -> Option<&'text [u8]> {
         loop {
             match self.text.get(self.index) {
                 None => {
@@ -76,7 +76,7 @@ pub(super) fn cut_equals(segment: &[u8]) -> Option<(&[u8], &[u8])> {
 
 /// `findParam`: the first parameter named `key` (ASCII case aside, which is all `EqualFold` can tell for the keys it
 /// is given: no letter of them has a non-ASCII fold), trimmed.
-pub(super) fn find_param<'a>(text: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn find_param<'text>(text: &'text [u8], key: &[u8]) -> Option<&'text [u8]> {
     Segments::new(text).find_map(|segment| {
         let (name, value) = cut_equals(segment)?;
         trim_unicode(name)

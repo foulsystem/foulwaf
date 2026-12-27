@@ -101,9 +101,9 @@ The engine mirrors Coraza's phase API, which integrations already understand:
 // `sources`: &[Source { name, text: &[u8] }], files already read; `resolver`: &dyn Resolver (D53). Immutable, Arc-able.
 let program = Program::compile(&sources, &resolver)?; // Err(CompileError::{Unsupported, Syntax, Unresolved, Invalid}), each with file and line
 for w in program.warnings() { /* Warning::NotEvaluated: a phase 3-4 rule loads and never runs (D4); Warning::BodyGuard: the body guard cannot work (D227): log one startup warning each */ }
-let mut tx = program.transaction(Connection { client_addr }, UniqueId::Of(id), deadline); // `id`: &'r [u8], the request's id, which `UNIQUE_ID` holds, or `UniqueId::Absent` (D228); `deadline`: Option<Instant>, fixed for the transaction (D85); Transaction<'p, 'r>
+let mut tx = program.transaction(Connection { client_addr }, UniqueId::Of(id), deadline); // `id`: &'request [u8], the request's id, which `UNIQUE_ID` holds, or `UniqueId::Absent` (D228); `deadline`: Option<Instant>, fixed for the transaction (D85); Transaction<'program, 'request>
 // or program.profiled_transaction(connection, id, deadline, &mut profile), `profile` from program.rule_profile() once: adds each rule's time and evaluations to it (D190)
-tx.request_line(method, uri, proto); // every argument is &'r [u8]: a client may send what is not UTF-8 (D7), and the buffers outlive `tx` (D57)
+tx.request_line(method, uri, proto); // every argument is &'request [u8]: a client may send what is not UTF-8 (D7), and the buffers outlive `tx` (D57)
 tx.request_header(k, v); /* ... */
 match tx.process_request_headers()? { Outcome::Interrupted(i) => return deny(i), Outcome::DeadlineExceeded => return timed_out(tx), Outcome::Continue => {} } // Err(Error): the transaction cannot go on (D10, D40)
 let _ = tx.request_body_chunk(bytes); // respects limits and limit actions; an Err (a refusal) is no reason to stop: the interruption comes from process_request_body, and under DetectionOnly as Verdict::would_interrupt (D59, D92)

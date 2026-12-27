@@ -92,11 +92,11 @@ impl FromStr for TestId {
 
 /// One test with the file it comes from.
 #[derive(Clone, Copy, Debug)]
-pub struct TestRef<'a> {
+pub struct TestRef<'corpus> {
     /// The file.
-    pub file: &'a CorpusFile,
+    pub file: &'corpus CorpusFile,
     /// The test.
-    pub test: &'a Test,
+    pub test: &'corpus Test,
 }
 
 impl TestRef<'_> {

@@ -100,17 +100,17 @@ pub struct TestResult {
 /// The regexes are run on the lines [`log::render`] writes (D217), as go-ftw runs them on the lines the stage left in
 /// the log: each line alone, anywhere in it (`go-ftw v2.8.0:waflog/read.go:152-165`, `runner/check_logs.go:37-45`).
 #[derive(Debug, Default)]
-struct Expectations<'a> {
-    expect_ids: &'a [u32],
-    no_expect_ids: &'a [u32],
-    match_regex: Option<&'a str>,
-    no_match_regex: Option<&'a str>,
+struct Expectations<'output> {
+    expect_ids: &'output [u32],
+    no_expect_ids: &'output [u32],
+    match_regex: Option<&'output str>,
+    no_match_regex: Option<&'output str>,
     status: Option<u16>,
     expect_error: bool,
 }
 
-impl<'a> Expectations<'a> {
-    fn of(output: &'a Output) -> Self {
+impl<'output> Expectations<'output> {
+    fn of(output: &'output Output) -> Self {
         let mut e = Self {
             status: output.status,
             expect_error: output.expect_error == Some(true),
@@ -247,9 +247,9 @@ pub fn evaluate_profiled(
 ///
 /// The profile sets `SecRuleEngine DetectionOnly` (D52), where an interruption does not stop the evaluation, so the
 /// feed does not stop on one either, and no deadline is given.
-fn drive<'r>(
-    transaction: &mut Transaction<'_, 'r>,
-    request: &'r RawRequest,
+fn drive<'request>(
+    transaction: &mut Transaction<'_, 'request>,
+    request: &'request RawRequest,
 ) -> Result<(), Failure> {
     transaction.request_line(&request.method, &request.uri, &request.proto);
     for (name, value) in &request.headers {

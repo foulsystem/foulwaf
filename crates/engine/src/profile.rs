@@ -172,8 +172,8 @@ impl Meter for () {
 
 /// The [`Meter`] of a profiled transaction: it charges one phase's ops.
 #[derive(Debug)]
-pub(crate) struct Stopwatch<'a> {
-    costs: &'a mut [Cost],
+pub(crate) struct Stopwatch<'profile> {
+    costs: &'profile mut [Cost],
     /// The op that runs since the last lap.
     running: Option<usize>,
     /// The time of the last lap.

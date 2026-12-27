@@ -24,11 +24,11 @@ pub(super) fn rest(json: &[u8], from: usize) -> &[u8] {
 
 /// What `Parse` makes of a body (`gjson.go:464-509`).
 #[derive(Debug)]
-pub(super) enum Root<'a> {
+pub(super) enum Root<'body> {
     /// An object or an array: the body from its `{` or `[` to the end, not to the matching close.
-    Container(&'a [u8]),
+    Container(&'body [u8]),
     /// Any other value: what a rule sees of it.
-    Scalar(Cow<'a, [u8]>),
+    Scalar(Cow<'body, [u8]>),
 }
 
 /// `gjson.Parse(body)` (`gjson.go:464-509`): the first byte that is no space or control character decides. `None` is
@@ -43,12 +43,12 @@ pub(super) fn parse(body: &[u8]) -> Option<Root<'_>> {
 
 /// A value that is no container, as `Parse` reads it.
 #[derive(Debug)]
-pub(super) struct Token<'a> {
+pub(super) struct Token<'body> {
     /// `Result.Raw`: the bytes the token takes.
-    pub(super) raw: &'a [u8],
+    pub(super) raw: &'body [u8],
     /// What a rule sees: a string unescaped, `null` as nothing, every other token as written (`coraza
     /// v3.9.0:internal/bodyprocessors/json.go:321-329`).
-    pub(super) value: Cow<'a, [u8]>,
+    pub(super) value: Cow<'body, [u8]>,
 }
 
 impl Token<'_> {

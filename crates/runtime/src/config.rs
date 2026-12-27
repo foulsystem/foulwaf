@@ -910,13 +910,13 @@ struct Resolved {
 
 impl Resolved {
     /// The file that holds the application: its own, or else the config file `config`.
-    fn origin<'a>(&'a self, config: &'a Path) -> &'a Path {
+    fn origin<'path>(&'path self, config: &'path Path) -> &'path Path {
         self.file.as_ref().map_or(config, |file| &file.path)
     }
 }
 
 /// How a file is read from disk: the application files (D107).
-type Reader<'a> = dyn Fn(&Path) -> io::Result<Vec<u8>> + 'a;
+type Reader<'captured> = dyn Fn(&Path) -> io::Result<Vec<u8>> + 'captured;
 
 /// Reads and parses the application file `path` (D107).
 fn read_application(path: PathBuf, read: &Reader<'_>) -> Result<Resolved, ConfigError> {

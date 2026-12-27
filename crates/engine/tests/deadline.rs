@@ -55,11 +55,11 @@ fn program() -> Program {
     Program::compile(&sources, &NoFiles).expect("the rules compile")
 }
 
-fn transaction<'a>(
-    program: &'a Program,
+fn transaction<'request>(
+    program: &'request Program,
     deadline: Option<Instant>,
-    headers: &[(&'a [u8], &'a [u8])],
-) -> Transaction<'a, 'a> {
+    headers: &[(&'request [u8], &'request [u8])],
+) -> Transaction<'request, 'request> {
     let mut transaction = program.transaction(
         Connection {
             client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),

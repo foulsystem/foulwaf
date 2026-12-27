@@ -1401,9 +1401,9 @@ fn a_removed_rule_leaves_matched_vars_untouched() {
 
 /// The bytes of a match, and whether `MATCHED_VARS` borrows them from the request (D120).
 #[derive(Debug, PartialEq, Eq)]
-enum Kept<'a> {
-    Borrowed(&'a [u8]),
-    Copied(&'a [u8]),
+enum Kept<'value> {
+    Borrowed(&'value [u8]),
+    Copied(&'value [u8]),
 }
 
 /// `MATCHED_VARS` after phase 1 of a GET of `/?a=%41` with `Host: example.test` and `X: ABC`. Its values borrow the
@@ -2118,9 +2118,9 @@ fn target_of(variable: Variable) -> crate::compile::ir::Target {
 }
 
 /// The name a selected key points at, or a failure that says what the key is.
-fn shared_key<'a>(
-    selected: &'a Selected<'_, '_>,
-) -> &'a std::rc::Rc<crate::state::entries::SharedName> {
+fn shared_key<'selected>(
+    selected: &'selected Selected<'_, '_>,
+) -> &'selected std::rc::Rc<crate::state::entries::SharedName> {
     match &selected.key {
         crate::state::select::Text::Shared(name) => name,
         other => panic!("the key is not shared: {other:?}"),

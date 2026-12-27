@@ -35,13 +35,13 @@ impl Rune {
 
 /// Go's `range` over a string: `utf8.DecodeRuneInString` (go1.26.1 `unicode/utf8/utf8.go:219`) at each step.
 #[derive(Clone, Debug)]
-pub(super) struct Runes<'a> {
-    bytes: &'a [u8],
+pub(super) struct Runes<'input> {
+    bytes: &'input [u8],
     at: usize,
 }
 
-impl<'a> Runes<'a> {
-    pub(super) const fn new(bytes: &'a [u8]) -> Self {
+impl<'input> Runes<'input> {
+    pub(super) const fn new(bytes: &'input [u8]) -> Self {
         Self { bytes, at: 0 }
     }
 }
@@ -91,16 +91,16 @@ fn decode(bytes: &[u8]) -> Option<(char, usize)> {
 ///
 /// Edits are given in increasing order and do not overlap.
 #[derive(Debug)]
-pub(super) struct Rewriter<'a> {
-    input: &'a [u8],
+pub(super) struct Rewriter<'input> {
+    input: &'input [u8],
     out: Vec<u8>,
     /// Input bytes before this offset are in `out`.
     copied: usize,
     edited: bool,
 }
 
-impl<'a> Rewriter<'a> {
-    pub(super) const fn new(input: &'a [u8]) -> Self {
+impl<'input> Rewriter<'input> {
+    pub(super) const fn new(input: &'input [u8]) -> Self {
         Self {
             input,
             out: Vec::new(),
@@ -124,7 +124,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// The result: the input itself when no edit was made.
-    pub(super) fn finish(mut self) -> Cow<'a, [u8]> {
+    pub(super) fn finish(mut self) -> Cow<'input, [u8]> {
         if !self.edited {
             return Cow::Borrowed(self.input);
         }

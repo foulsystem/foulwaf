@@ -1,8 +1,8 @@
 //! The state of one transaction: the values of every variable, the `TX` collection, the transform cache and the
 //! rules matched so far (D7, D51).
 //!
-//! The state borrows the request buffer (`'a`): a value is a `&[u8]` into what the integration sent, and a copy is
-//! made only where a value is not that text (the request line, a decoded path, a decoded argument that held a `%` or
+//! The state borrows the request buffer (`'request`): a value is a `&[u8]` into what the integration sent, and a copy
+//! is made only where a value is not that text (the request line, a decoded path, a decoded argument that held a `%` or
 //! a `+`, a number). It is single-threaded and has no locks (D10).
 //!
 //! The store has two ends: [`Collections::request_line`], [`Collections::add_header`] and the other fill methods
@@ -60,22 +60,22 @@ use crate::transform::TransformCache;
 /// What one transaction holds. The cache is a field of its own, next to the collections, so that the evaluator can
 /// hold values it selected (borrowing the collections) while it transforms them (borrowing the cache).
 #[derive(Debug)]
-pub(crate) struct State<'a> {
-    pub(crate) collections: Collections<'a>,
+pub(crate) struct State<'request> {
+    pub(crate) collections: Collections<'request>,
     pub(crate) cache: TransformCache,
     matched_rules: Vec<MatchedRule>,
 }
 
-impl<'a> State<'a> {
+impl<'request> State<'request> {
     /// A transaction before its request: `TX` is a copy of `snapshot` (the setup of D54), the scalars have their
     /// defaults, `REMOTE_ADDR` is the client's and `UNIQUE_ID` is `id` (D228).
     ///
     /// `argument_limit` is `SecArgumentsLimit`, which is 1000 when the configuration does not set it
     /// (`coraza v3.9.0:internal/corazawaf/waf.go:386`); `body` is what the `SecRequestBody*` directives say.
     pub(crate) fn new(
-        snapshot: &'a Snapshot,
+        snapshot: &'request Snapshot,
         connection: &Connection,
-        id: UniqueId<'a>,
+        id: UniqueId<'request>,
         argument_limit: NonZeroUsize,
         body: BodyConfig,
     ) -> Self {
@@ -101,33 +101,33 @@ impl<'a> State<'a> {
 
 /// The values of every variable.
 #[derive(Debug)]
-pub(crate) struct Collections<'a> {
+pub(crate) struct Collections<'request> {
     ids: Ids,
     /// The variables with one value. A variable that is not here has one empty value.
-    scalars: Vec<(Variable, Stored<'a>)>,
-    args_get: Entries<'a>,
+    scalars: Vec<(Variable, Stored<'request>)>,
+    args_get: Entries<'request>,
     /// Filled by the body processors; empty for a body none of them reads.
-    args_post: Entries<'a>,
+    args_post: Entries<'request>,
     /// `XML:/*` and `XML://@*`, filled by the `xml` body processor ([`xml`]); the keys are those two selectors.
-    xml: Entries<'a>,
+    xml: Entries<'request>,
     /// `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS` and `MULTIPART_FILENAME_CHARSET`, filled by the `multipart`
     /// body processor ([`multipart`]). The keys of the first two are empty; those of the others are the part's form
     /// name.
-    files: Entries<'a>,
-    files_names: Entries<'a>,
-    part_headers: Entries<'a>,
-    filename_charsets: Entries<'a>,
+    files: Entries<'request>,
+    files_names: Entries<'request>,
+    part_headers: Entries<'request>,
+    filename_charsets: Entries<'request>,
     body: Body,
-    headers: Entries<'a>,
+    headers: Entries<'request>,
     /// For each header name sent on more than one line, its values joined: what `REQUEST_HEADERS` also gives
     /// ([`Collections::end_headers`]).
-    headers_joined: Entries<'a>,
-    cookies: Entries<'a>,
+    headers_joined: Entries<'request>,
+    cookies: Entries<'request>,
     /// `MATCHED_VARS`, whose last match is `MATCHED_VAR` and `MATCHED_VAR_NAME`.
-    matched_vars: MatchedVars<'a>,
+    matched_vars: MatchedVars<'request>,
     /// What the verdict holds of the matches of the logged rules so far.
     kept: Kept,
-    tx: Tx<'a>,
+    tx: Tx<'request>,
     argument_limit: NonZeroUsize,
     /// Set by the first `Content-Type` header: a later one does not choose the body processor.
     content_type_seen: bool,
@@ -137,11 +137,11 @@ pub(crate) struct Collections<'a> {
 /// the request line and five from the body. Were a writer added, the vector would only grow.
 const SCALARS: usize = 23;
 
-impl<'a> Collections<'a> {
+impl<'request> Collections<'request> {
     fn new(
-        snapshot: &'a Snapshot,
+        snapshot: &'request Snapshot,
         connection: &Connection,
-        id: UniqueId<'a>,
+        id: UniqueId<'request>,
         argument_limit: NonZeroUsize,
     ) -> Self {
         let mut ids = Ids::default();
@@ -194,7 +194,7 @@ impl<'a> Collections<'a> {
         collections
     }
 
-    fn set_scalar(&mut self, variable: Variable, value: Cow<'a, [u8]>) {
+    fn set_scalar(&mut self, variable: Variable, value: Cow<'request, [u8]>) {
         let stored = Stored {
             value,
             id: self.ids.next(),
@@ -209,7 +209,7 @@ impl<'a> Collections<'a> {
         }
     }
 
-    fn scalar(&self, variable: Variable) -> Option<&Stored<'a>> {
+    fn scalar(&self, variable: Variable) -> Option<&Stored<'request>> {
         self.scalars
             .iter()
             .find(|(known, _)| *known == variable)
@@ -217,12 +217,12 @@ impl<'a> Collections<'a> {
     }
 
     /// `setvar:tx.key=value`: `TX` holds bytes, as Coraza's strings do (D57).
-    pub(crate) fn tx_set(&mut self, key: &[u8], value: Cow<'a, [u8]>) {
+    pub(crate) fn tx_set(&mut self, key: &[u8], value: Cow<'request, [u8]>) {
         self.tx.set(&mut self.ids, key, value);
     }
 
     /// [`Collections::tx_set`] with a key of the program, which outlives the transaction: `TX` borrows it.
-    pub(crate) fn tx_set_lasting(&mut self, key: &'a [u8], value: Cow<'a, [u8]>) {
+    pub(crate) fn tx_set_lasting(&mut self, key: &'request [u8], value: Cow<'request, [u8]>) {
         self.tx.set_lasting(&mut self.ids, key, value);
     }
 
@@ -255,8 +255,8 @@ impl<'a> Collections<'a> {
     pub(crate) fn record_match(
         &mut self,
         variable: Variable,
-        key: Option<matched::Key<'a>>,
-        value: Cow<'a, [u8]>,
+        key: Option<matched::Key<'request>>,
+        value: Cow<'request, [u8]>,
     ) {
         self.matched_vars.push(&mut self.ids, variable, key, value);
     }

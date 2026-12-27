@@ -106,8 +106,8 @@ pub(crate) fn parse(
     Ok(loader.nodes)
 }
 
-struct Loader<'r> {
-    resolver: &'r dyn Resolver,
+struct Loader<'resolver> {
+    resolver: &'resolver dyn Resolver,
     nodes: Vec<Node>,
     includes: u32,
 }

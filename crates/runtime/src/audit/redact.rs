@@ -59,12 +59,12 @@ impl Redaction {
 
     /// A header's value as the record shows it: whole when the header is not listed or a rule matched it; else each
     /// cookie's value hidden, a cookie a rule matched aside, for `Cookie`; else hidden.
-    pub(crate) fn header<'a>(
+    pub(crate) fn header<'value>(
         &self,
         name: &[u8],
-        value: &'a [u8],
+        value: &'value [u8],
         seen: &Seen<'_>,
-    ) -> Cow<'a, [u8]> {
+    ) -> Cow<'value, [u8]> {
         if !self.hides_header(name) || seen.header(name) {
             return Cow::Borrowed(value);
         }
@@ -118,11 +118,11 @@ impl Redaction {
     /// A matched value as the record shows it: hidden when it is a hidden argument's; whole when it is a header's or
     /// a cookie's, since a rule matched it; hidden when `hidden_rule` (`hides_rule` of its rule) and it is not an
     /// argument's; else with the hidden arguments it holds hidden, as `derived` hides them.
-    pub(crate) fn match_value<'a>(
+    pub(crate) fn match_value<'value>(
         &self,
-        found: &'a MatchedValue,
+        found: &'value MatchedValue,
         hidden_rule: bool,
-    ) -> Cow<'a, [u8]> {
+    ) -> Cow<'value, [u8]> {
         if self.hides_match(found) {
             Cow::Borrowed(REDACTED)
         } else if matches!(found.variable, "REQUEST_HEADERS" | "REQUEST_COOKIES") {
@@ -136,7 +136,11 @@ impl Redaction {
 
     /// `msg` or `logdata` of a rule as the record shows it: hidden whole when `hidden_rule` (`hides_rule` of the
     /// rule), since the rule copies what it matched into them; else as `derived` shows it (D219).
-    pub(crate) fn rule_text<'a>(&self, hidden_rule: bool, text: &'a [u8]) -> Cow<'a, [u8]> {
+    pub(crate) fn rule_text<'text>(
+        &self,
+        hidden_rule: bool,
+        text: &'text [u8],
+    ) -> Cow<'text, [u8]> {
         if !text.is_empty() && hidden_rule {
             Cow::Borrowed(REDACTED)
         } else {
@@ -146,13 +150,13 @@ impl Redaction {
 
     /// The URI as the record shows it: the value of each hidden argument hidden, up to the next `&`, the one byte
     /// that ends an argument in a query, whatever the value holds (the engine keeps `;`, `?` and `=` in it).
-    pub(crate) fn uri<'a>(&self, uri: &'a [u8]) -> Cow<'a, [u8]> {
+    pub(crate) fn uri<'uri>(&self, uri: &'uri [u8]) -> Cow<'uri, [u8]> {
         self.hide(uri, false)
     }
 
     /// A text a rule built or read, as the record shows it: the value of each hidden argument hidden to the end of
     /// the text. A transformation may have decoded the value (`%20`, `%26`, `+`), so no byte of it ends the value.
-    fn derived<'a>(&self, text: &'a [u8]) -> Cow<'a, [u8]> {
+    fn derived<'text>(&self, text: &'text [u8]) -> Cow<'text, [u8]> {
         self.hide(text, true)
     }
 
@@ -169,7 +173,7 @@ impl Redaction {
     /// space; but not in a URI (`to_end` false), where the path ends at the first `?` and a name starts after it. The
     /// value ends at the next `&` or, with `to_end`, at the end of the text. No guarantee in a text a transformation
     /// decoded: a `%26` of a name is a `&` there and starts a name (D219).
-    fn hide<'a>(&self, text: &'a [u8], to_end: bool) -> Cow<'a, [u8]> {
+    fn hide<'text>(&self, text: &'text [u8], to_end: bool) -> Cow<'text, [u8]> {
         let mut shown: Option<Vec<u8>> = None;
         // The first byte of `text` not yet copied to `shown`, and the first of the name being read.
         let (mut copied, mut start) = (0, 0);
@@ -248,13 +252,13 @@ fn decode(name: &[u8]) -> Vec<u8> {
 
 /// The headers and cookies the rules of a transaction matched, by name.
 #[derive(Debug)]
-pub(crate) struct Seen<'a> {
-    headers: Vec<&'a [u8]>,
-    cookies: Vec<&'a [u8]>,
+pub(crate) struct Seen<'rules> {
+    headers: Vec<&'rules [u8]>,
+    cookies: Vec<&'rules [u8]>,
 }
 
-impl<'a> Seen<'a> {
-    pub(crate) fn of(rules: &'a [MatchedRule]) -> Self {
+impl<'rules> Seen<'rules> {
+    pub(crate) fn of(rules: &'rules [MatchedRule]) -> Self {
         let keys = |variable: &str| {
             rules
                 .iter()
