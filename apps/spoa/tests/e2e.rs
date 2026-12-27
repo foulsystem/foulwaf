@@ -129,7 +129,12 @@ fn check_exits_0_and_says_ok_on_the_example_config() {
     let result = check(Path::new(EXAMPLE));
     assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
     assert_eq!(result.stdout, format!("{EXAMPLE}: ok\n"));
-    assert_eq!(result.stderr, "");
+    // Rule 200012 of `coraza.conf-recommended` is of phase 4 (D4, D131). The example has the body guard: no warning
+    // of D227.
+    assert_eq!(
+        result.stderr,
+        "warning: application \"main\": 1 rules of phase 3 or 4 never run: the runtime inspects requests only\n"
+    );
 }
 
 #[test]
@@ -528,21 +533,23 @@ fn text(value: &str) -> Value {
     Value::Text(value.to_owned())
 }
 
+/// The directives of the example config's application, as the agent reads them.
+fn example_directives() -> String {
+    let file = foulwaf_runtime::ConfigFile::read(Path::new(EXAMPLE)).expect("the example config");
+    let application = file.config().applications.first().expect("an application");
+    application.directives.clone()
+}
+
 /// D224: the guard of the example config, the one rule the reference config relies on to deny a body that HAProxy cut,
 /// denies a NOTIFY whose `body-size` is over its `body-len` (what `haproxy.cfg` sends for a body it cut), and lets a
 /// whole body through.
 #[test]
 fn the_example_config_s_guard_denies_a_body_larger_than_the_agent_was_sent() {
-    let example = fs::read_to_string(EXAMPLE).expect("the example config");
-    let guard = example
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("SecRule INBOUND_DATA_ERROR"))
-        .expect("the guard in the example config");
-    let agent = Agent::start("", &format!("SecRequestBodyAccess On\n{guard}"));
+    let agent = Agent::start("", &example_directives());
     let mut haproxy = agent.connect();
     let body = |size| {
         vec![
+            ("query", Data::String(b"x=ok")),
             ("body", Data::Binary(b"hello")),
             ("body-len", Data::Int64(5)),
             ("body-size", Data::Int64(size)),
@@ -557,6 +564,41 @@ fn the_example_config_s_guard_denies_a_body_larger_than_the_agent_was_sent() {
     assert_eq!(var(&cut, "action"), Some(&text("deny")));
     assert_eq!(var(&cut, "status"), Some(&Value::Int(403)));
     assert_eq!(var(&cut, "ruleid"), Some(&Value::Int(10001)));
+}
+
+/// The example config includes `coraza.conf-recommended`, which only detects, and switches the engine on after it: its
+/// own rule denies, and so does the file's rule on a body that does not parse.
+#[test]
+fn the_example_config_denies_with_the_recommended_rules() {
+    let agent = Agent::start("", &example_directives());
+    let mut haproxy = agent.connect();
+
+    let own = haproxy.request();
+    assert_eq!(var(&own, "action"), Some(&text("deny")));
+    assert_eq!(var(&own, "status"), Some(&Value::Int(403)));
+    assert_eq!(var(&own, "ruleid"), Some(&Value::Int(1)));
+
+    let headers = spec::hdrs_bin(&[
+        (b"host".as_slice(), b"example.test".as_slice()),
+        (b"content-type".as_slice(), b"application/json".as_slice()),
+    ]);
+    let json = |body: &'static [u8]| {
+        let size = i64::try_from(body.len()).expect("a few bytes");
+        vec![
+            ("query", Data::String(b"x=ok")),
+            ("headers", Data::Binary(&headers)),
+            ("body", Data::Binary(body)),
+            ("body-len", Data::Int64(size)),
+            ("body-size", Data::Int64(size)),
+        ]
+    };
+    let parsed = haproxy.request_with(json(br#"{"a":1}"#));
+    assert_eq!(var(&parsed, "action"), None);
+
+    let malformed = haproxy.request_with(json(br#"{"a":"#));
+    assert_eq!(var(&malformed, "action"), Some(&text("deny")));
+    assert_eq!(var(&malformed, "status"), Some(&Value::Int(400)));
+    assert_eq!(var(&malformed, "ruleid"), Some(&Value::Int(200_002)));
 }
 
 #[test]
