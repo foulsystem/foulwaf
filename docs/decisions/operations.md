@@ -488,7 +488,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - **Remaining failures:** on a busy host an evaluation past 300 ms still answers 2005, and a wait past the queue timeout 2002.
 - **Revisit when:** a deployment at level 4 shows 2002 or 2005 at these values, or HAProxy's `timeout processing` is made per application.
 
-## D219: The audit record hides the rest of a hidden argument and cuts its texts: a rule that matched one writes no `data` and no `msg` that has a macro, a value ends at `&` in the URI, `msg` and `data` end at 280 bytes (amends D150, D151, D205)
+## D219: The audit record hides the rest of a hidden argument and cuts its texts: a rule that matched one writes no `data` and no `msg` that has a macro, a value ends at `&` in the URI, `msg` and `data` end at 280 bytes (amends D150, D151, D205; amended by D237)
 
 - **Decision:** `crates/runtime/src/audit/redact.rs` and `record.rs`.
   - **A rule that matched a hidden value writes `[redacted]` as its `data`, and as its `msg` unless that is literal text** (when they are not empty). `MatchedRule.msg_is_literal`, a public field the engine sets in `pick_message` (`crates/engine/src/eval/mod.rs`), is true when the template of the rule's `msg` holds no macro: the text is then the rule's own and holds no byte of the request. It is false when the template has a macro, when the rule has no message, and for a `MatchedRule` a caller builds without thinking of it: the side that hides. A chain's message is its starter's template, so a chain keeps a literal one whatever its links read. A match is hidden when it is the value of `ARGS`, `ARGS_GET` or `ARGS_POST` whose key holds a part of `audit_redact_args` (D151), or when `MATCHED_VARS` read it (its key is `ARGS:name`, the collection in any case). D151's `mask`, which hid the matched value wherever it stood in `msg` and `data`, is gone with the secrets that fed it: a rule copies into `logdata` what it captured (`%{TX.0}`, a run of special characters, `%{MATCHED_VAR}` after a transformation), and none of that is the matched value. A rule that matched no hidden value shows `msg` and `data` as before, minus the hidden arguments they hold as `name=value`.
@@ -649,3 +649,22 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - the OTLP exporter keeps a trace at the end of `notify` today (D171); a second kind of root span is more code in it.
 - **Out of scope:** location fields (GeoIP); an endpoint that answers whether an address is in a list, and from which source.
 - **Revisit when:** `cscli metrics` is wanted for foulwaf; an operator needs to ask why one address is denied without reading the audit log; a list's labels grow past what Prometheus should hold.
+
+## D237: The audit record cuts the name of a match at 280 bytes (amends D219, D236)
+
+- **Decision:** `variable_name` (`crates/runtime/src/audit/record.rs`) cuts `VARIABLE:key` at `NAME_LIMIT`, 280 bytes with the `VARIABLE:`, by `Bytes::bounded`, as D219 cuts a text: back to the start of a character. It copies of the key only what the cut can keep. Redaction reads the match and not the cut name, so a part of `audit_redact_args` past the cut still hides the value. A name that fits is written as before, and nothing marks one that was cut, as nothing marks D219's texts.
+- **Because:** D219 cut each text a rule writes but not the name. A key may be as long as the body and is written once per match, so at `verbose` a body of 121,748 B wrote a record of 199 MB (D236). A name of 280 bytes still says where the rule matched.
+- **Amends:** D219, whose cuts now cover every text of a rule that comes from the request; D236, whose `VariableName`, which joined a name only as it was written, is gone: with the name bounded, the record holds it as it holds the value.
+- **Cost:** the record no longer holds a longer name whole, and two long names that start alike read the same.
+- **Tests (D28):** `audit::record::tests::the_name_of_a_match_is_cut_and_its_whole_key_decides_what_is_hidden` (a name at the limit and one byte past it, a character the limit splits, bytes that are not UTF-8, a listed part past the cut); it failed before this change.
+- **Measured** (2026-12-27, D236's harness, machine and CRS setup: `DetectionOnly`, audit `verbose`, through the runtime; before is D236):
+
+  | body | what | before | after |
+  | --- | --- | --- | --- |
+  | 14,848 B (a name of 7500 B, 200 lines) | record | 3,035,928 B | 138,730 B |
+  | | peak heap | 6,327,525 B | 2,234,750 B |
+  | 121,748 B (a name of 62,000 B, 1600 lines) | record | 198,675,142 B | 1,097,542 B |
+  | | peak heap | 261,358,586 B | 5,363,060 B |
+
+- **Out of scope:** the number of rules and of matches in a record (`docs/TODECIDE.md`), and the names of `request.headers`.
+- **Revisit when:** an operator needs a longer name to find the field, or to tell a cut name from a whole one.
