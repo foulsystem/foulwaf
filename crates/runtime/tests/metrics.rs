@@ -177,8 +177,7 @@ fn the_runtime_records_the_metrics_of_d32() {
     let levels = published(&gauges, &tally);
 
     // D161: a reload that changes the programs replaces the `ruleset_info` the next publish sets.
-    let changed = crs_directives("# changed");
-    write_config(&path, "workers: 1\nqueue_size: 8\n", &changed);
+    write_changed(&path);
     let reloaded = runtime.reload().expect("the CRS compiles");
     assert!(reloaded.changed);
     // D205: the handles of `main` follow the reload. A request that names `bare`, now removed, goes to the default
@@ -244,6 +243,7 @@ fn the_runtime_records_the_metrics_of_d32() {
     // The start and the reload that changed the programs; not the one that found nothing to do.
     assert_eq!(count("foulwaf_ruleset_load_seconds{}"), Some(2));
 
+    assert_list(&seen, &levels, &replaced);
     assert_gauges(&levels, &sha256, deferred);
     assert_replaced(&replaced, &reloaded.sha256.to_string());
 
@@ -270,6 +270,29 @@ fn assert_bare_transactions_name_their_route(seen: &BTreeMap<String, u64>) {
             format!("foulwaf_transactions_total{{{bare},route=\"{route}\",suspicious=\"false\"}}");
         assert_eq!(seen.get(&series), Some(&1), "{series}");
     }
+}
+
+/// D242: the metrics of the list `office`, which the changing reload replaced by `other`: built once, and gone from the
+/// gauges.
+fn assert_list(
+    seen: &BTreeMap<String, u64>,
+    levels: &BTreeMap<String, f64>,
+    replaced: &BTreeMap<String, f64>,
+) {
+    let list = "list=\"office\"";
+    let source = "source=\"office.txt\"";
+    let entries = format!("foulwaf_list_entries{{{list},{source}}}");
+    assert_eq!(levels.get(&entries), Some(&2.0));
+    assert_eq!(replaced.get(&entries), None);
+    for (reason, count) in [("invalid", 1), ("too_broad", 2)] {
+        let series = format!("foulwaf_list_rejected_total{{{list},reason=\"{reason}\",{source}}}");
+        assert_eq!(seen.get(&series), Some(&count), "{series}");
+    }
+    for list in ["office", "other"] {
+        let builds = format!("foulwaf_list_build_seconds{{list=\"{list}\"}}");
+        assert_eq!(seen.get(&builds), Some(&1), "{builds}");
+    }
+    assert!(replaced.contains_key(&entries.replace("office\"", "other\"")));
 }
 
 /// The gauges one publish sets. A worker sends its reply and then drops its `Busy` mark, so the reply can come before
@@ -303,8 +326,19 @@ fn write_with_bare(path: &Path) {
     let bare = format!(
         "  - name: bare\n    directives: {rule:?}\nroutes:\n  - name: health\n    application: bare\n    match: {{path: {{exact: /health}}}}\n"
     );
-    let text = config_text("workers: 1\nqueue_size: 8\n", &crs_directives("")) + &bare;
+    // D242: two entries, one that is no address, two too broad.
+    let listed = "192.0.2.1\n2001:db8::/32\nnope\n0.0.0.0/0\n::/0\n";
+    std::fs::write(path.with_file_name("office.txt"), listed).expect("the list is written");
+    let lists = "lists:\n  - {name: office, sources: [{file: office.txt}]}\n";
+    let text = config_text("workers: 1\nqueue_size: 8\n", &crs_directives("")) + &bare + lists;
     std::fs::write(path, text).expect("the config is written");
+}
+
+/// The CRS application `main` alone, changed, and the list `other` on the file of `office` (D242).
+fn write_changed(path: &Path) {
+    let extra =
+        "workers: 1\nqueue_size: 8\nlists: [{name: other, sources: [{file: office.txt}]}]\n";
+    write_config(path, extra, &crs_directives("# changed"));
 }
 
 /// The gauges a publish set after a reload to `main` alone, of `sha256`: its `ruleset_info` only, and nothing of `bare`.

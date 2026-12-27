@@ -15,6 +15,7 @@ use metrics::{
     describe_histogram, gauge, histogram,
 };
 
+use crate::list::AddressSet;
 use crate::loader::{Loaded, Warning};
 use crate::request::{Evaluation, Failure, Summary};
 
@@ -339,6 +340,25 @@ pub(crate) fn ruleset_load(took: Duration) {
     histogram!("foulwaf_ruleset_load_seconds").record(took.as_secs_f64());
 }
 
+/// What the lists of a load that becomes active left out, and the time each took to build (D235, D242).
+pub(crate) fn lists(lists: &[AddressSet]) {
+    for list in lists {
+        histogram!("foulwaf_list_build_seconds", "list" => Arc::clone(&list.name))
+            .record(list.took.as_secs_f64());
+        for source in &list.sources {
+            for (reason, count) in [("invalid", source.invalid), ("too_broad", source.too_broad)] {
+                counter!(
+                    "foulwaf_list_rejected_total",
+                    "list" => Arc::clone(&list.name),
+                    "source" => Arc::clone(&source.file),
+                    "reason" => reason,
+                )
+                .increment(u64::from(count));
+            }
+        }
+    }
+}
+
 /// The sizes the pool started with: they need a restart to change.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sizes {
@@ -385,10 +405,21 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
                 Warning::PhasesNotEvaluated { .. }
                 | Warning::BodyGuard { .. }
                 | Warning::IgnoredKey(_)
+                | Warning::ListSource { .. }
                 | Warning::NoApplication => 0,
             })
             .sum();
         gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(warned as f64);
+    }
+    for list in &loaded.lists {
+        for source in &list.sources {
+            gauge!(
+                "foulwaf_list_entries",
+                "list" => Arc::clone(&list.name),
+                "source" => Arc::clone(&source.file),
+            )
+            .set(f64::from(source.entries));
+        }
     }
 }
 
@@ -579,6 +610,19 @@ pub(crate) fn describe() {
     describe_gauge!(
         "foulwaf_ruleset_warnings",
         "What the active program warns of: each rule of phases 3 and 4, compiled and never run, and a body guard that cannot work."
+    );
+    describe_gauge!(
+        "foulwaf_list_entries",
+        "Addresses and ranges a source gives its list, before the list merges them."
+    );
+    describe_counter!(
+        "foulwaf_list_rejected_total",
+        "Entries of a source left out of its list at each load, by reason: invalid (no address or range) or too_broad (min_prefix)."
+    );
+    describe_histogram!(
+        "foulwaf_list_build_seconds",
+        Unit::Seconds,
+        "Time to read, parse and merge the sources of a list, at each load."
     );
     describe_gauge!("foulwaf_build_info", "The version of foulwaf: always 1.");
     describe_gauge!("foulwaf_workers", "Evaluation threads.");
