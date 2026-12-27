@@ -53,7 +53,9 @@ pub(crate) enum Name<'a> {
 }
 
 /// A key, with its lowercase form when lowercasing changes it, that any number of entries and matches point at.
-#[derive(Debug, PartialEq, Eq)]
+///
+/// Two of them are equal when their keys are, whatever each has built since.
+#[derive(Debug)]
 pub(crate) struct SharedName {
     name: Box<[u8]>,
     folded: Option<Box<[u8]>>,
@@ -71,12 +73,20 @@ pub(crate) struct SharedName {
 /// The entries of a multipart part sit under one key in several collections (D233), so several variables ask: the
 /// list is as long as the variables whose matches at the key had their name read, and the first of them, which is the
 /// only one for a key in one collection, costs no allocation besides its name.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Joined {
     variable: Variable,
     name: Rc<SharedName>,
     next: OnceCell<Box<Joined>>,
 }
+
+impl PartialEq for SharedName {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for SharedName {}
 
 impl SharedName {
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -646,6 +656,16 @@ mod tests {
             assert!(Rc::ptr_eq(name.joined(*variable), joined), "{expected:?}");
         }
         assert_eq!(name.joined(Variable::Args).folded(), b"args:aa");
+    }
+
+    /// What a name has built does not make it another name.
+    #[test]
+    fn shared_names_are_equal_when_their_keys_are() {
+        let read = Name::shared(b"Aa".to_vec());
+        assert_eq!(read.joined(Variable::Args).bytes(), b"ARGS:Aa");
+        assert!(read.alias().is_none());
+        assert_eq!(read, Name::shared(b"Aa".to_vec()));
+        assert_ne!(read, Name::shared(b"aa".to_vec()));
     }
 
     #[test]
