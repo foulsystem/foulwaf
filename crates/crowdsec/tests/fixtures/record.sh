@@ -3,17 +3,37 @@
 #
 #   crates/crowdsec/tests/fixtures/record.sh <image tag> [<image tag>...]
 #
-# For each tag of `crowdsecurity/crowdsec` it starts a LAPI in Docker (SQLite, no agent, no Central API), runs a fixed
-# sequence of `cscli decisions` commands and pulls, and saves every answer as received under `<tag>/`: the status line
-# and headers in `<step>.headers`, the body in `<step>.json` (`.raw` when the chunk framing is kept, `.txt` for what is
-# not an HTTP answer). Nothing is normalised. README.md beside this script says what each step shows and which fields
-# differ between two runs.
+# For each tag of `crowdsecurity/crowdsec`, which `image` below must list, it starts a LAPI in Docker (SQLite, no agent,
+# no Central API), runs a fixed sequence of `cscli decisions` commands and pulls, and saves every answer as received
+# under `<tag>/`: the status line and headers in `<step>.headers`, the body in `<step>.json` (`.raw` when the chunk
+# framing is kept, `.txt` for what is not an HTTP answer). Nothing is normalised. README.md beside this script says
+# what each step shows and which fields differ between two runs.
 #
 # Needs docker and jq. Every container and network it creates is named `foulwaf-cs-*` and removed on exit.
 set -euo pipefail
 
-CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:8.14.1}"
-# What the 50,000-decision startup imports. The committed fixtures hold its headers, size and time, not its body.
+# Images are pinned by the digest of their index, which is the same on every architecture; the tag before it is for the
+# reader, Docker pulls by the digest.
+CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:8.14.1@sha256:9a1ed35addb45476afa911696297f8e115993df459278ed036182dd2cd22b67b}"
+# image <tag>: the LAPI image of that release. A release is added here with the digest that
+# `docker buildx imagetools inspect crowdsecurity/crowdsec:<tag> --format '{{.Manifest.Digest}}'` prints.
+image() {
+    local digest
+    case "$1" in
+        v1.7.0) digest=26841bec239f53c74f5ac35ca89166b0566c511a449c4852d3187c8a62faf4ed ;;
+        v1.7.8) digest=2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde ;;
+        v1.8.0) digest=99eb4df235527e978595ef5ebb30182831686dc875521de67ef39b7659a86897 ;;
+        v1.8.1) digest=0f2523fa61ef507f15d953045cface490cc880670c62f2755ced17524107f71a ;;
+        v1.8.2) digest=65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4 ;;
+        v1.8.3) digest=37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42 ;;
+        *)
+            echo "record: no digest for crowdsecurity/crowdsec:$1, add it to image() in $0" >&2
+            return 1
+            ;;
+    esac
+    echo "crowdsecurity/crowdsec:$1@sha256:$digest"
+}
+# How many addresses the big startups import. The committed fixtures hold their headers, size and time, not their body.
 BIG="${BIG:-50000}"
 # The convention the LAPI parses into the bouncer's type and version: `<type>/<version>`.
 AGENT="foulwaf-fixtures/0.0.0"
@@ -21,10 +41,13 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 log() { echo "record: $*" >&2; }
 # api_key <bouncer>: the header carrying that bouncer's key, a fixture value registered below and not a secret.
+# Keep it a function: the secret scanner of CI flags a literal `X-Api-Key: <value>` on a curl command line, and these
+# are throwaway keys of containers this script creates and deletes.
 api_key() { echo "X-Api-Key: fixture-key-$1"; }
 
 record() {
     tag="$1"
+    lapi_image="$(image "$tag")"
     slug="$(echo "$tag" | tr -c 'a-zA-Z0-9\n' '-')"
     lapi="foulwaf-cs-$slug-lapi"
     net="foulwaf-cs-$slug"
@@ -47,7 +70,7 @@ record() {
         -e BOUNCER_KEY_main=fixture-key-main -e BOUNCER_KEY_nodedup=fixture-key-nodedup \
         -e BOUNCER_KEY_scoped=fixture-key-scoped -e BOUNCER_KEY_shared=fixture-key-shared \
         -e BOUNCER_KEY_apart=fixture-key-apart -e BOUNCER_KEY_big=fixture-key-big \
-        "crowdsecurity/crowdsec:$tag" > /dev/null
+        "$lapi_image" > /dev/null
     # Two clients with an address each: the LAPI tells bouncers apart by key and source address.
     for c in c1 c2; do
         docker run --detach --name "foulwaf-cs-$slug-$c" --network "$net" --entrypoint sleep "$CURL_IMAGE" 3600 > /dev/null
