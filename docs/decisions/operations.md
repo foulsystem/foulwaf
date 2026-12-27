@@ -98,7 +98,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Revisit when:** an operator needs the matched value or the headers in the line, or the log must be lossless (D40).
 
 
-## D77: Routes choose the application (amends D30, D69; amended by D234, D235)
+## D77: Routes choose the application (amends D30, D69; amended by D234, D235, D240)
 
 - **Decision:** a top-level `routes:` list in the config (D30) chooses the application of each request inside the runtime.
   - **A route:** `name` (unique; it labels the audit line and the metrics), a `match` of conditions, and either an `application` (with the optional `shadow` and `shadow_sample` of D78) or an `action`. A route matches when every condition in its `match` holds; a condition given a list holds when one item does. An empty `match` matches every request, and is a load error unless the route is the last one.
@@ -134,7 +134,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** each shadow application adds one evaluation per mirrored request. Shadow threads share the CPU with the enforcing ones: without priorities, a saturated host slows enforcing evaluations, which `shadow_sample` and `shadow_workers` bound. Twice the threads by default. The `Arc` holds each mirrored request until its last evaluation ends.
 - **Revisit when:** a profile shows shadow threads delaying enforcing ones (give them `SCHED_IDLE`, through a decision on the syscall, since `unsafe` is denied), or an operator needs an online disagreement count rather than joining audit lines.
 
-## D79: Audit levels (amends D71; amended by D89, D151, D152)
+## D79: Audit levels (amends D71; amended by D89, D151, D152, D240)
 
 - **Decision:** what the audit writer (D71) logs is an `audit` level, set at the top level of the config and overridden per application:
   - `relevant`: D71's rule, a line when a rule matched or the transaction was or would have been interrupted;
@@ -169,7 +169,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
 
 
-## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235)
+## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235, D240)
 
 - **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
   - **Sources:** a list is the union of its sources:
@@ -189,7 +189,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - fetched contents are not in the content hash (D31): their state shows in the metrics only.
 - **Revisit when:** lists of AS numbers or countries are wanted (GeoIP, TODECIDE), a restart must not lose the lists (a disk cache), or a source format is missing.
 
-## D82: An application without request rules fails to load (amended by D91)
+## D82: An application without request rules fails to load (amended by D91, D240)
 
 - **Decision:** an application whose program has no operation in phases 1 and 2 (`Program::request_ops`) fails the load (`LoadError::NoRequestRules`), and a reload keeps the old state (D31). This covers an empty `directives`, an `Include` glob that matched nothing (D66, D70) and a file holding only setup.
 - **Because:** such a program passes every request: a typo (`Include rules/*.cof`) turned the WAF off without an error. A deliberate pass-through is a route with `action: allow` (D77), which says so.
@@ -202,7 +202,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
 - **Revisit when:** a check needs the remote lists.
 
-## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143, D190, D206, D228)
+## D85: Evaluation timeout (amends D10, D30, D32, D40, D69, D71; amended by D108, D143, D190, D206, D228, D240)
 
 - **Decision:** an evaluation stops at a deadline.
   - **Settings:** `evaluation_timeout` (default 50 ms) and `on_timeout` (`error`, the default, `pass` or `deny`), at the top level of the config and overridden per application. `queue_timeout` keeps its meaning, the wait before evaluation (D40); the two are separate budgets, and their defaults, 50 ms each, sum to 100 ms, within the 200 ms of D37's `timeout processing`.
@@ -263,7 +263,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** the check and the read are two system calls, so a file swapped between them is read as it then is. Closing that window needs an open that does not block, with `O_NONBLOCK`, a constant of `libc`, which the runtime does not depend on.
 - **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.
 
-## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219, D234, D236)
+## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219, D234, D236, D240)
 
 - **Decision:** the audit log writes D89's record at D79's levels, with these choices where the two leave one open or cannot be built yet.
   - **Record:** `v` (1), `ts`, `sha256`, `id`, `application`, `request` (`client` and `server`, each `address` and `port`; `method`, `uri`, `proto`; `headers` at `verbose`, a list of `[name, value]` in order; `body_len`; `body_truncated`), `verdict` (`action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout`, `rules`, each `id`, `severity`, `msg`, `data`, `tags` and, at `verbose`, `matches`), `queue_us`, `eval_us`. A field with nothing to say is left out, never `null`.
@@ -570,7 +570,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The example's `--check` is no longer silent: it prints the warning for rule 200012.
 - **Revisit when:** an operator needs the opt-out with neither the warning nor a `pass` rule (a setting of the application would then say so), or a dashboard needs the kinds apart (a `kind` label on the gauge), or a third kind of warning joins, or a `ctl:requestBodyAccess` is built (the load-time value is then no longer every request's).
 
-## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151)
+## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240)
 
 - **Decision:** the agent reads MaxMind DB (`.mmdb`) files the operator supplies and looks the client address of each request up in them. This is a design: nothing of it is built, and `crates/geoip` holds only the test databases. [`docs/research/geoip.md`](../research/geoip.md) holds the measurements and the sources.
   - **Files:** a top-level `geo:` key (D30) with `country`, the path of a Country database, `asn`, the path of an ASN database, and `check_interval`. Each path is optional. The key says what the operator means the file to be, and the file's `database_type` must agree: it must contain `Country` under `country` and `ASN` under `asn`. A load checks the metadata, that the tree fits in the file, and that type; a file of another type is a load error that names the key, the path and the type found. Each file is read whole into memory; none is mapped. foulwaf ships no database.
@@ -623,7 +623,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** the fields of a City database; CrowdSec's country- and AS-scoped decisions (D41 takes `Ip` and `Range`); downloading or updating a database; `@geoLookup` and the `GEO` collection, which CRS does not use (D2); databases with another schema, such as IPinfo Lite's.
 - **Revisit when:** a deployment needs a field left out, or a database with another schema; a compatible database is refused for its type; a City database is wanted, whose 50 MB would reopen mapping the file; the location of a list deny is wanted in HAProxy; or CrowdSec's country and AS decisions are wanted.
 
-## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171)
+## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240)
 
 - **Decision:** nothing of this is built; it lands with the lists (D81) and the CrowdSec source (D41).
   - **A CrowdSec source only fills its list.** The agent does not push usage metrics to the LAPI (`POST /v1/usage-metrics`), and a deny sets no variable naming the decision's type and origin. A request denied through a list that CrowdSec fills is a route deny like another (D77).
@@ -668,3 +668,39 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 
 - **Out of scope:** the number of rules and of matches in a record (`docs/TODECIDE.md`), and the names of `request.headers`.
 - **Revisit when:** an operator needs a longer name to find the field, or to tell a cut name from a whole one.
+
+## D240: An application allows and denies by list, country and AS number; routes only choose it (amends D41, D77, D79, D81, D82, D85, D151, D234, D235)
+
+- **Decision:** nothing of this is built; it lands with the lists (D81), then GeoIP (D234).
+  - **Routes choose an application and nothing else.** D77's `action` goes, and every route has an `application`. `client_list` (D81), `country` and `asn` (D234) stay conditions of a route, to pick an application.
+  - **`allow` and `deny`,** keys of an application, each a block of `lists` (names of D81's lists), `country` and `asn` (D234's `in` or `not_in`). A block matches when **one** of its entries does, where a route's `match` needs all of its conditions.
+
+    ```yaml
+    deny: { lists: [crowdsec], log_only: true }
+    applications:
+      - name: shop
+        allow: { lists: [office] }
+      - name: api
+        deny: { lists: [crowdsec, partners-blocked] }
+    ```
+  - **At the top level** they are the default of every application. An application's own block replaces the default whole, `log_only` included, as its `audit` does; an empty block (`deny: {}`) matches nothing, which is how an application drops the default.
+  - **Order in a request:** the application is chosen (route, integration's name, `default_application`); its `allow`; its `deny`; then its program. A match of `allow` answers pass and a match of `deny` answers the integration's normal deny (403, D38), both without evaluating the request. So `allow` wins over `deny`, and skips CRS. In each block the lists are read before `country` and `asn`. Both run in `Runtime::submit`, before the request is queued.
+  - **`log_only: true`,** on `deny` only: a match is recorded and the request goes on to the program, which decides its answer.
+  - **`SecRuleEngine` does not reach them:** `deny` denies in an application under `DetectionOnly` too. `log_only` alone says whether it does.
+  - **Audit record:** a request that matched a block has `access`: `action`, one of `allow`, `deny` and `would_deny` (`log_only`), and what matched, one of `list` (the first in the order written that holds the address), `country` and `asn`. It takes the place of D235's `list`; `route` stays beside it. A `deny` and a `would_deny` are written at every level, with `access` among their `reasons`; an `allow` is written under `all` and `verbose`, and not when no level is set. A request answered with no evaluation has no rules, and scores and times of 0. These are new optional fields: `v` stays 1.
+  - **Metric:** `access_total{application,action,by,list}`, `by` one of `list`, `country` and `asn`, `list` empty for the last two. It takes the place of D235's `list_matches_total{list}` and is counted at submission, so a request the pool then refuses is counted too.
+  - **Trace:** `notify` records `route` as D235 says, and the `access` action with its list in place of `list`.
+  - **GeoIP's order** (D234): a deny by a list is still answered with no location variable, and with no lookup unless a condition of a route or the `allow` block had to make one. Every other request is looked up before its reply.
+  - **Load errors:** an unknown list, `log_only` on `allow`, an empty `lists`, and D234's errors for `country` and `asn`.
+- **Because:**
+  - The user decided it on 2026-12-27: an application is a whole pipeline, its lists included; `allow` wins; blocking by country and AS number sits with the lists; a log-only match changes no answer, is always recorded, and is counted.
+  - HAProxy may name the application (`app`), and no route condition reads that name: a deny route could not be limited to such an application. A block in the application applies however it was chosen.
+  - Every request keeps an application, which the record requires (D151): one answered by a route would have had none.
+  - `log_only` apart from `SecRuleEngine`: a ban list can take over from a bouncer while CRS is still in detection, and the reverse.
+- **Cost:**
+  - a route can no longer allow or deny by path, host or method: HAProxy's ACLs do it before the agent, or a rule in the application;
+  - an application that passes every request on purpose, which D82 pointed to an `allow` route for, needs one rule that does nothing (`SecAction "id:1,phase:1,pass,nolog"`);
+  - under `log_only`, each request of a listed client is an audit line at every level;
+  - whoever fills an `allow` list exempts any address from CRS (D81's cost).
+- **Amends:** D41, whose ban check is an application's `deny`. D77, which loses `action`. D79 and D151, whose record and levels gain `access`. D81, whose lists are read by applications too. D82, for the deliberate pass-through. D85's `on_timeout: deny` enforces only under `On`, and this `deny` does not follow it. D234, whose block and allow lists of countries move here. D235, for the field and the metric that name a list.
+- **Revisit when:** one application must enforce one list while it tries another, which one `log_only` per block cannot say; or a request must be allowed or denied by more than its address.
