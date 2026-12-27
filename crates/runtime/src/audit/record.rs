@@ -278,7 +278,7 @@ impl<'a> RulePart<'a> {
                 rule.matches
                     .iter()
                     .map(|found| MatchPart {
-                        variable: Bytes(Cow::Owned(variable_name(found))),
+                        variable: VariableName(found),
                         value: Bytes::bounded(redaction.match_value(found, hidden), MATCH_LIMIT),
                     })
                     .collect()
@@ -289,8 +289,18 @@ impl<'a> RulePart<'a> {
 
 #[derive(Serialize)]
 struct MatchPart<'a> {
-    variable: Bytes<'a>,
+    variable: VariableName<'a>,
     value: Bytes<'a>,
+}
+
+/// The name of a match as [`variable_name`] gives it, joined as it is written: the record holds one at a time, where
+/// one per match would hold the key of each, which may be as long as the body (D236).
+struct VariableName<'a>(&'a MatchedValue);
+
+impl Serialize for VariableName<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Bytes(Cow::Owned(variable_name(self.0))).serialize(serializer)
+    }
 }
 
 /// `ARGS:foo`, or `REQUEST_METHOD` for a variable with no key (D79).
