@@ -23,5 +23,6 @@ Before any task, read the decisions' index, `docs/decisions/README.md`, then the
 - Give every parser of outside data a fuzz target (D22).
 - Credit ported code as D24 says.
 - Follow the Rust conventions of D39.
+- Lint with `just lint`, which prints one line per diagnostic; run `just clippy` only for the full text of one (D241).
 - State each fact once, in its home; elsewhere, link to it. Each `AGENTS.md` has a `CLAUDE.md` symlink beside it.
 - Use Conventional Commit subjects (`type(scope)!: description`), through the `git-commit` skill where the harness has it.
