@@ -52,6 +52,37 @@ clippy:
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
 
+# `just clippy`'s diagnostics for coding agents, one line each, `file:line:col lint message`; prints nothing when there
+# is none (D241). Fails on any, and when cargo does, whose errors go to stderr. `--cap-lints warn`: a denied lint would
+# stop the build of the crates that depend on the one it hits, and hide their diagnostics. Needs jq.
+lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    json="$(mktemp)"
+    trap 'rm -f "$json"' EXIT
+    status=0
+    for scope in --workspace --manifest-path=fuzz/Cargo.toml; do
+        cargo clippy "$scope" --all-targets --locked --quiet --keep-going --message-format=json \
+            -- --cap-lints warn >> "$json" || status=$?
+    done
+    # A path is relative to its workspace's root, or absolute for a crate outside it. A diagnostic without a place, such
+    # as a linker's, gets its target's root file; rustc's closing counts are not diagnostics.
+    found="$(jq -rs --arg root "$(pwd)/" '
+        [.[] | select(.reason == "compiler-message")
+            | (if .manifest_path | startswith($root + "fuzz/") then "fuzz/" else "" end) as $base
+            | .target.src_path as $src
+            | .message
+            | select(.level != "failure-note" and (.message | test("^aborting due to |warnings? emitted$") | not))
+            | (first(.spans[] | select(.is_primary)) // {file_name: $src, line_start: 1, column_start: 1}) as $at
+            | [($at.file_name | if startswith("/") then ltrimstr($root) else $base + . end | gsub("[^/]+/\\.\\./"; "")),
+                $at.line_start, $at.column_start, .code.code // .level, (.message | gsub("\\s+"; " "))]]
+        | unique[] | "\(.[0]):\(.[1]):\(.[2]) \(.[3]) \(.[4])"' "$json")"
+    if [[ -n "$found" ]]; then
+        echo "$found"
+        [[ $status -ne 0 ]] || status=1
+    fi
+    exit "$status"
+
 # Fail on a dependency the workspace or the fuzz crate declares and does not use. Ported from speculaire `justfile` at
 # 397c06bd (D24, D75).
 shear:
