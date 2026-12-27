@@ -129,12 +129,14 @@ fn check_exits_0_and_says_ok_on_the_example_config() {
     let result = check(Path::new(EXAMPLE));
     assert_eq!(result.status.code(), Some(0), "{}", result.stderr);
     assert_eq!(result.stdout, format!("{EXAMPLE}: ok\n"));
-    // Rule 200012 of `coraza.conf-recommended` is of phase 4 (D4, D131). The example has the body guard: no warning
-    // of D227.
-    assert_eq!(
-        result.stderr,
-        "warning: application \"main\": 1 rule of phase 3 or 4 never runs: the runtime inspects requests only\n"
-    );
+    // Rule 200012 of `coraza.conf-recommended` is of phase 4 (D4, D131). Both applications have the body guard: no
+    // warning of D227.
+    let warning = |application: &str| {
+        format!(
+            "warning: application \"{application}\": 1 rule of phase 3 or 4 never runs: the runtime inspects requests only\n"
+        )
+    };
+    assert_eq!(result.stderr, warning("main") + &warning("api"));
 }
 
 #[test]

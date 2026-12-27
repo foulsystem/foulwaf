@@ -111,3 +111,44 @@ applications:
       # SecRuleRemoveById 10001
 
       SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403"
+
+  # A second application, for the route below, with its own audit level (D30).
+  - name: api
+    audit: relevant
+    directives: |
+      Include @coraza.conf-recommended
+      SecRuleEngine On
+      SecRule INBOUND_DATA_ERROR "@eq 1" "id:10001,phase:2,deny,status:403,log,msg:'The request body is larger than the agent was sent'"
+      SecRule ARGS:x "@streq bad" "id:1,phase:2,deny,status:403"
+
+# Routes choose the application of a request in the agent, before the application the integration names (`app`, HAProxy's
+# `set-var`) and `default_application` (D77, D239). The first route that matches wins; a request that no route matches
+# goes on to the name and the default. Every route has a `name` (unique; it is the `route` of the audit record and of
+# `foulwaf_transactions_total`, empty when none chose), an `application` (it must exist) and a `match`, whose conditions
+# must all hold. A condition given a list holds when one item does; none is a negation, and none may be empty.
+#
+# All but `client`, `server` and `server_port` are what the client sends, so a client can choose or avoid a route by its
+# `Host`, a header, or another way to write a path (`/x/../v1/`, `/%761/`). Do not give weaker rules to a route on them
+# unless HAProxy enforces the same condition.
+#
+#   host         `exact`, `suffix` (on a label: `example.com` holds for `a.example.com`, not for `badexample.com`; no
+#                leading dot) or `regex`, on the `Host` header without its port or trailing dot, lowercase. A request
+#                with no `Host`, or with several that differ, holds for no `host`.
+#   path, query  `path` is the target before `?`, as sent: `exact`, `prefix` or `regex`; `query` is what follows: `regex`.
+#   method, proto  exact, case-sensitive; `proto` is `HTTP/1.1` or `HTTP/2.0`.
+#   header       `name`, with one of `present: true`, `exact` or `regex`, holding when one value of that header does.
+#   client, server, server_port  addresses or ranges (`10.0.0.0/8`, `2001:db8::/32`) and ports of the connection. An
+#                IPv4-mapped IPv6 address is read as IPv4. Behind another proxy, `client` is that proxy until HAProxy
+#                restores the real address (`http-request set-src`).
+#
+# A regex runs before the request is queued, so no timeout bounds it. It takes linear time, but `\w`, `\d` and counted
+# repetitions are slow on a long target: prefer `prefix`, or write `[0-9]`.
+#
+# An empty `match: {}` matches every request and may only be the last route. A bad route fails the load, and a reload
+# keeps the routes it had.
+routes:
+  - name: api
+    application: api
+    match:
+      host: {suffix: api.example.com}
+      path: {prefix: /v1/}
