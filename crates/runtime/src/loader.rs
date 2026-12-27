@@ -106,7 +106,14 @@ pub enum Warning {
         /// The application.
         application: String,
         /// The rules, in source order.
-        rules: Vec<foulwaf_engine::Warning>,
+        rules: Vec<foulwaf_engine::UnevaluatedRule>,
+    },
+    /// The body guard of an application cannot work (D224, D227).
+    BodyGuard {
+        /// The application.
+        application: String,
+        /// Why.
+        fault: foulwaf_engine::BodyGuardFault,
     },
 }
 
@@ -125,6 +132,9 @@ impl fmt::Display for Warning {
                 "application {application:?}: {} rules of phase 3 or 4 never run: the runtime inspects requests only",
                 rules.len()
             ),
+            Self::BodyGuard { application, fault } => {
+                write!(f, "application {application:?}: {fault}")
+            }
         }
     }
 }
@@ -134,7 +144,9 @@ impl Warning {
     pub(crate) fn log(&self) {
         match self {
             Self::IgnoredKey(key) => tracing::warn!(key, "ignored coraza-spoa key"),
-            Self::NoApplication | Self::PhasesNotEvaluated { .. } => tracing::warn!("{self}"),
+            Self::NoApplication | Self::PhasesNotEvaluated { .. } | Self::BodyGuard { .. } => {
+                tracing::warn!("{self}");
+            }
         }
         if let Self::PhasesNotEvaluated { application, rules } = self {
             for rule in rules {
@@ -267,13 +279,24 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
                 application: app.name.clone(),
             });
         }
-        let rules = program.warnings();
+        let mut rules = Vec::new();
+        let mut faults = Vec::new();
+        for warning in program.warnings() {
+            match warning {
+                foulwaf_engine::Warning::NotEvaluated(rule) => rules.push(rule),
+                foulwaf_engine::Warning::BodyGuard(fault) => faults.push(Warning::BodyGuard {
+                    application: app.name.clone(),
+                    fault,
+                }),
+            }
+        }
         if !rules.is_empty() {
             warnings.push(Warning::PhasesNotEvaluated {
                 application: app.name.clone(),
                 rules,
             });
         }
+        warnings.append(&mut faults);
         let application: Arc<str> = Arc::from(app.name.as_str());
         applications.push(LoadedApplication {
             name: Arc::clone(&application),
@@ -523,6 +546,17 @@ mod tests {
             none.contains("WARN") && none.contains("no application"),
             "{none}"
         );
+        let guard = logged(&Warning::BodyGuard {
+            application: "main".to_owned(),
+            fault: foulwaf_engine::BodyGuardFault::Missing,
+        });
+        assert!(
+            guard.contains("WARN")
+                && guard.contains("application \"main\"")
+                && guard.contains("add the body guard (D224)"),
+            "{guard}"
+        );
+        assert_eq!(guard.lines().count(), 1, "{guard}");
     }
 
     #[test]

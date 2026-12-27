@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use super::ir::{Disposition, Effect, Matcher, Selector, SetVar};
 use super::{Compiled, Op, PHASES, Stats};
-use crate::program::{CompileError, Program, Resolver, Source, Warning};
+use crate::program::{CompileError, Program, Resolver, Source, UnevaluatedRule, Warning};
 use crate::seclang::{Severity, Variable};
 
+mod body_guard;
 mod fold;
 mod reject_first;
 
@@ -117,6 +118,18 @@ fn compile_crs(level: u8) -> Program {
     Program::compile(&sources, &resolver).unwrap_or_else(|error| panic!("PL{level}: {error}"))
 }
 
+/// The rules of phases 3 and 4 that `program` warns of.
+fn unevaluated(program: &Program) -> Vec<UnevaluatedRule> {
+    program
+        .warnings()
+        .into_iter()
+        .filter_map(|warning| match warning {
+            Warning::NotEvaluated(rule) => Some(rule),
+            Warning::BodyGuard(_) => None,
+        })
+        .collect()
+}
+
 #[test]
 fn the_crs_compiles_at_every_paranoia_level() {
     for level in 1..=4 {
@@ -128,15 +141,11 @@ fn the_crs_compiles_at_every_paranoia_level() {
 #[test]
 fn the_warning_lists_the_phase_3_and_4_rules() {
     let program = compile_crs(4);
-    let warnings = program.warnings();
+    let warnings = unevaluated(&program);
     let stats = &program.compiled().stats;
     assert_eq!(warnings.len(), stats.ops[2] + stats.ops[3]);
     assert_eq!(warnings.len(), 149);
-    assert!(
-        warnings
-            .iter()
-            .all(|w: &Warning| w.phase == 3 || w.phase == 4)
-    );
+    assert!(warnings.iter().all(|w| w.phase == 3 || w.phase == 4));
     assert!(
         warnings
             .iter()
@@ -222,7 +231,7 @@ fn the_warning_covers_the_rules_of_the_response_side_tests() {
     }
     assert_eq!(wanted.len(), 36);
     let program = compile_crs(4);
-    let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
+    let warned: Vec<u32> = unevaluated(&program).iter().map(|w| w.rule_id).collect();
     let phase_5: Vec<u32> = ops(&program, 5).iter().map(|op| op.id.0).collect();
     for id in wanted {
         assert!(
@@ -258,7 +267,7 @@ fn phases_keep_their_own_op_lists() {
         [1, 1, 0, 0, 1],
         "no transaction runs phases 3 and 4"
     );
-    let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
+    let warned: Vec<u32> = unevaluated(&program).iter().map(|w| w.rule_id).collect();
     assert_eq!(warned, [3, 4]);
     assert_eq!(program.request_ops(), 2);
 }
@@ -307,7 +316,7 @@ fn exclusions_chains_and_markers_reach_the_phase_3_and_4_rules() {
              SecRuleRemoveByTag gone\n"
         ))
         .expect("compiles");
-        let warned: Vec<u32> = program.warnings().iter().map(|w| w.rule_id).collect();
+        let warned: Vec<u32> = unevaluated(&program).iter().map(|w| w.rule_id).collect();
         assert_eq!(warned, [1, 2, 3], "phase {phase}");
         assert_eq!(program.request_ops(), 0);
         for missing in [

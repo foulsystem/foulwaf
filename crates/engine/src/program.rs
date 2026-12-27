@@ -89,13 +89,34 @@ pub enum CompileError {
     },
 }
 
-/// A rule the program compiled and no transaction will run, reported once at load (D4, D53).
+/// What a program that compiled will not do for the operator, reported once at load (D4, D58, D227).
+///
+/// Not `non_exhaustive`: a caller that tells the kinds apart stops building until it handles a new one, so that no
+/// warning is dropped unread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Warning {
+    /// A rule of phase 3 or 4 (D4, D53).
+    NotEvaluated(UnevaluatedRule),
+    /// The body guard cannot work (D227); at most one per program.
+    BodyGuard(BodyGuardFault),
+}
+
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotEvaluated(rule) => rule.fmt(f),
+            Self::BodyGuard(fault) => fault.fmt(f),
+        }
+    }
+}
+
+/// A rule the program compiled and no transaction will run (D4, D53).
 ///
 /// Phases 3 and 4 (response headers and body) are outside the request path: the rules compile, so a typo in them is
 /// still an error, and the program lists them so the operator sees what the engine does not enforce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Warning {
+pub struct UnevaluatedRule {
     /// The rule's `id`.
     pub rule_id: u32,
     /// The rule's phase: 3 or 4.
@@ -106,13 +127,55 @@ pub struct Warning {
     pub line: u32,
 }
 
-impl std::fmt::Display for Warning {
+impl std::fmt::Display for UnevaluatedRule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "{}:{}: rule {} is in phase {}, which is not evaluated",
             self.file, self.line, self.rule_id, self.phase
         )
+    }
+}
+
+/// Why no rule of the program acts on a truncated body (D224, D227).
+///
+/// The body guard is a rule of phase 2 that reads `INBOUND_DATA_ERROR`, which a truncated body sets only under
+/// `SecRequestBodyAccess On`: the rule and the directive work together or not at all. Both are read as the program
+/// was loaded: what a `ctl` does to the rule for one request is not known here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BodyGuardFault {
+    /// `SecRequestBodyAccess` is on and no rule of phase 2 reads `INBOUND_DATA_ERROR`.
+    Missing,
+    /// A rule of phase 2 reads `INBOUND_DATA_ERROR` and `SecRequestBodyAccess` is off: the variable is never set.
+    NeverFires {
+        /// The `id` of the first such rule, in source order.
+        rule_id: u32,
+        /// The [`Source::name`] that holds the rule.
+        file: String,
+        /// The 1-based line the rule starts on.
+        line: u32,
+    },
+}
+
+impl std::fmt::Display for BodyGuardFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str(
+                "SecRequestBodyAccess is On and no rule of phase 2 reads INBOUND_DATA_ERROR: a truncated body \
+                 passes with what follows its cut not inspected; add the body guard (D224)",
+            ),
+            Self::NeverFires {
+                rule_id,
+                file,
+                line,
+            } => write!(
+                f,
+                "{file}:{line}: rule {rule_id} reads INBOUND_DATA_ERROR, which is never set while \
+                 SecRequestBodyAccess is Off: the rule never matches and no body is inspected; set \
+                 SecRequestBodyAccess On (D224)"
+            ),
+        }
     }
 }
 
@@ -139,7 +202,7 @@ impl Program {
     }
 
     /// The rules this program compiled and never runs: those of phases 3 and 4, phase 3 first, then phase 4, each in
-    /// source order.
+    /// source order; then the body guard that cannot work, when there is one (D227).
     #[must_use]
     pub fn warnings(&self) -> Vec<Warning> {
         self.compiled.warnings.clone()
