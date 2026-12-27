@@ -127,11 +127,16 @@ impl fmt::Display for Warning {
             Self::NoApplication => {
                 f.write_str("the config defines no application: every request fails")
             }
-            Self::PhasesNotEvaluated { application, rules } => write!(
-                f,
-                "application {application:?}: {} rules of phase 3 or 4 never run: the runtime inspects requests only",
-                rules.len()
-            ),
+            Self::PhasesNotEvaluated { application, rules } => match rules.len() {
+                1 => write!(
+                    f,
+                    "application {application:?}: 1 rule of phase 3 or 4 never runs: the runtime inspects requests only"
+                ),
+                count => write!(
+                    f,
+                    "application {application:?}: {count} rules of phase 3 or 4 never run: the runtime inspects requests only"
+                ),
+            },
             Self::BodyGuard { application, fault } => {
                 write!(f, "application {application:?}: {fault}")
             }

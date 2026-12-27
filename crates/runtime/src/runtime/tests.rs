@@ -517,7 +517,24 @@ fn check_returns_the_warnings_of_a_config_that_loads() {
             if application == "main" && rules.len() == 1),
         "{warnings:?}"
     );
-    assert!(warnings[1].to_string().contains("1 rules of phase 3 or 4"));
+    assert_eq!(
+        warnings[1].to_string(),
+        "application \"main\": 1 rule of phase 3 or 4 never runs: the runtime inspects requests only"
+    );
+}
+
+#[test]
+fn the_warning_of_several_rules_that_never_run_is_in_the_plural() {
+    let file = config_file(
+        "",
+        "SecRule ARGS \"@rx y\" \"id:2,phase:3,pass\"\nSecRule ARGS \"@rx z\" \"id:3,phase:4,pass\"",
+    );
+    let warnings = Runtime::check(&file).unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(
+        warnings[0].to_string(),
+        "application \"main\": 2 rules of phase 3 or 4 never run: the runtime inspects requests only"
+    );
 }
 
 /// D224's rule.

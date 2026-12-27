@@ -133,7 +133,7 @@ fn check_exits_0_and_says_ok_on_the_example_config() {
     // of D227.
     assert_eq!(
         result.stderr,
-        "warning: application \"main\": 1 rules of phase 3 or 4 never run: the runtime inspects requests only\n"
+        "warning: application \"main\": 1 rule of phase 3 or 4 never runs: the runtime inspects requests only\n"
     );
 }
 
