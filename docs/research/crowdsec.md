@@ -1,13 +1,16 @@
 # Research: CrowdSec decisions in the SPOE agent
 
-Status: decided in D41, D81 and D230.
+Status: decided in D41, D81, D230 and D232.
 
 Sources: cs-haproxy-spoa-bouncer at tag `v0.4.1` (HEAD `f3a79a1`), go-cs-bouncer
 `v0.0.21` (the version the bouncer's `go.mod` pins), CrowdSec `v1.7.0` to `v1.8.3`
 (LAPI handlers and `pkg/models/localapi_swagger.yaml`, read with
 `git show <tag>:<path>`), the answers of six LAPI releases recorded in
-`crates/crowdsec/tests/fixtures/` (cited as `fixtures:<step>`), and crates.io on
-2026-12-15 and 2026-12-27. Bouncer citations are `v0.4.1:<path>:<line>`,
+`crates/crowdsec/tests/fixtures/` (cited as `fixtures:<step>`), crates.io on
+2026-12-15 and 2026-12-27, gin `v1.10.0` and `v1.11.0` (what CrowdSec's `go.mod`
+pins at v1.7.0 and from v1.7.8 on; cited as `gin <tag>:<file>:<line>`), and, for
+[Kubernetes](#in-kubernetes-when-the-network-rewrites-the-source-address), the
+documentation of Kubernetes and Cilium. Bouncer citations are `v0.4.1:<path>:<line>`,
 go-cs-bouncer `csb:<file>:<line>`, CrowdSec `<tag>:<path>:<line>`, where a bare
 `decisions.go` is `pkg/apiserver/controllers/v1/decisions.go` and a bare
 `api_key.go` is `pkg/apiserver/middlewares/v1/api_key.go`. Numbers marked
@@ -192,6 +195,9 @@ The files: `pkg/apiserver/controllers/v1/decisions.go`,
 `pkg/database/decisionfilter.go`, `pkg/database/bouncers.go`,
 `pkg/models/localapi_swagger.yaml`, `pkg/fflag/crowdsec.go`. v1.7.8 is not an
 ancestor of v1.8.0: the v1.7 branch received backports after v1.8 forked.
+v1.7.1 to v1.7.7 are not recorded, by D230's rule (the first and the newest patch
+release of a minor, and any release that touches the stream): none of their
+commits on these files was seen to change an answer of the stream.
 
 ### Routes and authentication
 
@@ -269,8 +275,13 @@ What follows for a deployment:
 - Two clients behind one address (two agents on a host, a NAT, a proxy in front of
   the LAPI, **an agent beside a bouncer in the same pod with the bouncer's key**)
   share a cursor and lose deltas. Each needs its own key.
-- The address is what gin's `ClientIP()` returns: behind a proxy the LAPI trusts
-  (`trusted_proxies`), the forwarded address; otherwise the proxy's.
+- The address is what gin's `ClientIP()` returns (`v1.7.0:api_key.go:117`,
+  `v1.8.1:api_key.go:143`): the peer address of the TCP connection, unless the
+  LAPI's configuration sets `use_forwarded_for_headers` or `trusted_proxies`, in
+  which case a forwarded header from a trusted proxy is read
+  (`v1.8.1:pkg/apiserver/apiserver.go:143-157`,
+  `v1.8.1:pkg/csconfig/api.go:417-422`). Behind a proxy the LAPI does not trust it
+  is the proxy's address.
 - Several LAPI replicas on one database share the rows, so the replica that
   answers does not matter to the cursor.
 - v1.7.0 names the new row after the first row found with the key, so a third
@@ -284,6 +295,46 @@ What follows for a deployment:
   than a minute (`v1.7.0:decisions.go:77-78`, `v1.8.1:decisions.go:92-93`): a
   client that mixes live queries with the stream loses deletions on every release
   and additions on v1.7. foulwaf never calls it.
+
+#### In Kubernetes: when the network rewrites the source address
+
+"Pods that each have their own address" holds while the packet reaches the LAPI
+with the pod's address as its source. When something on the way rewrites it to
+the node's, every HAProxy pod of that node is one row, `<name>@<node address>`,
+and they steal each other's deltas as two clients behind one address do
+(`fixtures:40-shared-one-address`). Read in the documentation of Kubernetes
+(kubernetes/website `main` on 2026-12-27) and of Cilium 1.20; **none of it was
+run on a cluster**:
+
+| Path from the agent to the LAPI | Source address the LAPI sees |
+| --- | --- |
+| a `ClusterIP` Service, from a pod of the same cluster | the pod's: "Packets sent to ClusterIP from within the cluster are never source NAT'd if you're running kube-proxy in iptables mode, (the default)" (`content/en/docs/tutorials/services/source-ip.md:78-81`). kube-proxy's `--masquerade-all` changes that: "SNAT all traffic sent via Service cluster IPs" (the kube-proxy reference page) |
+| a `NodePort` or `LoadBalancer` Service, from outside the LAPI's cluster | a node's: both are "source NAT'd by default" (`source-ip.md:170-172`, `:263-265`), the node replacing "the source IP address (SNAT) in the packet with its own IP address" (`:205`); `externalTrafficPolicy: Local` keeps the source (`:218-221`) |
+| a LAPI outside the pod network (another cluster, a virtual machine), with Cilium | the node's by default: "Cilium will automatically masquerade the source IP address of all traffic that is leaving the cluster to the IPv4 address of the node" (docs.cilium.io, Masquerading). Not for a destination inside `ipv4-native-routing-cidr` or in the `nonMasqueradeCIDRs` of its ip-masq-agent |
+| a proxy or a mesh sidecar in front of the LAPI | the proxy's, unless the LAPI trusts it (above) |
+
+Not verified: the other kube-proxy modes (IPVS, nftables), kube-proxy replaced by
+Cilium, other network plugins, and Wiremind's cluster.
+
+**The check, on the real cluster:** with two or more HAProxy pods pulling,
+`cscli bouncers list` on the LAPI shows one row per pod, the first under the key's
+name and the others as `<name>@<address>`, and the addresses are the pods'
+(`kubectl get pods -o wide`). One row for several pods, or a row with a node's
+address, means the pods share a cursor: each then needs its own key, or the path
+must stop rewriting the address.
+
+#### Which key a client gets
+
+What an operator is told, from the above:
+
+- one key can serve every client the LAPI sees under an address of its own, which
+  is what HAProxy pods in one cluster with the LAPI are, once the check above
+  passed;
+- a client that shares its address with another client needs its own key: two
+  agents on one host, clients behind a NAT or a proxy, and, during a migration, an
+  agent beside the CrowdSec bouncer it replaces in one pod;
+- `HEAD /v1/decisions/stream` tests a key without creating a row or moving a
+  cursor.
 
 ### The stream
 
@@ -353,9 +404,9 @@ nothing is lost; a **startup** that is cut short looks like a smaller ban list.
 
 | | v1.7.x | v1.8.x |
 | --- | --- | --- |
-| `new` in a delta | active decisions with `created_at` after the row's `last_pull` (`v1.7.0:pkg/database/decisions.go:195-203`, `v1.7.8:…:201-211`) | active decisions with an id above the row's `stream_cursor` (`v1.8.1:decisions.go:177-181`, `:236`; `d591245b`, #4620) |
+| `new` in a delta | active decisions with `created_at` after the row's `last_pull` (`v1.7.0:pkg/database/decisions.go:195-203`, `v1.7.8:…:201-211`) | active decisions with an id above the row's `stream_cursor`: read at `v1.8.1:decisions.go:313`, passed as the first id at `:236`, made the `id_gt` filter at `:178-181` (`d591245b`, #4620) |
 | `deleted` in a delta | decisions whose `until` is past and after `last_pull` minus two seconds (`v1.7.0:decisions.go:374-380`, `v1.7.8:decisions.go:339-346`) | the same (`v1.8.1:decisions.go:250-259`) |
-| Moved | `last_pull` becomes the time the request arrived, after a complete answer (`v1.7.0:decisions.go:425-431`, `v1.7.8:decisions.go:388-392`) | `stream_cursor` becomes the highest decision id, read before the answer is written, and `last_pull` as before (`v1.8.1:decisions.go:306`, `:322-328`, `v1.8.1:pkg/database/bouncers.go:143-146`) |
+| Moved | `last_pull` becomes the time the request arrived, when the handler ends without an error (`v1.7.0:decisions.go:425-431`, `v1.7.8:decisions.go:387-392`) | `stream_cursor` becomes the highest decision id, read before the answer is written, and `last_pull` as before (`v1.8.1:decisions.go:306`, `:322-328`, `v1.8.1:pkg/database/bouncers.go:143-146`) |
 | `startup=true` | every active decision, every expired one in the database; moves `last_pull` | the same with the cursor taken as 0 (`v1.8.1:decisions.go:314-318`); moves both |
 
 What the client can rely on, on every release:
@@ -373,10 +424,22 @@ What the client can rely on, on every release:
   from its database, whatever its age (`fixtures:15-startup-decisions`). It is not
   a list of what the client holds.
 - A delta right after a startup is empty (`fixtures:19-delta-after-startup`).
-- An answer that fails or is not read to its end leaves the cursor of v1.7's
-  non-chunked form where it was. In the chunked form the cursor moves once the
-  handler has written the document, whether or not the client received it: a
-  connection lost while the body is in flight loses that delta.
+- A status other than 200 leaves the cursor where it was. A 200 the client did
+  not receive whole can have moved it, because a client that went away is not
+  always an error to the handler *(read in the source, not reproduced)*:
+  - the non-chunked form of v1.7.0 to v1.7.7 writes the document with `gctx.JSON`
+    and returns no error (`v1.7.0:decisions.go:357-359`, `:389-391`); gin keeps a
+    failed write to itself (`gin v1.10.0:context.go:960-964`);
+  - the chunked form checks the write of each decision
+    (`v1.7.8:decisions.go:271-274`, `v1.8.1:decisions.go:206-210`) and neither the
+    brackets nor the last flush (`v1.8.1:decisions.go:271-272`; gin's `Flush`
+    returns nothing, `gin v1.11.0:response_writer.go:127-130`). An answer that fits the
+    server's buffers, which a delta does, is written without an error whether or
+    not it reaches the client.
+
+  The next delta then skips what the lost one held. The client can tell: the
+  answer did not end, or did not parse. A `startup=true` pull after any failed
+  pull repairs it (D232).
 
 What differs:
 
@@ -388,6 +451,9 @@ What differs:
   `v1.8.1:pkg/database/ent/schema/bouncer.go:33-36`). What is left on v1.8 is two
   transactions that take their ids in one order and commit in the other, on a
   database whose sequence allows it *(inferred from the code, not reproduced)*.
+  No error tells the client of such a skip, so nothing in D232's schedule pulls
+  again for it: the decision is missing until the next `startup=true` pull, which
+  a restart of the agent brings.
 - **v1.8 resends everything once.** A row that never pulled on v1.8 has cursor 0
   (`v1.8.1:pkg/database/ent/schema/bouncer.go:36`), so the first delta after a
   LAPI is upgraded from v1.7 holds every active decision in `new`; so does a delta
@@ -418,7 +484,8 @@ value, only the one that ends last, whatever its origin (`longestDecisionForScop
 With `dedup=false` the client gets every decision and every deletion
 (`fixtures:09-delta-two-origins-nodedup`, `fixtures:10-delta-short-long-nodedup`,
 `fixtures:11-delta-delete-longest-nodedup`) and can keep them by id. The cost is a
-larger startup where lists overlap. v1.8.2 fixed a neighbouring case, a simulated
+larger startup where a value has several decisions, twice the size when every
+value has two ([Size and time](#size-and-time)). foulwaf sends it (D232). v1.8.2 fixed a neighbouring case, a simulated
 decision hiding a real ban on the same value (`d62718e3`, #4679,
 `v1.8.2:pkg/database/decisions.go:158-160`).
 
@@ -426,13 +493,59 @@ decision hiding a real ban on the same value (`d62718e3`, #4679,
 
 A startup with 50,000 imported addresses, per release
 (`fixtures:50-startup-big`; SQLite, one client, the LAPI in Docker on an arm64
-laptop): 8.94 MB, 179 bytes a decision, in 0.32 s to 0.47 s. The LAPI reads the
-decisions in pages of 30,000 (`v1.8.1:decisions.go:162`; configurable from v1.8.2,
+laptop, one pull each, recorded 2026-12-27): 8.94 MB, 179 bytes a decision, in
+0.30 s to 0.52 s. The LAPI reads the decisions in pages of 30,000
+(`v1.8.1:decisions.go:162`; configurable from v1.8.2,
 `decisions_stream.page_size`, `v1.8.2:pkg/csconfig/api.go:254-260`). v1.7.0 builds
-the whole answer before sending it: its memory rose by 60 MiB across the pull
-(94 to 155 MiB) and the first byte came after 0.42 s; the chunked releases stayed
-level and sent the first byte after 0.17 s to 0.25 s. The delta after it is 26 or
-27 bytes, in 25 ms on v1.7.0, 38 ms on v1.7.8 and 3 ms on v1.8.x.
+the whole answer before sending it: the first byte came after 0.40 s of 0.41 s,
+and its memory rose across the pull (by 17 MiB here, by 60 MiB in the recording
+before: one `docker stats` reading each, page cache included). The chunked
+releases sent the first byte after 0.15 s to 0.26 s. The delta after it is 26 or
+27 bytes, in 26 ms on v1.7.0, 39 ms on v1.7.8 and 5 to 8 ms on v1.8.x.
+
+**What `dedup=false` costs on a startup.** The same pull with `dedup=false`,
+then both again after an overlap: a second import on the same 50,000 addresses,
+for 48 h where the first is for 24 h, so that every value has two active
+decisions of the origin `cscli-import` (an import writes no other origin,
+`v1.8.3:cmd/crowdsec-cli/clidecision/import.go:174`, and leaves the decisions
+already there: the count below doubles).
+Bytes of the body, and seconds to its end:
+
+| Release | `dedup` on | `dedup` off | `dedup` on, overlap | `dedup` off, overlap |
+| --- | ---: | ---: | ---: | ---: |
+| v1.7.0 | 8,941,154, 0.41 | 8,941,826, 0.33 | 9,252,219, 0.55 | 18,192,145, 0.63 |
+| v1.7.8 | 8,941,157, 0.31 | 8,941,829, 0.22 | 9,252,222, 0.47 | 18,192,148, 0.43 |
+| v1.8.0 | 8,941,157, 0.32 | 8,941,829, 0.22 | 9,252,222, 0.38 | 18,192,148, 0.43 |
+| v1.8.1 | 8,941,157, 0.30 | 8,941,829, 0.23 | 9,252,222, 0.38 | 18,192,148, 0.56 |
+| v1.8.2 | 8,941,157, 0.52 | 8,941,830, 0.39 | 9,252,222, 0.54 | 18,192,142, 0.77 |
+| v1.8.3 | 8,941,157, 0.33 | 8,941,829, 0.24 | 9,252,222, 0.39 | 18,192,148, 0.46 |
+| decisions in `new` | 50,007 | 50,008 | 50,007 | 100,008 |
+
+(`fixtures:51-startup-big-nodedup`, `fixtures:52-startup-big-overlap`,
+`fixtures:52-startup-big-overlap-nodedup`. The 7 or 8 decisions over the imported
+ones are what the earlier steps left; the count of the first column is that of
+the third, the step itself does not count. Every answer is 200 and chunked,
+v1.7.0's included.)
+
+- **Without an overlap `dedup=false` costs nothing**: 672 or 673 bytes more, for
+  the one value of the earlier steps that has two decisions, and the pull is not
+  slower (0.22 s to 0.39 s against 0.30 s to 0.52 s; it ran second, on a database
+  the first pull had read, so the difference itself is not a measure). The LAPI
+  leaves out the condition that finds the longest decision of each value
+  (`v1.8.1:pkg/database/decisions.go:36-37`).
+- **With two decisions on every value the startup is twice as large**: 18.19 MB
+  against 9.25 MB (1.97 times; 185 bytes a decision, the scenario's name being
+  longer), in 0.43 s to 0.77 s against 0.38 s to 0.55 s. The size follows the
+  number of active decisions, so a value banned by n decisions costs n times.
+- **The client stores what it gets**: a decision per id, 100,008 against 50,007,
+  where the overlap is whole.
+- The LAPI's memory after each pull is in the `.txt` files; the readings are too
+  noisy to compare `dedup` on and off (v1.8.3: 43.84, 56.57, 63.03 and 55.71 MiB
+  after the four pulls).
+
+How much real lists overlap was not measured: it depends on the scenarios and
+blocklists of the deployment. An address in a blocklist that a scenario also
+bans has two decisions.
 
 ### Usage metrics
 
@@ -465,15 +578,15 @@ bouncer's row as the stream does, by key and address.
 | --- | --- | --- |
 | `Content-Length` or chunked | chunked always from v1.7.8; before, by size or by flag | reads both framings on every answer |
 | `null` or `[]`, key order, spacing, `charset` | v1.7.0 to v1.7.7 against the rest | parses JSON by key; takes a `null`, absent or empty list as empty; ignores unknown keys; does not compare `Content-Type` |
-| a database error: 500, or 200 with a document cut short | 500 before v1.7.8 (without the flag); 200 after | takes any status but 200 as a failed pull and keeps its list; does not let one startup shrink the list without a second look (open: `docs/TODECIDE.md`) |
-| the delta cursor: a time, or a decision id | v1.7.x, v1.8.x | sends no cursor and keeps none: the LAPI holds it. Applies `new` idempotently, by decision id. Pulls again with `startup=true` on a period, which repairs what a v1.7 delta skipped |
-| 503 with no body from the stream | v1.8.2 on, when the operator sets a limit | a failed pull like another: keeps its list, retries with backoff |
-| 403 on the first requests of a new address | until v1.8.2 | makes the first request alone; retries a 403 like another failure and says so in the log |
+| a database error: 500, or 200 with a document cut short | 500 before v1.7.8 (without the flag); 200 after | takes any status but 200 as a failed pull and keeps its list; what it does with a 200 startup far smaller than its list is open (`docs/TODECIDE.md`) |
+| the delta cursor: a time, or a decision id | v1.7.x, v1.8.x | sends no cursor and keeps none: the LAPI holds it. Applies `new` idempotently, by decision id. After a failed pull, pulls with `startup=true` (D232), which repairs a delta lost in flight; what a v1.7 delta skips without an error stays until a restart |
+| 503 with no body from the stream | v1.8.2 on, when the operator sets a limit | a failed pull like another: keeps its list and pulls again on D232's schedule |
+| 403 on the first requests of a new address | until v1.8.2 | makes the first request alone; takes a 403 as a failed pull like another and says so in the log |
 | the row's name on a third address | v1.7.0 | nothing |
 | the page size, the simulated-decision fix, the bulk sizes | v1.8.2 | nothing |
 
 What does not differ and the client still has to get right: one key per client
-behind one address; `dedup`; local expiry from `duration`; `startup=true` only as
+behind one address; `dedup=false`; local expiry from `duration`; `startup=true` only as
 the literal `true`; a `User-Agent` of the form `<type>/<version>`; no call to
 `GET /v1/decisions`.
 
@@ -508,8 +621,8 @@ For v1.8, and in three cases for v1.7 as well:
   v1.7.8 they are `[]`.
 - "the server sends decisions created since the bouncer's `LastPull`": v1.7 only.
   v1.8 sends the decisions whose id is above the row's `stream_cursor`.
-- "`LastPull` […] moves only after a successful answer": in the chunked form it
-  moves after an answer the handler finished writing, received or not.
+- "`LastPull` […] moves only after a successful answer": it moves after an answer
+  the handler wrote without an error, received or not ([The cursor](#the-cursor)).
 - "a feature flag streams it as chunked JSON": the flag exists on v1.7.0 to v1.7.7
   only; from v1.7.8 chunked is the only form.
 - "There is no type filter": none documented; `type=` reaches the database filter
@@ -524,8 +637,9 @@ For v1.8, and in three cases for v1.7 as well:
   that the same holds for an agent and a bouncer sharing a key in one pod, and that
   pods with their own addresses are safe on v1.7 as on v1.8.
 
-The minimal subset: `GET /v1/decisions/stream` with `startup=true` once, then
-without, every 10 s; an API key; keep `type == ban` on scopes `Ip` and `Range`;
+The minimal subset: `GET /v1/decisions/stream` with `dedup=false`, with
+`startup=true` once and after a failed pull, without it every 10 s (D232); an API
+key; keep `type == ban` on scopes `Ip` and `Range`;
 push usage metrics every 15 minutes. Live mode (`GET /v1/decisions?ip=` per
 request, `csb:live_bouncer.go:89-108`) is not worth it: it puts a LAPI round trip
 on the request path, and it moves the stream's cursor.
@@ -728,6 +842,10 @@ nor a client certificate, both of which D41 promises; and D81's `http` list sour
 is `https` only, so `ureq` and rustls enter the binary with that source whatever
 the LAPI client is.
 
+**Decided (D232):** (b) in the default build and in the release; (c) behind a
+cargo feature that is off in both, because (c)'s 18 % to 20 % would take the
+binary over D33's size target by D232's estimate.
+
 No closed list governs a dependency of the runtime, of another crate under
 `crates/` or of an app: D12's list is the engine's. Such a dependency is named by
 the decision of the feature that needs it (D41 and D81 name `ureq`), and `just vet`
@@ -737,10 +855,10 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
 
 | Part | Minimal (lines) | Notes |
 | --- | --- | --- |
-| LAPI client: stream GET, usage-metrics POST, API key, CA file, client cert, `insecure_skip_verify` | 200 | `ureq` + rustls |
+| LAPI client: stream GET, usage-metrics POST, API key, CA file, client cert, `insecure_skip_verify` | 200 | `ureq`; rustls behind a feature (D232) |
 | Models, serde, duration parsing | 100 | tolerate `null` lists and unknown fields |
 | Store: writer map, snapshot build, lookup, IPv4-mapped normalisation | 250 | |
-| Puller thread: startup, interval, backoff, shutdown, reload | 150 | |
+| Puller thread: startup, interval, the pulls after a failure (D232), shutdown, reload | 150 | |
 | Usage-metrics payload and deltas | 120 | |
 | Config section and validation | 80 | under a `crowdsec:` key (D30) |
 | `metrics` facade counters and gauges | 50 | |
@@ -765,7 +883,8 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
   holds 3.8k community-blocklist decisions (`v1.7.5:test/bats/08_metrics_bouncer.bats:237`),
   which is a test value. CrowdSec's public docs put the free community blocklist
   at about 15k IPs and paid blocklists far higher *(not verified in source)*. Size
-  for 100k to 1M. Per decision, 179 bytes of JSON at startup
+  for 100k to 1M. Per decision, and a value has as many as it has bans now that
+  the client asks for all of them (D232), 179 bytes of JSON at startup
   ([Size and time](#size-and-time)) and about 100
   bytes in the writer map *(inferred)*, plus a small snapshot entry: 100k decisions
   cost about 20 MB transient at startup and 10 to 15 MB steady *(inferred)*; 1M is
@@ -779,20 +898,21 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
   forever afterwards. For foulwaf: never let the LAPI take the WAF down (that would
   break D37's enforcing routes for a reason unrelated to CRS); the ban list fails
   open. Keep the last snapshot while the LAPI is away, and expire entries locally
-  from `duration` so a long outage cannot keep bans forever. Retry with capped
-  backoff. Count errors in `errors_total{kind="crowdsec"}` (D32).
+  from `duration` so a long outage cannot keep bans forever. Pull again on D232's
+  schedule. Count errors in `errors_total{kind="crowdsec"}` (D32).
 - **Shared cursors.** The cursor is per bouncer row on the server, and a row is a
   key and a source address ([What a bouncer is](#what-a-bouncer-is)). Two clients
   with the same key, seen by the LAPI from the same address (same host, same pod,
-  NAT, a proxy in front of the LAPI), steal each other's deltas and drift apart, on
+  NAT, a proxy in front of the LAPI, a cluster network that rewrites the pods'
+  source address to the node's), steal each other's deltas and drift apart, on
   v1.7 and on v1.8. Document one key per client behind one address; pods with their
   own addresses can share a key.
 - **Silent gaps.** Three cases leave the list wrong with no error: a delta skipped
   on v1.7, the deletion of a longest decision with `dedup` on, and a startup cut
   short by a database error on the chunked releases ([The cursor](#the-cursor),
-  [The longest decision](#the-longest-decision), [The stream](#the-stream)). A
-  periodic `startup=true` repairs the first two; the third needs a guard
-  (`docs/TODECIDE.md`).
+  [The longest decision](#the-longest-decision), [The stream](#the-stream)). D232
+  closes the second with `dedup=false` and leaves the first to a restart of the
+  agent; the third is open (`docs/TODECIDE.md`).
 - **Restart and reload.** A restart re-pulls with `startup=true`, which is
   correct. A reload that changes the `crowdsec:` section restarts the puller with
   `startup=true`; one that does not leaves it alone (D31's hash covers the file).
