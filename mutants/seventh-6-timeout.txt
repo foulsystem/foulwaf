@@ -1,0 +1,1 @@
+apps/spoa/src/connection.rs:160:55: replace == with != in FrameReader<R>::next
