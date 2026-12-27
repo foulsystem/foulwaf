@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use foulwaf_engine::{MatchedRule, RuleEngine, Severity};
 use metrics::{
-    Counter, Histogram, Unit, counter, describe_counter, describe_gauge, describe_histogram, gauge,
-    histogram,
+    Counter, Histogram, SharedString, Unit, counter, describe_counter, describe_gauge,
+    describe_histogram, gauge, histogram,
 };
 
 use crate::loader::{Loaded, Warning};
@@ -113,6 +113,8 @@ impl Answer {
 #[derive(Debug)]
 pub(crate) struct Meters {
     application: Arc<str>,
+    /// The route that chose the application, which labels `transactions_total` (D239); none when no route did.
+    route: Option<Arc<str>>,
     requests: OnceLock<Counter>,
     queue_wait: OnceLock<Histogram>,
     anomaly_score: OnceLock<Histogram>,
@@ -127,8 +129,14 @@ pub(crate) struct Meters {
 impl Meters {
     /// The handles of `application`, none registered yet.
     pub(crate) fn new(application: Arc<str>) -> Self {
+        Self::chosen_by(application, None)
+    }
+
+    /// The handles of `application` for the requests `route` chose, none registered yet.
+    pub(crate) fn chosen_by(application: Arc<str>, route: Option<Arc<str>>) -> Self {
         Self {
             application,
+            route,
             requests: OnceLock::new(),
             queue_wait: OnceLock::new(),
             anomaly_score: OnceLock::new(),
@@ -141,6 +149,20 @@ impl Meters {
     /// The application the handles belong to.
     pub(crate) fn application(&self) -> &Arc<str> {
         &self.application
+    }
+
+    /// The route that chose the application, if one did.
+    pub(crate) fn route(&self) -> Option<&Arc<str>> {
+        self.route.as_ref()
+    }
+
+    /// The `route` label of `transactions_total`: the route, or nothing.
+    fn route_label(&self) -> SharedString {
+        self.route
+            .as_ref()
+            .map_or(SharedString::const_str(""), |route| {
+                SharedString::from(Arc::clone(route))
+            })
     }
 }
 
@@ -218,15 +240,12 @@ impl Counters {
         counter!("foulwaf_errors_total", "kind" => failure.kind()).increment(1);
     }
 
-    /// A request of `application` that a failure ended before any finished transaction counted it, `took` since it
-    /// arrived: the failure, the transaction with the `error` or `expired` outcome, and `handle_spoe_duration_seconds`
-    /// with `result="error"`, which coraza-spoa records for every message (`internal/agent.go:68-71`).
-    pub(crate) fn failed_transaction(
-        &self,
-        failure: &Failure,
-        application: &Arc<str>,
-        took: Duration,
-    ) {
+    /// A request of `meters.application()` that a failure ended before any finished transaction counted it, `took`
+    /// since it arrived: the failure, the transaction with the `error` or `expired` outcome, and
+    /// `handle_spoe_duration_seconds` with `result="error"`, which coraza-spoa records for every message
+    /// (`internal/agent.go:68-71`).
+    pub(crate) fn failed_transaction(&self, failure: &Failure, meters: &Meters, took: Duration) {
+        let application = &meters.application;
         self.failure(failure);
         let outcome = match failure {
             Failure::Expired => "expired",
@@ -235,6 +254,7 @@ impl Counters {
         counter!(
             "foulwaf_transactions_total",
             "application" => Arc::clone(application),
+            "route" => meters.route_label(),
             "mode" => "enforce",
             "outcome" => outcome,
             "suspicious" => "false",
@@ -441,6 +461,7 @@ pub(crate) fn transaction(
             counter!(
                 "foulwaf_transactions_total",
                 "application" => Arc::clone(application),
+                "route" => meters.route_label(),
                 "mode" => if detecting { "detect_only" } else { "enforce" },
                 "outcome" => answer.outcome(),
                 "suspicious" => if answer.suspicious() { "true" } else { "false" },
@@ -517,7 +538,7 @@ pub(crate) fn describe() {
     );
     describe_counter!(
         "foulwaf_transactions_total",
-        "Finished transactions by evaluation outcome, mode and application; an outcome does not imply the proxy enforced it."
+        "Finished transactions by evaluation outcome, mode, route and application; an outcome does not imply the proxy enforced it."
     );
     describe_counter!(
         "foulwaf_rule_matches_total",
@@ -599,9 +620,7 @@ mod tests {
     use std::sync::Mutex;
 
     use foulwaf_engine::{Interruption, Phase, Verdict};
-    use metrics::{
-        Gauge, HistogramFn, Key, KeyName, Metadata, Recorder, SharedString, with_local_recorder,
-    };
+    use metrics::{Gauge, HistogramFn, Key, KeyName, Metadata, Recorder, with_local_recorder};
 
     use super::*;
 
@@ -686,11 +705,11 @@ mod tests {
     #[test]
     fn an_expired_job_is_counted_as_a_transaction_with_the_expired_outcome() {
         let counters = Counters::default();
-        let main: Arc<str> = Arc::from("main");
+        let main = Meters::new(Arc::from("main"));
         assert_eq!(
             transactions(|| counters.failed_transaction(&Failure::Expired, &main, Duration::ZERO)),
             [
-                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"expired\",suspicious=\"false\"}"
+                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"expired\",route=\"\",suspicious=\"false\"}"
             ]
         );
         assert_eq!(
@@ -700,7 +719,49 @@ mod tests {
                 Duration::ZERO
             )),
             [
-                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"error\",suspicious=\"false\"}"
+                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"error\",route=\"\",suspicious=\"false\"}"
+            ]
+        );
+    }
+
+    /// D239: a transaction that a route chose says so; one that no route chose has an empty `route`, and the failures
+    /// that end a request before it finished say the same.
+    #[test]
+    fn a_transaction_carries_the_route_that_chose_its_application() {
+        let counters = Counters::default();
+        let routed = Meters::chosen_by(Arc::from("main"), Some(Arc::from("api")));
+        assert_eq!(
+            transactions(|| counters.failed_transaction(
+                &Failure::Expired,
+                &routed,
+                Duration::ZERO
+            )),
+            [
+                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"expired\",route=\"api\",suspicious=\"false\"}"
+            ]
+        );
+        let evaluation = Evaluation::default();
+        assert_eq!(
+            transactions(|| transaction(
+                &routed,
+                &evaluation,
+                &Ok(Summary::default()),
+                Duration::ZERO
+            )),
+            [
+                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"allow\",route=\"api\",suspicious=\"false\"}"
+            ]
+        );
+        let unrouted = Meters::new(Arc::from("main"));
+        assert_eq!(
+            transactions(|| transaction(
+                &unrouted,
+                &evaluation,
+                &Ok(Summary::default()),
+                Duration::ZERO
+            )),
+            [
+                "foulwaf_transactions_total{application=\"main\",mode=\"enforce\",outcome=\"allow\",route=\"\",suspicious=\"false\"}"
             ]
         );
     }
@@ -709,7 +770,7 @@ mod tests {
     #[test]
     fn a_failed_request_is_timed_as_an_error() {
         let counters = Counters::default();
-        let main: Arc<str> = Arc::from("main");
+        let main = Meters::new(Arc::from("main"));
         assert_eq!(
             registered("foulwaf_handle_spoe_duration_seconds", || counters
                 .failed_transaction(
@@ -809,21 +870,21 @@ mod tests {
         assert_eq!(
             handled(RuleEngine::On, None, false),
             [
-                "foulwaf_transactions_total{application=\"shop\",mode=\"enforce\",outcome=\"allow\",suspicious=\"false\"}",
+                "foulwaf_transactions_total{application=\"shop\",mode=\"enforce\",outcome=\"allow\",route=\"\",suspicious=\"false\"}",
                 "foulwaf_handle_spoe_duration_seconds{application=\"shop\",phase=\"request\",result=\"success\"}",
             ]
         );
         assert_eq!(
             handled(RuleEngine::On, Some(denial), false),
             [
-                "foulwaf_transactions_total{application=\"shop\",mode=\"enforce\",outcome=\"deny\",suspicious=\"false\"}",
+                "foulwaf_transactions_total{application=\"shop\",mode=\"enforce\",outcome=\"deny\",route=\"\",suspicious=\"false\"}",
                 "foulwaf_handle_spoe_duration_seconds{application=\"shop\",phase=\"request\",result=\"interrupted\"}",
             ]
         );
         assert_eq!(
             handled(RuleEngine::DetectionOnly, None, true),
             [
-                "foulwaf_transactions_total{application=\"shop\",mode=\"detect_only\",outcome=\"error\",suspicious=\"false\"}",
+                "foulwaf_transactions_total{application=\"shop\",mode=\"detect_only\",outcome=\"error\",route=\"\",suspicious=\"false\"}",
                 "foulwaf_handle_spoe_duration_seconds{application=\"shop\",phase=\"request\",result=\"error\"}",
             ]
         );
@@ -890,7 +951,7 @@ mod tests {
                 ("error", "false"),
             ] {
                 transactions.push(format!(
-                    "foulwaf_transactions_total{{application=\"shop\",mode=\"{mode}\",outcome=\"{outcome}\",suspicious=\"{suspicious}\"}}"
+                    "foulwaf_transactions_total{{application=\"shop\",mode=\"{mode}\",outcome=\"{outcome}\",route=\"\",suspicious=\"{suspicious}\"}}"
                 ));
             }
         }

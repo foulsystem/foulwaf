@@ -1,0 +1,240 @@
+//! Which application a request reaches: its route, then its own name, then the default (D77, D239).
+//!
+//! The applications differ by the number of rules they hold, which the fake evaluator reports: `a` has one, `b` two,
+//! and so on.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use foulwaf_engine::{Connection, RuleProfile};
+
+use super::*;
+use crate::request::Evaluation;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// An application named `name` with `rules` rules of phase 2.
+fn application(name: &str, rules: usize) -> String {
+    let directives: Vec<String> = (1..=rules)
+        .map(|id| format!(r#"SecRule ARGS "@rx x" "id:{id},phase:2,pass""#))
+        .collect();
+    format!(
+        "  - name: {name}\n    directives: {:?}\n",
+        directives.join("\n")
+    )
+}
+
+/// A config of the applications `a`, `b` and `c`, and, when `with_d`, `d`, with `extra` before them and `routes`
+/// after.
+fn text(extra: &str, with_d: bool, routes: &str) -> String {
+    let mut text = format!("bind: 127.0.0.1:9000\n{extra}applications:\n");
+    for (name, rules) in [("a", 1), ("b", 2), ("c", 3)] {
+        text.push_str(&application(name, rules));
+    }
+    if with_d {
+        text.push_str(&application("d", 4));
+    }
+    text.push_str(routes);
+    text
+}
+
+/// A runtime that sends the number of rules of the program each evaluation ran.
+fn start(file: ConfigFile) -> (Runtime, Receiver<usize>) {
+    let (ran, rules) = mpsc::channel();
+    let ran: Sender<usize> = ran;
+    let evaluator: Arc<Evaluator> = Arc::new(
+        move |program: &Program, _: &Request, _: Option<Instant>, _: Option<&mut RuleProfile>| {
+            ran.send(program.request_ops()).expect("the test listens");
+            Ok(Evaluation::default())
+        },
+    );
+    let runtime = Runtime::start_with(file, None, &evaluator).expect("the runtime starts");
+    (runtime, rules)
+}
+
+fn started(text: &str) -> (Runtime, Receiver<usize>) {
+    let file = ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        text.as_bytes().to_vec(),
+    )
+    .expect("the test config is valid");
+    start(file)
+}
+
+fn get(application: Option<&str>, path: &str) -> Request {
+    Request {
+        application: application.map(str::to_owned),
+        id: "t".to_owned(),
+        connection: Connection {
+            client_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        },
+        client_port: 40_000,
+        server: ([127, 0, 0, 1], 80).into(),
+        method: b"GET".to_vec(),
+        uri: path.as_bytes().to_vec(),
+        proto: b"HTTP/1.1".to_vec(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        body_truncated: None,
+    }
+}
+
+/// The rules of the application that evaluated the request, or the failure that answered it without one.
+fn reached(runtime: &Runtime, rules: &Receiver<usize>, request: Request) -> Result<usize, String> {
+    runtime
+        .submit(request)
+        .recv_timeout(WAIT)
+        .unwrap()
+        .map_err(|failure| format!("{failure:?}"))?;
+    Ok(rules.try_recv().expect("an evaluation ran"))
+}
+
+const API_TO_B: &str =
+    "routes:\n  - name: api\n    application: b\n    match: {path: {prefix: /api}}\n";
+
+#[test]
+fn a_route_wins_over_the_name_the_integration_gave_which_wins_over_the_default() {
+    let (runtime, rules) = started(&text("default_application: c\n", false, API_TO_B));
+    // The route, whatever the integration named.
+    assert_eq!(reached(&runtime, &rules, get(Some("a"), "/api/x")), Ok(2));
+    assert_eq!(reached(&runtime, &rules, get(None, "/api/x")), Ok(2));
+    // No route: the name, then the default.
+    assert_eq!(reached(&runtime, &rules, get(Some("a"), "/")), Ok(1));
+    assert_eq!(reached(&runtime, &rules, get(None, "/")), Ok(3));
+    assert_eq!(reached(&runtime, &rules, get(Some("nope"), "/")), Ok(3));
+}
+
+#[test]
+fn a_request_no_route_chose_and_no_name_or_default_reaches_is_refused() {
+    let (runtime, rules) = started(&text("", false, API_TO_B));
+    assert_eq!(reached(&runtime, &rules, get(None, "/api")), Ok(2));
+    assert_eq!(
+        reached(&runtime, &rules, get(None, "/")),
+        Err(r#"UnknownApplication("")"#.to_owned())
+    );
+    assert_eq!(
+        reached(&runtime, &rules, get(Some("nope"), "/")),
+        Err(r#"UnknownApplication("nope")"#.to_owned())
+    );
+}
+
+#[test]
+fn the_first_route_that_matches_chooses() {
+    let routes = "routes:
+  - name: first
+    application: a
+    match: {path: {prefix: /x}}
+  - name: second
+    application: b
+    match: {path: {prefix: /x}}
+  - name: rest
+    application: c
+    match: {}
+";
+    let (runtime, rules) = started(&text("", false, routes));
+    assert_eq!(reached(&runtime, &rules, get(None, "/x")), Ok(1));
+    assert_eq!(reached(&runtime, &rules, get(None, "/y")), Ok(3));
+}
+
+#[test]
+fn a_config_without_routes_chooses_as_it_did() {
+    let (runtime, rules) = started(&text("default_application: c\n", false, ""));
+    assert_eq!(reached(&runtime, &rules, get(Some("b"), "/api")), Ok(2));
+    assert_eq!(reached(&runtime, &rules, get(None, "/api")), Ok(3));
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn a_reload_applies_the_new_routes_with_the_applications_they_came_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write(&path, &text("default_application: c\n", false, API_TO_B));
+    let (runtime, rules) = start(ConfigFile::read(&path).unwrap());
+    assert_eq!(reached(&runtime, &rules, get(None, "/api")), Ok(2));
+    assert_eq!(reached(&runtime, &rules, get(None, "/new")), Ok(3));
+
+    // One swap brings an application and the route that chooses it.
+    let routes = "routes:
+  - name: new
+    application: d
+    match: {path: {prefix: /new}}
+";
+    write(&path, &text("default_application: c\n", true, routes));
+    assert!(runtime.reload().unwrap().changed);
+    assert_eq!(reached(&runtime, &rules, get(None, "/new")), Ok(4));
+    assert_eq!(reached(&runtime, &rules, get(None, "/api")), Ok(3));
+
+    // Routes alone changed.
+    write(
+        &path,
+        &text(
+            "default_application: c\n",
+            true,
+            "routes:\n  - name: new\n    application: a\n    match: {path: {prefix: /new}}\n",
+        ),
+    );
+    assert!(runtime.reload().unwrap().changed);
+    assert_eq!(reached(&runtime, &rules, get(None, "/new")), Ok(1));
+
+    // Routes removed.
+    write(&path, &text("default_application: c\n", true, ""));
+    assert!(runtime.reload().unwrap().changed);
+    assert_eq!(reached(&runtime, &rules, get(None, "/new")), Ok(3));
+}
+
+#[test]
+fn a_reload_with_a_bad_route_keeps_the_routes_it_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foulwaf.yaml");
+    write(&path, &text("default_application: c\n", false, API_TO_B));
+    let (runtime, rules) = start(ConfigFile::read(&path).unwrap());
+    let before = runtime.sha256();
+
+    for routes in [
+        "routes:\n  - name: api\n    application: nope\n    match: {path: {prefix: /api}}\n",
+        "routes:\n  - name: api\n    application: a\n    match: {path: {regex: '('}}\n",
+        "routes:\n  - name: api\n    application: a\n    match: {action: deny}\n",
+    ] {
+        write(&path, &text("default_application: c\n", false, routes));
+        let error = runtime.reload().unwrap_err();
+        assert!(matches!(error, LoadError::Config(_)), "{error}");
+        assert!(
+            error.to_string().contains("api") || error.to_string().contains("action"),
+            "{error}"
+        );
+        assert_eq!(runtime.sha256(), before);
+        assert_eq!(reached(&runtime, &rules, get(None, "/api")), Ok(2));
+    }
+    assert_eq!(runtime.stats().reload_failed, 3);
+}
+
+#[test]
+fn the_audit_record_names_the_route_that_chose() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.jsonl");
+    let extra = format!(
+        "default_application: c\naudit: all\naudit_log: {}\n",
+        log.display()
+    );
+    let file = ConfigFile::from_bytes(
+        PathBuf::from("/nonexistent/foulwaf.yaml"),
+        text(&extra, false, API_TO_B).into_bytes(),
+    )
+    .unwrap();
+    let runtime = Runtime::start(file).unwrap();
+    for path in ["/api", "/"] {
+        let reply = runtime.submit(get(None, path)).recv_timeout(WAIT).unwrap();
+        assert!(reply.is_ok(), "{reply:?}");
+    }
+    drop(runtime); // the writer ends once it has written what is queued
+
+    let written = std::fs::read_to_string(&log).unwrap();
+    let count = |part: &str| written.lines().filter(|line| line.contains(part)).count();
+    assert_eq!(written.lines().count(), 2, "{written}");
+    assert_eq!(count(r#""application":"b","route":"api""#), 1, "{written}");
+    assert_eq!(count(r#""route""#), 1, "{written}");
+}

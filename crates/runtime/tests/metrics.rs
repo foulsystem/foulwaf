@@ -161,18 +161,19 @@ fn the_runtime_records_the_metrics_of_d32() {
     for target in ["/index.html", "/search?q=1%27%20OR%20%271%27%3D%271"] {
         evaluate(&runtime, request("m", target));
     }
-    let mut to_bare = request("b", "/index.html");
-    to_bare.application = Some("bare".to_owned());
-    evaluate(&runtime, to_bare);
+    let named_bare = Request {
+        application: Some("bare".to_owned()),
+        ..request("b", "/index.html")
+    };
+    evaluate(&runtime, named_bare);
+    // D239: a route chose `bare` for this one, and its name is a label of the transaction.
+    evaluate(&runtime, request("h", "/health"));
     let _ = runtime.reload().expect("nothing changed");
     let levels = published(&gauges, &tally);
 
     // D161: a reload that changes the programs replaces the `ruleset_info` the next publish sets.
-    write_config(
-        &path,
-        "workers: 1\nqueue_size: 8\n",
-        &crs_directives("# changed"),
-    );
+    let changed = crs_directives("# changed");
+    write_config(&path, "workers: 1\nqueue_size: 8\n", &changed);
     let reloaded = runtime.reload().expect("the CRS compiles");
     assert!(reloaded.changed);
     // D205: the handles of `main` follow the reload. A request that names `bare`, now removed, goes to the default
@@ -191,18 +192,19 @@ fn the_runtime_records_the_metrics_of_d32() {
     assert_eq!(count(&format!("foulwaf_requests_total{{{main}}}")), Some(4));
     assert_eq!(
         count("foulwaf_requests_total{application=\"bare\"}"),
-        Some(1),
+        Some(2),
         "the removed application records nothing more"
     );
+    assert_bare_transactions_name_their_route(&seen);
     assert_eq!(
         count(&format!(
-            "foulwaf_transactions_total{{{main},mode=\"enforce\",outcome=\"allow\",suspicious=\"false\"}}"
+            "foulwaf_transactions_total{{{main},mode=\"enforce\",outcome=\"allow\",route=\"\",suspicious=\"false\"}}"
         )),
         Some(3)
     );
     assert_eq!(
         count(&format!(
-            "foulwaf_transactions_total{{{main},mode=\"enforce\",outcome=\"deny\",suspicious=\"false\"}}"
+            "foulwaf_transactions_total{{{main},mode=\"enforce\",outcome=\"deny\",route=\"\",suspicious=\"false\"}}"
         )),
         Some(1)
     );
@@ -254,6 +256,17 @@ fn the_runtime_records_the_metrics_of_d32() {
     }
 }
 
+/// D239: the transaction that a route chose to `bare` carries the route's name, the one that named `bare` an empty
+/// `route`.
+fn assert_bare_transactions_name_their_route(seen: &BTreeMap<String, u64>) {
+    let bare = "application=\"bare\",mode=\"enforce\",outcome=\"allow\"";
+    for route in ["", "health"] {
+        let series =
+            format!("foulwaf_transactions_total{{{bare},route=\"{route}\",suspicious=\"false\"}}");
+        assert_eq!(seen.get(&series), Some(&1), "{series}");
+    }
+}
+
 /// The gauges one publish sets. A worker sends its reply and then drops its `Busy` mark, so the reply can come before
 /// the mark goes: publish until it has, for as long as a loaded machine needs.
 fn published(gauges: &Gauges, tally: &Tally) -> BTreeMap<String, f64> {
@@ -282,7 +295,9 @@ fn evaluate(runtime: &Runtime, request: Request) {
 /// The CRS application `main`, and `bare`, one rule of phase 1.
 fn write_with_bare(path: &Path) {
     let rule = r#"SecRule REQUEST_URI "@streq /never" "id:1,phase:1,pass,nolog""#;
-    let bare = format!("  - name: bare\n    directives: {rule:?}\n");
+    let bare = format!(
+        "  - name: bare\n    directives: {rule:?}\nroutes:\n  - name: health\n    application: bare\n    match: {{path: {{exact: /health}}}}\n"
+    );
     let text = config_text("workers: 1\nqueue_size: 8\n", &crs_directives("")) + &bare;
     std::fs::write(path, text).expect("the config is written");
 }

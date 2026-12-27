@@ -14,6 +14,7 @@ use crate::audit::Redaction;
 use crate::config::{AuditLevel, ConfigError, ConfigFile, OnTimeout};
 use crate::disk::read_regular;
 use crate::embedded;
+use crate::route::Route;
 use crate::telemetry::Meters;
 
 /// The prefix of the source name of an application's inline directives: `config:<application>`. A relative
@@ -207,12 +208,24 @@ pub(crate) struct LoadedApplication {
     pub(crate) audit_slow_threshold: Option<Duration>,
 }
 
+/// A route of the config, with the handles of its metrics (D205, D239).
+#[derive(Debug)]
+pub(crate) struct LoadedRoute {
+    pub(crate) route: Route,
+    /// The one it chooses.
+    pub(crate) application: Arc<LoadedApplication>,
+    /// Those of the application, with the route's name as `route`; new with each load.
+    pub(crate) meters: Arc<Meters>,
+}
+
 /// Every program of a config, and the hash that identifies them.
 #[derive(Debug)]
 pub(crate) struct Loaded {
     pub(crate) hash: ContentHash,
     pub(crate) hex: Arc<str>,
-    pub(crate) applications: Vec<LoadedApplication>,
+    pub(crate) applications: Vec<Arc<LoadedApplication>>,
+    /// The routes of the config, in its order (D77, D239).
+    pub(crate) routes: Vec<LoadedRoute>,
     /// What the audit records hide, from `audit_redact` and `audit_redact_args` (D79, D151).
     pub(crate) redaction: Arc<Redaction>,
     pub(crate) inputs: Vec<Input>,
@@ -303,7 +316,7 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
         }
         warnings.append(&mut faults);
         let application: Arc<str> = Arc::from(app.name.as_str());
-        applications.push(LoadedApplication {
+        applications.push(Arc::new(LoadedApplication {
             name: Arc::clone(&application),
             meters: Arc::new(Meters::new(application)),
             program: Arc::new(program),
@@ -311,8 +324,25 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
             on_timeout: app.on_timeout,
             audit: app.audit,
             audit_slow_threshold: app.audit_slow_threshold,
-        });
+        }));
     }
+    let routes = file
+        .config()
+        .routes
+        .iter()
+        .map(|route| {
+            // `route::resolve` found the index in the applications the loop above went through, in the same order.
+            let application = Arc::clone(&applications[route.application]);
+            LoadedRoute {
+                route: route.clone(),
+                meters: Arc::new(Meters::chosen_by(
+                    Arc::clone(&application.name),
+                    Some(Arc::from(route.name.as_str())),
+                )),
+                application,
+            }
+        })
+        .collect();
     let inputs = resolver.into_inputs();
     let hash = content_hash(
         file.path(),
@@ -325,6 +355,7 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
         hash,
         hex: Arc::from(hash.to_string()),
         applications,
+        routes,
         redaction: Arc::new(Redaction::new(
             &file.config().audit_redact,
             &file.config().audit_redact_args,

@@ -348,6 +348,7 @@ dependencies = [
  "foulwaf-engine",
  "metrics",
  "oneshot",
+ "regex",
  "serde",
  "serde-saphyr",
  "serde_json",
