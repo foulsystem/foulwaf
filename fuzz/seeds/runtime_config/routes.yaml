@@ -1,0 +1,32 @@
+bind: 127.0.0.1:9000
+default_application: main
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+  - name: api
+    directives: "SecRuleEngine On"
+routes:
+  - name: api
+    application: api
+    match:
+      host:
+        - exact: api.example.com
+        - suffix: example.org
+        - regex: '^api[0-9]+\.example\.net$'
+      path:
+        - exact: /health
+        - prefix: /v1/
+        - regex: '^/v[0-9]+/'
+      query: {regex: 'debug=1'}
+      method: [GET, POST]
+      proto: HTTP/1.1
+      header:
+        - {name: X-Api-Key, present: true}
+        - {name: Origin, exact: https://example.com}
+        - {name: User-Agent, regex: '^curl/'}
+      client: [10.0.0.0/8, 2001:db8::/32, ::ffff:192.0.2.1]
+      server: 192.0.2.7
+      server_port: [80, 8080]
+  - name: rest
+    application: main
+    match: {}
