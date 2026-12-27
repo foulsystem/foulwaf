@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::entries::{Ids, SharedName, grouped_order, same_bytes};
 use super::select::Text;
@@ -24,6 +25,15 @@ impl Key<'_> {
         match self {
             Self::Bytes(bytes) => bytes,
             Self::Shared(shared) => shared.bytes(),
+        }
+    }
+
+    /// The key as a verdict keeps it: the one copy every logged match at a shared key points at, else a copy of its
+    /// own (D236).
+    fn kept(&self) -> Arc<[u8]> {
+        match self {
+            Self::Bytes(bytes) => Arc::from(&**bytes),
+            Self::Shared(shared) => Arc::clone(shared.kept()),
         }
     }
 }
@@ -89,11 +99,12 @@ impl<'a> Match<'a> {
         }
     }
 
-    /// The match as the verdict keeps it: a copy of its key and value, made when a logged rule matched (D150).
+    /// The match as the verdict keeps it, made when a logged rule matched: a copy of its value and of its key, unless
+    /// the key is shared, which the verdict then shares too (D150, D236).
     pub(crate) fn snapshot(&self) -> MatchedValue {
         MatchedValue {
             variable: self.variable.name(),
-            key: self.key.as_ref().map(|key| key.bytes().to_vec()),
+            key: self.key.as_ref().map(Key::kept),
             value: self.value.to_vec(),
         }
     }

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::select::Text;
 use crate::seclang::Variable;
@@ -63,6 +64,9 @@ pub(crate) struct SharedName {
     /// the variable at the key, as Coraza keeps one `matchedVarName` for the matches of a long key
     /// (`coraza v3.9.0:internal/corazawaf/transaction.go:645-652`, D143).
     joined: OnceCell<Joined>,
+    /// The key as the verdict keeps it, for the matches of a logged rule at this key: one copy for every match of every
+    /// rule and variable (D236). Built by the first of them, so a request that logs no match at the key pays nothing.
+    kept: OnceCell<Arc<[u8]>>,
     /// The name PHP files an argument sent under this one under, when it is another one (D124): one copy for every
     /// alias of the entries at the key (D233). It depends on the key alone, so whoever asks first builds it for all.
     alias: OnceCell<Option<Rc<SharedName>>>,
@@ -96,6 +100,11 @@ impl SharedName {
     /// The key as lookups compare it: lowercase.
     pub(crate) fn folded(&self) -> &[u8] {
         self.folded.as_deref().unwrap_or(&self.name)
+    }
+
+    /// The key for a verdict whose matches keep it: a copy, built on the first call and shared after it (D236).
+    pub(crate) fn kept(&self) -> &Arc<[u8]> {
+        self.kept.get_or_init(|| Arc::from(&*self.name))
     }
 
     /// `variable:name`, built on the first call for `variable` and shared after it.
@@ -159,6 +168,7 @@ impl<'a> Name<'a> {
             name: name.into_boxed_slice(),
             folded,
             joined: OnceCell::new(),
+            kept: OnceCell::new(),
             alias: OnceCell::new(),
         })
     }

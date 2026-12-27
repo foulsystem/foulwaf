@@ -320,7 +320,7 @@ fn the_default_level_follows_the_rule_engine() {
 fn verbose_adds_the_headers_and_the_matches() {
     let found = MatchedValue {
         variable: "ARGS",
-        key: Some(b"q".to_vec()),
+        key: Some(b"q".to_vec().into()),
         value: b"1' or 1=1".to_vec(),
     };
     let evaluation = verdict(RuleEngine::On, vec![rule(942_100, vec![found])]);
@@ -353,10 +353,34 @@ fn a_match_without_a_key_is_named_by_its_variable() {
     };
     assert_eq!(variable_name(&found), b"REQUEST_METHOD");
     let empty = MatchedValue {
-        key: Some(Vec::new()),
+        key: Some(Vec::new().into()),
         ..found
     };
     assert_eq!(variable_name(&empty), b"REQUEST_METHOD:");
+}
+
+/// D151, D236: redaction decides on the key of each match, so each match at a hidden argument's name has its value
+/// hidden, and a key that is not UTF-8 makes the name base64, with no byte lost.
+#[test]
+fn each_match_at_a_hidden_name_is_hidden_and_a_key_that_is_not_utf8_is_base64() {
+    let found = |variable, key: &[u8], value: &[u8]| MatchedValue {
+        variable,
+        key: Some(key.to_vec().into()),
+        value: value.to_vec(),
+    };
+    let password = found("ARGS", b"password", b"hunter2");
+    let binary = found("ARGS_NAMES", b"\xff", b"\xff");
+    let matches = vec![password.clone(), password, binary];
+    let evaluation = verdict(RuleEngine::On, vec![rule(1, matches)]);
+    let json = json_at(Some(AuditLevel::Verbose), &request(), &evaluation).unwrap();
+    assert_eq!(
+        json["verdict"]["rules"][0]["matches"],
+        json!([
+            {"variable": "ARGS:password", "value": "[redacted]"},
+            {"variable": "ARGS:password", "value": "[redacted]"},
+            {"variable": {"base64": "QVJHU19OQU1FUzr/"}, "value": "[redacted]"},
+        ])
+    );
 }
 
 /// D151, D219: a hidden argument is hidden in the URI, in its matches, and so are the `msg` and `logdata` of the rule
@@ -365,7 +389,7 @@ fn a_match_without_a_key_is_named_by_its_variable() {
 fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
     let found = MatchedValue {
         variable: "ARGS",
-        key: Some(b"password".to_vec()),
+        key: Some(b"password".to_vec().into()),
         value: b"hunter2".to_vec(),
     };
     let evaluation = verdict(
@@ -402,7 +426,7 @@ fn a_hidden_argument_is_hidden_everywhere_the_record_shows_it() {
 fn a_literal_msg_of_a_hidden_rule_is_kept() {
     let found = || MatchedValue {
         variable: "ARGS",
-        key: Some(b"password".to_vec()),
+        key: Some(b"password".to_vec().into()),
         value: b"hunter2".to_vec(),
     };
     let evaluation = verdict(
@@ -450,7 +474,7 @@ fn a_long_hidden_value_costs_time_in_proportion_to_its_size() {
     value.extend_from_slice(b"<script>x");
     let found = MatchedValue {
         variable: "ARGS",
-        key: Some(b"password".to_vec()),
+        key: Some(b"password".to_vec().into()),
         value,
     };
     let evaluation = verdict(
@@ -485,7 +509,7 @@ fn msg_data_and_matches_are_cut_where_the_record_writes_them() {
     };
     let found = |value: String| MatchedValue {
         variable: "ARGS",
-        key: Some(b"q".to_vec()),
+        key: Some(b"q".to_vec().into()),
         value: value.into_bytes(),
     };
     let evaluation = verdict(
@@ -547,7 +571,7 @@ fn what_the_lists_name_is_hidden_in_any_case_at_each_level() {
     let redaction = Redaction::new(&names(&["X-Api-Key", "cookie"]), &names(&["Token"]));
     let found = |variable, key: &[u8], value: &[u8]| MatchedValue {
         variable,
-        key: Some(key.to_vec()),
+        key: Some(key.to_vec().into()),
         value: value.to_vec(),
     };
     let evaluation = verdict(
