@@ -49,7 +49,7 @@ use std::num::NonZeroUsize;
 use self::body::Body;
 pub(crate) use self::body::Partial;
 use self::entries::{Entries, Ids, Stored};
-use self::matched::{Match, MatchedVars};
+use self::matched::{Kept, MatchedVars};
 use self::tx::Tx;
 use crate::compile::{BodyConfig, Snapshot};
 use crate::operator::MacroSource;
@@ -125,6 +125,8 @@ pub(crate) struct Collections<'a> {
     cookies: Entries<'a>,
     /// `MATCHED_VARS`, whose last match is `MATCHED_VAR` and `MATCHED_VAR_NAME`.
     matched_vars: MatchedVars<'a>,
+    /// What the verdict holds of the matches of the logged rules so far.
+    kept: Kept,
     tx: Tx<'a>,
     argument_limit: NonZeroUsize,
     /// Set by the first `Content-Type` header: a later one does not choose the body processor.
@@ -159,6 +161,7 @@ impl<'a> Collections<'a> {
             headers_joined: Entries::default(),
             cookies: Entries::default(),
             matched_vars: MatchedVars::default(),
+            kept: Kept::default(),
             tx,
             argument_limit,
             content_type_seen: false,
@@ -265,9 +268,13 @@ impl<'a> Collections<'a> {
         self.matched_vars.clear();
     }
 
-    /// A copy of `MATCHED_VARS`, in the order the matches were made: what a logged rule keeps (D150).
-    pub(crate) fn matched_values(&self) -> Vec<MatchedValue> {
-        self.matched_vars.iter().map(Match::snapshot).collect()
+    /// `MATCHED_VARS`, in the order the matches were made: what a logged rule keeps (D150).
+    pub(crate) fn matched_values(&mut self) -> Vec<MatchedValue> {
+        let kept = &mut self.kept;
+        self.matched_vars
+            .iter()
+            .map(|found| found.snapshot(kept))
+            .collect()
     }
 }
 
