@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171, D190, D223)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171, D190, D223, D234)
 
 - **Decision:** the agent reads one YAML file, given by `--config`, and the application files it names (D107). It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -23,7 +23,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
 
-## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103, D111, D170)
+## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103, D111, D170, D234)
 
 - **Decision:** the runtime reloads when it receives SIGHUP. It can also poll: with `reload.check_interval` set (off by default), it recomputes the hash on that schedule and reloads when the hash changed.
   - **Hash:** SHA-256 (`sha2`, D39) over the config file and every input of the load, in load order, each as its length-prefixed name and length-prefixed contents. An embedded file enters as its path and the SHA-256 of its bytes, computed once at load (D70), so a poll never re-hashes it. A glob the load expanded enters as `glob:<dir>/<pattern>` and the SHA-256 of the names it matched, so a file appearing under an `Include *` moves the poll hash too; without it, only a SIGHUP reload would see the new file.
@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D235)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D234, D235)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -83,7 +83,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** a build script, and the CRS checkout must exist at build time (the build fails naming the directory when it does not).
 - **Revisit when:** the runtime is published as a crates.io package: `third_party/` is outside the package, and the files must be vendored into the crate.
 
-## D71: The audit line (amends D13; amended by D79, D85, D89, D109, D151)
+## D71: The audit line (amends D13; amended by D79, D85, D89, D109, D151, D234)
 
 - **Decision:** the audit writer (D13) logs a transaction when it matched a rule, was interrupted or would have been (DetectionOnly); a clean request leaves no line. A line is one JSON object, built by the evaluation thread so that the writer only does I/O:
   - `ts` (UTC, RFC 3339, milliseconds), `sha256` (the active content hash, D31), `application`, `id`, `client`, `client_port`, `method`, `uri`, `proto` (lossy UTF-8);
@@ -98,7 +98,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Revisit when:** an operator needs the matched value or the headers in the line, or the log must be lossless (D40).
 
 
-## D77: Routes choose the application (amends D30, D69; amended by D235)
+## D77: Routes choose the application (amends D30, D69; amended by D234, D235)
 
 - **Decision:** a top-level `routes:` list in the config (D30) chooses the application of each request inside the runtime.
   - **A route:** `name` (unique; it labels the audit line and the metrics), a `match` of conditions, and either an `application` (with the optional `shadow` and `shadow_sample` of D78) or an `action`. A route matches when every condition in its `match` holds; a condition given a list holds when one item does. An empty `match` matches every request, and is a load error unless the route is the last one.
@@ -169,7 +169,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
 
 
-## D81: Lists of addresses, from several sources (amends D41; amended by D232, D235)
+## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235)
 
 - **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
   - **Sources:** a list is the union of its sources:
@@ -196,7 +196,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a config holding an application kept empty on purpose must drop it or give it a rule.
 - **Revisit when:** an application needs to run phase 5 rules only.
 
-## D83: `--check` validates a config without starting (amended by D90, D106, D213, D227)
+## D83: `--check` validates a config without starting (amended by D90, D106, D213, D227, D234)
 
 - **Decision:** every binary takes `--check --config <file>`. It loads the config as a start would (parse, compile every application, routes, the `file` sources of lists), without binding, fetching an `http` or `crowdsec` source, or starting a thread. It prints the warnings (D4) and the errors, and exits 0 when the load succeeds, 1 when it fails. The runtime exposes it as `Runtime::check(ConfigFile) -> Result<Vec<Warning>, LoadError>`.
 - **Because:** the user wants a config checked in CI and before a deploy, with the same code that loads it at start.
@@ -263,7 +263,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** the check and the read are two system calls, so a file swapped between them is read as it then is. Closing that window needs an open that does not block, with `O_NONBLOCK`, a constant of `libc`, which the runtime does not depend on.
 - **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.
 
-## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219)
+## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219, D234)
 
 - **Decision:** the audit log writes D89's record at D79's levels, with these choices where the two leave one open or cannot be built yet.
   - **Record:** `v` (1), `ts`, `sha256`, `id`, `application`, `request` (`client` and `server`, each `address` and `port`; `method`, `uri`, `proto`; `headers` at `verbose`, a list of `[name, value]` in order; `body_len`; `body_truncated`), `verdict` (`action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout`, `rules`, each `id`, `severity`, `msg`, `data`, `tags` and, at `verbose`, `matches`), `queue_us`, `eval_us`. A field with nothing to say is left out, never `null`.
@@ -569,6 +569,49 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The check is of what the program could do, so it passes a guard that cannot deny where it stands: one that a `ctl` removes on every request, one jumped by a `skipAfter`, one with an operator that never matches, a `pass` rule that neither logs nor scores. And it warns where nothing is at stake: an application with `SecRequestBodyAccess On` and `SecRuleEngine Off`, or behind a proxy that always sends the whole body, is told its guard is missing.
   - The example's `--check` is no longer silent: it prints the warning for rule 200012.
 - **Revisit when:** an operator needs the opt-out with neither the warning nor a `pass` rule (a setting of the application would then say so), or a dashboard needs the kinds apart (a `kind` label on the gauge), or a third kind of warning joins, or a `ctl:requestBodyAccess` is built (the load-time value is then no longer every request's).
+
+## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151)
+
+- **Decision:** the agent reads MaxMind DB (`.mmdb`) files the operator supplies and looks the client address of each request up in them. This is a design: nothing of it is built, and `crates/geoip` holds only the test databases. [`docs/research/geoip.md`](../research/geoip.md) holds the measurements and the sources.
+  - **Files:** a top-level `geo:` key (D30) with `location`, the path of a City or a Country database, `asn`, the path of an ASN database, and `check_interval`. Each path is optional. The key gives a file its role, not its `database_type`; a load checks the file whole and that its first record holds a key of that role. foulwaf ships no database.
+  - **Fields,** each present when the configured file gives it:
+    - from `location`: `continent` (`continent.code`), `country` (`country.iso_code`), `registered_country` (`registered_country.iso_code`), `subdivisions` (each `subdivisions[].iso_code`, largest first), `city` (`city.names.en`), `postal_code` (`postal.code`), `latitude`, `longitude`, `accuracy_radius` (kilometres) and `time_zone` (from `location`);
+    - from `asn`: `asn` (`autonomous_system_number`) and `as_org` (`autonomous_system_organization`).
+
+    Left out: the GeoNames identifiers, the names in other languages, `is_in_european_union`, `represented_country`, `metro_code`, and what only paid databases carry. `country` has no fallback to `registered_country`.
+  - **The address** is the connection's client address, as for D77's `client`; an IPv4-mapped IPv6 address is looked up as IPv4 (D81's rule).
+  - **Audit record:** `request.client.geo`, an object of those fields, in every record. A field with no value is left out, and the object when it would be empty. `v` stays 1 (D151) and the schema gains the object.
+  - **Variables:** the ACK of a verdict (D101) gains `geo_continent`, `geo_country`, `geo_registered_country`, `geo_subdivisions` (the codes joined by `,`), `geo_city`, `geo_postal_code`, `geo_time_zone`, `geo_as_org`, `geo_latitude` and `geo_longitude` as strings, and `geo_accuracy_radius` and `geo_asn` as integers, each only when it has a value. They are left out, after `rule_ids`, when the frame has no room. D15's contract with coraza-spoa does not change: the message, its arguments and the variables of D101 stay as they are.
+  - **Route conditions** (D77): `country`, a list of ISO 3166-1 alpha-2 codes compared without regard to case, and `asn`, a list of AS numbers. An address with no record matches neither. A code that is not two letters, or a condition whose database `geo:` does not name, fails the load.
+  - **Order in a request:** routes run in `Runtime::submit` (D77), and the lookup is made there, on the integration's thread, at the first `country` or `asn` condition reached, or else once the routes are done. So a list route placed before those conditions is checked before any lookup.
+    - **A deny from a list** (the matching route has `action: deny` and a `client_list` condition) is answered at once, with no lookup and no location variable. `submit` hands the audit queue an unfinished record; the audit writer's thread looks the address up, serialises the record and writes it. A full queue drops it and counts it, as it does a line (D71); on a stop the writer finishes what it was handed.
+    - **Every other request** is looked up before its reply, which carries the variables: a pass, a deny by a rule or by a `country` or `asn` route, an `allow` route, and a request the pool refuses.
+  - **A lookup that fails** leaves that request without a location and is counted; it never sets `error` on a reply.
+  - **Reload:** the databases are not in the content hash. On SIGHUP and every `geo.check_interval` (default one minute), the runtime calls `stat` on each file and loads again the one whose size, modification time or inode changed; a failed load keeps the database in use, logged and counted. The swap is D31's (`arc-swap`).
+  - **Metrics** (D32): `geo_database_build_timestamp_seconds{database,type}`, `geo_database_bytes{database}`, `geo_reload_total{database,result}` and `geo_lookups_total{database,result}` (`found`, `not_found`, `error`); `database` is `location` or `asn`.
+  - **`--check`** (D83) loads the databases as a start would.
+  - **Feature:** the reader is `foulwaf-geoip` (`crates/geoip`), behind a `geoip` cargo feature of `foulwaf-runtime`, as D41's client is behind `crowdsec`; a config with `geo:` on a build without it fails at load.
+  - **Build order:** after routes (D77) and the `file` source of lists (D81), before the CrowdSec client (D41), in the increments the research note lists.
+  - **Open** (`docs/TODECIDE.md`): whether the reader wraps the `maxminddb` crate or is our own; whether a file is mapped; the period of the check; whether the `country` condition falls back to `registered_country`.
+  - **Amends:** D30 gains the `geo:` key. D31 hashes every input of the load: the databases are inputs and are not hashed. D32 gains the metrics. D71 has the evaluation thread build every line so that the writer only does I/O: the writer finishes the record of a list deny. D77 leaves GeoIP conditions out: it gains two. D81's **Revisit when** names lists of AS numbers or countries: they are route conditions and need no list. D83's `--check` loads the databases too. D101's verdict gains the variables. D151's record gains `request.client.geo`.
+- **Because:**
+  - The user decided, on 2026-12-27, the fields (all of them), the three places they go, and the order.
+  - **In the agent:** the audit record and the routes are the agent's. HAProxy reads no `.mmdb` file, and a location it computed would cross the wire as new arguments, which D15 keeps unchanged. crowdsec-spoa, which D41 replaces, sets a country variable that deployments read.
+  - **These fields:** the codes name a continent, a country and a subdivision without the names in eight languages a record carries. `country` and `registered_country` differ in 41.2 % of GeoLite2 Country's networks, so both are kept and neither stands in for the other.
+  - **The key gives the role:** DB-IP's files have GeoLite2's keys under other `database_type` strings.
+  - **Variables beside D101's:** HAProxy drops a variable its configuration does not name (`v3.2.0:src/flt_spoe.c:705-708`), so an existing config sees no change; D41 adds one the same way.
+  - **A list deny first:** the user wants a banned address answered without waiting for the lookup or the record. The writer's thread finishes the record because the pool's queue is where requests wait, and a flood of banned addresses must not take their places, and because a thread of its own would need a second bounded queue and its own place in the stop.
+  - **Out of the content hash:** hashing a 50 MB City file costs 33 ms and 50 MB of transient memory per check against 0.4 µs for `stat`, and a hash that moved with each database would rebuild every program and change the `sha256` of every audit record, which names the rules.
+- **Measured** (aarch64, 2026-12-27; method in the research note): a lookup that hits in GeoLite2 City and ASN takes about 0.5 µs, one that misses about 10 ns. The three GeoLite2 files read whole add 61 MB to an agent of 30 MB resident; City alone 50 MB.
+- **Cost:**
+  - A request denied by a list has its location in the audit record and not in the variables.
+  - The audit writer no longer only does I/O: it does a lookup and a serialisation for each list deny, and must not panic in them.
+  - A database changed on disk is noticed up to `check_interval` later, and the audit record does not say which build of a database answered; the metric does.
+  - Memory: a deployment with a City and an ASN database runs at about 88 MB resident, three times the agent alone, and holds two copies of a file during its reload. D33's memory target is measured without a database.
+  - The location is where the database places the connection's address: behind a CDN or another proxy, HAProxy must restore the client address first (D77's cost).
+  - A GeoLite2 file must be replaced within 30 days of a new release (GeoLite EULA § 6), and its use credited: both are the operator's.
+- **Out of scope:** CrowdSec's country- and AS-scoped decisions (D41 takes `Ip` and `Range`); downloading or updating a database; `@geoLookup` and the `GEO` collection, which CRS does not use (D2); databases with another schema, such as IPinfo Lite's.
+- **Revisit when:** a deployment needs a field left out, or a database with another schema; the location of a list deny is wanted in HAProxy; the memory of a City database is too much (mapping the file needs `unsafe`); or CrowdSec's country and AS decisions are wanted.
 
 ## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171)
 
