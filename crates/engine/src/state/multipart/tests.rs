@@ -874,8 +874,8 @@ fn pair(name: &str, value: &str) -> (String, String) {
 }
 
 /// D225: a file part past `SecUploadFileLimit` sets `MULTIPART_FILE_LIMIT_EXCEEDED` and `MULTIPART_STRICT_ERROR`
-/// and is not stored: no file name, no form name, no header line, no charset, no field, no size. The read goes on, and
-/// the field after it is stored. Coraza stores all of it (`coraza v3.9.0:internal/bodyprocessors/multipart.go:
+/// and is not stored: no file name, no form name, no header line, no charset, no field. The read goes on, and the
+/// field after it is stored. Its size counts in `FILES_COMBINED_SIZE`, as in Coraza (D231). Coraza stores all of it (`coraza v3.9.0:internal/bodyprocessors/multipart.go:
 /// 153`, `:203`, `:227-233`, `:288-315`), as the same body read with no limit shows.
 #[test]
 fn a_file_part_past_the_upload_file_limit_is_not_stored() {
@@ -913,8 +913,8 @@ fn a_file_part_past_the_upload_file_limit_is_not_stored() {
     assert_eq!(header_names(&parsed), ["a", "b", "q"]);
     assert_eq!(parsed.filename_charsets, []);
     assert_eq!(fields(&parsed), [pair("q", "1")]);
-    // The two files and the field.
-    assert_eq!(parsed.combined_size, Some(3));
+    // The two files, the file past the limit and the field, as with no limit.
+    assert_eq!(parsed.combined_size, Some(6));
 }
 
 /// The file that reaches `SecUploadFileLimit` is within it: stored, and no flag.

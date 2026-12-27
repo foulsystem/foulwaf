@@ -446,8 +446,9 @@ fn uploads<'s>(snapshot: &'s Snapshot, files: usize, more: &[u8]) -> Collections
 }
 
 /// D225: the file part past `SecUploadFileLimit` sets `MULTIPART_FILE_LIMIT_EXCEEDED` and `MULTIPART_STRICT_ERROR`,
-/// and fills no collection: not `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS`, `MULTIPART_FILENAME_CHARSET`,
-/// `ARGS_POST` nor `FILES_COMBINED_SIZE`. The hundred files before it and the field after it are stored.
+/// and fills no collection: not `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS`, `MULTIPART_FILENAME_CHARSET` nor
+/// `ARGS_POST`. `FILES_COMBINED_SIZE` counts its bytes (D231). The hundred files before it and the field after it
+/// are stored.
 #[test]
 fn a_file_part_past_the_upload_file_limit_fills_no_collection() {
     // Two readings of its file name, a charset, a second header line, and a content Go reads as a field too.
@@ -473,8 +474,8 @@ fn a_file_part_past_the_upload_file_limit_fills_no_collection() {
     );
     assert_eq!(c.filename_charsets.len(), 0);
     assert_eq!(post(&c), [pair("q", "1")]);
-    // A hundred files of two bytes, and the field.
-    assert_eq!(scalar(&c, Variable::FilesCombinedSize), "201");
+    // A hundred files of two bytes, the three bytes of the file past the limit and the field.
+    assert_eq!(scalar(&c, Variable::FilesCombinedSize), "204");
     assert_eq!(scalar(&c, Variable::MultipartFileLimitExceeded), "1");
     assert_eq!(scalar(&c, Variable::MultipartStrictError), "1");
     assert_eq!(scalar(&c, Variable::ReqbodyError), "0");

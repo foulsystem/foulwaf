@@ -645,9 +645,9 @@ fn a_body_over_a_cap_is_a_body_error_here_and_none_in_coraza() {
 /// D225, the second of the two differences from Coraza that are declared: a file part past `SecUploadFileLimit` is
 /// stored there (`coraza v3.9.0:internal/bodyprocessors/multipart.go:153`, `:203`, `:227-233`, `:288-315`) and not
 /// here. The body is the hundred files of the limit, one more that fills every collection a file part can, and a
-/// field. Coraza's answer holds that part in `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS`, `ARGS_POST` and
-/// `FILES_COMBINED_SIZE`, ours holds nothing of it, and Coraza's answer without that part is ours: every other entry,
-/// flag and error is compared as for any body.
+/// field. Coraza's answer holds that part in `FILES`, `FILES_NAMES`, `MULTIPART_PART_HEADERS` and `ARGS_POST`, ours
+/// holds nothing of it there, and Coraza's answer without that part is ours: every other entry, flag and error is
+/// compared as for any body, `FILES_COMBINED_SIZE` included, which counts the part's bytes in both (D231).
 #[test]
 fn a_file_past_the_upload_file_limit_is_stored_in_coraza_and_not_here() {
     let Some(mut oracle) = super::shared() else {
@@ -681,7 +681,7 @@ fn a_file_past_the_upload_file_limit_is_stored_in_coraza_and_not_here() {
     assert_eq!(count(&ours.files), 0);
     assert_eq!(ours.files_names.len(), 100);
     assert_eq!(count(&ours.part_headers), 0);
-    assert_eq!(ours.files_combined_size, b"101");
+    assert_eq!(ours.files_combined_size, b"104");
     assert!(ours.strict_error);
 
     theirs.files.retain(|(name, _)| !past(name));
@@ -690,7 +690,6 @@ fn a_file_past_the_upload_file_limit_is_stored_in_coraza_and_not_here() {
         .multipart_part_headers
         .retain(|(name, _)| !past(name));
     theirs.args_post.retain(|(name, _)| !past(name));
-    theirs.files_combined_size = b"101".to_vec();
     let found = super::differences(&case, &theirs, &mut programs);
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
