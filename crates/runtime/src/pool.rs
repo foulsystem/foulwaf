@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use foulwaf_engine::{Program, RuleProfile};
 
+use crate::access::Match;
 use crate::audit::{self, AuditQueue, Redaction};
 use crate::config::{AuditLevel, OnTimeout};
 use crate::profile::Profiles;
@@ -47,12 +48,63 @@ pub(crate) struct Selected {
     pub(crate) audit_slow_threshold: Option<Duration>,
     /// What its records hide (D79, D151).
     pub(crate) redaction: Arc<Redaction>,
+    /// What the application's `allow` and `deny` say of the request, when a list holds its client (D240).
+    pub(crate) access: Option<Match>,
 }
 
 impl Selected {
     /// The application's name.
     pub(crate) fn application(&self) -> &Arc<str> {
         self.meters.application()
+    }
+
+    /// Hands the writer the record of `request`, if its level writes one.
+    fn log(
+        &self,
+        audit: &AuditQueue,
+        request: &Request,
+        evaluation: &Evaluation,
+        answer: &Result<Summary, Failure>,
+        waited: Duration,
+    ) {
+        let origin = audit::Origin {
+            sha256: &self.sha256,
+            application: self.application(),
+            route: self.meters.route().map(|route| &**route),
+            access: self.access.as_ref(),
+            level: self.audit,
+            slow_threshold: self.audit_slow_threshold,
+            redaction: &self.redaction,
+        };
+        if let Some(record) = audit::record(
+            SystemTime::now(),
+            &origin,
+            request,
+            evaluation,
+            answer,
+            waited,
+        ) {
+            audit.push(record);
+        }
+    }
+
+    /// The failure of a request whose handling panicked, counted and logged (D40).
+    fn panicked(
+        &self,
+        counters: &Counters,
+        request: &Request,
+        payload: &(dyn Any + Send),
+        took: Duration,
+    ) -> Failure {
+        let failure = Failure::Panicked;
+        counters.failed_transaction(&failure, &self.meters, took);
+        tracing::error!(
+            application = &**self.application(),
+            id = %request.id,
+            panic = panic_message(payload),
+            "the handling of a request panicked; the thread keeps serving"
+        );
+        failure
     }
 }
 
@@ -67,17 +119,19 @@ struct Job {
     reply: oneshot::Sender<Result<Summary, Failure>>,
 }
 
-/// A reply that is already an error.
-pub(crate) fn failed(failure: Failure) -> Reply {
+/// A reply that is already there.
+pub(crate) fn replied(answer: Result<Summary, Failure>) -> Reply {
     let (sender, receiver) = oneshot::channel();
     // The receiver is in hand, so the send cannot fail.
-    let _ = sender.send(Err(failure));
+    let _ = sender.send(answer);
     receiver
 }
 
 pub(crate) struct Pool {
     sender: Option<SyncSender<Job>>,
     workers: Vec<JoinHandle<()>>,
+    /// For the requests answered without an evaluation.
+    audit: Option<AuditQueue>,
     counters: Arc<Counters>,
 }
 
@@ -119,15 +173,38 @@ impl Pool {
         Ok(Self {
             sender: Some(sender),
             workers: handles,
+            audit: audit.cloned(),
             counters,
         })
+    }
+
+    /// Answers `request` with `summary`, which its application's `allow` or `deny` decided, on the caller's thread and
+    /// without an evaluation: its record holds no rule, and scores and times of 0 (D240).
+    pub(crate) fn answer(&self, selected: &Selected, request: &Request, summary: Summary) -> Reply {
+        // As in a worker: a panic answers this request, and the integration's thread keeps serving (D40).
+        let answer = catch_unwind(AssertUnwindSafe(|| {
+            let answer = Ok(summary);
+            if let Some(audit) = &self.audit {
+                selected.log(
+                    audit,
+                    request,
+                    &Evaluation::default(),
+                    &answer,
+                    Duration::ZERO,
+                );
+            }
+            answer.inspect(|summary| telemetry::unevaluated(&selected.meters, summary))
+        }));
+        replied(answer.unwrap_or_else(|payload| {
+            Err(selected.panicked(&self.counters, request, payload.as_ref(), Duration::ZERO))
+        }))
     }
 
     /// Queues the request, or answers it at once when the queue is full.
     pub(crate) fn submit(&self, selected: Selected, request: Request, timeout: Duration) -> Reply {
         let meters = Arc::clone(&selected.meters);
         let Some(sender) = &self.sender else {
-            return failed(Failure::Stopped);
+            return replied(Err(Failure::Stopped));
         };
         let (reply, receiver) = oneshot::channel();
         let job = Job {
@@ -149,7 +226,7 @@ impl Pool {
                 };
                 self.counters
                     .failed_transaction(&failure, &meters, Duration::ZERO);
-                failed(failure)
+                replied(Err(failure))
             }
         }
     }
@@ -254,24 +331,7 @@ impl Worker {
             // The line is built and pushed before any counter moves: a panic in either leaves the counters as they
             // were, so the panic arm below counts the request once.
             if let Some(audit) = &self.audit {
-                let origin = audit::Origin {
-                    sha256: &selected.sha256,
-                    application,
-                    route: selected.meters.route().map(|route| &**route),
-                    level: selected.audit,
-                    slow_threshold: selected.audit_slow_threshold,
-                    redaction: &selected.redaction,
-                };
-                if let Some(record) = audit::record(
-                    SystemTime::now(),
-                    &origin,
-                    request,
-                    &evaluation,
-                    &answer,
-                    waited,
-                ) {
-                    audit.push(record);
-                }
+                selected.log(audit, request, &evaluation, &answer, waited);
             }
             telemetry::transaction(&selected.meters, &evaluation, &answer, waited);
             // An evaluation that passed its deadline counts whatever `on_timeout` answered, phase 5 included.
@@ -289,21 +349,12 @@ impl Worker {
                 tracing::debug!(elapsed = ?started.elapsed(), ok = answer.is_ok(), "evaluated");
                 answer
             }
-            Err(payload) => {
-                let failure = Failure::Panicked;
-                self.counters.failed_transaction(
-                    &failure,
-                    &selected.meters,
-                    waited + started.elapsed(),
-                );
-                tracing::error!(
-                    application,
-                    id = %request.id,
-                    panic = panic_message(payload.as_ref()),
-                    "an evaluation panicked; the thread keeps serving"
-                );
-                Err(failure)
-            }
+            Err(payload) => Err(selected.panicked(
+                &self.counters,
+                request,
+                payload.as_ref(),
+                waited + started.elapsed(),
+            )),
         }
     }
 }
@@ -425,6 +476,7 @@ mod schedules {
                     audit: None,
                     audit_slow_threshold: None,
                     redaction: Arc::default(),
+                    access: None,
                 };
                 let submitters: Vec<_> = (0..3)
                     .map(|submitter| {
@@ -674,6 +726,7 @@ mod properties {
                 audit: None,
                     audit_slow_threshold: None,
                 redaction: Arc::default(),
+                access: None,
             };
             let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..submitters)

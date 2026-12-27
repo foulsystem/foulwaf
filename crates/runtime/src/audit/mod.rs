@@ -1,7 +1,8 @@
 //! The audit log (D13, D31, D40): one JSON line per logged transaction, written by one thread behind a bounded channel.
 //!
-//! A line is built by the evaluation thread that ran the transaction and handed over whole. When the channel is
-//! full the line is dropped and counted, so a slow disk costs lines, never memory or request latency.
+//! A line is built by the evaluation thread that ran the transaction, or by the thread that submitted it when an `allow`
+//! or a `deny` answered it (D242), and handed over whole. When the channel is full the line is dropped and counted, so a
+//! slow disk costs lines, never memory or request latency.
 
 mod record;
 mod redact;
@@ -15,7 +16,7 @@ use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use crate::sync::thread::{self, JoinHandle};
 use crate::telemetry::{AuditDrop, Counters};
 
-/// The sending end of the audit channel; cheap to clone, one per evaluation thread.
+/// The sending end of the audit channel; cheap to clone, one per evaluation thread and one for the pool.
 #[derive(Clone, Debug)]
 pub(crate) struct AuditQueue {
     sender: SyncSender<Vec<u8>>,

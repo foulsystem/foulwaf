@@ -15,6 +15,7 @@ use metrics::{
     describe_histogram, gauge, histogram,
 };
 
+use crate::access::Match;
 use crate::list::AddressSet;
 use crate::loader::{Loaded, Warning};
 use crate::request::{Evaluation, Failure, Summary};
@@ -145,6 +146,33 @@ impl Meters {
             handled: Default::default(),
             transactions: Default::default(),
         }
+    }
+
+    /// A request answered with `answer`, `took` since its submission, under `rule_engine`.
+    fn answered(&self, rule_engine: RuleEngine, answer: Answer, took: Duration) {
+        let detecting = rule_engine == RuleEngine::DetectionOnly;
+        self.transactions[usize::from(detecting)][answer.index()]
+            .get_or_init(|| {
+                counter!(
+                    "foulwaf_transactions_total",
+                    "application" => Arc::clone(&self.application),
+                    "route" => self.route_label(),
+                    "mode" => if detecting { "detect_only" } else { "enforce" },
+                    "outcome" => answer.outcome(),
+                    "suspicious" => if answer.suspicious() { "true" } else { "false" },
+                )
+            })
+            .increment(1);
+        self.handled[answer.index()]
+            .get_or_init(|| {
+                histogram!(
+                    "foulwaf_handle_spoe_duration_seconds",
+                    "application" => Arc::clone(&self.application),
+                    "phase" => "request",
+                    "result" => answer.result(),
+                )
+            })
+            .record(took.as_secs_f64());
     }
 
     /// The application the handles belong to.
@@ -459,6 +487,31 @@ impl AuditDrop {
     }
 }
 
+/// A request whose client a list of the application's `allow` or `deny` holds (D240).
+pub(crate) fn access(application: &Arc<str>, found: &Match) {
+    counter!(
+        "foulwaf_access_total",
+        "application" => Arc::clone(application),
+        "action" => found.action.label(),
+        "by" => "list",
+        "list" => Arc::clone(&found.list),
+    )
+    .increment(1);
+}
+
+/// What a request answered without an evaluation records (D242): a transaction, and `handle_spoe_duration_seconds`,
+/// which count every request answered. It has no score, no wait and no engine time, whose histograms describe the
+/// requests evaluated.
+pub(crate) fn unevaluated(meters: &Meters, summary: &Summary) {
+    let answer = if summary.denial.is_some() {
+        Answer::Deny
+    } else {
+        Answer::Allow
+    };
+    // `SecRuleEngine` did not decide it, `DetectionOnly` included (D240).
+    meters.answered(RuleEngine::On, answer, Duration::ZERO);
+}
+
 /// What a finished transaction records (coraza-spoa's `recordTransactionMetrics`,
 /// `internal/metrics.go:78-124`), and the engine time per phase.
 ///
@@ -486,19 +539,7 @@ pub(crate) fn transaction(
         Ok(_) => Answer::Allow,
         Err(_) => Answer::Error,
     };
-    let detecting = verdict.rule_engine == RuleEngine::DetectionOnly;
-    meters.transactions[usize::from(detecting)][answer.index()]
-        .get_or_init(|| {
-            counter!(
-                "foulwaf_transactions_total",
-                "application" => Arc::clone(application),
-                "route" => meters.route_label(),
-                "mode" => if detecting { "detect_only" } else { "enforce" },
-                "outcome" => answer.outcome(),
-                "suspicious" => if answer.suspicious() { "true" } else { "false" },
-            )
-        })
-        .increment(1);
+    meters.answered(verdict.rule_engine, answer, waited + evaluation.total());
     for rule in &verdict.matched_rules {
         counter!(
             "foulwaf_rule_matches_total",
@@ -533,16 +574,6 @@ pub(crate) fn transaction(
             })
             .record(took.as_secs_f64());
     }
-    meters.handled[answer.index()]
-        .get_or_init(|| {
-            histogram!(
-                "foulwaf_handle_spoe_duration_seconds",
-                "application" => Arc::clone(application),
-                "phase" => "request",
-                "result" => answer.result(),
-            )
-        })
-        .record((waited + evaluation.total()).as_secs_f64());
 }
 
 /// The severity as coraza-spoa labels it: Go's `RuleSeverity.String()` (coraza v3.8.1, `types/severity.go:52-72`),
@@ -570,6 +601,10 @@ pub(crate) fn describe() {
     describe_counter!(
         "foulwaf_transactions_total",
         "Finished transactions by evaluation outcome, mode, route and application; an outcome does not imply the proxy enforced it."
+    );
+    describe_counter!(
+        "foulwaf_access_total",
+        "Requests whose client a list of their application holds, by action: allow, deny or would_deny (log_only)."
     );
     describe_counter!(
         "foulwaf_rule_matches_total",

@@ -11,6 +11,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::redact::{Redaction, Seen};
+use crate::access::{Action, Match};
 use crate::config::AuditLevel;
 use crate::request::{Evaluation, Failure, Request, Summary};
 
@@ -35,6 +36,8 @@ pub(crate) struct Origin<'config> {
     pub(crate) application: &'config str,
     /// The route that chose the application, if one did (D239).
     pub(crate) route: Option<&'config str>,
+    /// What the application's `allow` and `deny` say of the request, when a list holds its client (D240).
+    pub(crate) access: Option<&'config Match>,
     /// `audit`, if the config sets it (D79).
     pub(crate) level: Option<AuditLevel>,
     /// `audit_slow_threshold`, if the config sets it (D152).
@@ -78,7 +81,11 @@ pub(crate) fn record(
     let level = level_of(origin.level, verdict);
     let relevant = is_relevant(verdict);
     let slow = is_slow(origin.slow_threshold, evaluation);
-    if level == AuditLevel::Relevant && !relevant && !slow {
+    // An `allow` is written at its level alone (D240).
+    let denied = origin
+        .access
+        .is_some_and(|access| access.action != Action::Allow);
+    if level == AuditLevel::Relevant && !relevant && !slow && !denied {
         return None;
     }
     let verbose = level == AuditLevel::Verbose;
@@ -92,7 +99,11 @@ pub(crate) fn record(
         id: &request.id,
         application: origin.application,
         route: origin.route,
-        reasons: [(relevant, "relevant"), (slow, "slow")]
+        access: origin.access.map(|access| AccessPart {
+            action: access.action.label(),
+            list: &access.list,
+        }),
+        reasons: [(relevant, "relevant"), (slow, "slow"), (denied, "access")]
             .into_iter()
             .filter_map(|(holds, reason)| holds.then_some(reason))
             .collect(),
@@ -172,7 +183,11 @@ struct Record<'transaction> {
     /// The route that chose the application; absent when none did (D239).
     #[serde(skip_serializing_if = "Option::is_none")]
     route: Option<&'transaction str>,
-    /// Why the line is written besides its level: `relevant` (D71), `slow` (D152); none when only the level wrote it.
+    /// Absent when no list of the application's `allow` and `deny` holds the client (D240).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<AccessPart<'transaction>>,
+    /// Why the line is written besides its level: `relevant` (D71), `slow` (D152), `access` (a `deny` or a
+    /// `would_deny`, D240); none when only the level wrote it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reasons: Vec<&'static str>,
     request: RequestPart<'transaction>,
@@ -180,6 +195,12 @@ struct Record<'transaction> {
     queue_us: u64,
     eval_us: u64,
     phases_us: Phases,
+}
+
+#[derive(Serialize)]
+struct AccessPart<'transaction> {
+    action: &'static str,
+    list: &'transaction str,
 }
 
 /// The engine time of each phase in whole microseconds; `eval_us` is that of their sum (D152).

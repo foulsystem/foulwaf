@@ -408,7 +408,7 @@ struct RawHeader {
 }
 
 /// One item or a list of them: a list is read as given, one item as a list of one, `null` as an empty list.
-struct Many<T>(Vec<T>);
+pub(crate) struct Many<T>(pub(crate) Vec<T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Many<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

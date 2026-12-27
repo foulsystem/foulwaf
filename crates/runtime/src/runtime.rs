@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use foulwaf_engine::Program;
 
+use crate::access::Match;
 use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Config, ConfigFile};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
@@ -363,6 +364,8 @@ impl Runtime {
     /// The application is the one of the first route that matches; else the one `request` names; else the default
     /// (D77, D239).
     ///
+    /// The application's `allow`, then its `deny`, may answer it here, without an evaluation (D240).
+    ///
     /// It carries an error at once, without queueing, when the application is unknown and there is no default, or
     /// when the queue is full; later, when the job expired in the queue, its evaluation panicked or failed, or it
     /// passed the application's `evaluation_timeout` with `on_timeout: error` (D85).
@@ -389,9 +392,16 @@ impl Runtime {
         let Some((application, meters)) = selected else {
             let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
             self.state.counters.failure(&failure);
-            return pool::failed(failure);
+            return pool::replied(Err(failure));
         };
         self.state.counters.request(meters);
+        let access = application
+            .access
+            .check(&loaded.lists, request.connection.client_addr);
+        if let Some(found) = &access {
+            telemetry::access(&application.name, found);
+        }
+        let answer = access.as_ref().and_then(Match::answer);
         let selected = Selected {
             meters: Arc::clone(meters),
             program: Arc::clone(&application.program),
@@ -401,8 +411,12 @@ impl Runtime {
             audit: application.audit,
             audit_slow_threshold: application.audit_slow_threshold,
             redaction: Arc::clone(&active.loaded.redaction),
+            access,
         };
-        self.pool.submit(selected, request, config.queue_timeout)
+        match answer {
+            Some(summary) => self.pool.answer(&selected, &request, summary),
+            None => self.pool.submit(selected, request, config.queue_timeout),
+        }
     }
 
     /// Recomputes the content hash from disk; when it differs from the active one, recompiles everything from the
@@ -573,3 +587,6 @@ mod tests;
 
 #[cfg(test)]
 mod routes;
+
+#[cfg(test)]
+mod access;

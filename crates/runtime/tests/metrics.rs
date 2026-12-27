@@ -171,8 +171,7 @@ fn the_runtime_records_the_metrics_of_d32() {
         ..request("b", "/index.html")
     };
     evaluate(&runtime, named_bare);
-    // D239: a route chose `bare` for this one, and its name is a label of the transaction.
-    evaluate(&runtime, request("h", "/health"));
+    evaluate_routed_and_listed(&runtime);
     let _ = runtime.reload().expect("nothing changed");
     let levels = published(&gauges, &tally);
 
@@ -272,6 +271,84 @@ fn assert_bare_transactions_name_their_route(seen: &BTreeMap<String, u64>) {
     }
 }
 
+/// D239: a request that a route sends to `bare`, whose name is a label of the transaction. D240: clients of the lists
+/// `office` and `guests` to `gate`, which denies the first and allows the second, and to `watch`, whose deny is
+/// `log_only`.
+fn evaluate_routed_and_listed(runtime: &Runtime) {
+    evaluate(runtime, request("h", "/health"));
+    for (application, client) in [
+        ("gate", [192, 0, 2, 1]),
+        ("gate", [192, 0, 2, 1]),
+        ("gate", [198, 51, 100, 1]),
+        ("watch", [192, 0, 2, 1]),
+        ("watch", [203, 0, 113, 1]),
+    ] {
+        let mut listed = request("l", "/index.html");
+        listed.application = Some(application.to_owned());
+        listed.connection.client_addr = client.into();
+        evaluate(runtime, listed);
+    }
+}
+
+/// D240, D242: each match is counted, and a request that a list answered is a request, a transaction and a latency, but
+/// no score, wait or engine time. `gate` runs under `DetectionOnly`, which does not reach its lists.
+fn assert_access(seen: &BTreeMap<String, u64>) {
+    let of = |application: &str| -> Vec<(&str, u64)> {
+        let label = format!("application=\"{application}\"");
+        seen.iter()
+            .filter(|(name, _)| name.contains(&label))
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect()
+    };
+    let gate = r#"application="gate""#;
+    assert_eq!(
+        of("gate"),
+        [
+            (
+                r#"foulwaf_access_total{action="allow",application="gate",by="list",list="guests"}"#,
+                1
+            ),
+            (
+                r#"foulwaf_access_total{action="deny",application="gate",by="list",list="office"}"#,
+                2
+            ),
+            (
+                &*format!(
+                    "foulwaf_handle_spoe_duration_seconds{{{gate},phase=\"request\",result=\"interrupted\"}}"
+                ),
+                2
+            ),
+            (
+                &*format!(
+                    "foulwaf_handle_spoe_duration_seconds{{{gate},phase=\"request\",result=\"success\"}}"
+                ),
+                1
+            ),
+            (&*format!("foulwaf_requests_total{{{gate}}}"), 3),
+            (
+                &*format!(
+                    "foulwaf_transactions_total{{{gate},mode=\"enforce\",outcome=\"allow\",route=\"\",suspicious=\"false\"}}"
+                ),
+                1
+            ),
+            (
+                &*format!(
+                    "foulwaf_transactions_total{{{gate},mode=\"enforce\",outcome=\"deny\",route=\"\",suspicious=\"false\"}}"
+                ),
+                2
+            ),
+        ]
+    );
+    let watch = of("watch");
+    let access =
+        r#"foulwaf_access_total{action="would_deny",application="watch",by="list",list="office"}"#;
+    assert!(watch.contains(&(access, 1)), "{watch:?}");
+    assert!(
+        watch.contains(&(r#"foulwaf_queue_wait_seconds{application="watch"}"#, 2)),
+        "{watch:?}"
+    );
+}
+
 /// D242: the metrics of the list `office`, which the changing reload replaced by `other`: built once, and gone from the
 /// gauges.
 fn assert_list(
@@ -279,6 +356,7 @@ fn assert_list(
     levels: &BTreeMap<String, f64>,
     replaced: &BTreeMap<String, f64>,
 ) {
+    assert_access(seen);
     let list = "list=\"office\"";
     let source = "source=\"office.txt\"";
     let entries = format!("foulwaf_list_entries{{{list},{source}}}");
@@ -320,16 +398,19 @@ fn evaluate(runtime: &Runtime, request: Request) {
         .expect("evaluated");
 }
 
-/// The CRS application `main`, and `bare`, one rule of phase 1.
+/// The CRS application `main`, and `bare`, `gate` and `watch`, one rule of phase 1 each.
 fn write_with_bare(path: &Path) {
     let rule = r#"SecRule REQUEST_URI "@streq /never" "id:1,phase:1,pass,nolog""#;
+    let detecting = format!("SecRuleEngine DetectionOnly\n{rule}");
     let bare = format!(
-        "  - name: bare\n    directives: {rule:?}\nroutes:\n  - name: health\n    application: bare\n    match: {{path: {{exact: /health}}}}\n"
+        "  - name: bare\n    directives: {rule:?}\n  - name: gate\n    directives: {detecting:?}\n    allow: {{lists: guests}}\n    deny: {{lists: office}}\n  - name: watch\n    directives: {rule:?}\n    deny: {{lists: office, log_only: true}}\nroutes:\n  - name: health\n    application: bare\n    match: {{path: {{exact: /health}}}}\n"
     );
     // D242: two entries, one that is no address, two too broad.
     let listed = "192.0.2.1\n2001:db8::/32\nnope\n0.0.0.0/0\n::/0\n";
     std::fs::write(path.with_file_name("office.txt"), listed).expect("the list is written");
-    let lists = "lists:\n  - {name: office, sources: [{file: office.txt}]}\n";
+    std::fs::write(path.with_file_name("guests.txt"), "198.51.100.1\n")
+        .expect("the list is written");
+    let lists = "lists:\n  - {name: office, sources: [{file: office.txt}]}\n  - {name: guests, sources: [{file: guests.txt}]}\n";
     let text = config_text("workers: 1\nqueue_size: 8\n", &crs_directives("")) + &bare + lists;
     std::fs::write(path, text).expect("the config is written");
 }
