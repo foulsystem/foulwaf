@@ -1,7 +1,7 @@
 //! The downloads, against a TLS server in this process, and their schedule, on a clock of the test (D28).
 
 use std::io::Write;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
 
 use metrics::with_local_recorder;
@@ -647,6 +647,11 @@ fn an_error_of_the_transport_has_a_text_of_our_own() {
             "TLS failed",
         ),
         (ureq::Error::HostNotFound.into(), "host not found"),
+        (
+            // No resolver is asked for a name with an empty label.
+            ureq::Error::Io(("a..b", 443).to_socket_addrs().unwrap_err()).into(),
+            "the lookup of the host name failed",
+        ),
         (
             ureq::Error::BadUri(SECRET.to_owned()).into(),
             "the HTTP exchange failed",

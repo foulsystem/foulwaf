@@ -96,6 +96,9 @@ impl From<ureq::Error> for Failure {
             }
             ureq::Error::TooManyRedirects => Self::Transport("too many redirects"),
             ureq::Error::Rustls(error) => Self::Transport(tls_fault(&error)),
+            ureq::Error::Io(error) if is_lookup(&error) => {
+                Self::Transport("the lookup of the host name failed")
+            }
             // The handshake wraps the error of rustls in one of I/O.
             ureq::Error::Io(error) => {
                 match error.get_ref().and_then(|inner| inner.downcast_ref()) {
@@ -106,6 +109,13 @@ impl From<ureq::Error> for Failure {
             _ => Self::Transport("the HTTP exchange failed"),
         }
     }
+}
+
+/// Whether `error` is that of a failed lookup of a name: std gives it no kind of its own, only this text.
+fn is_lookup(error: &io::Error) -> bool {
+    error
+        .to_string()
+        .starts_with("failed to lookup address information")
 }
 
 fn tls_fault(error: &rustls::Error) -> &'static str {

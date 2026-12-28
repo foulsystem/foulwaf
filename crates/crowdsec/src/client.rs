@@ -101,10 +101,18 @@ impl From<ureq::Error> for Failure {
             ureq::Error::Timeout(Timeout::PerRead) => "the LAPI went silent",
             ureq::Error::Timeout(_) => "the answer took too long",
             ureq::Error::HostNotFound => "host not found",
+            ureq::Error::Io(error) if is_lookup(&error) => "the lookup of the host name failed",
             ureq::Error::Io(error) => return Self::Io(error.kind()),
             _ => "the HTTP exchange failed",
         })
     }
+}
+
+/// Whether `error` is that of a failed lookup of a name: std gives it no kind of its own, only this text.
+fn is_lookup(error: &io::Error) -> bool {
+    error
+        .to_string()
+        .starts_with("failed to lookup address information")
 }
 
 impl From<Error> for Failure {
