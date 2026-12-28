@@ -111,13 +111,19 @@ pub(crate) fn run(path: &Path) -> anyhow::Result<()> {
     let config = file.config();
     let addr = tcp_addr(&config.bind)?;
     open_files_fit(config)?;
-    let filter = logging::init(config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("cannot start the async runtime")?;
-    let result = runtime.block_on(serve(file, addr, filter));
-    // The blocking pool is not waited for: a host name of the OTLP export resolves on it, and may take long.
+    // Before the logging, whose OTLP export makes its counters as it starts: a counter made before the recorder is
+    // installed counts nothing (D245).
+    let recorder = {
+        let _context = runtime.enter();
+        config.metrics_bind.map(|_| install_metrics()).transpose()?
+    };
+    let filter = logging::init(config)?;
+    let result = runtime.block_on(serve(file, addr, filter, recorder));
+    // Without a wait for the runtime's threads.
     runtime.shutdown_background();
     result
 }
@@ -156,19 +162,20 @@ fn install_metrics() -> anyhow::Result<PrometheusHandle> {
 /// endpoint, which serves them, starts first.
 type LateCosts = Arc<OnceLock<RuleCosts>>;
 
-/// The endpoint of `metrics.bind` (D84); `/readyz` follows `ready`, and `load` is the SPOE layer's (D162). The
-/// recorder goes in first, so that the runtime's descriptions and first counts reach it; the runtime's gauges join
-/// the scrape once it has started. `profiling` says whether the rule costs go into `/metrics` and whether
+/// The endpoint of `metrics.bind` (D84); `/readyz` follows `ready`, and `load` is the SPOE layer's (D162).
+/// `recorder` is installed already, so that the runtime's descriptions and first counts reach it; the runtime's gauges
+/// join the scrape once it has started. `profiling` says whether the rule costs go into `/metrics` and whether
 /// `/debug/rules` serves them (D190).
 async fn start_ops(
     bind: SocketAddr,
+    recorder: PrometheusHandle,
     ready: &Arc<AtomicBool>,
     load: Arc<Load>,
     profiling: RuleProfiling,
     costs: &LateCosts,
 ) -> anyhow::Result<(Ops, Arc<Scrape>)> {
     let scrape = Arc::new(Scrape::new(
-        install_metrics()?,
+        recorder,
         load,
         profiling.prometheus.then(|| Arc::clone(costs)),
     ));
@@ -365,7 +372,13 @@ fn warn_if_unspecified(addr: SocketAddr) {
     }
 }
 
-async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> anyhow::Result<()> {
+/// `recorder` is there when `metrics.bind` is set.
+async fn serve(
+    file: ConfigFile,
+    addr: SocketAddr,
+    filter: logging::Filter,
+    recorder: Option<PrometheusHandle>,
+) -> anyhow::Result<()> {
     // First, so that a signal that comes during the start is acted on once it is done.
     let [mut hangup, mut terminate, mut interrupt] = signals()?;
     let ready = Arc::new(AtomicBool::new(false));
@@ -379,10 +392,17 @@ async fn serve(file: ConfigFile, addr: SocketAddr, filter: logging::Filter) -> a
     let (rule_profiling, rule_costs) = (config.rule_profiling, LateCosts::default());
     let budget = agent::drain_budget(config);
     let load = Arc::new(Load::default());
-    let (ops, scrape) = match metrics_bind {
-        Some(bind) => {
-            let (ops, scrape) =
-                start_ops(bind, &ready, Arc::clone(&load), rule_profiling, &rule_costs).await?;
+    let (ops, scrape) = match metrics_bind.zip(recorder) {
+        Some((bind, recorder)) => {
+            let (ops, scrape) = start_ops(
+                bind,
+                recorder,
+                &ready,
+                Arc::clone(&load),
+                rule_profiling,
+                &rule_costs,
+            )
+            .await?;
             (Some(ops), Some(scrape))
         }
         None => (None, None),

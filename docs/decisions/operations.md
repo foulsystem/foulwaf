@@ -388,7 +388,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - At `debug`, one line more per request; at `trace`, three more.
 - **Revisit when:** spans are exported elsewhere than the log (OpenTelemetry), or a step of the connection needs a line of its own.
 
-## D171: The spans of a request exported over OTLP, kept at its end (amends D30, D32, D170; amended by D235)
+## D171: The spans of a request exported over OTLP, kept at its end (amends D30, D32, D170; amended by D235, D245)
 
 - **Decision:**
   - **Key:** `tracing` (amends D30); unset, nothing changes: no layer, no thread, no span recorded for export. Changing it needs a restart, which a reload reports as it does for `bind`.
@@ -823,3 +823,17 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Tests (D28):** `fetch::tests`, against a TLS server in the test process whose certificate is valid until 2126, and for the schedule on instants the test chooses (`a_failed_download_keeps_the_copy_and_its_validators`, `a_body_that_may_be_a_part_keeps_the_copy`, `a_late_download_of_an_old_source_does_not_reach_the_new_one`, `a_panic_outside_the_download_ends_neither_the_thread_nor_the_job`, `a_redirect_is_followed_to_https_alone`, `a_certificate_is_trusted_by_the_public_roots_or_by_ca_file_alone`, `no_output_of_a_download_holds_the_secret_of_a_url`); `list::tests` (the keys, the URL, `an_error_beside_a_url_does_not_show_it`, `a_feed_is_kept_when_all_of_its_source_is_the_same_and_its_addresses_when_a_body_reads_the_same`); `config::tests::an_error_shows_its_lines_unless_they_may_hold_a_url`; `runtime::lists` (a start, reloads, a download that ends after a reload, a stop, `ca_file`, `--check`); `apps/spoa/tests/e2e.rs::the_secret_of_a_list_s_url_is_in_no_output_of_the_agent`, and `a_build_without_http_lists_refuses_them` in the build without the feature; the `runtime_config` seeds `lists.yaml` and `list-http-userinfo.yaml`. `just clippy` and `just lint` check both builds; `just test`, the coverage and the mutants take every feature; `just musl` tests the build that is released.
 - **Amends:** D81, whose `http` source is built, with the readings above. D235, for `panic`, and for its spans of a download, which are built. D242, where `http` is no longer an unknown key and two sources of a list are compared by label.
 - **Revisit when:** the user has seen the size and chooses whether to release the feature; a list must be emptied by its provider; a provider wants a header or a client certificate; a proxy is the only way out; rustls drops `ring`; or slow servers make the sources late.
+
+## D245: The OTLP export resolves its collector on its own thread, and its drops reach `/metrics` (amends D171)
+
+- **Decision:**
+  - The export thread resolves the host of `tracing.otlp_endpoint` itself, at each post, with the blocking resolver of `std`, then connects to the addresses it gave. A name that does not resolve is a failed post like any other (D171): a warning, the spans counted under `export_failed`, another try with the next batch.
+  - The metrics recorder is installed before the logging, whose OTLP layer makes its counters as it starts. Each `reason` of `foulwaf_otlp_dropped_total` is in `/metrics` from the start, at 0.
+- **Because:**
+  - `TcpStream::connect` on a name looks it up on the blocking pool of tokio, which panics when the OS refuses it a thread, as in D215. The panic ended the export thread: no trace left the agent until a restart, with no metric to say so.
+  - A counter made before a recorder is installed counts nothing. The series D171 describes was never in `/metrics`.
+  - The thread does nothing but export, so a lookup that blocks it delays only traces, never a request.
+- **Cost:** the 10 seconds of a post no longer cover the lookup, which takes as long as the resolver of the system allows. Meanwhile the queue fills, and what it cannot hold is counted under `queue_full`. The stop does not wait for a lookup.
+- **Tests (D28):** `otlp::tests::a_post_to_a_host_name_starts_no_thread`; `apps/spoa/tests/e2e.rs::the_spans_of_a_failed_export_are_in_the_metrics`. By hand, on 2026-12-28, behind HAProxy with the threads of the container limited to those it had: the agent before lost all 1,500 traces sent under the limit and the 100 sent once it was lifted; the one after exported them all.
+- **Amends:** D171, for the limit of a post and for its counters.
+- **Revisit when:** a collector needs its name kept between posts, or a slow resolver fills the queue.
