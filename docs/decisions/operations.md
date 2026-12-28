@@ -623,7 +623,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** the fields of a City database; CrowdSec's country- and AS-scoped decisions (D41 takes `Ip` and `Range`); downloading or updating a database; `@geoLookup` and the `GEO` collection, which CRS does not use (D2); databases with another schema, such as IPinfo Lite's.
 - **Revisit when:** a deployment needs a field left out, or a database with another schema; a compatible database is refused for its type; a City database is wanted, whose 50 MB would reopen mapping the file; the location of a list deny is wanted in HAProxy; or CrowdSec's country and AS decisions are wanted.
 
-## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240, D242, D243, D253)
+## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240, D242, D243, D253, D254)
 
 - **Decision:** nothing of this is built; it lands with the lists (D81) and the CrowdSec source (D41).
   - **A CrowdSec source only fills its list.** The agent does not push usage metrics to the LAPI (`POST /v1/usage-metrics`), and a deny sets no variable naming the decision's type and origin. A request denied through a list that CrowdSec fills is a route deny like another (D77).
@@ -976,7 +976,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D31 and D69, whose reload also checks the databases, whose poller ran only with `reload.check_interval`, and whose stop waited for it. D234, now built whole but for D251. D248, where `check_interval` was an unknown key, a file replaced alone was not noticed, and each reload of a changed config read every database.
 - **Revisit when:** an operator needs a config reload to pass while a database it names is unreadable; or a database is large enough for two copies to matter.
 
-## D253: The parser of the LAPI's stream and the store of its bans, and one crate for the addresses of a list (amends D41, D81, D235, D242)
+## D253: The parser of the LAPI's stream and the store of its bans, and one crate for the addresses of a list (amends D41, D81, D235, D242; amended by D254)
 
 - **Decision:** `foulwaf-crowdsec` has `Answer::read`, which reads the body of `GET /v1/decisions/stream`, and `Store`, which keeps the bans. Both are pure: the caller gives the body and the time. The HTTP client, the thread that pulls, the config keys, the metrics, the logs and the `crowdsec` source of a list are not built.
   - **Where the address code is:** `foulwaf-address` (`crates/address`) holds the range, the prefix cap (`min_prefix`) and the merged set that a list searches. The runtime and `foulwaf-crowdsec` depend on it, and it depends on `serde` alone. The reading of a source's lines stays in the runtime's `list.rs`.
