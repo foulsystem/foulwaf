@@ -315,7 +315,8 @@ impl Agent {
         loop {
             match Self::try_start(binary(), log, rule) {
                 Ok(agent) => return agent,
-                Err(stderr) if attempt < ATTEMPTS && stderr.contains("Address already in use") => {
+                // "Address already in use" from glibc and macOS, "Address in use" from musl.
+                Err(stderr) if attempt < ATTEMPTS && stderr.contains("in use (os error") => {
                     attempt += 1;
                 }
                 Err(stderr) => panic!("the agent exited early:\n{stderr}"),
