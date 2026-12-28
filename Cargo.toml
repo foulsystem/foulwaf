@@ -1,7 +1,7 @@
 # Virtual workspace (D25, D39). `fuzz/` is a workspace of its own, built on nightly.
 [workspace]
 resolver = "3"
-members = ["apps/spoa", "conformance", "crates/crowdsec", "crates/engine", "crates/oracle-client", "crates/runtime"]
+members = ["apps/spoa", "conformance", "crates/crowdsec", "crates/engine", "crates/geoip", "crates/oracle-client", "crates/runtime"]
 exclude = ["fuzz"]
 
 [workspace.package]

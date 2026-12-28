@@ -6,4 +6,4 @@ allow-print-in-tests = true
 allow-dbg-in-tests = true
 
 # Product names, not code.
-doc-valid-idents = ["CrowdSec", "HAProxy", "SecLang", ".."]
+doc-valid-idents = ["CrowdSec", "GeoIP", "HAProxy", "MaxMind", "SecLang", ".."]

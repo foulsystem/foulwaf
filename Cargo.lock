@@ -427,6 +427,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "foulwaf-geoip"
+version = "0.4.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "foulwaf-oracle-client"
 version = "0.4.0"
 dependencies = [
