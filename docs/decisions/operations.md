@@ -56,7 +56,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Revisit when:** tuning false positives needs per-rule evaluation traces like Coraza's debug log: add them to the engine behind a cargo feature, off by default.
 
 
-## D44: `serde-saphyr` reads the YAML config
+## D44: `serde-saphyr` reads the YAML config (amended by D250)
 
 - **Decision:** the runtime parses the config (D30) with `serde-saphyr` 3.1.0.
 - **Because:** `serde_yaml` is archived. `serde-saphyr` is maintained, pure Rust, and deserialises straight into serde types, which D30's typed parse needs.
@@ -570,7 +570,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The example's `--check` is no longer silent: it prints the warning for rule 200012.
 - **Revisit when:** an operator needs the opt-out with neither the warning nor a `pass` rule (a setting of the application would then say so), or a dashboard needs the kinds apart (a `kind` label on the gauge), or a third kind of warning joins, or a `ctl:requestBodyAccess` is built (the load-time value is then no longer every request's).
 
-## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248, D249)
+## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248, D249, D250)
 
 - **Decision:** the agent reads MaxMind DB (`.mmdb`) files the operator supplies and looks the client address of each request up in them. This is a design: nothing of it is built, and `crates/geoip` holds only the test databases. [`docs/research/geoip.md`](../research/geoip.md) holds the measurements and the sources.
   - **Files:** a top-level `geo:` key (D30) with `country`, the path of a Country database, `asn`, the path of an ASN database, and `check_interval`. Each path is optional. The key says what the operator means the file to be, and the file's `database_type` must agree: it must contain `Country` under `country` and `ASN` under `asn`. A load checks the metadata, that the tree fits in the file, and that type; a file of another type is a load error that names the key, the path and the type found. Each file is read whole into memory; none is mapped. foulwaf ships no database.
@@ -669,7 +669,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** the number of rules and of matches in a record (`docs/TODECIDE.md`), and the names of `request.headers`.
 - **Revisit when:** an operator needs a longer name to find the field, or to tell a cut name from a whole one.
 
-## D239: Routes choose the application: what is built, and what D77 left open (amends D77, D32, D205; amended by D242)
+## D239: Routes choose the application: what is built, and what D77 left open (amends D77, D32, D205; amended by D242, D250)
 
 - **Decision:** `routes:` is built in the runtime for the conditions and the application of D77; the `shadow` and `shadow_sample` keys (D78), `client_list` (D81), `country` and `asn` (D234) are not, and stay unknown keys that fail the load, as does the `action` that D240 took out of D77. A route has `name`, `match` and `application`, all three required.
   - **Where:** `crates/runtime/src/route.rs` parses a route once, at load, into typed matchers and resolves its application to its index among the config's applications; a request looks up no name for a route. `Runtime::submit` takes the first route that matches, then the integration's name, then `default_application`, then `UnknownApplication`. The routes and the applications of one config are in the same `Loaded`, so a reload applies them in one swap and a refused reload keeps both.
@@ -691,7 +691,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** `shadow` and `shadow_sample`, `client_list`, `country` and `asn`; a negated condition.
 - **Revisit when:** an operator needs a route on a header's absence or on a negation; a route list long enough that a linear pass shows in `bench/`.
 
-## D240: An application allows and denies by list, country and AS number; routes only choose it (amends D41, D77, D79, D81, D82, D85, D151, D234, D235; amended by D242)
+## D240: An application allows and denies by list, country and AS number; routes only choose it (amends D41, D77, D79, D81, D82, D85, D151, D234, D235; amended by D242, D250)
 
 - **Decision:** nothing of this is built; it lands with the lists (D81), then GeoIP (D234).
   - **Routes choose an application and nothing else.** D77's `action` goes, and every route has an `application`. `client_list` (D81), `country` and `asn` (D234) stay conditions of a route, to pick an application.
@@ -727,7 +727,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D41, whose ban check is an application's `deny`. D77, which loses `action`. D79 and D151, whose record and levels gain `access`. D81, whose lists are read by applications too. D82, for the deliberate pass-through. D85's `on_timeout: deny` enforces only under `On`, and this `deny` does not follow it. D234, whose block and allow lists of countries move here. D235, for the field and the metric that name a list.
 - **Revisit when:** one application must enforce one list while it tries another, which one `log_only` per block cannot say; or a request must be allowed or denied by more than its address.
 
-## D242: Lists from files, and an application's `allow` and `deny` by list: what is built, and what D81 and D240 left open (amends D32, D81, D83, D235, D239, D240; amended by D243)
+## D242: Lists from files, and an application's `allow` and `deny` by list: what is built, and what D81 and D240 left open (amends D32, D81, D83, D235, D239, D240; amended by D243, D250)
 
 - **Decision:** the `file` source of D81, the `client_list` condition of D77 and the `lists` entry of D240's `allow` and `deny` are built. The `http` and `crowdsec` sources, `country` and `asn` are not, and stay unknown keys that fail the load with the key, its line and the keys that exist.
   - **Shape:** `lists:` is a YAML list, as `applications` and `routes` are:
@@ -838,7 +838,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D171, for the limit of a post and for its counters.
 - **Revisit when:** a collector needs its name kept between posts, or a slow resolver fills the queue.
 
-## D247: The reader of GeoIP databases: what is built, and what D234 left open (amends D234; amended by D248)
+## D247: The reader of GeoIP databases: what is built, and what D234 left open (amends D234; amended by D248, D250)
 
 - **Decision:** `foulwaf-geoip` (`crates/geoip`) is built, with its fuzz targets: increments 1 to 3 of [`docs/research/geoip.md`](../research/geoip.md#increments). Nothing calls it yet: the `geo:` key, the audit record, the variables, the conditions and the reload are not built.
   - **Interface:** `Database::open` takes the bytes of a file and keeps them, uncopied. It gives `database_type`, `build_epoch`, and two lookups by address: `country` (three codes) and `autonomous_system` (the number, and the organisation borrowed from the file). A lookup is `Ok(None)` without a record, `Ok(Some(_))` with one, each field absent when the record lacks it, or an error: the `not_found`, `found` and `error` of D234's metric. The caller has the size of the file.
@@ -867,7 +867,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D234, whose reader is built, with the choices above.
 - **Revisit when:** a real database fails at the budget, or gives a code that is not two letters; or a field is wanted that needs another type.
 
-## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249)
+## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249, D250)
 
 - **Decision:** increments 4 and 5 of [`docs/research/geoip.md`](../research/geoip.md#increments) are built: `geo:` with `country` and `asn`, the load, its metrics, and `request.client.geo`. The reply's variables, the `country` and `asn` conditions, the record finished by the audit writer and the reload of a changed file are not. `check_interval` stays an unknown key that fails the load.
   - **Config:** a relative path is relative to the directory of the config file, as a list's `file` is (D242). `geo: {}` is no database, as an absent `geo:` is. `geo:` without a value, and a path that is empty or has no value, fail the load, as an `allow` with no value does (D242).
@@ -891,3 +891,34 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Tests (D28):** `geo::tests` (the paths, each refused file and type, `Runtime::check` against the load, `a_database_is_no_input_of_the_content_hash`); `runtime::geo` (`a_record_holds_what_the_sources_of_the_databases_say`, one database alone, a corrupt record, `a_panic_in_a_lookup_fails_that_request_alone`, `a_reload_adds_changes_and_removes_the_databases`, a full queue); `audit::record::tests::a_long_organisation_is_cut_and_stays_a_string`; `tests/crs.rs::the_records_of_a_located_client_hold_to_the_schema`, at each level and when a list matches; `tests/metrics.rs`; `apps/spoa/tests/e2e.rs`, where `--check` exits 1 with the error of a start; the `runtime_config` seeds `geo*.yaml` (D22).
 - **Amends:** D234, built in part, with the choices above. D219, whose cuts gain `as_org`. D247, whose reader is now called.
 - **Revisit when:** the next increments of the research note are built; each replaces what is said here of its absence.
+
+## D250: The `country` and `asn` conditions: what is built, and what D234 and D240 left open (amends D44, D234, D239, D240, D242, D247, D248, D249)
+
+- **Decision:** increment 7 of [`docs/research/geoip.md`](../research/geoip.md#increments) is built: `country` and `asn`, each `in` or `not_in` a list, in a route's `match` and in the `allow` and `deny` of the top level and of an application, as D234 and D240 say. The record of a list deny finished by the audit writer and the reload of a changed file are not.
+  - **Where:** `crates/runtime/src/geo/condition.rs`, one type for routes and blocks. A list is sorted, and `unknown` is an item of it.
+  - **`unknown`** is written in lower case; `Unknown` is refused as a code. An address is unknown when it has no record, when its record has no such field, and when its lookup failed. DB-IP's `ZZ` ("Undefined", D247) is unknown too, in the database and in a list; the audit record and the variables keep it as the file has it.
+  - **A code** is any two letters: one that no country has, `ON` for example, loads and holds for nobody.
+  - **An AS number** is a whole number of YAML up to 4294967295, so `0x10` is 16 and `1_000` is 1000, as in `server_port`. A quoted one is refused with `AS64496`: the error says how to write it.
+  - **YAML:** only `true` and `false`, in YAML 1.2's three cases, are booleans, in the config and in an application file. So `NO` is Norway, in a list or alone, and `log_only: yes` fails the load.
+  - **In a route** the two are read last: only a slow regex can cost more than the lookup.
+  - **In a block,** `lists`, then `country`, then `asn`: the first that holds answers, and the record and the metric name that one alone.
+  - **The lookup** is made by the first `country` or `asn` condition reached, or else after the application's blocks, and kept for the rest of the request. A list deny is still looked up, until the writer does it. A request that no application takes is looked up only if a route condition needed it, and its reply then has its location, as that of any failure after a lookup (D249).
+  - **A panic while the routes are read** fails that request alone, as one in the blocks does (D40, D248). It has no application, so it counts in `foulwaf_errors_total` and in no application's requests, as one with an unknown application does.
+  - **Audit record:** `access` has `action` and exactly one of `list`, `country` and `asn`. The last two hold the client's own value, as the condition compared it, and `null` when it is unknown. Whether the entry was `in` or `not_in` is in the config that `sha256` names.
+  - **Load errors** name the route, or the block and its application, then the condition. A block's have no line, as that of an unknown list has none. A condition that is not a mapping (`country: FR`) is the parser's error, with its line.
+  - **No warning** for an `allow` that lets unknown addresses through ([`docs/TODECIDE.md`](../TODECIDE.md)); the example config says what it does.
+- **Because:**
+  - **Read last in a route:** the lookup costs more than the other conditions, and one that does not hold spares it to a request that ends with no application. For every other request the order changes nothing: the lookup is made anyway.
+  - **`null` and not `unknown`:** `asn` is a number, and a log store that types its fields refuses a text in it. The field present and `null` tells an unknown address from an entry that did not match, which has no field.
+  - **The client's value and not the list's item:** `not_in` matches no item, and the value explains both forms.
+  - **`ZZ`:** it says that there is no country. Read as a code, five reserved networks would be known, and `not_in: [FR, unknown]` would deny them.
+  - **Booleans:** the parser reads an item written alone by its YAML 1.1 type, so `{in: NO}` was `false`, while `{in: [NO]}` was a text. One spelling must not depend on the brackets.
+- **Cost:**
+  - A config that wrote `log_only: yes` or `on` is refused at its next load, and the error names the line.
+  - An `allow` with `not_in` and no `unknown`, or with `in` and `unknown`, exempts from CRS every address the database does not know, and every client whose lookup fails.
+  - A `deny` with `not_in` and no `unknown` denies them: health checks from private addresses first (D234).
+  - `continent` is no condition.
+- **Measured** (release, fat LTO, Apple M5, macOS, Rust 1.100.1, 2026-12-28, with other builds on the machine, load average 20): finding an AS number in a list, half of those asked being in it, in random order, takes 8 ns with 10 numbers and 28 ns with 5,000 (minimum of 300 passes over 65,536 numbers; the medians are 15 and 45 to 54 ns). In `submit`, with the test databases and the client let through by an `allow`, so that no evaluation runs, `asn` with 10 numbers costs what a list does, 0.55 µs with the lookup, and 5,000 numbers 18 ns more (10th percentile of 12,000 batches of 100 requests, the configs taking turns, twice). Without `geo:`, `submit` took 70 ns before this change and 75 to 78 ns after it by the 10th percentile, 67.5 and 67.9 to 74.6 ns by the minimum: 5 to 8 ns more by the percentile.
+- **Tests (D28):** `geo::condition::tests` (each form, the case, `ZZ`, `an_unquoted_no_is_norway`, `an_as_number_is_any_whole_number_of_yaml`, each load error with its place); `route::tests::a_country_an_as_number_and_a_list_must_all_hold`; `access::tests` (`the_first_entry_that_holds_the_client_answers`, `an_application_replaces_a_default_block_whole`); `runtime::geo` (`a_request_is_looked_up_once`, `a_corrupt_record_is_unknown_to_a_condition`, `a_panic_in_a_lookup_fails_that_request_alone`, `a_route_looks_up_a_client_only_when_its_other_conditions_hold`, `a_list_s_deny_alone_keeps_the_location_from_the_reply`, `a_reload_that_takes_the_database_of_a_condition_is_refused`); `tests/crs.rs::the_records_of_a_located_client_hold_to_the_schema`; `apps/spoa/tests/e2e.rs::a_country_denies_and_an_as_number_allows_with_the_location`; the `runtime_config` seeds `geo-conditions.yaml`, `deny-country-without-its-database.yaml`, `allow-as-number-as-text.yaml` and `route-country-in-and-not-in.yaml` (D22).
+- **Amends:** D44, whose reader now takes YAML 1.2's booleans alone. D234 and D240, built in part, with the choices above. D239 and D242, which left the two conditions out. D247, for `ZZ`. D248, whose lookup came before the blocks, and whose guard did not cover the routes. D249, whose request with no application had no location.
+- **Revisit when:** a list needs a name shared by several blocks; an operator needs the entry that matched in the record; or the lookup of a list deny moves to the audit writer.

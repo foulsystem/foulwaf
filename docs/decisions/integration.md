@@ -453,7 +453,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Out of scope:** TLS for the LAPI, and whether it would share the build of D81's `lists-http` feature.
 - **Revisit when:** a deployment needs an HTTPS LAPI or a client certificate; `bench/` records coraza-spoa's binary size; a decision is found missing on a v1.7 LAPI; a ban list is found emptied by a startup answer that was cut short.
 
-## D249: Where the client is, in the ACK: which replies say it, and in what room (amends D101, D234, D248)
+## D249: Where the client is, in the ACK: which replies say it, and in what room (amends D101, D234, D248; amended by D250)
 
 - **Decision:** increment 6 of [`docs/research/geoip.md`](../research/geoip.md#increments) is built: the ACK gains D234's `geo_continent`, `geo_country`, `geo_registered_country` and `geo_as_org` (STRING) and `geo_asn` (INT64), of scope `txn`, each when the databases give it a value. D101's variables keep their names, types and conditions.
   - **Which replies:** every verdict and every failure of a request that was looked up: a pass, a deny by a rule, an answer of an `allow` list, a `log_only` match that goes on to the rules, a queue that is full, an expired job, a panic in the lists or on a worker, an evaluation that fails. D234 says "the ACK of a verdict"; its order in a request and the research note have the failures too, and they are followed.

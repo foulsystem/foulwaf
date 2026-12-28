@@ -130,10 +130,10 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 #       - {http: 'https://lists.example.com/banned.txt', interval: 15m}
 #       - {http: 'https://lists.internal/banned.json', ca_file: internal-ca.pem, format: jsonl, field: ip}
 
-# `allow` and `deny` answer a request by the list that holds its client, before it is queued and without its program
-# (D240). A client of an `allow` list passes; otherwise one of a `deny` list is denied with 403. The client is the
-# address HAProxy sends as `src-ip`: behind another proxy, that proxy until HAProxy restores the real one
-# (`http-request set-src`).
+# `allow` and `deny` answer a request by its client, before it is queued and without its program (D240). Each takes
+# `lists`, `country` and `asn` (see `geo` below), and one that holds the client is enough. A client of `allow` passes;
+# otherwise one of `deny` is denied with 403. The client is the address HAProxy sends as `src-ip`: behind another proxy,
+# that proxy until HAProxy restores the real one (`http-request set-src`).
 #
 # Whoever fills an `allow` list exempts any address from CRS: nothing inspects what these clients send. Allow only files
 # that you alone write, never a feed: whoever serves the `http` source of an `allow` list can exempt any address.
@@ -169,6 +169,21 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # geo:
 #   country: /var/lib/GeoIP/GeoLite2-Country.mmdb
 #   asn: /var/lib/GeoIP/GeoLite2-ASN.mmdb
+#
+# `country` and `asn` are conditions of `allow`, of `deny` and of a route, each on its database, with `in` or `not_in` a
+# list (D250): two-letter codes in either case, and AS numbers without `AS`. `unknown` in a list stands for an address
+# with no value: a private one, one the database lacks, and any whose lookup fails. Without it, such an address is not
+# `in` the list, and is `not_in` it.
+#
+# So `deny` with `not_in` denies unknown addresses, health checks from private ones included, unless its list names
+# `unknown`. And `allow` with `not_in` and no `unknown`, or with `in` and `unknown`, exempts from CRS every address the
+# database does not know, and every client when lookups fail: do not write it unless you mean that.
+#
+# Three examples of `deny`, of which a config, or an application, has one. Try each with `log_only: true` first. A block
+# list of countries; the only countries served, with the unknown addresses; a block list of AS numbers, only recorded:
+# deny: {country: {in: [KP, SY]}}
+# deny: {country: {not_in: [FR, BE, unknown]}}
+# deny: {asn: {in: [64496, 64511]}, log_only: true}
 
 default_application: main
 applications:
@@ -212,11 +227,11 @@ applications:
 # `set-var`) and `default_application` (D77, D239). The first route that matches wins; a request that no route matches
 # goes on to the name and the default. Every route has a `name` (unique; it is the `route` of the audit record and of
 # `foulwaf_transactions_total`, empty when none chose), an `application` (it must exist) and a `match`, whose conditions
-# must all hold. A condition given a list holds when one item does; none is a negation, and none may be empty.
+# must all hold. A condition given a list holds when one item does; only `not_in` is a negation, and none may be empty.
 #
-# All but `client`, `client_list`, `server` and `server_port` are what the client sends, so a client can choose or
-# avoid a route by its `Host`, a header, or another way to write a path (`/x/../v1/`, `/%761/`). Do not give weaker
-# rules to a route on them unless HAProxy enforces the same condition.
+# All but `client`, `client_list`, `country`, `asn`, `server` and `server_port` are what the client sends, so a client
+# can choose or avoid a route by its `Host`, a header, or another way to write a path (`/x/../v1/`, `/%761/`). Do not
+# give weaker rules to a route on them unless HAProxy enforces the same condition.
 #
 #   host         `exact`, `suffix` (on a label: `example.com` holds for `a.example.com`, not for `badexample.com`; no
 #                leading dot) or `regex`, on the `Host` header without its port or trailing dot, lowercase. A request
@@ -228,6 +243,7 @@ applications:
 #                IPv4-mapped IPv6 address is read as IPv4. Behind another proxy, `client` is that proxy until HAProxy
 #                restores the real address (`http-request set-src`).
 #   client_list  names of `lists`, holding when one of them holds the client.
+#   country, asn  `in` or `not_in` a list, as under `geo` above.
 #
 # A regex runs before the request is queued, so no timeout bounds it. It takes linear time, but `\w`, `\d` and counted
 # repetitions are slow on a long target: prefer `prefix`, or write `[0-9]`.
@@ -240,3 +256,8 @@ routes:
     match:
       host: {suffix: api.example.com}
       path: {prefix: /v1/}
+  # Clients outside two countries, the unknown ones left out.
+  # - name: abroad
+  #   application: api
+  #   match:
+  #     country: {not_in: [FR, BE, unknown]}
