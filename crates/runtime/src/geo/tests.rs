@@ -4,6 +4,25 @@ use super::*;
 use crate::config::ConfigFile;
 use crate::loader;
 
+/// In both test databases, in the Country one alone and in the ASN one alone.
+pub(crate) const LINKOPING: &str = "89.160.20.112";
+pub(crate) const LONDON: &str = "81.2.69.142";
+pub(crate) const GOOGLE: &str = "1.0.0.1";
+
+/// The Country and the ASN test databases.
+pub(crate) fn databases() -> Databases {
+    let geo = Geo {
+        country: Some(fixture("GeoLite2-Country-Test.mmdb")),
+        asn: Some(fixture("GeoLite2-ASN-Test.mmdb")),
+    };
+    geo.load(Path::new("")).unwrap()
+}
+
+/// No database.
+pub(crate) fn nowhere() -> Databases {
+    Geo::default().load(Path::new("")).unwrap()
+}
+
 /// A test database of `crates/geoip`.
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

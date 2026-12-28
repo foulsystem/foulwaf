@@ -506,7 +506,10 @@ impl Config {
         let mut applications: Vec<(Resolved, Blocks)> = Vec::with_capacity(entries.len());
         for entry in entries {
             let resolved = match entry {
-                Entry::Inline(fields) => Resolved { fields, file: None },
+                Entry::Inline(fields) => Resolved {
+                    fields: *fields,
+                    file: None,
+                },
                 Entry::File(file) => read_application(dir.join(file), read)?,
             };
             if let Some((first, _)) = applications
@@ -520,8 +523,13 @@ impl Config {
                 return Err(rejected(resolved.origin(path), error));
             }
             let fields = &resolved.fields;
-            let blocks = Blocks::resolve(fields.allow.as_ref(), fields.deny.as_ref(), &raw.lists)
-                .map_err(|error| {
+            let blocks = Blocks::resolve(
+                fields.allow.as_ref(),
+                fields.deny.as_ref(),
+                &raw.lists,
+                &raw.geo,
+            )
+            .map_err(|error| {
                 let name = fields.name.0.clone();
                 rejected(
                     resolved.origin(path),
@@ -655,8 +663,8 @@ struct RawConfig {
     deny: Option<WrittenDeny>,
     #[serde(default)]
     routes: Vec<route::Written>,
-    #[serde(default, deserialize_with = "present")]
-    geo: Option<Geo>,
+    #[serde(default)]
+    geo: Geo,
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
     max_in_flight: Option<NonZeroUsize>,
@@ -851,7 +859,7 @@ pub(crate) fn present<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Deserialize)]
 #[serde(try_from = "RawApplication")]
 enum Entry {
-    Inline(Fields),
+    Inline(Box<Fields>),
     File(PathBuf),
 }
 
@@ -889,7 +897,7 @@ impl TryFrom<RawApplication> for Entry {
     /// A `file` that stands alone, or an application.
     fn try_from(mut raw: RawApplication) -> Result<Self, Invalid> {
         let Some(file) = raw.file.take() else {
-            return Fields::inline(raw).map(Entry::Inline);
+            return Fields::inline(raw).map(|fields| Self::Inline(Box::new(fields)));
         };
         let file = file.0.ok_or(Invalid::EmptyFile)?;
         let others: Vec<&str> = set_keys(raw.other_keys()).collect();
@@ -1014,7 +1022,8 @@ impl Config {
     /// checked on their own.
     fn assemble(raw: RawConfig, resolved: Vec<(Resolved, Blocks)>) -> Result<Self, Invalid> {
         list::check(&raw.lists)?;
-        let default_access = Blocks::resolve(raw.allow.as_ref(), raw.deny.as_ref(), &raw.lists)?;
+        let default_access =
+            Blocks::resolve(raw.allow.as_ref(), raw.deny.as_ref(), &raw.lists, &raw.geo)?;
         let mut ignored = Vec::new();
         if raw.log_file.is_some() {
             ignored.push("log_file".to_owned());
@@ -1050,7 +1059,7 @@ impl Config {
         {
             return Err(Invalid::UnknownDefault(default.clone()));
         }
-        let routes = route::resolve(raw.routes, &applications, &raw.lists)?;
+        let routes = route::resolve(raw.routes, &applications, &raw.lists, &raw.geo)?;
         let audit_log = raw.audit_log.map(audit_target).transpose()?;
         let max_in_flight = raw.max_in_flight.unwrap_or(DEFAULT_MAX_IN_FLIGHT);
         if max_in_flight.get() > MAX_IN_FLIGHT_LIMIT {
@@ -1089,7 +1098,7 @@ impl Config {
             applications,
             lists: raw.lists,
             routes,
-            geo: raw.geo.unwrap_or_default(),
+            geo: raw.geo,
             workers: raw.workers.unwrap_or_else(default_workers),
             queue_size: raw.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
             max_in_flight,

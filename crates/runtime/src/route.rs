@@ -16,11 +16,12 @@ use serde::{Deserialize, Deserializer};
 
 use crate::address::Cidr;
 use crate::config::{Application, present};
+use crate::geo::{self, Client, Geo, GeoMatch, RawCondition, RawNumber};
 use crate::list::{self, AddressSet, List, UnknownList};
 use crate::request::Request;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A route as written: the `application` it names is not yet looked up.
 #[derive(Debug, Deserialize)]
@@ -66,6 +67,8 @@ enum Fault {
     UnknownApplication(String),
     #[error(transparent)]
     UnknownList(#[from] UnknownList),
+    #[error(transparent)]
+    Geo(#[from] geo::Fault),
     #[error(
         "an empty `match` holds for every request, so no route can follow it: only the last may have one"
     )]
@@ -114,6 +117,8 @@ struct Conditions {
     server_port: Vec<NonZeroU16>,
     /// The places of the lists in `Config::lists`, which a load keeps in the order of the config.
     client_list: Vec<usize>,
+    /// `country` and `asn`.
+    geo: GeoMatch,
 }
 
 impl Conditions {
@@ -121,7 +126,9 @@ impl Conditions {
         *self == Self::default()
     }
 
-    fn holds(&self, request: &Request, lists: &[AddressSet]) -> bool {
+    /// The cheap conditions come first. `country` and `asn` come last: the lookup costs more than any other condition but
+    /// a slow regex, and a condition that does not hold spares it to a request that nothing else has looked up.
+    fn holds(&self, request: &Request, lists: &[AddressSet], client: &Client<'_>) -> bool {
         any_of(&self.method, |method| **method == *request.method)
             && any_of(&self.proto, |proto| **proto == *request.proto)
             && any_of(&self.server_port, |port| {
@@ -137,6 +144,7 @@ impl Conditions {
             && self.target_holds(&request.uri)
             && any_of(&self.header, |header| header.holds(&request.headers))
             && self.host_holds(&request.headers)
+            && self.geo.all_hold(client)
     }
 
     /// The path and the query, as sent: the target cut at its first `?`.
@@ -164,18 +172,25 @@ fn any_of<T>(items: &[T], holds: impl FnMut(&T) -> bool) -> bool {
 }
 
 impl Route {
-    /// Whether every condition of the `match` holds for `request`; `lists` are those of the route's config.
-    pub(crate) fn matches(&self, request: &Request, lists: &[AddressSet]) -> bool {
-        self.conditions.holds(request, lists)
+    /// Whether every condition of the `match` holds for `request`, which `client` sent; `lists` are those of the route's
+    /// config.
+    pub(crate) fn matches(
+        &self,
+        request: &Request,
+        lists: &[AddressSet],
+        client: &Client<'_>,
+    ) -> bool {
+        self.conditions.holds(request, lists, client)
     }
 }
 
-/// The routes of a config, in order, with what several of them must satisfy together: names, applications, lists and
-/// order. Run once, at load.
+/// The routes of a config, in order, with what they must satisfy together and with the rest of it: names, applications,
+/// lists, databases and order. Run once, at load.
 pub(crate) fn resolve(
     written: Vec<Written>,
     applications: &[Application],
     lists: &[List],
+    geo: &Geo,
 ) -> Result<Vec<Route>, Error> {
     let count = written.len();
     let mut names = HashSet::new();
@@ -199,6 +214,10 @@ pub(crate) fn resolve(
                 .map_err(|unknown| fail(unknown.into()))?,
             ..route.conditions
         };
+        conditions
+            .geo
+            .check(geo)
+            .map_err(|fault| fail(fault.into()))?;
         if conditions.is_empty() && position + 1 < count {
             return Err(fail(Fault::NotLast));
         }
@@ -374,6 +393,10 @@ struct RawMatch {
     server_port: Option<Many<u64>>,
     #[serde(default, deserialize_with = "present")]
     client_list: Option<Many<String>>,
+    #[serde(default, deserialize_with = "geo::written")]
+    country: Option<RawCondition<String>>,
+    #[serde(default, deserialize_with = "geo::written")]
+    asn: Option<RawCondition<RawNumber>>,
 }
 
 #[derive(Deserialize)]
@@ -408,6 +431,7 @@ struct RawHeader {
 }
 
 /// One item or a list of them: a list is read as given, one item as a list of one, `null` as an empty list.
+#[derive(Debug)]
 pub(crate) struct Many<T>(pub(crate) Vec<T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Many<T> {
@@ -438,6 +462,14 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ManyVisitor<T> {
     }
 
     fn visit_u64<E: de::Error>(self, number: u64) -> Result<Many<T>, E> {
+        T::deserialize(number.into_deserializer()).map(|item| Many(vec![item]))
+    }
+
+    fn visit_i64<E: de::Error>(self, number: i64) -> Result<Many<T>, E> {
+        T::deserialize(number.into_deserializer()).map(|item| Many(vec![item]))
+    }
+
+    fn visit_f64<E: de::Error>(self, number: f64) -> Result<Many<T>, E> {
         T::deserialize(number.into_deserializer()).map(|item| Many(vec![item]))
     }
 
@@ -514,6 +546,7 @@ impl TryFrom<&RawMatch> for Conditions {
             })?,
             // Looked up by `resolve`, which has the lists.
             client_list: Vec::new(),
+            geo: GeoMatch::parse(raw.country.as_ref(), raw.asn.as_ref())?,
         })
     }
 }

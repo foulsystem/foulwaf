@@ -3,7 +3,7 @@ default_application: main
 lists:
   - name: office
     sources: [{file: office.txt}]
-deny: {country: [XX]}
+deny: {continent: {in: [EU]}}
 applications:
   - name: main
     directives: "SecRuleEngine On"

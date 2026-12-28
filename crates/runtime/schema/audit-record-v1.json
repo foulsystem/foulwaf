@@ -23,13 +23,22 @@
       "type": "string"
     },
     "access": {
-      "description": "What the application's allow or deny says of the client (D240): allow and deny answered the request without an evaluation, would_deny (log_only) let it go on. Absent when neither holds the client.",
+      "description": "What the application's allow or deny says of the client (D240): allow and deny answered the request without an evaluation, would_deny (log_only) let it go on. What held the client is one of list, country and asn. Absent when neither holds the client.",
       "type": "object",
       "properties": {
         "action": { "enum": ["allow", "deny", "would_deny"] },
-        "list": { "description": "The first list of the block, in the order written, that holds the client.", "type": "string" }
+        "list": { "description": "The first list of the block, in the order written, that holds the client.", "type": "string" },
+        "country": {
+          "description": "The client's country, in upper case, which the block names under in, or does not name under not_in (D250). null when it has none: no record, a lookup that failed, or ZZ.",
+          "oneOf": [{ "$ref": "#/$defs/code" }, { "const": null }]
+        },
+        "asn": {
+          "description": "The number of the client's autonomous system, as country. null when it has none.",
+          "oneOf": [{ "$ref": "#/$defs/u32" }, { "const": null }]
+        }
       },
       "required": ["action"],
+      "oneOf": [{ "required": ["list"] }, { "required": ["country"] }, { "required": ["asn"] }],
       "additionalProperties": false
     },
     "reasons": {

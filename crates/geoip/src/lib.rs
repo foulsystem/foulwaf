@@ -70,7 +70,7 @@ pub struct AutonomousSystem<'database> {
 }
 
 /// The code of a continent or a country: two ASCII letters, in the case the file has them.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Code([u8; 2]);
 
 impl Code {
@@ -86,6 +86,12 @@ impl Code {
             }
             _ => Err(FormatError::Code),
         }
+    }
+
+    /// The code in upper case.
+    #[must_use]
+    pub fn to_ascii_uppercase(self) -> Self {
+        Self(self.0.map(|letter| letter.to_ascii_uppercase()))
     }
 
     /// The two letters.

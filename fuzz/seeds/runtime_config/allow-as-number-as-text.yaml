@@ -1,0 +1,6 @@
+bind: 127.0.0.1:9000
+geo: {asn: GeoLite2-ASN.mmdb}
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+    allow: {asn: {in: [64496, AS64511]}}

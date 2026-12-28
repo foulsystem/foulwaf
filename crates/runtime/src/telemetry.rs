@@ -15,7 +15,8 @@ use metrics::{
     describe_histogram, gauge, histogram,
 };
 
-use crate::access::Match;
+use crate::access::{By, Match};
+use crate::geo::Value;
 #[cfg(feature = "lists-http")]
 use crate::list::Download;
 use crate::list::{AddressSet, Filled};
@@ -568,14 +569,20 @@ impl AuditDrop {
     }
 }
 
-/// A request whose client a list of the application's `allow` or `deny` holds (D240).
+/// A request whose client an entry of the application's `allow` or `deny` holds (D240). The client's country and AS
+/// number are no labels: a client would choose the series.
 pub(crate) fn access(application: &Arc<str>, found: &Match) {
+    let (by, list) = match &found.by {
+        By::List(list) => ("list", SharedString::from(Arc::clone(list))),
+        By::Geo(Value::Country(_)) => ("country", SharedString::const_str("")),
+        By::Geo(Value::Asn(_)) => ("asn", SharedString::const_str("")),
+    };
     counter!(
         "foulwaf_access_total",
         "application" => Arc::clone(application),
         "action" => found.action.label(),
-        "by" => "list",
-        "list" => Arc::clone(&found.list),
+        "by" => by,
+        "list" => list,
     )
     .increment(1);
 }
@@ -685,7 +692,7 @@ pub(crate) fn describe() {
     );
     describe_counter!(
         "foulwaf_access_total",
-        "Requests whose client a list of their application holds, by action: allow, deny or would_deny (log_only)."
+        "Requests whose client their application allows or denies, by action (allow, deny or would_deny, log_only) and by what holds the client: a list, its country or its asn."
     );
     describe_counter!(
         "foulwaf_rule_matches_total",

@@ -4,13 +4,15 @@ use std::path::Path;
 
 use super::*;
 use crate::config::{Config, ConfigError};
+use crate::geo::Value;
+use crate::geo::tests::{LINKOPING, LONDON, databases};
 
-/// A config with the lists `office` (192.0.2.0/24), `guests` (192.0.2.7 and 198.51.100.0/24) and `none` (empty), and
-/// `rest`.
+/// A config with the lists `office` (192.0.2.0/24), `guests` (192.0.2.7 and 198.51.100.0/24), `none` (empty) and
+/// `sweden` (`LINKOPING`), both databases, and `rest`.
 fn parse(rest: &str) -> Result<Config, ConfigError> {
     Config::from_yaml_with(
         &format!(
-            "bind: 127.0.0.1:1\nlists:\n  - {{name: office, sources: [{{file: office}}]}}\n  - {{name: guests, sources: [{{file: guests}}]}}\n  - {{name: none, sources: [{{file: none}}]}}\n{rest}"
+            "bind: 127.0.0.1:1\ngeo: {{country: c, asn: a}}\nlists:\n  - {{name: office, sources: [{{file: office}}]}}\n  - {{name: guests, sources: [{{file: guests}}]}}\n  - {{name: none, sources: [{{file: none}}]}}\n  - {{name: sweden, sources: [{{file: sweden}}]}}\n{rest}"
         ),
         Path::new("/dir/test.yaml"),
         &|_| Ok(b"name: filed\ndeny: {lists: nope}\n".to_vec()),
@@ -21,7 +23,8 @@ fn refused(rest: &str) -> String {
     parse(rest).expect_err("the config is refused").to_string()
 }
 
-/// What the application `application` of the config `rest` does to a request of `client`: the action and the list.
+/// What the application `application` of the config `rest` does to a request of `client`: the action, and the list or
+/// the key.
 fn said(rest: &str, application: usize, client: &str) -> Option<(Action, &'static str)> {
     let config = parse(rest).expect("the config is valid");
     let lists: Vec<AddressSet> = config
@@ -32,20 +35,28 @@ fn said(rest: &str, application: usize, client: &str) -> Option<(Action, &'stati
                 Ok(match path.to_str() {
                     Some("office") => b"192.0.2.0/24".to_vec(),
                     Some("guests") => b"192.0.2.7\n198.51.100.0/24".to_vec(),
+                    Some("sweden") => LINKOPING.into(),
                     _ => Vec::new(),
                 })
             })
             .expect("the file is read")
         })
         .collect();
+    let databases = databases();
+    let client = Client::new(client.parse().expect("a test address"), &databases);
     config.applications[application]
         .access
-        .check(&lists, client.parse().expect("a test address"))
+        .check(&lists, &client)
         .map(|found| {
-            let list = ["office", "guests", "none"]
-                .into_iter()
-                .find(|name| **name == *found.list);
-            (found.action, list.expect("a list of the config"))
+            let by = match found.by {
+                By::List(list) => ["office", "guests", "none", "sweden"]
+                    .into_iter()
+                    .find(|name| **name == *list)
+                    .expect("a list of the config"),
+                By::Geo(Value::Country(_)) => "country",
+                By::Geo(Value::Asn(_)) => "asn",
+            };
+            (found.action, by)
         })
 }
 
@@ -125,6 +136,43 @@ fn allow_wins_over_deny_and_over_log_only() {
     }
 }
 
+/// D240: one entry of a block is enough, and the lists come before `country`, which comes before `asn`.
+#[test]
+fn the_first_entry_that_holds_the_client_answers() {
+    let (deny, would) = (Action::Deny, Action::WouldDeny);
+    let all = "{lists: sweden, country: {in: SE}, asn: {in: 29518}}";
+    for (blocks, expected) in [
+        (format!("deny: {all}"), Some((deny, "sweden"))),
+        (
+            "deny: {asn: {in: 29518}, country: {in: SE}, lists: none}".to_owned(),
+            Some((deny, "country")),
+        ),
+        (
+            "deny: {lists: none, country: {in: FR}, asn: {in: 29518}}".to_owned(),
+            Some((deny, "asn")),
+        ),
+        (
+            "deny: {country: {in: FR}, asn: {in: 29518}, log_only: true}".to_owned(),
+            Some((would, "asn")),
+        ),
+        (
+            "deny: {lists: none, country: {in: FR}, asn: {in: 1}}".to_owned(),
+            None,
+        ),
+        // `allow` wins, whatever entry of each holds.
+        (
+            format!("allow: {{asn: {{in: 29518}}}}\ndeny: {all}"),
+            Some((Action::Allow, "asn")),
+        ),
+        (
+            format!("allow: {{country: {{in: FR}}}}\ndeny: {all}"),
+            Some((deny, "sweden")),
+        ),
+    ] {
+        assert_eq!(said(&alone(&blocks), 0, LINKOPING), expected, "{blocks}");
+    }
+}
+
 /// D240: an application's block replaces the default whole, `log_only` included, and leaves the other block alone.
 #[test]
 fn an_application_replaces_a_default_block_whole() {
@@ -161,6 +209,23 @@ applications:
         );
         assert_eq!(said(config, application, guest), of_guest, "{application}");
     }
+
+    let config = "deny: {country: {in: SE}, log_only: true}
+applications:
+  - name: default
+  - {name: own, deny: {asn: {in: 1}}}
+  - {name: listed, deny: {lists: none}}
+  - {name: none, deny: {}}
+";
+    for (application, expected) in [
+        (0, Some((Action::WouldDeny, "country"))),
+        (1, None),
+        (2, None),
+        (3, None),
+    ] {
+        assert_eq!(said(config, application, LINKOPING), expected);
+        assert_eq!(said(config, application, LONDON), None);
+    }
 }
 
 #[test]
@@ -173,7 +238,7 @@ fn only_a_would_deny_leaves_the_answer_to_the_program() {
     let answer = |action| {
         Match {
             action,
-            list: Arc::from("l"),
+            by: By::List(Arc::from("l")),
         }
         .answer()
     };
@@ -200,7 +265,7 @@ fn a_bad_block_is_refused_at_the_top_level_and_in_an_application() {
         ("deny: {lists: }", "`lists` is an empty list"),
         (
             "deny: {log_only: true}",
-            "`deny` has `log_only` and no `lists`",
+            "`deny` has `log_only` and no `lists`, `country` or `asn`",
         ),
         (
             "deny: {log_only: false}",
@@ -210,8 +275,6 @@ fn a_bad_block_is_refused_at_the_top_level_and_in_an_application() {
             "allow: {lists: [office], log_only: true}",
             "unknown field `log_only`",
         ),
-        ("deny: {country: {in: [FR]}}", "unknown field `country`"),
-        ("allow: {asn: {in: [1]}}", "unknown field `asn`"),
         ("deny: {lists: [office], log_only: maybe}", "maybe"),
         ("deny: {lists: [office], log_only: yes}", "yes"),
         ("allow:", ""),
@@ -219,7 +282,7 @@ fn a_bad_block_is_refused_at_the_top_level_and_in_an_application() {
     ] {
         let error = refused(&format!("{block}\n"));
         assert!(
-            error.contains(said) && error.contains("line 6"),
+            error.contains(said) && error.contains("line 8"),
             "{block}: {error}"
         );
         let error = refused(&alone(block));

@@ -1033,11 +1033,11 @@ fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
         ),
         (
             &include_bytes!("../seeds/runtime_config/deny-log-only-alone.yaml")[..],
-            "`log_only` and no `lists`",
+            "`log_only` and no `lists`, `country` or `asn`",
         ),
         (
             &include_bytes!("../seeds/runtime_config/deny-out-of-scope-key.yaml")[..],
-            "unknown field `country`",
+            "unknown field `continent`",
         ),
     ] {
         let error = load(seed).expect_err("the seed has a fault");
@@ -1045,7 +1045,8 @@ fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
     }
 }
 
-/// The seed with both keys of `geo` loads, and reads no database; the ones with a fault in it (D248) are refused.
+/// The seeds with both keys of `geo` and with its conditions load, and read no database; the ones with a fault in them
+/// (D248, D250) are refused.
 #[cfg(test)]
 #[test]
 fn the_runtime_config_seeds_with_geo_load_or_are_refused() {
@@ -1054,7 +1055,23 @@ fn the_runtime_config_seeds_with_geo_load_or_are_refused() {
     let geo = load(include_bytes!("../seeds/runtime_config/geo.yaml"))
         .expect("the seed is a valid config");
     assert_ne!(geo.config().geo, foulwaf_runtime::Geo::default());
+    load(include_bytes!(
+        "../seeds/runtime_config/geo-conditions.yaml"
+    ))
+    .expect("the seed is a valid config");
     for (seed, said) in [
+        (
+            &include_bytes!("../seeds/runtime_config/deny-country-without-its-database.yaml")[..],
+            "`deny`: `country` needs a database",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/allow-as-number-as-text.yaml")[..],
+            "\"AS64511\" is no AS number",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/route-country-in-and-not-in.yaml")[..],
+            "`country` takes one of `in` and `not_in`",
+        ),
         (
             &include_bytes!("../seeds/runtime_config/geo-empty-path.yaml")[..],
             "empty path",

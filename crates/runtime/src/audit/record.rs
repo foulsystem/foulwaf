@@ -12,9 +12,9 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::redact::{Redaction, Seen};
-use crate::access::{Action, Match};
+use crate::access::{Action, By, Match};
 use crate::config::AuditLevel;
-use crate::geo::Location;
+use crate::geo::{Location, Value};
 use crate::request::{Evaluation, Failure, Request, Summary};
 
 /// `v`: it changes when a field changes meaning or goes; a new optional field keeps it (D151).
@@ -40,7 +40,7 @@ pub(crate) struct Origin<'config> {
     pub(crate) application: &'config str,
     /// The route that chose the application, if one did (D239).
     pub(crate) route: Option<&'config str>,
-    /// What the application's `allow` and `deny` say of the request, when a list holds its client (D240).
+    /// What the application's `allow` and `deny` say of the request, when an entry holds its client (D240).
     pub(crate) access: Option<&'config Match>,
     /// Where the databases of `geo` say the client is (D234).
     pub(crate) location: &'config Location,
@@ -107,7 +107,7 @@ pub(crate) fn record(
         route: origin.route,
         access: origin.access.map(|access| AccessPart {
             action: access.action.label(),
-            list: &access.list,
+            by: ByPart::from(&access.by),
         }),
         reasons: [(relevant, "relevant"), (slow, "slow"), (denied, "access")]
             .into_iter()
@@ -190,7 +190,7 @@ struct Record<'transaction> {
     /// The route that chose the application; absent when none did (D239).
     #[serde(skip_serializing_if = "Option::is_none")]
     route: Option<&'transaction str>,
-    /// Absent when no list of the application's `allow` and `deny` holds the client (D240).
+    /// Absent when no entry of the application's `allow` and `deny` holds the client (D240).
     #[serde(skip_serializing_if = "Option::is_none")]
     access: Option<AccessPart<'transaction>>,
     /// Why the line is written besides its level: `relevant` (D71), `slow` (D152), `access` (a `deny` or a
@@ -207,7 +207,28 @@ struct Record<'transaction> {
 #[derive(Serialize)]
 struct AccessPart<'transaction> {
     action: &'static str,
-    list: &'transaction str,
+    #[serde(flatten)]
+    by: ByPart<'transaction>,
+}
+
+/// The one field that says what held the client. `null` is a client without a country, or an AS number: a word would give
+/// `asn` two types (D250).
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ByPart<'transaction> {
+    List(&'transaction str),
+    Country(Option<&'transaction str>),
+    Asn(Option<u32>),
+}
+
+impl<'transaction> From<&'transaction By> for ByPart<'transaction> {
+    fn from(by: &'transaction By) -> Self {
+        match by {
+            By::List(list) => Self::List(list),
+            By::Geo(Value::Country(country)) => Self::Country(country.as_ref().map(Code::as_str)),
+            By::Geo(Value::Asn(number)) => Self::Asn(*number),
+        }
+    }
 }
 
 /// The engine time of each phase in whole microseconds; `eval_us` is that of their sum (D152).
