@@ -1,0 +1,13 @@
+# The agent of the location's check (D249): `just e2e` reads the client's country through `geo.cfg`.
+
+bind: 0.0.0.0:9000
+geo:
+  country: /geo/GeoLite2-Country-Test.mmdb
+
+default_application: main
+applications:
+  - name: main
+    # An application with no rule on the request fails the load (D82).
+    directives: |
+      SecRuleEngine On
+      SecRule REQUEST_METHOD "@streq NONE" "id:1,phase:1,pass,nolog"
