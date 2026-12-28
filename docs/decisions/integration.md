@@ -111,7 +111,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Revisit when:** the audit log must be lossless: apply back-pressure instead.
 
 
-## D41: CrowdSec ban list, minimal (amends D29, D30, D32; amended by D81, D230, D232, D235, D240, D253)
+## D41: CrowdSec ban list, minimal (amends D29, D30, D32; amended by D81, D230, D232, D235, D240, D253, D254)
 
 - **Decision:** a crate `foulwaf-crowdsec` (`crates/crowdsec`), wired in by `foulwaf-runtime` behind a `crowdsec` cargo feature and configured under a `crowdsec:` key (D30):
   - pulls decisions from the CrowdSec LAPI with `GET /v1/decisions/stream` only: `startup=true` once, then deltas every 10 s by default; API key or client certificate; blocking `ureq` on its own thread, since the runtime has no async executor (D29);
@@ -474,3 +474,19 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Tests (D28):** `ack::tests::ack_gives_a_location_the_room_that_is_left_and_no_more` (each frame size from 256 bytes to one that holds everything, against the ACK without a location; an organisation that is empty, not ASCII and of 1,024 bytes); `connection::tests::every_reply_says_where_its_client_is`; `apps/spoa/tests/e2e.rs::an_ack_says_where_the_databases_place_the_client`, over the test databases; `runtime::geo::a_list_s_deny_alone_keeps_the_location_from_the_reply` and `a_request_without_an_application_is_not_looked_up_and_one_the_queue_refuses_is`; the fuzz target `spoa_notify`, whose ACKs have a location (D22); `just e2e`, where HAProxy 3.2 gives the application the country of an address that a test-only frontend takes from a header (`e2e/geo.cfg`), and not the headers the client sent, spelled with `-` and with `_`.
 - **Amends:** D101, whose verdict and failure gain the variables. D234, built in part, with the choices above. D248, which had no variables.
 - **Revisit when:** the audit writer finishes the record of a list deny (D234): `submit` then has no location to leave out. Or a database is found with a control character in an organisation.
+
+## D254: The client of the LAPI's stream (amends D41, D235, D253)
+
+- **Decision:** `foulwaf-crowdsec` has `Client`, which pulls `GET /v1/decisions/stream` once. The thread that pulls, the config keys, the cargo feature, the metrics, the logs and the `crowdsec` source of a list are not built.
+  - **The request:** `dedup=false`, the key in `X-Api-Key`, and the `User-Agent` `foulwaf/<version>`, the form the LAPI reads a bouncer's type and version from. The URL is `http://host[:port][/path]`; one with another scheme or none, userinfo, a query, a fragment, a character that is not ASCII or a path that ends in `/v1`, which each request adds, is refused when the client is made. No redirect is followed, no proxy of the environment is used, and each pull has a connection of its own.
+  - **Limits of a pull:** 10 seconds to resolve the name and 10 to connect, a minute for the headers and between two reads, 5 minutes in all, and 512 MiB of body, counted as it is read. The body goes through `Answer::read` as it comes.
+  - **A failure** is a status other than 200, a transport error, a body that is no whole answer, or one over a cap. Its `label` is one of `status`, `transport`, `parse` and `too_large`, the `result` of D235's `list_fetch_total`. No text of it, nor the `Debug` of the client, holds the key, the URL or a byte of the body.
+- **Because:**
+  - **The limits:** v1.7.0 builds the whole answer before its first byte, 0.40 s for 50,000 decisions, so about 16 s for 2,000,000 at the same rate: 10 seconds without a byte would not do. A body of 2,000,000 decisions is about 380 MB at 190 bytes each (D253): 512 MiB leaves 268 bytes for each, and 5 minutes ask for 1.3 MB/s.
+  - **A connection a pull:** one kept from the pull before fails the next when the LAPI has restarted, and a failure costs 5 minutes.
+- **Cost:**
+  - A LAPI that sends less than the limits allow for never fills the list: each pull is a failure.
+  - `ureq` writes the head of a request, key included, to the `log` crate at `trace`. Nothing in the agent reads that crate; a bridge from it to `tracing` would log the key.
+- **Tests (D28):** in `foulwaf-crowdsec`, `client::tests`, against a server on localhost: `a_pull_sends_this_request`, `a_whole_answer_is_read_in_either_framing`, `any_status_but_200_is_a_failure`, `each_wait_has_an_end`, `a_body_that_is_cut_is_a_failure`, `a_body_has_at_most_so_many_bytes`, `a_proxy_of_the_environment_is_not_used`, `a_connection_ends_with_its_pull`, `a_client_is_made_of_a_plain_url_and_a_key_and_shows_neither_secret`.
+- **Amends:** D41, whose client is built. D235, whose `result` is the label of a failure. D253, which had no client.
+- **Revisit when:** an answer of a real LAPI meets a limit.
