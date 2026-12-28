@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::BytesMut;
-use foulwaf_runtime::{Failure, Reply, Request, Runtime};
+use foulwaf_runtime::{Failure, Request, Runtime, Submitted};
 use spop::frame::Message;
 use spop::frames::{Ack, AgentDisconnect, AgentHello, FrameCapabilities};
 use spop::{FramePayload, FrameType, SpopFrame, StatusCode, TypedData};
@@ -79,12 +79,12 @@ pub struct Limits {
 /// [`Runtime`] is the one implementation; the tests stand in for it with replies they complete themselves (D28).
 pub trait Submit: Sync {
     /// Queues `request`, as [`Runtime::submit`] does: without blocking, and with the failure in the reply.
-    fn submit(&self, request: Request) -> Reply;
+    fn submit(&self, request: Request) -> Submitted;
 }
 
 impl Submit for Runtime {
-    fn submit(&self, request: Request) -> Reply {
-        Self::submit(self, request).reply
+    fn submit(&self, request: Request) -> Submitted {
+        Self::submit(self, request)
     }
 }
 
@@ -306,7 +306,7 @@ enum Handled {
     Done(Ack),
     Waiting {
         id: String,
-        reply: Reply,
+        submitted: Submitted,
         span: tracing::Span,
     },
 }
@@ -324,7 +324,7 @@ fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target
         // `notify::id` is the request's id; the fuzz target `spoa_notify` checks it.
         Ok(Some(request)) => Handled::Waiting {
             id,
-            reply: runtime.submit(request),
+            submitted: runtime.submit(request),
             span: span.clone(),
         },
         Ok(None) => Handled::Done(ack::ack(target, Answer::Ignored)),
@@ -340,13 +340,15 @@ fn handle<S: Submit>(runtime: &S, messages: &[Message], ids: Ids, target: Target
 /// Awaits the runtime's reply to one request and builds its ACK.
 ///
 /// A reply that never comes, because the runtime dropped the job, is [`Failure::Stopped`].
-async fn finish(id: String, reply: Reply, target: Target) -> Ack {
+async fn finish(id: String, submitted: Submitted, target: Target) -> Ack {
+    let Submitted { reply, location } = submitted;
     match reply.await.unwrap_or(Err(Failure::Stopped)) {
         Ok(summary) => ack::ack(
             target,
             Answer::Verdict {
                 id: &id,
                 summary: &summary,
+                location: &location,
             },
         ),
         Err(failure) => {
@@ -356,6 +358,7 @@ async fn finish(id: String, reply: Reply, target: Target) -> Ack {
                 Answer::Failed {
                     id: &id,
                     failure: &failure,
+                    location: &location,
                 },
             )
         }
@@ -574,12 +577,16 @@ where
         };
         match handle(self.runtime, messages, ids, target) {
             Handled::Done(ack) => self.writer.send(Box::new(ack)).await?,
-            Handled::Waiting { id, reply, span } => {
+            Handled::Waiting {
+                id,
+                submitted,
+                span,
+            } => {
                 let held = self.load.request();
                 self.tasks.spawn(
                     async move {
                         let _held = held;
-                        finish(id, reply, target).await
+                        finish(id, submitted, target).await
                     }
                     .instrument(span),
                 );
