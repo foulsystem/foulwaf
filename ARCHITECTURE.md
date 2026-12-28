@@ -6,7 +6,7 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
-**Built today:** the engine, parser included (`crates/engine`: parser, compiler, state, transformations, operators, evaluator and the urlencoded, JSON, XML and multipart body processors); the runtime (`crates/runtime`: configuration, routes, lists from files and URLs, GeoIP databases, the `allow` and `deny` of an application that read both, reload, evaluation pool, audit log, metrics); the SPOE agent (`apps/spoa`); the reader of GeoIP databases (`crates/geoip`, D247); the oracles and the conformance runner (M0 closed at D60, M1 at D67; M2 under way, [`docs/roadmap.md`](docs/roadmap.md)).
+**Built today:** the engine, parser included (`crates/engine`: parser, compiler, state, transformations, operators, evaluator and the urlencoded, JSON, XML and multipart body processors); the runtime (`crates/runtime`: configuration, routes, lists from files and URLs, GeoIP databases, the `allow` and `deny` of an application that read both, reload, evaluation pool, audit log, metrics); the SPOE agent (`apps/spoa`); the reader of GeoIP databases (`crates/geoip`, D247); the ranges of addresses that the lists and the routes hold (`crates/address`) and, used by nothing yet, the parser and the store of CrowdSec's bans (`crates/crowdsec`, D253); the oracles and the conformance runner (M0 closed at D60, M1 at D67; M2 under way, [`docs/roadmap.md`](docs/roadmap.md)).
 
 **Planned, not built:** everything in [Planned](#planned), below; the words of the vocabulary that name only these are marked *Planned*. The rest of this document describes what is built. The decisions behind both are in [`docs/decisions/`](docs/decisions/README.md).
 
@@ -122,7 +122,7 @@ None of this is built; the decision holds the detail.
 
 - **The ruleset and the split of the engine (D87, D88).** A `Ruleset`, our resolved rule format, written as JSON lines, becomes the compiler's only input; the engine splits into `foulwaf-format` (our formats), `foulwaf-seclang` (the *frontend*: parser, and translation of the AST to a ruleset and back) and `foulwaf-engine` (compiler and evaluator). Today the compiler reads the parser's AST, in `foulwaf-engine`.
 - **Shadow evaluation (D78).** A route's shadow applications evaluate its requests off the reply path.
-- **CrowdSec (D41).** `foulwaf-crowdsec` pulls the ban list into a list source; `crates/crowdsec` holds only its doc comment.
+- **CrowdSec (D41).** `foulwaf-crowdsec` pulls the ban list into a list source; its client, its thread and the source are not built.
 - **Captures, cases and replay (D80, D88, D89).** The audit record gains a capture form, and the conformance and replay tools read cases.
 - **The `foulwaf` tool (D90).** `apps/cli`: `rules`, `cases`, `replay`, `check`; it replaces D80's `foulwaf-replay`.
 

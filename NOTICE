@@ -50,7 +50,8 @@ This product includes software ported from the Go standard library (https://go.d
 `crates/engine/src/transform/`; `net/url` (`ParseRequestURI`) in `crates/engine/src/state/target.rs`; the decoder of `encoding/xml` (`xml.go`: the token reader and its tables) in
 `crates/engine/src/state/xml.rs`; `mime/multipart`, `net/textproto`, `bufio`, `mime` (`ParseMediaType`) and
 `mime/quotedprintable` in `crates/engine/src/state/multipart/`, with `strings.TrimSpace` and `strconv.Quote` in
-`crates/engine/src/state/gostr.rs`, the first copied into `apps/spoa/src/headers.rs`. Copyright 2009 The Go Authors, licensed under the BSD 3-Clause License.
+`crates/engine/src/state/gostr.rs`, the first copied into `apps/spoa/src/headers.rs`; and from 1.27.1, `time.ParseDuration` and its test tables, in
+`crates/crowdsec/src/duration.rs` and `duration/tests.rs`. Copyright 2009 The Go Authors, licensed under the BSD 3-Clause License.
 
 This product includes software ported from golang.org/x/net (https://pkg.go.dev/golang.org/x/net) v0.64.0: the
 character reference tables and `unescapeEntity` of `html/entity.go` and `html/escape.go`, in

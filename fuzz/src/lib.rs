@@ -20,12 +20,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use spop::{FramePayload, SpopFrame};
 use tokio_util::codec::{Decoder, Encoder};
 
+use foulwaf_address::MinPrefix;
+use foulwaf_crowdsec::Store;
 use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId};
@@ -75,6 +77,8 @@ targets!(
     list_file,
     geoip_file,
     geoip_compare,
+    crowdsec_stream,
+    go_duration,
     audit_record,
     spoa_headers,
     spoa_notify,
@@ -176,6 +180,57 @@ pub fn list_file(data: &[u8]) {
         if let Some(address) = address {
             assert!(text.contains(address), "{address} is not in its list");
         }
+    }
+}
+
+/// Arbitrary bytes as what the LAPI answers to a pull of its decision stream (D253): it is read or it is an error, and
+/// never a panic (D10). Applied to an empty store and put in place of what another holds, it leaves the same bans, and
+/// none once the longest duration of Go is over.
+///
+/// The seeds (`seeds/crowdsec_stream/`) are recorded answers of `crates/crowdsec/tests/fixtures/`, one of each form, and
+/// the hostile decisions of the crate's tests.
+///
+/// # Panics
+///
+/// When the two stores differ, or a ban outlives its time: that is the finding.
+pub fn crowdsec_stream(data: &[u8]) {
+    let read = || foulwaf_crowdsec::Answer::read(data, MinPrefix::default());
+    let (Ok(delta), Ok(startup)) = (read(), read()) else {
+        return;
+    };
+    let now = Instant::now();
+    let mut store = Store::default();
+    assert!(store.apply(delta, now).is_ok(), "an answer fits in a store");
+    let bans = store.addresses();
+    let held: usize = store.origins().map(|(_, count)| count).sum();
+    assert!(held == 0 || store.next_expiry().is_some());
+
+    store.replace(startup, now);
+    assert_eq!(store.addresses(), bans);
+
+    let end = now + Duration::from_nanos(i64::MAX.unsigned_abs());
+    assert_eq!(store.expire(end).expired, held);
+    assert_eq!(store.addresses(), Store::default().addresses());
+}
+
+/// Arbitrary bytes as a duration of Go (D253): the same with a sign before it, but for the smallest, which has no
+/// opposite, and never a panic (D10). The seeds (`seeds/go_duration/`) are texts of the crate's tests.
+///
+/// # Panics
+///
+/// When a sign changes more than the sign: that is the finding.
+pub fn go_duration(data: &[u8]) {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let read = foulwaf_crowdsec::go_duration(text);
+    if !text.starts_with(['+', '-']) {
+        assert_eq!(foulwaf_crowdsec::go_duration(&format!("+{text}")), read);
+        let negative = foulwaf_crowdsec::go_duration(&format!("-{text}"));
+        assert_eq!(
+            negative.filter(|&negative| negative != i64::MIN),
+            read.map(|read| -read)
+        );
     }
 }
 

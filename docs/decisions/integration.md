@@ -111,7 +111,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Revisit when:** the audit log must be lossless: apply back-pressure instead.
 
 
-## D41: CrowdSec ban list, minimal (amends D29, D30, D32; amended by D81, D230, D232, D235, D240)
+## D41: CrowdSec ban list, minimal (amends D29, D30, D32; amended by D81, D230, D232, D235, D240, D253)
 
 - **Decision:** a crate `foulwaf-crowdsec` (`crates/crowdsec`), wired in by `foulwaf-runtime` behind a `crowdsec` cargo feature and configured under a `crowdsec:` key (D30):
   - pulls decisions from the CrowdSec LAPI with `GET /v1/decisions/stream` only: `startup=true` once, then deltas every 10 s by default; API key or client certificate; blocking `ureq` on its own thread, since the runtime has no async executor (D29);

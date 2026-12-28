@@ -169,7 +169,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
 
 
-## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235, D240, D242, D243)
+## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235, D240, D242, D243, D253)
 
 - **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
   - **Sources:** a list is the union of its sources:
@@ -623,7 +623,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** the fields of a City database; CrowdSec's country- and AS-scoped decisions (D41 takes `Ip` and `Range`); downloading or updating a database; `@geoLookup` and the `GEO` collection, which CRS does not use (D2); databases with another schema, such as IPinfo Lite's.
 - **Revisit when:** a deployment needs a field left out, or a database with another schema; a compatible database is refused for its type; a City database is wanted, whose 50 MB would reopen mapping the file; the location of a list deny is wanted in HAProxy; or CrowdSec's country and AS decisions are wanted.
 
-## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240, D242, D243)
+## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240, D242, D243, D253)
 
 - **Decision:** nothing of this is built; it lands with the lists (D81) and the CrowdSec source (D41).
   - **A CrowdSec source only fills its list.** The agent does not push usage metrics to the LAPI (`POST /v1/usage-metrics`), and a deny sets no variable naming the decision's type and origin. A request denied through a list that CrowdSec fills is a route deny like another (D77).
@@ -727,7 +727,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D41, whose ban check is an application's `deny`. D77, which loses `action`. D79 and D151, whose record and levels gain `access`. D81, whose lists are read by applications too. D82, for the deliberate pass-through. D85's `on_timeout: deny` enforces only under `On`, and this `deny` does not follow it. D234, whose block and allow lists of countries move here. D235, for the field and the metric that name a list.
 - **Revisit when:** one application must enforce one list while it tries another, which one `log_only` per block cannot say; or a request must be allowed or denied by more than its address.
 
-## D242: Lists from files, and an application's `allow` and `deny` by list: what is built, and what D81 and D240 left open (amends D32, D81, D83, D235, D239, D240; amended by D243, D250)
+## D242: Lists from files, and an application's `allow` and `deny` by list: what is built, and what D81 and D240 left open (amends D32, D81, D83, D235, D239, D240; amended by D243, D250, D253)
 
 - **Decision:** the `file` source of D81, the `client_list` condition of D77 and the `lists` entry of D240's `allow` and `deny` are built. The `http` and `crowdsec` sources, `country` and `asn` are not, and stay unknown keys that fail the load with the key, its line and the keys that exist.
   - **Shape:** `lists:` is a YAML list, as `applications` and `routes` are:
@@ -975,3 +975,47 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Tests (D28):** `geo::tests::the_databases_are_checked_every_minute_unless_the_config_says_otherwise`; `runtime::geo_reload`, among them `all_a_request_does_moves_to_the_database_that_replaced_another`, `a_replacement_that_is_refused_keeps_the_database_in_use_until_a_good_one_comes`, `a_file_that_did_not_change_is_not_read`, `only_the_database_that_changed_is_loaded`, `a_reload_checks_the_databases_whatever_becomes_of_the_config`, `a_check_during_a_reload_of_the_config_loses_neither`, `the_checks_follow_the_geo_of_the_config_in_use`, `a_panic_in_a_check_does_not_end_the_checks`, `a_link_that_leads_elsewhere_is_a_change`, `a_check_that_hangs_does_not_hold_the_stop_or_the_requests` and `a_reload_that_the_stop_overtakes_changes_nothing`; `tests/metrics.rs`; the `runtime_config` seeds `geo.yaml` and `geo-check-interval-of-zero.yaml` (D22). No test holds the order of the metadata and the read, nor the 15 minutes.
 - **Amends:** D31 and D69, whose reload also checks the databases, whose poller ran only with `reload.check_interval`, and whose stop waited for it. D234, now built whole but for D251. D248, where `check_interval` was an unknown key, a file replaced alone was not noticed, and each reload of a changed config read every database.
 - **Revisit when:** an operator needs a config reload to pass while a database it names is unreadable; or a database is large enough for two copies to matter.
+
+## D253: The parser of the LAPI's stream and the store of its bans, and one crate for the addresses of a list (amends D41, D81, D235, D242)
+
+- **Decision:** `foulwaf-crowdsec` has `Answer::read`, which reads the body of `GET /v1/decisions/stream`, and `Store`, which keeps the bans. Both are pure: the caller gives the body and the time. The HTTP client, the thread that pulls, the config keys, the metrics, the logs and the `crowdsec` source of a list are not built.
+  - **Where the address code is:** `foulwaf-address` (`crates/address`) holds the range, the prefix cap (`min_prefix`) and the merged set that a list searches. The runtime and `foulwaf-crowdsec` depend on it, and it depends on `serde` alone. The reading of a source's lines stays in the runtime's `list.rs`.
+  - **An answer** is read from a `std::io::Read`, one decision at a time, and is a value only once its body has ended well. A body that is cut, is no JSON, has neither `new` nor `deleted` or has too many decisions is a typed error, and there is then nothing to apply.
+  - **A decision that is skipped:** one of `new` that is no `ban` on the scope `Ip` or `Range`, in any case, whose value, duration or id cannot be read, or whose range is broader than the list's `min_prefix`. It is counted by type and scope, and the pull goes on. The scope does not have to fit the value: an `Ip` whose value is a range is that range. An item of `deleted` needs only its id; one without an id is skipped and counted. A text or a number that `serde_json` itself refuses in a field that is kept (invalid UTF-8, a lone surrogate, `1e999`) fails the answer instead.
+  - **Order in an answer:** `new` first, in its order, then every id that is over, whichever key the body has first. An id is over when it is in `deleted`, or when any decision of `new` with that id is skipped or has no time left. An id that comes again takes the new range, end and origin. The deletion of an unknown id does nothing.
+  - **Time:** a ban ends its `duration` after the `now` that its answer is applied with, on the caller's monotonic clock (`Instant`), once the body has been read whole. A duration of zero or less is a decision that is over: it is not held, and not counted as skipped. One that is missing or cannot be read is skipped and counted. A clock that goes back brings no ban back and ends none early.
+  - **What the store yields:** `addresses`, the merged set; `Changes`, the bans that came, were deleted and expired, where all zeros mean that the set did not change; `next_expiry`, before which no ban ends; `origins`, the bans of each origin. The type of every ban held is `ban`.
+  - **Caps:** 2,000,000 decisions in an answer, `new` and `deleted` together, and as many bans in the store. A type, a scope and an origin are cut to 64 bytes. A delta that would overfill the store is refused whole. The cap on the bytes of a body is the client's, and so is that on the length of a string that is read and not kept. The 32 values of a label (D235) are for whoever writes the metrics: they are counted over the life of the process, which an answer does not know.
+- **Because:**
+  - The user decided, on 2026-12-28: the cap of 2,000,000 decisions, the memory of a million bans as measured below, and that an id of both lists is over.
+  - **The crate:** the runtime will depend on `foulwaf-crowdsec`, so the code could not stay there. Rejected: a copy, which would drift; the code in `foulwaf-crowdsec`, which is optional (D41) while files need it always; the engine's `@ipMatch`, which follows Coraza and not D81; a store generic over the range, which would leave the parser unable to tell a bad value or a broad range, and so to count it.
+  - **Deletions last:** the LAPI queries `new`, then `deleted` (`v1.7.0:pkg/apiserver/controllers/v1/decisions.go:322-392`, `v1.8.1:…:229-275`), so a decision that ends between the two is in both, and is over. The other order would ban an address that was just freed, for as long as the decision had left. What the store keeps of an id does not change under it: its type, scope, value and origin are immutable (`v1.8.1:pkg/database/ent/schema/decision.go:28-39`).
+  - **The time after the body is read:** `duration` is what was left when the LAPI wrote the decision, rounded to the second (`v1.8.1:pkg/apiserver/controllers/v1/decisions.go:23`, `:41`). To count from the end of the pull bans for a few seconds too long; the LAPI's `deleted` corrects it at the next delta. A wall clock could end every ban at once, or none.
+  - **All or nothing:** a delta applied in part would be followed by a startup pull 5 minutes later at the earliest (D232), with a wrong list until then.
+- **Cost:**
+  - Where an answer contradicts itself, the store chooses a missing ban, never a wrong one. A LAPI that sent an id both as over and as active would not have it banned until it sends it again.
+  - A decision that cannot be read ends the ban that its id had.
+  - An address can stay banned after the LAPI freed it, until the ban's own end or the next startup pull: the LAPI removes some active decisions without naming them in `deleted` ([research note](../research/crowdsec.md#the-cursor)). Each renewal of a blocklist is one of these cases, so the store can hold several bans for each one the LAPI has, and they count towards the cap. What to do about it is open (`docs/TODECIDE.md`), and is settled before a list uses the store.
+  - Rounding can end a ban half a second before the LAPI does. `Instant` stops while Linux is suspended, so a ban then lasts longer by that time.
+  - The answer and the store are both in memory while an answer is applied, and `addresses` builds the whole set again each time.
+  - A LAPI with more than 2,000,000 decisions, those that are over and not yet flushed included, gives no list: each startup pull is an error.
+  - `Changes` counts bans, not addresses: a second ban of one address is a change after which the set is the same.
+  - `next_expiry` can be early, after the ban it was for has gone: `expire` then reads every ban for nothing, once.
+- **Measured** (release, Apple M5, macOS, 2026-12-28, load average 9.5 and falling, on a machine in use, where a run at 3.5 to 5.6 took from as long to a fifth less; bodies in memory, one address in ten IPv6, ends spread over a day; medians; memory by a global allocator that counts the bytes asked for):
+
+  | | 100,000 decisions | 1,000,000 decisions |
+  |---|---|---|
+  | body | 18 MB | 190 MB |
+  | reading it | 49 ms | 476 ms |
+  | the first `replace` | 8.4 ms | 92 ms |
+  | the store, per ban | 167 B | 167 B |
+  | the store and the answer at their peak, per ban | 305 B | 287 B |
+  | a delta of 50 new and 50 deleted: reading, applying | 30 µs, 6.8 µs | 30 µs, 7.3 µs |
+  | `expire` when a ban is over | 0.45 ms | 6.1 ms |
+  | `addresses` | 1.32 ms | 16.6 ms |
+  | the set, per ban; at the peak of its making | 10 B; 22 B | 10 B; 19 B |
+
+  A later `replace` whose ids are all new holds both sets for a moment: 460 B a ban at its peak, at a million. `expire` before `next_expiry` takes less than 50 ns. An origin is held once, whatever the number of its bans. To make the set again at each delta, every 10 s, is 0.17 % of a core at a million bans, so nothing incremental is built. `go_duration` against Go 1.27.1 on 999,222 random texts: 3 are 1 ns apart, the others the same.
+- **Tests (D28):** in `foulwaf-crowdsec`, `stream::tests::every_recorded_answer_is_read` and `store::tests::the_recorded_pulls_leave_the_bans_that_still_hold`, on the answers of the six releases (D230); `stream::tests`, among them `a_decision_that_is_no_ban_to_hold_is_skipped_counted_and_ends_its_id`, `a_type_and_a_scope_are_read_in_any_case`, `a_range_broader_than_the_list_takes_is_skipped_and_counted`, `a_ban_that_is_over_is_not_held_and_not_counted_as_skipped`, `a_body_cut_anywhere_gives_no_answer`, `an_answer_has_at_most_so_many_decisions` and `a_text_that_is_kept_is_cut_at_a_character`; `store::tests::properties::any_sequence_leaves_what_a_naive_store_holds`, with times in any order, `an_address_is_banned_while_one_of_its_decisions_is`, `an_id_of_both_lists_is_over`, `an_id_that_comes_again_replaces_its_ban`, `a_startup_answer_replaces_every_ban`, `a_ban_ends_when_its_time_is_over`, `a_clock_that_goes_back_ends_nothing_and_revives_nothing` and `a_store_that_would_be_too_full_is_left_as_it_was`; `duration::tests`. The fuzz targets `crowdsec_stream` and `go_duration` (D22). The tests of a range and of the merge are now `foulwaf-address`'s.
+- **Amends:** D41, whose parser, store and local expiry are built, with a map by id and D81's merged ranges, and without its mapping of `captcha`. D81, whose skipped entries are, for a CrowdSec source, counted by type and scope. D235, whose `crowdsec_ignored_total` also counts the bans that cannot be read or are too broad, under `ban` and their scope, and whose `crowdsec_changes_total` counts decisions. D242, whose `address.rs` and merged ranges are now `foulwaf-address`.
+- **Revisit when:** the memory of a store near a million bans matters in a sidecar; the set is wanted more often than about once a second; the scopes `Country` and `AS` are wanted.

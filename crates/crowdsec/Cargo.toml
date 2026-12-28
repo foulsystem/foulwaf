@@ -1,12 +1,21 @@
 [package]
 name = "foulwaf-crowdsec"
-description = "the CrowdSec ban list the runtime consults before the CRS (D41)"
+description = "the CrowdSec source of a list: the bans of a LAPI, as the set of addresses they hold (D41, D81, D253)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+foulwaf-address = { path = "../address" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true
