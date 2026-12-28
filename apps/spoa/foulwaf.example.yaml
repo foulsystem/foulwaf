@@ -87,7 +87,7 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # `deny` below and the `client_list` of a route name them.
 #
 #   name         unique and not empty: the `list` of the audit record and of the metrics.
-#   sources      files; a relative `file` is relative to this file's directory.
+#   sources      each a `file` or an `http` URL; a relative path is relative to this file's directory.
 #     format: text   (the default) the first word of each line; `#` and `;` start a comment. A line of two addresses, or
 #                    with a space before its `/24`, is refused as no address.
 #     format: jsonl  a JSON object a line, with the address at its key `field`; one without that key is ignored.
@@ -102,6 +102,22 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # reload:
 #   check_interval: 30s
 #
+# An `http` source is an `https://` URL, downloaded at the start and then every `interval`, without a reload. It needs an
+# agent built with the cargo feature `lists-http`, which the released binary is not: `--check` says so (D243).
+#
+#   interval    1h by default, from 1m to 168h. A failed download is tried again sooner, and the last good copy stays; one
+#               that gives no address, or has neither a `Content-Length` nor chunks, is a failed one.
+#   max_bytes   the largest body taken, 33554432 (32 MiB) by default. The memory used can be several times that.
+#   ca_file     a PEM file of the only certificates to trust for this source, for an internal server: its authority's, or
+#               its own if it is self-signed. By default, the public roots built into the agent.
+#
+# The source gives nothing from each start of the agent, and from each reload that changes its URL, its format, or the
+# name or `min_prefix` of its list, until a download succeeds: a `deny` list with no other source blocks nobody until
+# then. Alert on `foulwaf_list_last_success_timestamp_seconds`, which is 0 until then. The entries left out of a download
+# are counted, and not logged. The query string of the URL, where a provider may want a key, is in no log and no metric,
+# except that a URL under the wrong key may be quoted by the error of the load. A user, a password or a header cannot be
+# set. No proxy is used, whatever the environment says.
+#
 # lists:
 #   - name: office
 #     sources:
@@ -110,6 +126,10 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 #     sources:
 #       - {file: /var/lib/foulwaf/drop_v4.json, format: jsonl, field: cidr}
 #       - {file: /var/lib/foulwaf/drop_v6.json, format: jsonl, field: cidr}
+#   - name: feed
+#     sources:
+#       - {http: 'https://lists.example.com/banned.txt', interval: 15m}
+#       - {http: 'https://lists.internal/banned.json', ca_file: internal-ca.pem, format: jsonl, field: ip}
 
 # `allow` and `deny` answer a request by the list that holds its client, before it is queued and without its program
 # (D240). A client of an `allow` list passes; otherwise one of a `deny` list is denied with 403. The client is the
@@ -117,7 +137,7 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # (`http-request set-src`).
 #
 # Whoever fills an `allow` list exempts any address from CRS: nothing inspects what these clients send. Allow only files
-# that you alone write, never a feed.
+# that you alone write, never a feed: whoever serves the `http` source of an `allow` list can exempt any address.
 #
 # `log_only: true` on `deny` records the match and leaves the answer to the program: use it to try a list.
 # `SecRuleEngine` does not reach these blocks: under `DetectionOnly`, `deny` still denies.

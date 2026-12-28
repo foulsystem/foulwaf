@@ -169,7 +169,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** captures need sampling beyond these triggers, or replay needs the HAProxy side (then run the files with go-ftw against D23's stack).
 
 
-## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235, D240, D242)
+## D81: Lists of addresses, from several sources (amends D41; amended by D232, D234, D235, D240, D242, D243)
 
 - **Decision:** a top-level `lists:` key names sets of IPv4 and IPv6 addresses and CIDR ranges. Routes read them through `client_list` (D77), which is how a list allows, denies or picks an application.
   - **Sources:** a list is the union of its sources:
@@ -623,7 +623,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** the fields of a City database; CrowdSec's country- and AS-scoped decisions (D41 takes `Ip` and `Range`); downloading or updating a database; `@geoLookup` and the `GEO` collection, which CRS does not use (D2); databases with another schema, such as IPinfo Lite's.
 - **Revisit when:** a deployment needs a field left out, or a database with another schema; a compatible database is refused for its type; a City database is wanted, whose 50 MB would reopen mapping the file; the location of a list deny is wanted in HAProxy; or CrowdSec's country and AS decisions are wanted.
 
-## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240, D242)
+## D235: A CrowdSec source only fills a list; lists and their sources are observed through our own metrics, logs and spans (amends D32, D41, D77, D81, D171; amended by D240, D242, D243)
 
 - **Decision:** nothing of this is built; it lands with the lists (D81) and the CrowdSec source (D41).
   - **A CrowdSec source only fills its list.** The agent does not push usage metrics to the LAPI (`POST /v1/usage-metrics`), and a deny sets no variable naming the decision's type and origin. A request denied through a list that CrowdSec fills is a route deny like another (D77).
@@ -727,7 +727,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D41, whose ban check is an application's `deny`. D77, which loses `action`. D79 and D151, whose record and levels gain `access`. D81, whose lists are read by applications too. D82, for the deliberate pass-through. D85's `on_timeout: deny` enforces only under `On`, and this `deny` does not follow it. D234, whose block and allow lists of countries move here. D235, for the field and the metric that name a list.
 - **Revisit when:** one application must enforce one list while it tries another, which one `log_only` per block cannot say; or a request must be allowed or denied by more than its address.
 
-## D242: Lists from files, and an application's `allow` and `deny` by list: what is built, and what D81 and D240 left open (amends D32, D81, D83, D235, D239, D240)
+## D242: Lists from files, and an application's `allow` and `deny` by list: what is built, and what D81 and D240 left open (amends D32, D81, D83, D235, D239, D240; amended by D243)
 
 - **Decision:** the `file` source of D81, the `client_list` condition of D77 and the `lists` entry of D240's `allow` and `deny` are built. The `http` and `crowdsec` sources, `country` and `asn` are not, and stay unknown keys that fail the load with the key, its line and the keys that exist.
   - **Shape:** `lists:` is a YAML list, as `applications` and `routes` are:
@@ -769,3 +769,57 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Tests (D28):** `list::tests` (formats, counts, bounds, load errors, and `a_lookup_is_a_scan_of_every_range`, the lookup against a scan of the parsed ranges); `access::tests`; `route::tests::a_client_list_holds_when_one_of_its_lists_holds_the_client`; `runtime::access` (`allow_and_deny_answer_at_once_and_no_evaluation_runs`, `detection_only_does_not_soften_a_deny`, `a_reload_swaps_the_lists_the_routes_and_the_applications_together`, the levels of the record); `loader::tests::a_file_of_a_list_moves_the_hash_and_fails_the_load_when_it_cannot_be_read`; `tests/metrics.rs`; `tests/crs.rs::the_records_of_a_list_hold_to_the_schema`; `apps/spoa/tests/e2e.rs::a_list_denies_and_allows_with_the_variables_of_the_contract`; the fuzz target `list_file`, which also requires that a line that is an address is held, and the `runtime_config` seeds `lists.yaml`, `list-*.yaml`, `deny-*.yaml` and `route-unknown-list.yaml` (D22).
 - **Amends:** D81, D240 and D235, built in part and with the readings above; D81 also for the default `min_prefix` of IPv6. D32, for the metrics and for what a request with no evaluation records. D83, for the warning. D239, whose `client_list` is no longer an unknown key.
 - **Revisit when:** a list changes so often that compiling the programs again for it shows, which the `http` source will need solved (D81 swaps a list alone); or a trace must show why a request was not evaluated.
+
+## D243: Lists from URLs: what is built, and what D81 left open (amends D81, D235, D242)
+
+- **Decision:** the `http` source of D81 is built, behind the cargo feature `lists-http`, which is in neither the default features nor the released binary. The user settled on 2026-12-28 the retries, what an empty download is, the trust and the absence of authentication; the rest is ours.
+  - **Shape:** `http: <url>` stands where `file: <path>` does, with `format` and `field` as for a file, and three keys of its own:
+
+    ```yaml
+    sources:
+      - {file: office.txt}
+      - {http: 'https://lists.example.com/banned.txt', interval: 15m}
+      - {http: 'https://lists.internal/banned.json', ca_file: ca.pem, max_bytes: 1048576, format: jsonl, field: ip}
+    ```
+
+    `interval` is from `1m` to `168h`. The URL is `https`, in ASCII, without userinfo or fragment. `ca_file` holds the certificate of the authority, or the server's own when it is self-signed.
+  - **Retries (the user's):** D232's delays. While a source has never succeeded since it was started, every 10 seconds during its first minute, which its first try starts; then 5 minutes after a failure, 10 after the next, then every 15. A shorter `interval` applies in place of a delay.
+  - **A download that gives no address is a failure (the user's):** an error page served with 200, a wrong `field`, an empty body. The last good copy stays, as after any failure.
+  - **A whole body alone is taken:** status 200, with a `Content-Length` or in chunks. Without either, a cut connection looks like the end of the body, and `ureq` takes it for one (`ureq 3.6.1:src/run.rs:811-817`): a part of the list would replace the whole. Such an answer is a failure, `result` `transport`, and any other status, 206 included, is `status`.
+  - **Trust (the user's):** Mozilla's roots, compiled into the binary, or the certificates of `ca_file` alone: a source that has one trusts no public root.
+  - **No authentication (the user's):** no header, token or user setting; a URL with userinfo fails the load.
+  - **The label** of a source, in the metrics, logs, spans and errors, is its URL without the query string, which may hold a key. Two sources of a list with the same label fail the load. An error of the HTTP client is reported in words of ours, because its own texts quote URLs. An error of the YAML parser, in the config or an application file, shows the lines around it, unless one of them holds `://`, `http:` or `?`, or is too long to be shown whole: it then gives the position and the reason alone. The reason is shown as it is, and some quote the value they refuse.
+  - **Each source keeps its own merged ranges,** in an `ArcSwap`; the files of a list are one more set. A lookup reads the files, then each `http` source in turn.
+  - **A reload** compares all that decides what a source holds: the list's name and `min_prefix`, the format, the URL, `interval`, `max_bytes` and the content of `ca_file`. The same source keeps its data, validators and schedule. One that differs only by `interval`, `max_bytes` or `ca_file` starts with the addresses and the last success of the old one, and is downloaded at once, whole, on a new schedule. Any other starts empty. What an old download still gives goes to the old source, which no request reads any more. `ca_file` is an input of the content hash, as a list's file is.
+  - **The thread** is started with the runtime, sources or not, and does one download at a time, the longest due first. A download has 10 seconds to resolve the name, 10 to connect, TLS included, 10 between two reads and 60 in all, and follows 5 redirects, each to `https`. The next is due an `interval` or a delay after its end. A panic in a download is a failure, `result` `panic`; one in what follows, as in the metrics, is logged and the source waits for the shorter of 15 minutes and its `interval`. A reload that finds no thread logs an error. A stop does not wait for the thread.
+  - **Proxies:** none. `ureq` reads `HTTPS_PROXY` and the like by default (`ureq 3.6.1:src/config.rs:1097`); it is turned off.
+  - **Validators** are stored with a body that was taken, and with no other. They are sent with each request of a download, to another host after a redirect too. A 304 to a request that had none is a failure.
+  - **Metrics and logs** are D235's for `http`. `result` gains `panic`; `parse` is a body that gives no address. `list_last_success_timestamp_seconds` is 0 before the first success. `list_build_seconds` and `list_rejected_total` are also recorded by a download that is taken. The entries it leaves out are counted and not logged.
+  - **Spans:** `list_fetch` and its child `list_build` are built. The exporter needed no change: it keeps or drops the trace of any root, by its duration and its `error` field.
+  - **TLS** is rustls on `ring`.
+- **Because:**
+  - One set per source lets one change without the others' ranges being kept twice or merged again. A list has a few sources.
+  - A label without the path would merge the files of one provider; a label with the query string would publish its key.
+  - Comparing the content of `ca_file`, not its path, makes a renewed certificate apply at the reload it triggers.
+  - A deny list must not open because its `interval` changed. The addresses are those the same URL gave, read the same way; the validators are not kept, so that the new settings are tried on a whole body.
+  - A thread started by the reload that brings the first source could fail to start after the config is accepted.
+  - Under a minute, an `interval` is a typo that hammers a provider; over a week, it is a source that will not be seen to fail.
+  - `aws-lc-rs`, the other provider of rustls, adds twice what `ring` does to the binary, and needs CMake (`docs/research/crowdsec.md`). rustls deprecates `ring` for its lack of post-quantum key exchange: what an observer who records the traffic could read one day is a public list, and at worst the key of its URL.
+- **Cost:**
+  - A list that its provider empties on purpose keeps blocking until the source leaves the config or the agent restarts.
+  - A page with one address in it, or a list that shrank, replaces the copy: only a body with no address is refused.
+  - A provider that sends neither a length nor chunks cannot be used.
+  - The addresses a server gave under an old `ca_file` stay until the next good download, even if the new file no longer trusts it.
+  - A source whose URL or format changes, or the name or `min_prefix` of its list, is empty until its next download.
+  - `max_bytes` bounds the body, not the memory: 32 MiB of the shortest IPv6 lines (`1::`), 8.4 million entries, took the process to 313 MB, in a debug build.
+  - A slow server delays the other sources by up to a minute at each try.
+  - A secret in the path of a URL, not in its query string, is in the metrics and logs.
+  - Behind a proxy that is the only way out, an `http` source does not work.
+  - The public roots are as old as the binary.
+  - An error near a URL gives the number of its line and does not show it. A URL written under the wrong key, as after `interval:`, can be quoted by the reason, its query string included.
+  - The feature makes the release binary 1,756,208 bytes larger on x86_64 musl (9,097,408 to 10,853,616, 19.3 %) and 1,466,864 on aarch64 musl (8,086,008 to 9,552,872, 18.1 %).
+  - A lookup costs one search more for each `http` source. With 100,000 IPv4 addresses a source, on an arm64 Mac: 13 ns for a file alone, 17 with an `http` source still empty, 33 with a full one, 100 with four. A body of 32 MiB, 2.3 million entries, is parsed and merged in 0.11 s, on the thread of the downloads.
+  - Ten crates more are exempted from `cargo vet`; the exemptions of `windows-targets` and its eight `windows_*` crates go from `safe-to-run` to `safe-to-deploy`, because `ring` depends on them on Windows, which no build of ours targets. The licence CDLA-Permissive-2.0 is allowed for the roots.
+- **Tests (D28):** `fetch::tests`, against a TLS server in the test process whose certificate is valid until 2126, and for the schedule on instants the test chooses (`a_failed_download_keeps_the_copy_and_its_validators`, `a_body_that_may_be_a_part_keeps_the_copy`, `a_late_download_of_an_old_source_does_not_reach_the_new_one`, `a_panic_outside_the_download_ends_neither_the_thread_nor_the_job`, `a_redirect_is_followed_to_https_alone`, `a_certificate_is_trusted_by_the_public_roots_or_by_ca_file_alone`, `no_output_of_a_download_holds_the_secret_of_a_url`); `list::tests` (the keys, the URL, `an_error_beside_a_url_does_not_show_it`, `a_feed_is_kept_when_all_of_its_source_is_the_same_and_its_addresses_when_a_body_reads_the_same`); `config::tests::an_error_shows_its_lines_unless_they_may_hold_a_url`; `runtime::lists` (a start, reloads, a download that ends after a reload, a stop, `ca_file`, `--check`); `apps/spoa/tests/e2e.rs::the_secret_of_a_list_s_url_is_in_no_output_of_the_agent`, and `a_build_without_http_lists_refuses_them` in the build without the feature; the `runtime_config` seeds `lists.yaml` and `list-http-userinfo.yaml`. `just clippy` and `just lint` check both builds; `just test`, the coverage and the mutants take every feature; `just musl` tests the build that is released.
+- **Amends:** D81, whose `http` source is built, with the readings above. D235, for `panic`, and for its spans of a download, which are built. D242, where `http` is no longer an unknown key and two sources of a list are compared by label.
+- **Revisit when:** the user has seen the size and chooses whether to release the feature; a list must be emptied by its provider; a provider wants a header or a client certificate; a proxy is the only way out; rustls drops `ring`; or slow servers make the sources late.
