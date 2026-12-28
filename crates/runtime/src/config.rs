@@ -977,6 +977,8 @@ fn read_application(path: PathBuf, read: &Reader<'_>) -> Result<Resolved, Config
 
 /// Parses the YAML of a config or application file. An error shows the lines around it, unless they may hold a URL,
 /// whose query string may be a secret: it then gives the position and the reason alone (D243).
+///
+/// Only `true` and `false`, in YAML 1.2's three cases, are booleans: an unquoted `NO` is the text it is, a country (D250).
 fn from_text<T: de::DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Error> {
     // The last one stands for what the parser cut from a very long line.
     let may_hold_a_url = |text: &str| {
@@ -984,7 +986,8 @@ fn from_text<T: de::DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Err
             .iter()
             .any(|mark| text.contains(mark))
     };
-    serde_saphyr::from_str(text).map_err(|error| match error {
+    let options = serde_saphyr::options! { strict_booleans: true };
+    serde_saphyr::from_str_with_options(text, options).map_err(|error| match error {
         serde_saphyr::Error::WithSnippet { regions, error, .. }
             if regions.iter().any(|shown| may_hold_a_url(&shown.text)) =>
         {
