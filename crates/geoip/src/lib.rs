@@ -74,7 +74,12 @@ pub struct AutonomousSystem<'database> {
 pub struct Code([u8; 2]);
 
 impl Code {
-    fn new(bytes: &[u8]) -> Result<Self, FormatError> {
+    /// The code that `bytes` hold.
+    ///
+    /// # Errors
+    ///
+    /// When they are not two ASCII letters.
+    pub fn new(bytes: &[u8]) -> Result<Self, FormatError> {
         match bytes {
             [first, second] if first.is_ascii_alphabetic() && second.is_ascii_alphabetic() => {
                 Ok(Self([*first, *second]))

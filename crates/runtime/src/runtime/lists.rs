@@ -33,7 +33,7 @@ fn written(dir: &Path, text: &str) -> std::path::PathBuf {
 fn denied(runtime: &Runtime, client: &str) -> bool {
     let mut request = get(Some("a"), "/");
     request.connection.client_addr = client.parse().unwrap();
-    let answer = runtime.submit(request).recv_timeout(WAIT).unwrap();
+    let answer = runtime.submit(request).reply.recv_timeout(WAIT).unwrap();
     answer.unwrap().denial.is_some()
 }
 

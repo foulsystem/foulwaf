@@ -213,6 +213,7 @@ fn case(shape: Shape, audit: &str) -> Case {
     ));
     let answer = runtime
         .submit(request(shape))
+        .reply
         .recv()
         .expect("the worker answers")
         .expect("the request is evaluated");
@@ -234,7 +235,7 @@ fn case(shape: Shape, audit: &str) -> Case {
 #[bench::attack_all(Shape::Attack, "all")]
 #[bench::json_all(Shape::Json, "all")]
 fn through_runtime(case: Case) -> Result<Result<Summary, Failure>, oneshot::RecvError> {
-    black_box(case.runtime.submit(black_box(case.request)).recv())
+    black_box(case.runtime.submit(black_box(case.request)).reply.recv())
 }
 
 library_benchmark_group!(name = runtime, benchmarks = [through_runtime]);

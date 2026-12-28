@@ -106,6 +106,7 @@ fn leaks_under(directives: &str, cases: Vec<(Request, &'static str)>) -> Vec<Str
         markers.push((request.id.clone(), marker));
         runtime
             .submit(request)
+            .reply
             .recv_timeout(Duration::from_secs(60))
             .expect("a reply comes")
             .expect("the request is evaluated");

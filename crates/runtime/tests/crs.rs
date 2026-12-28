@@ -64,6 +64,7 @@ fn start(top_level: &str, extra: &str, sink: Option<Sink>) -> Runtime {
 fn answer(runtime: &Runtime, id: &str, target: &str) -> Summary {
     runtime
         .submit(request(id, target))
+        .reply
         .recv_timeout(WAIT)
         .expect("a reply comes")
         .expect("the request is evaluated")
@@ -307,6 +308,7 @@ fn an_evaluation_past_its_deadline_is_answered_by_on_timeout() {
             .into_bytes();
         runtime
             .submit(request)
+            .reply
             .recv_timeout(WAIT)
             .expect("a reply comes")
     };
@@ -415,6 +417,7 @@ fn a_marker_request_leaves_the_line_go_ftw_looks_for() {
     .collect();
     let summary = runtime
         .submit(marking)
+        .reply
         .recv_timeout(WAIT)
         .expect("a reply comes")
         .expect("the request is evaluated");
@@ -482,6 +485,7 @@ fn each_level_writes_records_that_hold_to_the_schema() {
         ]);
         runtime
             .submit(attack)
+            .reply
             .recv_timeout(WAIT)
             .expect("a reply comes")
             .expect("the request is evaluated")
@@ -492,6 +496,7 @@ fn each_level_writes_records_that_hold_to_the_schema() {
         raw.uri = b"/?q=\xff".to_vec();
         runtime
             .submit(raw)
+            .reply
             .recv_timeout(WAIT)
             .expect("a reply comes")
             .expect("the request is evaluated");
@@ -635,6 +640,7 @@ fn the_records_of_a_located_client_hold_to_the_schema() {
         attack.connection.client_addr = [89, 160, 20, 112].into();
         runtime
             .submit(attack)
+            .reply
             .recv_timeout(WAIT)
             .expect("a reply comes")
             .expect("the request is answered");
@@ -680,6 +686,7 @@ fn a_slow_clean_request_is_logged_at_relevant() {
     ]);
     let summary = runtime
         .submit(slow)
+        .reply
         .recv_timeout(WAIT)
         .expect("a reply comes")
         .expect("the request is evaluated");
@@ -731,6 +738,7 @@ fn a_long_matched_argument_does_not_make_a_long_record() {
         form.body = body;
         runtime
             .submit(form)
+            .reply
             .recv_timeout(WAIT)
             .expect("a reply comes")
             .expect("the request is evaluated");
@@ -797,6 +805,7 @@ fn what_a_second_audit_found_of_a_hidden_password_stays_hidden() {
     let submit = |request| {
         runtime
             .submit(request)
+            .reply
             .recv_timeout(WAIT)
             .expect("a reply comes")
             .expect("the request is evaluated");

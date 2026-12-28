@@ -33,10 +33,12 @@ pub use config::{
 };
 /// The type of `Request::connection`, so that an integration builds a request without depending on the engine (D29).
 pub use foulwaf_engine::Connection;
-pub use geo::{Geo, GeoFault};
+/// The types of `Location::country`, for the same reason.
+pub use foulwaf_geoip::{Code, Country};
+pub use geo::{Geo, GeoFault, Location};
 pub use list::{AddressSet, List};
 pub use loader::{ContentHash, LoadError, Refusal, Warning};
-pub use pool::Reply;
+pub use pool::{Reply, Submitted};
 pub use profile::RuleCosts;
 pub use request::{Denial, Failure, Request, Summary};
 pub use route::Route;

@@ -319,6 +319,7 @@ fn the_rule_metrics_are_alike_in_both_expositions() {
     };
     let summary = runtime
         .submit(request)
+        .reply
         .recv_timeout(Duration::from_secs(10))
         .expect("answered")
         .expect("evaluated");

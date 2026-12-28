@@ -84,7 +84,7 @@ pub trait Submit: Sync {
 
 impl Submit for Runtime {
     fn submit(&self, request: Request) -> Reply {
-        Self::submit(self, request)
+        Self::submit(self, request).reply
     }
 }
 

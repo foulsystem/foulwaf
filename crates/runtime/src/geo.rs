@@ -3,6 +3,7 @@
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use foulwaf_geoip::{Country, Database, FormatError, OpenError};
 use serde::{Deserialize, Deserializer, de};
@@ -71,13 +72,16 @@ pub(crate) struct Held {
     lookups: Lookups,
 }
 
-/// What the databases say of a client. It is owned: a request keeps it while a reload replaces the databases.
+/// What the databases of `geo` say of a client; the default when they say nothing. It is owned: a request keeps it
+/// while a reload replaces the databases.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Location {
-    pub(crate) country: Country,
-    pub(crate) asn: Option<u32>,
-    /// The organisation of the AS, whole: the audit record cuts it.
-    pub(crate) organisation: Option<Box<str>>,
+pub struct Location {
+    /// The codes of the Country database.
+    pub country: Country,
+    /// The number of the autonomous system.
+    pub asn: Option<u32>,
+    /// The organisation of the AS, whole: who writes it cuts it. The audit record and the integration share it.
+    pub organisation: Option<Arc<str>>,
 }
 
 impl Geo {
@@ -151,7 +155,7 @@ impl Databases {
         Location {
             country: country.unwrap_or_default(),
             asn: system.and_then(|system| system.number),
-            organisation: system.and_then(|system| system.organisation).map(Box::from),
+            organisation: system.and_then(|system| system.organisation).map(Arc::from),
         }
     }
 }

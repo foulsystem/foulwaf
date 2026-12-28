@@ -1158,7 +1158,7 @@ pub fn audit_record(data: &[u8]) {
         body: with_marker(b"pwd=", next()),
         body_truncated: None,
     };
-    let answer = audited.runtime.submit(request).recv();
+    let answer = audited.runtime.submit(request).reply.recv();
     assert!(
         !matches!(answer, Ok(Err(Failure::Panicked))),
         "building the audit record panicked"

@@ -8,6 +8,7 @@ use foulwaf_engine::{BodyGuardFault, Connection, RuleProfile};
 
 use super::*;
 use crate::config::{ConfigError, LogLevel};
+use crate::pool::Reply;
 use crate::request::Evaluation;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -96,10 +97,10 @@ fn a_full_queue_answers_at_once() {
     let (evaluator, started, release) = Fake::evaluator();
     let runtime = start(config_file("workers: 1\nqueue_size: 1\n", ""), &evaluator);
 
-    let running = runtime.submit(request("hold-1"));
+    let running = runtime.submit(request("hold-1")).reply;
     assert_eq!(started.recv_timeout(WAIT).unwrap(), "hold-1");
-    let queued = runtime.submit(request("hold-2"));
-    let rejected = runtime.submit(request("hold-3"));
+    let queued = runtime.submit(request("hold-2")).reply;
+    let rejected = runtime.submit(request("hold-3")).reply;
     // Answered without waiting for anything: the worker is still held.
     assert!(matches!(
         rejected.recv_timeout(Duration::from_millis(500)),
@@ -121,9 +122,9 @@ fn a_job_that_waited_too_long_is_dropped() {
         &evaluator,
     );
 
-    let running = runtime.submit(request("hold-1"));
+    let running = runtime.submit(request("hold-1")).reply;
     assert_eq!(started.recv_timeout(WAIT).unwrap(), "hold-1");
-    let stale = runtime.submit(request("late"));
+    let stale = runtime.submit(request("late")).reply;
     std::thread::sleep(Duration::from_millis(150));
     release.send(()).unwrap();
 
@@ -142,13 +143,13 @@ fn a_panic_answers_one_request_and_the_thread_survives() {
     let (evaluator, started, _release) = Fake::evaluator();
     let runtime = start(config_file("workers: 1\n", ""), &evaluator);
 
-    let boom = runtime.submit(request("boom"));
+    let boom = runtime.submit(request("boom")).reply;
     assert!(matches!(
         boom.recv_timeout(WAIT).unwrap(),
         Err(Failure::Panicked)
     ));
     // The only worker is still there.
-    let after = runtime.submit(request("after"));
+    let after = runtime.submit(request("after")).reply;
     assert!(after.recv_timeout(WAIT).unwrap().is_ok());
     assert_eq!(started.recv_timeout(WAIT).unwrap(), "after");
     assert_eq!(runtime.stats().panics, 1);
@@ -166,12 +167,19 @@ fn an_unknown_application_without_default_fails_and_the_runtime_answers_on() {
 
     let mut named = request("x");
     named.application = Some("main".to_owned());
-    assert!(runtime.submit(named).recv_timeout(WAIT).unwrap().is_ok());
+    assert!(
+        runtime
+            .submit(named)
+            .reply
+            .recv_timeout(WAIT)
+            .unwrap()
+            .is_ok()
+    );
 
     let mut unknown = request("y");
     unknown.application = Some("other".to_owned());
     assert!(matches!(
-        runtime.submit(unknown).recv_timeout(WAIT).unwrap(),
+        runtime.submit(unknown).reply.recv_timeout(WAIT).unwrap(),
         Err(Failure::UnknownApplication(name)) if name == "other"
     ));
     assert_eq!(runtime.stats().unknown_application, 1);
@@ -179,7 +187,14 @@ fn an_unknown_application_without_default_fails_and_the_runtime_answers_on() {
     // The error answers that request only.
     let mut after = request("z");
     after.application = Some("main".to_owned());
-    assert!(runtime.submit(after).recv_timeout(WAIT).unwrap().is_ok());
+    assert!(
+        runtime
+            .submit(after)
+            .reply
+            .recv_timeout(WAIT)
+            .unwrap()
+            .is_ok()
+    );
 }
 
 #[test]
@@ -200,7 +215,14 @@ fn a_request_for_an_unknown_or_no_application_takes_the_default() {
     let ops_for = |application: Option<&str>| {
         let mut asked = request("x");
         asked.application = application.map(str::to_owned);
-        assert!(runtime.submit(asked).recv_timeout(WAIT).unwrap().is_ok());
+        assert!(
+            runtime
+                .submit(asked)
+                .reply
+                .recv_timeout(WAIT)
+                .unwrap()
+                .is_ok()
+        );
         ops.recv_timeout(WAIT).unwrap()
     };
     assert_eq!(ops_for(Some("a")), 1);
@@ -246,6 +268,7 @@ fn a_reload_swaps_programs_and_keeps_the_old_ones_on_failure() {
     assert!(
         runtime
             .submit(request("still-served"))
+            .reply
             .recv_timeout(WAIT)
             .unwrap()
             .is_ok()
@@ -697,6 +720,7 @@ fn counting() -> (Arc<Evaluator>, Receiver<usize>) {
 fn rules_served(runtime: &Runtime, seen: &Receiver<usize>) -> usize {
     runtime
         .submit(request("probe"))
+        .reply
         .recv_timeout(WAIT)
         .unwrap()
         .unwrap();
@@ -1065,7 +1089,7 @@ fn the_rule_profile_counts_each_rule_over_the_threads_and_starts_again_on_reload
     let costs = runtime.rule_costs().expect("the rule profile is on");
     let serve = |count: usize| {
         let replies: Vec<Reply> = (0..count)
-            .map(|index| runtime.submit(request(&index.to_string())))
+            .map(|index| runtime.submit(request(&index.to_string())).reply)
             .collect();
         for reply in replies {
             assert!(reply.recv_timeout(WAIT).unwrap().is_ok());
