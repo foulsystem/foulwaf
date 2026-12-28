@@ -1,5 +1,6 @@
 //! The bans of recorded pulls, the order inside an answer, the end of a ban, and the store against a naive one (D28).
 
+use std::cell::Cell;
 use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
@@ -9,6 +10,17 @@ use foulwaf_address::MinPrefix;
 
 use super::*;
 use crate::stream::tests::read;
+
+thread_local! {
+    /// How many more bans the stores of this thread take or end before one panics, half-way through its work.
+    pub(crate) static BEFORE_PANIC: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+pub(super) fn may_panic() {
+    if let Some(left) = BEFORE_PANIC.take() {
+        BEFORE_PANIC.set(Some(left.checked_sub(1).expect("a panic of the test")));
+    }
+}
 
 /// The answer whose bans are `(id, value, seconds left)`, and whose deletions are `deleted`.
 fn answer(new: &[(u64, &str, u32)], deleted: &[u64]) -> Answer {

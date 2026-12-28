@@ -16,7 +16,10 @@ fn bans<'answer>(answer: &'answer Answer) -> Vec<(u64, Cidr, u64, &'answer str)>
 }
 
 fn ignored(answer: &Answer) -> Vec<(&str, &str, u64)> {
-    answer.ignored().collect()
+    let ignored = answer.ignored.iter();
+    ignored
+        .map(|((kind, scope), &count)| (&**kind, &**scope, count))
+        .collect()
 }
 
 /// The answer to a pull whose `new` is `decision` alone.

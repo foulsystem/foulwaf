@@ -10,7 +10,7 @@ use crate::MAX_DECISIONS;
 use crate::stream::{Answer, Ban};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The active bans. An address is banned while one of them holds it, so the end of one leaves the others of its address.
 ///
@@ -102,6 +102,8 @@ impl Store {
     }
 
     fn hold(&mut self, ban: Ban, now: Instant, changes: &mut Changes) {
+        #[cfg(test)]
+        tests::may_panic();
         // No clock reaches the end of `Instant`, as a duration of Go is of 292 years at most.
         let until = now.checked_add(ban.left).unwrap_or(now);
         self.next_expiry = Some(self.next_expiry.map_or(until, |next| next.min(until)));
@@ -133,6 +135,8 @@ impl Store {
 
     /// Counts one ban less for `origin`.
     fn release(&mut self, origin: &str) {
+        #[cfg(test)]
+        tests::may_panic();
         if let Some(count) = self.origins.get_mut(origin) {
             *count = count.saturating_sub(1);
             if *count == 0 {

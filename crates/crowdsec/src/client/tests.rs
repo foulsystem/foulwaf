@@ -25,7 +25,7 @@ const PATIENT: Limits = Limits {
 
 /// What the server does once it has sent its bytes.
 #[derive(Clone, Copy, Debug)]
-enum Then {
+pub(crate) enum Then {
     Close,
     /// Sends nothing more until the client leaves.
     Stall,
@@ -34,7 +34,7 @@ enum Then {
 }
 
 /// The URL of a server that answers one request with `reply`, and the head of that request.
-fn serve(reply: &str, then: Then) -> (String, Receiver<String>) {
+pub(crate) fn serve(reply: &str, then: Then) -> (String, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (heard, requests) = mpsc::channel();
@@ -71,7 +71,7 @@ fn answer(
     }
 }
 
-fn sized(body: &str) -> String {
+pub(crate) fn sized(body: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()

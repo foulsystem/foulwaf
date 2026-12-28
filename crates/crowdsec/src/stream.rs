@@ -28,8 +28,13 @@ pub struct Answer {
     /// The ids that hold no ban, whatever `bans` says: those of `deleted`, and those of `new` with a decision that is over
     /// or skipped.
     pub(crate) ended: Vec<u64>,
-    ignored: BTreeMap<(Cow<'static, str>, Cow<'static, str>), u64>,
+    pub(crate) ignored: Ignored,
 }
+
+/// How many decisions were skipped, by type and scope. `ban`, `Ip` and `Range` are written so whatever their case, and a
+/// count under them is of decisions that cannot be read or that the list's `min_prefix` refuses. Another type or scope is
+/// as sent, cut to 64 bytes, and empty when it is absent.
+pub type Ignored = BTreeMap<(Cow<'static, str>, Cow<'static, str>), u64>;
 
 /// An active ban of an address or a range.
 #[derive(Debug)]
@@ -102,15 +107,6 @@ impl Answer {
                 },
             }),
         }
-    }
-
-    /// How many decisions were skipped, by type and scope. `ban`, `Ip` and `Range` are written so whatever their case, and
-    /// a count under them is of decisions that cannot be read or that `min_prefix` refuses. Another type or scope is as
-    /// sent, cut to 64 bytes, and empty when it is absent.
-    pub fn ignored(&self) -> impl Iterator<Item = (&str, &str, u64)> {
-        self.ignored
-            .iter()
-            .map(|((kind, scope), &count)| (&**kind, &**scope, count))
     }
 }
 
