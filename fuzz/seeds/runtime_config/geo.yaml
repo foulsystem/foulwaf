@@ -1,2 +1,2 @@
 bind: 127.0.0.1:9000
-geo: {country: GeoLite2-Country.mmdb, asn: /var/lib/geoip/GeoLite2-ASN.mmdb}
+geo: {country: GeoLite2-Country.mmdb, asn: /var/lib/geoip/GeoLite2-ASN.mmdb, check_interval: 30s}

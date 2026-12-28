@@ -1,12 +1,13 @@
-//! The runtime proper: the active programs (D31), the evaluation pool (D40), the audit writer (D13) and the reload
-//! poller, behind one handle.
+//! The runtime proper: the active programs (D31) and databases (D252), the evaluation pool (D40), the audit writer (D13)
+//! and the poller that reloads them, behind one handle.
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
@@ -17,7 +18,7 @@ use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Config, ConfigFile};
 #[cfg(feature = "lists-http")]
 use crate::fetch;
-use crate::geo::{Client, Location};
+use crate::geo::{Client, Databases, Location};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
 use crate::pool::{self, Evaluator, Pool, Selected, Submitted};
 use crate::profile::{Profiles, RuleCosts};
@@ -90,11 +91,14 @@ fn restart_required(started: &Config, new: &Config) -> Vec<&'static str> {
     .collect()
 }
 
-/// The config and the programs compiled from it, swapped as one.
+/// The config, the programs compiled from it and the databases it names, swapped as one: a request reads one `Active`,
+/// so all it does sees the same databases.
 #[derive(Debug)]
 struct Active {
     file: Arc<ConfigFile>,
-    loaded: Loaded,
+    /// Shared with the `Active` that a changed database makes (D252).
+    loaded: Arc<Loaded>,
+    geo: Databases,
 }
 
 /// What [`Runtime::on_config`] calls with each config that becomes active.
@@ -115,8 +119,13 @@ pub(crate) type Programs = Vec<(Arc<str>, Arc<Program>)>;
 
 pub(crate) struct State {
     active: ArcSwap<Active>,
-    /// Held for the whole of a reload, which it serialises, it holds what the reload calls.
+    /// Held for the whole of a reload and of a check of the databases, so that each `Active` is made from the one it
+    /// replaces. It holds what a reload calls.
     reloading: Mutex<Hooks>,
+    /// Told of each config that becomes active, whose `geo.check_interval` may be another.
+    wake: mpsc::Sender<Wake>,
+    /// Whether the runtime is dropped: a reload its poller has in flight then changes nothing.
+    stopped: AtomicBool,
     /// The config the runtime started with, whose settings fixed at start stay in force.
     startup: Arc<ConfigFile>,
     counters: Arc<Counters>,
@@ -157,6 +166,8 @@ impl State {
             .reloading
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // First, and whatever the config is now: the load below then shares them.
+        self.refresh(Duration::ZERO);
         let current = self.active.load_full();
         // D31: an unchanged reload compiles nothing.
         if loader::current_hash(current.file.path(), &current.loaded.inputs)
@@ -174,9 +185,17 @@ impl State {
                     .iter()
                     .try_for_each(|require| require(file.config()))
                     .map_err(LoadError::Refused)?;
-                loader::load(&file).map(|loaded| (file, loaded))
+                let geo = file.config().geo.load(file.dir(), &current.geo)?;
+                loader::load(&file).map(|loaded| (file, loaded, geo))
             });
-        let (file, mut loaded) = match built {
+        if self.stopped.load(Ordering::Relaxed) {
+            return Ok(ReloadOutcome {
+                sha256: current.loaded.hash,
+                changed: false,
+                restart_required: Vec::new(),
+            });
+        }
+        let (file, mut loaded, geo) = match built {
             Ok(built) => built,
             Err(error) => {
                 self.counters.reload(ReloadResult::Error);
@@ -207,8 +226,11 @@ impl State {
         self.counters.reload(ReloadResult::Reloaded);
         self.active.store(Arc::new(Active {
             file: Arc::new(file),
-            loaded,
+            loaded: Arc::new(loaded),
+            geo,
         }));
+        // It fails when the runtime is dropped, and its poller with it.
+        let _ = self.wake.send(Wake::Reloaded);
         tracing::info!(%sha256, previous = %current.loaded.hash, "reload: new programs are active");
         Ok(ReloadOutcome {
             sha256,
@@ -227,12 +249,34 @@ impl State {
     fn unchanged(&self, current: &Active) -> ReloadOutcome {
         let sha256 = current.loaded.hash;
         self.counters.reload(ReloadResult::Unchanged);
-        tracing::info!(%sha256, "reload: nothing changed");
+        tracing::info!(%sha256, "reload: the programs did not change");
         ReloadOutcome {
             sha256,
             changed: false,
             restart_required: self.restart_required(current),
         }
+    }
+
+    /// Loads again each database whose file changed, and makes them active with the config and the programs as they are.
+    /// The caller holds `reloading`. The same failure is not logged again for `repeat`.
+    fn refresh(&self, repeat: Duration) {
+        let current = self.active.load_full();
+        if let Some(geo) = current.geo.refreshed(repeat) {
+            self.active.store(Arc::new(Active {
+                file: Arc::clone(&current.file),
+                loaded: Arc::clone(&current.loaded),
+                geo,
+            }));
+        }
+    }
+
+    /// What the poller does every `geo.check_interval`.
+    fn check_databases(&self) {
+        let _reloading = self
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.refresh(WARN_AGAIN);
     }
 
     fn poll(&self) -> Result<ReloadOutcome, LoadError> {
@@ -257,9 +301,9 @@ impl State {
 #[derive(Debug)]
 pub struct Runtime {
     state: Arc<State>,
-    // Field order is drop order: the poller stops, then the workers (which hold the audit queues) finish, then the
-    // audit writer drains what they sent.
-    _poller: Option<Poller>,
+    // Field order is drop order: the poller is told to stop, then the workers (which hold the audit queues) finish, then
+    // the audit writer drains what they sent.
+    _poller: Poller,
     #[cfg(feature = "lists-http")]
     _fetcher: fetch::Fetcher,
     pool: Pool,
@@ -301,6 +345,8 @@ impl Runtime {
     ) -> Result<Self, StartError> {
         telemetry::describe();
         let started = Instant::now();
+        // Before the programs: a database that is refused costs no compile.
+        let geo = file.config().geo.load(file.dir(), &Databases::default())?;
         let loaded = loader::load(&file)?;
         telemetry::ruleset_load(started.elapsed());
         telemetry::lists(&loaded.lists);
@@ -335,24 +381,25 @@ impl Runtime {
         // ends once every sender is gone, and `writer` (bound later in the tuple) drops before `queue`.
         drop(queue);
         let pool = pool?;
-        let interval = config.reload_check_interval;
         let startup = Arc::new(file);
         #[cfg(feature = "lists-http")]
         let (follower, fetcher) = fetch::start(&loaded.lists)?;
+        let (wake, woken) = mpsc::channel();
         let state = Arc::new(State {
             active: ArcSwap::from_pointee(Active {
                 file: Arc::clone(&startup),
-                loaded,
+                loaded: Arc::new(loaded),
+                geo,
             }),
             reloading: Mutex::new(Hooks::default()),
+            wake,
+            stopped: AtomicBool::new(false),
             startup,
             counters,
             #[cfg(feature = "lists-http")]
             follower,
         });
-        let poller = interval
-            .map(|interval| Poller::start(Arc::clone(&state), interval))
-            .transpose()?;
+        let poller = Poller::start(Arc::clone(&state), woken)?;
         let rule_costs = (!profiles.is_empty()).then(|| RuleCosts {
             state: Arc::clone(&state),
             threads: profiles,
@@ -376,6 +423,7 @@ impl Runtime {
     ///
     /// Returns the [`LoadError`] a start would fail with.
     pub fn check(file: &ConfigFile) -> Result<Vec<Warning>, LoadError> {
+        file.config().geo.load(file.dir(), &Databases::default())?;
         loader::load(file).map(|loaded| loaded.warnings)
     }
 
@@ -405,7 +453,7 @@ impl Runtime {
                 .find(|app| &*app.name == wanted)
                 .map(|app| (app, &app.meters))
         };
-        let client = Client::new(request.connection.client_addr, &loaded.geo);
+        let client = Client::new(request.connection.client_addr, &active.geo);
         // The first route that matches, then the integration's name, then the default (D77, D239). As in a worker: a
         // panic, of a lookup or of a condition, answers this request, and the integration's thread keeps serving (D40).
         let selected = catch_unwind(AssertUnwindSafe(|| {
@@ -475,6 +523,9 @@ impl Runtime {
     /// Recomputes the content hash from disk; when it differs from the active one, recompiles everything from the
     /// config file and the files it includes and swaps the new programs in (D31). Requests already queued or running
     /// finish on the program they were assigned. Meant for the app's SIGHUP handler.
+    ///
+    /// Before that, whatever becomes of the config, each database of `geo` whose file changed is loaded again (D252). What
+    /// comes of it is logged and counted apart (`foulwaf_geo_reload_total`), and is not in the outcome.
     ///
     /// On failure the old programs stay active; the failure is counted (`foulwaf_reload_total{result="error"}`)
     /// and returned for the caller to log.
@@ -577,43 +628,92 @@ impl Gauges {
             queue_capacity: self.state.startup.config().queue_size.get(),
         };
         let active = self.state.active.load();
-        telemetry::publish(sizes, &self.state.counters, &active.loaded);
+        telemetry::publish(sizes, &self.state.counters, &active.loaded, &active.geo);
     }
 }
 
-/// The thread that calls [`State::poll`] every `check_interval` (D31). Dropping it stops the thread.
-#[derive(Debug)]
-struct Poller {
-    stop: Option<mpsc::Sender<()>>,
-    handle: Option<JoinHandle<()>>,
+/// How long the poller leaves the same failure of a database unsaid: the longest delay between two tries of a list (D232).
+const WARN_AGAIN: Duration = Duration::from_mins(15);
+
+/// What the poller is woken for.
+#[derive(Clone, Copy, Debug)]
+enum Wake {
+    Reloaded,
+    Stop,
 }
 
+/// The thread that calls [`State::poll`] every `reload.check_interval` (D31), and [`State::check_databases`] every
+/// `geo.check_interval` (D252). Dropping it tells the thread to stop, without waiting for a file system that hangs.
+#[derive(Debug)]
+struct Poller(Arc<State>);
+
 impl Poller {
-    fn start(state: Arc<State>, interval: Duration) -> io::Result<Self> {
-        let (stop, stopped) = mpsc::channel::<()>();
-        let handle = thread::Builder::new()
+    /// Starts the thread, whether or not it has anything to do: a reload that brings the first database has no thread to
+    /// start, which could fail.
+    fn start(state: Arc<State>, woken: mpsc::Receiver<Wake>) -> io::Result<Self> {
+        let polled = Arc::clone(&state);
+        thread::Builder::new()
             .name("foulwaf-reload".to_owned())
-            .spawn(move || {
-                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(interval) {
-                    if let Err(error) = state.poll() {
-                        tracing::error!(%error, "reload failed: the old programs stay active");
-                    }
-                }
-            })?;
-        Ok(Self {
-            stop: Some(stop),
-            handle: Some(handle),
-        })
+            .spawn(move || poll(&polled, &woken))?;
+        Ok(Self(state))
     }
 }
 
 impl Drop for Poller {
     fn drop(&mut self) {
-        self.stop = None;
-        if let Some(handle) = self.handle.take() {
-            // The poller does not panic; if it did, the panic hook has said so.
-            let _ = handle.join();
+        self.0.stopped.store(true, Ordering::Relaxed);
+        // It fails when the thread is gone, which is what is asked.
+        let _ = self.0.wake.send(Wake::Stop);
+    }
+}
+
+fn poll(state: &State, woken: &mpsc::Receiver<Wake>) {
+    let left = |interval: Option<Duration>, last: Instant| {
+        interval.map(|interval| interval.saturating_sub(last.elapsed()))
+    };
+    let (mut polled, mut checked) = (Instant::now(), Instant::now());
+    loop {
+        let reload = left(state.startup.config().reload_check_interval, polled);
+        let geo = left(
+            state.active.load().file.config().geo.check_interval(),
+            checked,
+        );
+        let message = match reload.into_iter().chain(geo).min() {
+            Some(wait) => woken.recv_timeout(wait),
+            None => woken.recv().map_err(RecvTimeoutError::from),
+        };
+        match message {
+            // The intervals are read again.
+            Ok(Wake::Reloaded) => {}
+            Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            // The one that was due first.
+            Err(RecvTimeoutError::Timeout)
+                if geo.is_none_or(|geo| reload.is_some_and(|reload| reload <= geo)) =>
+            {
+                outlive(|| {
+                    if let Err(error) = state.poll() {
+                        tracing::error!(%error, "reload failed: the old programs stay active");
+                    }
+                });
+                polled = Instant::now();
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                outlive(|| state.check_databases());
+                checked = Instant::now();
+            }
         }
+    }
+}
+
+/// Runs `job` of the poller, which goes on when it panics (D40).
+fn outlive(job: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+        // What panicked may be the log.
+        let _ = catch_unwind(|| {
+            tracing::error!(
+                "the thread that polls the config and the databases panicked: it goes on"
+            );
+        });
     }
 }
 
@@ -646,6 +746,9 @@ mod access;
 
 #[cfg(test)]
 mod geo;
+
+#[cfg(test)]
+mod geo_reload;
 
 #[cfg(test)]
 #[cfg(feature = "lists-http")]

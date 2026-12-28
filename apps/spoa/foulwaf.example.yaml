@@ -161,14 +161,18 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # release: `geoipupdate` does it. DB-IP Lite needs no account, has a release a month and no `registered_country`. Both
 # must be credited where their data shows.
 #
-# A file replaced under an unchanged config is not noticed: restart the agent. Alert on the age of
-# `foulwaf_geo_database_build_timestamp_seconds`.
+# A file that changed is loaded again, on SIGHUP or within `check_interval` (one minute by default), and the config and the
+# programs stay as they are (D252). One that cannot be loaded leaves the database in use: alert on the errors of
+# `foulwaf_geo_reload_total`, and on the age of `foulwaf_geo_database_build_timestamp_seconds`. Replace a file with a
+# rename, as `geoipupdate` does. In a container, mount its directory: a file mounted alone, as with a `subPath` of
+# Kubernetes, stays the old one after a rename, and nothing says so.
 #
 # The client is the address HAProxy sends as `src-ip`: behind another proxy, HAProxy must restore the real one
 # (`http-request set-src`), or `foulwaf_geo_lookups_total` counts `not_found` or the proxy's own location is recorded.
 # geo:
 #   country: /var/lib/GeoIP/GeoLite2-Country.mmdb
 #   asn: /var/lib/GeoIP/GeoLite2-ASN.mmdb
+#   check_interval: 1m
 #
 # `country` and `asn` are conditions of `allow`, of `deny` and of a route, each on its database, with `in` or `not_in` a
 # list (D250): two-letter codes in either case, and AS numbers without `AS`. `unknown` in a list stands for an address

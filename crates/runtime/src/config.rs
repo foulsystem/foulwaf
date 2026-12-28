@@ -217,7 +217,9 @@ const fn default_slow() -> Duration {
     DEFAULT_SLOW
 }
 
-fn interval<'de, D: de::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+pub(crate) fn interval<'de, D: de::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Duration, D::Error> {
     Interval::deserialize(deserializer).map(|interval| interval.0)
 }
 

@@ -23,7 +23,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** about 1 MB of embedded rules and data files in the binary. A serde YAML dependency in the runtime (D44).
 - **Revisit when:** a second integration needs settings of its own: they go under a key named after it, not at the top level.
 
-## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103, D111, D170, D234)
+## D31: Reload on SIGHUP, or when the content hash changes (amends D13; amended by D69, D103, D111, D170, D234, D252)
 
 - **Decision:** the runtime reloads when it receives SIGHUP. It can also poll: with `reload.check_interval` set (off by default), it recomputes the hash on that schedule and reloads when the hash changed.
   - **Hash:** SHA-256 (`sha2`, D39) over the config file and every input of the load, in load order, each as its length-prefixed name and length-prefixed contents. An embedded file enters as its path and the SHA-256 of its bytes, computed once at load (D70), so a poll never re-hashes it. A glob the load expanded enters as `glob:<dir>/<pattern>` and the SHA-256 of the names it matched, so a file appearing under an `Include *` moves the poll hash too; without it, only a SIGHUP reload would see the new file.
@@ -63,7 +63,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.
 
-## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170, D190, D213)
+## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170, D190, D213, D252)
 
 - **Decision:** `foulwaf-runtime` is a library with one handle, `Runtime`; the apps own the process, the signals and the sockets.
   - **API:** `Runtime::start(ConfigFile)`, `submit(Request) -> oneshot::Receiver<Result<Summary, Failure>>`, `reload()`, `poll()`, `sha256()`, `stats()`. A `Request` is the engine's terms (method, target, headers, body, connection) plus the application name and the integration's id. A `Summary` is the denial (status, rule id), the attack-rule ids coraza-spoa exports (`internal/application.go:672-726`) and the blocking score. A `Failure` is what the integration answers with `error` set (D37): `QueueFull`, `Expired`, `Panicked`, `UnknownApplication`, `Engine`, `Stopped`.
@@ -570,7 +570,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The example's `--check` is no longer silent: it prints the warning for rule 200012.
 - **Revisit when:** an operator needs the opt-out with neither the warning nor a `pass` rule (a setting of the application would then say so), or a dashboard needs the kinds apart (a `kind` label on the gauge), or a third kind of warning joins, or a `ctl:requestBodyAccess` is built (the load-time value is then no longer every request's).
 
-## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248, D249, D250, D251)
+## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248, D249, D250, D251, D252)
 
 - **Decision:** the agent reads MaxMind DB (`.mmdb`) files the operator supplies and looks the client address of each request up in them. This is a design: nothing of it is built, and `crates/geoip` holds only the test databases. [`docs/research/geoip.md`](../research/geoip.md) holds the measurements and the sources.
   - **Files:** a top-level `geo:` key (D30) with `country`, the path of a Country database, `asn`, the path of an ASN database, and `check_interval`. Each path is optional. The key says what the operator means the file to be, and the file's `database_type` must agree: it must contain `Country` under `country` and `ASN` under `asn`. A load checks the metadata, that the tree fits in the file, and that type; a file of another type is a load error that names the key, the path and the type found. Each file is read whole into memory; none is mapped. foulwaf ships no database.
@@ -867,7 +867,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D234, whose reader is built, with the choices above.
 - **Revisit when:** a real database fails at the budget, or gives a code that is not two letters; or a field is wanted that needs another type.
 
-## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249, D250, D251)
+## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249, D250, D251, D252)
 
 - **Decision:** increments 4 and 5 of [`docs/research/geoip.md`](../research/geoip.md#increments) are built: `geo:` with `country` and `asn`, the load, its metrics, and `request.client.geo`. The reply's variables, the `country` and `asn` conditions, the record finished by the audit writer and the reload of a changed file are not. `check_interval` stays an unknown key that fails the load.
   - **Config:** a relative path is relative to the directory of the config file, as a list's `file` is (D242). `geo: {}` is no database, as an absent `geo:` is. `geo:` without a value, and a path that is empty or has no value, fail the load, as an `allow` with no value does (D242).
@@ -946,3 +946,32 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a flood of clients on a `deny` list costs the threads of the integration a lookup and a record for each request.
 - **Amends:** D234, whose unfinished record is not built: its amendment of D71 falls, and D71's writer only does I/O. D248 and D250, where a list deny is looked up "until" the audit writer does it: it stays so.
 - **Revisit when:** a profile of an agent under a flood of denied clients shows the lookup or the record of a list deny among what limits it; or the audit log gains more than one writer, or a queue of its own for these records.
+
+## D252: The reload of a GeoIP database whose file changed (amends D31, D69, D234, D248)
+
+- **Decision:** increment 9 of [`docs/research/geoip.md`](../research/geoip.md#increments), the last, is built as D234 says, with these choices.
+  - **Config:** `geo.check_interval` has the form and the checks of `reload.check_interval`, and is one minute by default. A reload changes it without a restart.
+  - **The swap:** the config, the programs and the databases are one `Active`. A check that loads a database publishes a new `Active` that shares the config, the programs and the other database. `Runtime::submit` reads one `Active`, so the routes, the blocks, the lookup and the record of a request see the same databases.
+  - **Order:** a check holds the mutex of the reloads (D69), so each `Active` is made from the one it replaces: neither a config nor a database is lost or comes back.
+  - **What changed:** the size, the modification time and the inode, with links followed, against those of the file that was read. They are taken from the open file before the read, so a file replaced or written to since differs at the next check.
+  - **SIGHUP** checks the databases, then the config, whatever comes of either. The result, the log line and `foulwaf_reload_total` of a reload speak of the config and the programs alone: when only a database changed, the reload is `unchanged`, and its log line says that the programs did not change. The database has its own line and `foulwaf_geo_reload_total{database,result}`, with `success` and `error`.
+  - **A changed config** shares each database in use that has the same path and an unchanged file, and reads the others. One that cannot be loaded refuses the reload whole, as D248 says, even when the config changed only something else.
+  - **The thread:** `foulwaf-reload` follows both intervals, and a reload wakes it to read `geo.check_interval` again. It is always started, and sleeps when it has nothing to follow. It goes on after a panic (D40). The stop does not wait for it, and a reload it has in flight then changes nothing and calls no hook.
+  - **Logs:** a load is `INFO`. A failure is `WARN`; a check of the thread says it again when the reason changes, when the file was good in between, or after 15 minutes, the longest delay between two tries of a list (D232). A reload, from a SIGHUP or from a poll that found another config, always says it. The return of the very file in use is `INFO`. Every failure is counted.
+- **Because:**
+  - An `ArcSwap` in the databases would be a second thing to read for each request, and a config and its databases could be seen in two states. One swap of all has neither fault.
+  - A config that would not start is refused, so that the next restart does not fail: that is worth more than a reload that hides a database that is gone.
+  - A thread started by the reload that brings the first database could fail to start (D215). An idle one costs its stack.
+  - A `stat` or a read can hang, on a network file system. Waiting for the thread would hang the stop with it, and it holds nothing that the stop has to flush.
+- **Cost:**
+  - While a check loads a database, a reload of the config waits, and a check waits for the compile of a reload.
+  - The old and the new copy of a database are both in memory from the read until the last `submit` that uses the old one returns. A request in the queue holds its location, not the database.
+  - A bad file is read again at each check until it is replaced. A reload of a changed config reads it twice and counts in both metrics.
+  - A file written in place, to the same size and within the resolution of the clock of the file system, is not seen. Replace a file with a rename.
+  - A SIGHUP whose check hangs holds the stop, as any running reload does (D106, D215).
+  - A file mounted alone in a container, as with a `subPath` of Kubernetes, stays the old one after a rename on the host: no check can see the new one. Its directory must be mounted.
+  - A file whose tree or data are damaged behind good metadata loads as good, as at the start (D234), and replaces a good one. The errors of `foulwaf_geo_lookups_total` show it.
+- **Measured** (`submit`, release, Apple M5, macOS, 2026-12-28, the test databases, the two trees in turn, four runs; median): with a client that both databases hold, 498 to 512 ns before and 499 to 506 ns after; with one that neither holds, 93 to 98 ns and 97 to 101 ns; without `geo:`, 73 to 76 ns and 76 to 80 ns. The programs and each database are now behind one more pointer.
+- **Tests (D28):** `geo::tests::the_databases_are_checked_every_minute_unless_the_config_says_otherwise`; `runtime::geo_reload`, among them `all_a_request_does_moves_to_the_database_that_replaced_another`, `a_replacement_that_is_refused_keeps_the_database_in_use_until_a_good_one_comes`, `a_file_that_did_not_change_is_not_read`, `only_the_database_that_changed_is_loaded`, `a_reload_checks_the_databases_whatever_becomes_of_the_config`, `a_check_during_a_reload_of_the_config_loses_neither`, `the_checks_follow_the_geo_of_the_config_in_use`, `a_panic_in_a_check_does_not_end_the_checks`, `a_link_that_leads_elsewhere_is_a_change`, `a_check_that_hangs_does_not_hold_the_stop_or_the_requests` and `a_reload_that_the_stop_overtakes_changes_nothing`; `tests/metrics.rs`; the `runtime_config` seeds `geo.yaml` and `geo-check-interval-of-zero.yaml` (D22). No test holds the order of the metadata and the read, nor the 15 minutes.
+- **Amends:** D31 and D69, whose reload also checks the databases, whose poller ran only with `reload.check_interval`, and whose stop waited for it. D234, now built whole but for D251. D248, where `check_interval` was an unknown key, a file replaced alone was not noticed, and each reload of a changed config read every database.
+- **Revisit when:** an operator needs a config reload to pass while a database it names is unreadable; or a database is large enough for two copies to matter.
