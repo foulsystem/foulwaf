@@ -123,7 +123,7 @@ None of this is built; the decision holds the detail.
 - **The ruleset and the split of the engine (D87, D88).** A `Ruleset`, our resolved rule format, written as JSON lines, becomes the compiler's only input; the engine splits into `foulwaf-format` (our formats), `foulwaf-seclang` (the *frontend*: parser, and translation of the AST to a ruleset and back) and `foulwaf-engine` (compiler and evaluator). Today the compiler reads the parser's AST, in `foulwaf-engine`.
 - **Shadow evaluation (D78).** A route's shadow applications evaluate its requests off the reply path.
 - **CrowdSec (D41).** `foulwaf-crowdsec` pulls the ban list into a list source; `crates/crowdsec` holds only its doc comment.
-- **GeoIP (D234).** The audit writer looks up the client that a list denied, and finishes its record; a database whose file changed is loaded again without a reload of the config.
+- **GeoIP (D234).** A database whose file changed is loaded again without a reload of the config.
 - **Captures, cases and replay (D80, D88, D89).** The audit record gains a capture form, and the conformance and replay tools read cases.
 - **The `foulwaf` tool (D90).** `apps/cli`: `rules`, `cases`, `replay`, `check`; it replaces D80's `foulwaf-replay`.
 

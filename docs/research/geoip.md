@@ -1,6 +1,6 @@
 # Research: GeoIP from MaxMind DB files
 
-Status: decided in D234. Increments 1 to 7 are built (D247, D248, D249, D250).
+Status: decided in D234. Increments 1 to 7 are built (D247, D248, D249, D250); 8 is not to be (D251).
 
 Sources: the MaxMind DB specification and test data of `maxmind/MaxMind-DB` at `45a9156` (2026-12-25; cited as `spec:<line>` for `MaxMind-DB-spec.md`); the `maxminddb` crate at v0.34.1 (`cf5ba9e`, cited as `maxminddb:<path>:<line>`); cs-haproxy-spoa-bouncer at v0.4.1 (`f3a79a1`, cited as `v0.4.1:<path>:<line>`); coraza-spoa at `381ab07`; Coraza v3.9.0; HAProxy v3.2.0; `maxmind/geoipupdate` at `9d0009b` (v8.0.0+230); foulwaf at `168192c3`; the web pages named in [Where the files come from](#where-the-files-come-from), read on 2026-12-27; and the GeoLite2 files of 2026-12-25 (Country 3,417,708 bytes, ASN 9,097,526, City 50,345,157), downloaded for the measurements only. Every measurement is from 2026-12-27 on one machine (Apple M5, 10 cores, 24 GB, macOS 27.3.1; Docker 29.10.2, whose Linux VM runs kernel 7.0.14 on aarch64 with 10 CPUs and 8,124,452 kB), with throwaway programs that are not in the tree. Numbers marked *(inferred)* were not measured. [Read and not run](#read-and-not-run) lists what was only read.
 
@@ -335,7 +335,7 @@ Read in the runtime at `168192c3`; routes and lists are not built, so the first 
 
 **With routes, `allow` and `deny`** (D77, D240), `Runtime::submit` runs them on the integration's thread before the request is queued, and a match of `allow` or `deny` is answered there.
 
-**What D234's order needs:**
+**What D234's order needs,** as designed; points 2 to 5, the unfinished record, were built, measured and dropped (D251), so a list deny is looked up in `submit` as any other request:
 
 1. **The lookup is made in `Runtime::submit`,** on the integration's thread, at the first `country` or `asn` condition reached, in a route or in the application's `allow` or `deny`, or else when these are done. It costs 0.2 to 0.3 µs. Its result is owned (three two-letter codes and a number in place, one short string allocated) and travels with the job to the worker, which builds the record, and back in the summary to the integration, which encodes the variables.
 2. **A deny from a list is the exception.** When a list of the application's `deny` holds the address, `submit` answers at once: it completes the reply and hands the audit queue an unfinished record (the request without its body, the route, the list, the time, and the location if a condition placed before had already looked it up). It makes no lookup of its own. The reply carries no location variable, in every case, so that one rule describes it.
@@ -366,7 +366,7 @@ The source JSON is the oracle for the fields: for each of its networks (244 in C
 
 ## Increments
 
-After routes (D77) and the `file` source of lists (D81) exist, and before the CrowdSec client (D41). Each step names the tests it makes pass (D28). D247 records steps 1 to 3, D248 steps 4 and 5, D249 step 6, D250 step 7.
+After routes (D77) and the `file` source of lists (D81) exist, and before the CrowdSec client (D41). Each step names the tests it makes pass (D28). D247 records steps 1 to 3, D248 steps 4 and 5, D249 step 6, D250 step 7, and D251 why step 8 is not built.
 
 1. **The tree.** `foulwaf-geoip`: `Database::open(bytes)`, the metadata, and one lookup that returns the offset of a record. Tests: the tree files of `test-data/` (three record sizes, IPv4, IPv6 and mixed) give the networks their names state; `GeoIP2-City-Test-Invalid-Node-Count.mmdb` and the files of `bad-data/` that upstream says must not open are refused with a typed error; `MaxMind-DB-test-metadata-payload-limit.mmdb` opens without a copy of its strings; no file of `bad-data/` panics.
 2. **The records.** The lookups of a country and of an AS, the step over every other value, the budget. Tests: every network of the two source JSON files gives its fields; a record with a missing key gives that field absent (the two networks with no country, the 202 with no organisation); the records of `MaxMind-DB-test-decoder.mmdb` give no field and no error; each hostile record of `test-data/` gives an error or no field, within the budget; an IPv4-mapped IPv6 address gives the IPv4 record (as D81 stores it); an IPv6 address in `MaxMind-DB-test-ipv4-24.mmdb` gives no record.
@@ -375,7 +375,7 @@ After routes (D77) and the `file` source of lists (D81) exist, and before the Cr
 5. **The audit record.** The lookup in `Runtime::submit`, the result carried to the worker, `request.client.geo` and the schema. Tests: the record of a request from 81.2.69.142 against the Country and ASN test databases holds the fields of the source JSON; an address with no record has no `geo` object; the schema test accepts both.
 6. **The variables.** The summary carries the location and `apps/spoa` encodes it. Tests: the ACK of that request holds the five variables with their types; a frame too small drops them and keeps D101's; the existing ACK tests do not move; `e2e/` reads `txn.coraza.geo_country` in a header.
 7. **The conditions.** `country` and `asn`, `in` and `not_in`, in a route and in `allow` and `deny`. Tests: each matches and does not match on each form of each; an address with no record is `not_in` a list, and `in` one that names `unknown`; a code of three letters, an empty list, both forms in one condition and a condition without its database fail the load.
-8. **The list deny.** The unfinished record and the writer's part. Tests: a request a list denies is answered with no location variable and its record has the location; with a full audit queue it is dropped and counted; a stop writes the records already handed over (the runtime's shuttle tests cover the order).
+8. **The list deny.** The unfinished record and the writer's part. Built, measured and dropped (D251).
 9. **The reload.** The `stat` check, the swap, the metrics. Tests: a file replaced by a rename is loaded at the next check and lookups move to it; a corrupt replacement keeps the old database and counts an error; a file that did not change is not read.
 
 ## Read and not run
