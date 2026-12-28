@@ -3,6 +3,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -11,11 +12,11 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use foulwaf_engine::Program;
 
-use crate::access::Match;
 use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Config, ConfigFile};
 #[cfg(feature = "lists-http")]
 use crate::fetch;
+use crate::geo::Location;
 use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::profile::{Profiles, RuleCosts};
@@ -413,14 +414,7 @@ impl Runtime {
             return pool::replied(Err(failure));
         };
         self.state.counters.request(meters);
-        let access = application
-            .access
-            .check(&loaded.lists, request.connection.client_addr);
-        if let Some(found) = &access {
-            telemetry::access(&application.name, found);
-        }
-        let answer = access.as_ref().and_then(Match::answer);
-        let selected = Selected {
+        let mut selected = Selected {
             meters: Arc::clone(meters),
             program: Arc::clone(&application.program),
             sha256: Arc::clone(&active.loaded.hex),
@@ -429,11 +423,23 @@ impl Runtime {
             audit: application.audit,
             audit_slow_threshold: application.audit_slow_threshold,
             redaction: Arc::clone(&active.loaded.redaction),
-            access,
+            access: None,
+            location: Location::default(),
         };
+        // As in a worker: a panic answers this request, and the integration's thread keeps serving (D40).
+        let answer = catch_unwind(AssertUnwindSafe(|| {
+            let client = request.connection.client_addr;
+            // Before the lists: a request they answer has a record too.
+            selected.location = loaded.geo.locate(client);
+            selected.access = application.access.check(&loaded.lists, client);
+            let found = selected.access.as_ref()?;
+            telemetry::access(&application.name, found);
+            found.answer()
+        }));
         match answer {
-            Some(summary) => self.pool.answer(&selected, &request, summary),
-            None => self.pool.submit(selected, request, config.queue_timeout),
+            Ok(Some(summary)) => self.pool.answer(&selected, &request, summary),
+            Ok(None) => self.pool.submit(selected, request, config.queue_timeout),
+            Err(payload) => self.pool.panicked(&selected, &request, payload.as_ref()),
         }
     }
 
@@ -608,6 +614,9 @@ mod routes;
 
 #[cfg(test)]
 mod access;
+
+#[cfg(test)]
+mod geo;
 
 #[cfg(test)]
 #[cfg(feature = "lists-http")]

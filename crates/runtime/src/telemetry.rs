@@ -424,6 +424,30 @@ pub(crate) fn list_downloaded(download: &Download, bytes: u64) {
     .increment(bytes);
 }
 
+/// The handles of `foulwaf_geo_lookups_total` for one database, registered when first recorded (D205).
+#[derive(Debug, Default)]
+pub(crate) struct Lookups {
+    found: OnceLock<Counter>,
+    not_found: OnceLock<Counter>,
+    error: OnceLock<Counter>,
+}
+
+impl Lookups {
+    /// A lookup in the database of the key `database` that ended with `result`.
+    pub(crate) fn count<T, E>(&self, database: &'static str, result: &Result<Option<T>, E>) {
+        let (counter, result) = match result {
+            Ok(Some(_)) => (&self.found, "found"),
+            Ok(None) => (&self.not_found, "not_found"),
+            Err(_) => (&self.error, "error"),
+        };
+        counter
+            .get_or_init(|| {
+                counter!("foulwaf_geo_lookups_total", "database" => database, "result" => result)
+            })
+            .increment(1);
+    }
+}
+
 /// The sizes the pool started with: they need a restart to change.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sizes {
@@ -711,6 +735,10 @@ pub(crate) fn describe() {
     describe_gauge!(
         "foulwaf_geo_database_bytes",
         "Bytes of the active database, held in memory."
+    );
+    describe_counter!(
+        "foulwaf_geo_lookups_total",
+        "Lookups of a client in a database of geo, by result: found, not_found (no record of the address) or error (a corrupt record)."
     );
     describe_gauge!("foulwaf_build_info", "The version of foulwaf: always 1.");
     describe_gauge!("foulwaf_workers", "Evaluation threads.");

@@ -6,9 +6,8 @@ use metrics::with_local_recorder;
 
 use super::routes::{application, get, start, write};
 use super::*;
-use crate::fetch::tests::{
-    CERTIFICATE, OTHER_CERTIFICATE, Recorded, Reply, Server, WAIT, answer, page,
-};
+use crate::fetch::tests::{CERTIFICATE, OTHER_CERTIFICATE, Reply, Server, WAIT, answer, page};
+use crate::testmetrics::Recorded;
 
 /// A config in `dir` of the application `a`, of `rules` rules, that denies the list `l` of `sources`.
 fn text(rules: usize, sources: &str) -> String {

@@ -77,6 +77,7 @@ fn json_with(
         application: "app",
         route: None,
         access: None,
+        location: &Location::default(),
         level,
         slow_threshold: None,
         redaction,
@@ -200,6 +201,7 @@ fn the_record_has_the_shape_of_d89() {
         application: "app",
         route: None,
         access: None,
+        location: &Location::default(),
         level: None,
         slow_threshold: None,
         redaction: &Redaction::default(),
@@ -833,6 +835,7 @@ fn json_slow(
         application: "app",
         route: None,
         access: None,
+        location: &Location::default(),
         level,
         slow_threshold: threshold,
         redaction: &Redaction::default(),
@@ -886,6 +889,7 @@ fn the_slow_threshold_counts_the_evaluation_only() {
         application: "app",
         route: None,
         access: None,
+        location: &Location::default(),
         level: Some(AuditLevel::Relevant),
         slow_threshold: Some(Duration::from_millis(1)),
         redaction: &Redaction::default(),
@@ -909,6 +913,7 @@ fn a_route_is_named_when_one_chose_the_application() {
             application: "app",
             route,
             access: None,
+            location: &Location::default(),
             level: Some(AuditLevel::All),
             slow_threshold: None,
             redaction: &Redaction::default(),
@@ -931,4 +936,21 @@ fn a_route_is_named_when_one_chose_the_application() {
     );
     let plain = line(None);
     assert!(!plain.contains("route"), "{plain}");
+}
+
+/// D219, D248: the organisation is cut as the other texts are, back to the start of a character.
+#[test]
+fn a_long_organisation_is_cut_and_stays_a_string() {
+    let geo = |organisation: &str| {
+        let location = Location {
+            organisation: Some(organisation.into()),
+            ..Location::default()
+        };
+        serde_json::to_value(GeoPart::of(&location)).unwrap()
+    };
+    let fits = "a".repeat(280);
+    assert_eq!(geo(&fits), json!({"as_org": fits}));
+    assert_eq!(geo(&format!("{fits}b")), json!({"as_org": fits}));
+    let split = format!("{}é", "a".repeat(279));
+    assert_eq!(geo(&split), json!({"as_org": "a".repeat(279)}));
 }

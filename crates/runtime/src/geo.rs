@@ -1,13 +1,15 @@
 //! GeoIP: the `geo` of the config, and the databases a load reads from it (D234, D248).
 
 use std::io;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use foulwaf_geoip::{Database, OpenError};
+use foulwaf_geoip::{Country, Database, FormatError, OpenError};
 use serde::{Deserialize, Deserializer, de};
 
 use crate::disk::read_regular;
 use crate::loader::LoadError;
+use crate::telemetry::Lookups;
 
 #[cfg(test)]
 mod tests;
@@ -66,6 +68,16 @@ pub(crate) struct Held {
     pub(crate) database: Database,
     /// The size of its file, which is what it takes in memory.
     pub(crate) bytes: usize,
+    lookups: Lookups,
+}
+
+/// What the databases say of a client. It is owned: a request keeps it while a reload replaces the databases.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub(crate) country: Country,
+    pub(crate) asn: Option<u32>,
+    /// The organisation of the AS, whole: the audit record cuts it.
+    pub(crate) organisation: Option<Box<str>>,
 }
 
 impl Geo {
@@ -105,7 +117,18 @@ impl Held {
             key,
             database,
             bytes,
+            lookups: Lookups::default(),
         })
+    }
+
+    /// What `read` finds in the database, counted; a lookup that fails finds nothing.
+    fn look_up<'held, T>(
+        &'held self,
+        read: impl FnOnce(&'held Database) -> Result<Option<T>, FormatError>,
+    ) -> Option<T> {
+        let result = read(&self.database);
+        self.lookups.count(self.key, &result);
+        result.ok().flatten()
     }
 }
 
@@ -113,5 +136,22 @@ impl Databases {
     /// Those the config names.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Held> {
         self.country.iter().chain(&self.asn)
+    }
+
+    /// Looks `client` up in each database.
+    pub(crate) fn locate(&self, client: IpAddr) -> Location {
+        let country = self
+            .country
+            .as_ref()
+            .and_then(|held| held.look_up(|database| database.country(client)));
+        let system = self
+            .asn
+            .as_ref()
+            .and_then(|held| held.look_up(|database| database.autonomous_system(client)));
+        Location {
+            country: country.unwrap_or_default(),
+            asn: system.and_then(|system| system.number),
+            organisation: system.and_then(|system| system.organisation).map(Box::from),
+        }
     }
 }

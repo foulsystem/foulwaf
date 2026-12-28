@@ -11,6 +11,7 @@ mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -604,6 +605,48 @@ fn the_records_of_a_list_hold_to_the_schema() {
             "{record}"
         );
         assert_eq!(record.get("reasons"), reasons.as_ref(), "{record}");
+    }
+}
+
+/// D234: the records of a located client hold to the schema, at each level and when a list answers.
+#[test]
+fn the_records_of_a_located_client_hold_to_the_schema() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoip/tests/fixtures/test-data");
+    let (country, asn) = (
+        data.join("GeoLite2-Country-Test.mmdb"),
+        data.join("GeoLite2-ASN-Test.mmdb"),
+    );
+    let dir = tempfile::tempdir().expect("a directory");
+    let listed = dir.path().join("l");
+    std::fs::write(&listed, "89.160.20.112\n").expect("the list is written");
+    let lists = format!("audit: all\nlists: [{{name: l, sources: [{{file: {listed:?}}}]}}]\n");
+    for top_level in [
+        "audit: relevant\n".to_owned(),
+        "audit: all\n".to_owned(),
+        "audit: verbose\n".to_owned(),
+        format!("{lists}allow: {{lists: l}}\n"),
+        format!("{lists}deny: {{lists: l}}\n"),
+        format!("{lists}deny: {{lists: l, log_only: true}}\n"),
+    ] {
+        let sink = Sink::default();
+        let geo = format!("geo: {{country: {country:?}, asn: {asn:?}}}\n");
+        let runtime = start(&format!("{top_level}{geo}"), "", Some(sink.clone()));
+        let mut attack = request("attack", SQLI);
+        attack.connection.client_addr = [89, 160, 20, 112].into();
+        runtime
+            .submit(attack)
+            .recv_timeout(WAIT)
+            .expect("a reply comes")
+            .expect("the request is answered");
+        drop(runtime);
+        let record: serde_json::Value =
+            serde_json::from_str(sink.text().trim_end()).expect("one JSON line");
+        assert_eq!(schema::errors(&record), Vec::<String>::new(), "{record}");
+        assert_eq!(
+            record["request"]["client"]["geo"],
+            serde_json::json!({"continent": "EU", "country": "SE", "registered_country": "DE", "asn": 29_518, "as_org": "Bredband2 AB"}),
+            "{top_level}"
+        );
     }
 }
 

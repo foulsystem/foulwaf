@@ -15,6 +15,7 @@ use foulwaf_engine::{Program, RuleProfile};
 use crate::access::Match;
 use crate::audit::{self, AuditQueue, Redaction};
 use crate::config::{AuditLevel, OnTimeout};
+use crate::geo::Location;
 use crate::profile::Profiles;
 use crate::request::{self, Evaluation, Failure, Request, Summary};
 use crate::sync::Mutex;
@@ -50,6 +51,8 @@ pub(crate) struct Selected {
     pub(crate) redaction: Arc<Redaction>,
     /// What the application's `allow` and `deny` say of the request, when a list holds its client (D240).
     pub(crate) access: Option<Match>,
+    /// Where the databases of `geo` say its client is (D234).
+    pub(crate) location: Location,
 }
 
 impl Selected {
@@ -72,6 +75,7 @@ impl Selected {
             application: self.application(),
             route: self.meters.route().map(|route| &**route),
             access: self.access.as_ref(),
+            location: &self.location,
             level: self.audit,
             slow_threshold: self.audit_slow_threshold,
             redaction: &self.redaction,
@@ -195,9 +199,25 @@ impl Pool {
             }
             answer.inspect(|summary| telemetry::unevaluated(&selected.meters, summary))
         }));
-        replied(answer.unwrap_or_else(|payload| {
-            Err(selected.panicked(&self.counters, request, payload.as_ref(), Duration::ZERO))
-        }))
+        match answer {
+            Ok(answer) => replied(answer),
+            Err(payload) => self.panicked(selected, request, payload.as_ref()),
+        }
+    }
+
+    /// Answers `request`, whose handling panicked on the caller's thread (D40).
+    pub(crate) fn panicked(
+        &self,
+        selected: &Selected,
+        request: &Request,
+        payload: &(dyn Any + Send),
+    ) -> Reply {
+        replied(Err(selected.panicked(
+            &self.counters,
+            request,
+            payload,
+            Duration::ZERO,
+        )))
     }
 
     /// Queues the request, or answers it at once when the queue is full.
@@ -477,6 +497,7 @@ mod schedules {
                     audit_slow_threshold: None,
                     redaction: Arc::default(),
                     access: None,
+                    location: Location::default(),
                 };
                 let submitters: Vec<_> = (0..3)
                     .map(|submitter| {
@@ -727,6 +748,7 @@ mod properties {
                     audit_slow_threshold: None,
                 redaction: Arc::default(),
                 access: None,
+                location: Location::default(),
             };
             let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..submitters)
