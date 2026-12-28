@@ -205,7 +205,7 @@ fn a_list_is_the_union_of_its_sources_and_counts_each() {
         .expect("the files are read");
     assert!(holds(&list, "192.0.2.1") && holds(&list, "192.0.2.2") && !holds(&list, "192.0.2.3"));
     let filled = |file: &str, entries, invalid, too_broad| Filled {
-        file: Arc::from(file),
+        source: Arc::from(file),
         entries,
         invalid,
         too_broad,
@@ -274,7 +274,11 @@ fn a_bad_list_is_refused_with_its_name_and_line() {
         ("name: l\n    sources: []", "`sources` is an empty list"),
         (
             "name: l\n    sources: [{file: a}, {file: a, format: jsonl, field: ip}]",
-            r#"`file` "a" is given twice"#,
+            r#"two sources have the label "a""#,
+        ),
+        (
+            "name: l\n    sources: [{http: 'https://h/a?s3cret'}, {http: 'https://h/a?b'}]",
+            r#"two sources have the label "https://h/a" in"#,
         ),
         (
             "name: l\n    sources: [{file: a}]\n    min_prefix: {ipv4: 33}",
@@ -302,8 +306,29 @@ fn a_bad_source_is_refused_with_its_line() {
         ("{file: a, format: jsonl}", "needs `field`"),
         ("{file: a, field: ip}", "`field` is for `format: jsonl`"),
         ("{file: a, format: csv}", "csv"),
-        ("{format: text}", "missing field `file`"),
-        ("{file: }", ""),
+        ("{format: text}", "one of `file` and `http`"),
+        ("{file: }", "one of `file` and `http`"),
+        ("{file: a, http: 'https://h/a'}", "one of `file` and `http`"),
+        ("{file: a, interval: 1h}", "are for `http`"),
+        ("{file: a, max_bytes: 1}", "are for `http`"),
+        ("{file: a, ca_file: b}", "are for `http`"),
+        (
+            "{http: 'https://h/a', ca_file: ''}",
+            "`ca_file` is an empty path",
+        ),
+        ("{http: 'https://h/a', max_bytes: 0}", ""),
+        (
+            "{http: 'https://h/a', interval: 59s}",
+            "between 1m and 168h",
+        ),
+        (
+            "{http: 'https://h/a', interval: 169h}",
+            "between 1m and 168h",
+        ),
+        (
+            "{http: 'https://h/a', field: ip}",
+            "`field` is for `format: jsonl`",
+        ),
     ] {
         let error = refused(&format!("  - name: l\n    sources:\n      - {source}\n"));
         assert!(error.contains(said), "{source}: {error}");
@@ -322,21 +347,212 @@ fn a_duplicate_name_is_refused() {
 /// D242: these keys come with the sources they belong to.
 #[test]
 fn a_source_that_is_not_built_is_an_unknown_key() {
+    let error =
+        refused("  - name: l\n    sources:\n      - {crowdsec: {url: 'http://127.0.0.1:8080'}}\n");
+    assert!(
+        error.contains("unknown field `crowdsec`") && error.contains("line 5"),
+        "{error}"
+    );
+}
+
+/// The one source of a config, `source`.
+fn source(source: &str) -> Source {
+    let config = parse(&format!("  - name: l\n    sources: [{source}]\n")).expect("a source");
+    config.lists[0].sources[0].clone()
+}
+
+#[test]
+fn an_http_source_has_the_defaults_of_d81() {
+    let http = |text: &str| match source(text).origin {
+        Origin::Http(http) => http,
+        Origin::File(file) => panic!("{file} is a file"),
+    };
+    let plain = http("{http: 'https://lists.test/a?key=s3cret'}");
+    assert_eq!(plain.interval, Duration::from_secs(3600));
+    assert_eq!(plain.max_bytes.get(), 33_554_432);
+    assert_eq!(plain.ca_file, None);
+    assert_eq!(plain.url.full, "https://lists.test/a?key=s3cret");
+    assert_eq!(&*plain.url.label, "https://lists.test/a");
+    let debug = format!("{:?}", plain.url);
+    assert!(debug.contains("https://lists.test/a") && !debug.contains("s3cret"));
+    let set = http("{http: 'https://h/', interval: 1m, max_bytes: 5, ca_file: ca.pem}");
+    assert_eq!(set.interval, Duration::from_secs(60));
+    assert_eq!(set.max_bytes.get(), 5);
+    assert_eq!(set.ca_file.as_deref(), Some("ca.pem"));
+    assert_eq!(
+        http("{http: 'https://h/', interval: 168h}")
+            .interval
+            .as_secs(),
+        604_800
+    );
+}
+
+#[test]
+fn a_url_is_https_with_a_host_and_no_userinfo_or_fragment() {
+    for (url, label) in [
+        ("https://h", "https://h"),
+        ("https://h?a", "https://h"),
+        ("https://h:8443/a?b=/@:", "https://h:8443/a"),
+        ("https://[::1]/a@b", "https://[::1]/a@b"),
+        ("https://[::1]:443/", "https://[::1]:443/"),
+    ] {
+        assert_eq!(source(&format!("{{http: '{url}'}}")).label(), label);
+    }
+    for (url, said) in [
+        ("http://h/s3cret", "takes an `https://` URL"),
+        ("s3cret", "takes an `https://` URL"),
+        ("https://s3cret@h/", "a user or a password"),
+        ("https://u:$h/", "a user or a password"),
+        ("https://u:$h/#x", "a user or a password"),
+        ("https://h/#s3cret", "a fragment"),
+        ("https://h#s3cret", "a fragment"),
+        ("https:///s3cret", "is not valid"),
+        ("https://:443/s3cret", "is not valid"),
+        ("https://u:s3cret/x@h/", "is not valid"),
+        ("https://h:65536/s3cret", "is not valid"),
+        ("https://h/s3cret x", "is not valid"),
+        ("https://h/s3cret\u{e9}", "is not valid"),
+    ] {
+        // Written whole, a scanner takes the password for a real one.
+        let url = url.replace('$', "s3cret@");
+        let error = refused(&format!("  - name: l\n    sources: [{{http: '{url}'}}]\n"));
+        assert!(error.contains(said), "{url}: {error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    }
+}
+
+/// The line of an error is told, and not shown: the URL beside it may hold a secret.
+#[test]
+fn an_error_beside_a_url_does_not_show_it() {
     for source in [
-        "{http: 'https://lists.test/a'}",
-        "{crowdsec: {url: 'http://127.0.0.1:8080'}}",
+        "{http: 'https://h/a?s3cret', intervall: 1h}",
+        "{http: 'https://h/a?s3cret', interval: 1}",
+        "{http: 'https://h/a?s3cret', max_bytes: -1}",
+        "{url: 'https://h/a?s3cret'}",
+        "'https://h/a?s3cret'",
+        "{http: ['https://h/a?s3cret']}",
+        "{http: 'https://h/a?s3cret'",
+        "{http: 'HTTPS://h/a?token=s3cret', intervall: 1h}",
+        "{url: 'h/a?token=s3cret'}",
+        "{http: \"\\x68ttps://h/s3cret\", intervall: 1h}",
+        // The start of the URL is too far from the error to be shown beside it.
+        &format!(
+            "{{http: 'https://h/a?{}s3cret', intervall: 1h}}",
+            "x".repeat(99)
+        ),
+        // A very long line has the parser cut those around it, here past the start of the URL.
+        &format!(
+            "{{http: 'https://h/a?{}s3cret',\n{}intervall: 1h}} # {}",
+            "x".repeat(50),
+            " ".repeat(99),
+            "x".repeat(5000)
+        ),
     ] {
         let error = refused(&format!("  - name: l\n    sources:\n      - {source}\n"));
-        let key = source
-            .trim_start_matches('{')
-            .split(':')
-            .next()
-            .unwrap_or_default();
-        assert!(
-            error.contains(&format!("unknown field `{key}`")) && error.contains("line 5"),
-            "{error}"
+        assert!(error.contains("line "), "{error}");
+        assert!(!error.contains("s3cret"), "{source}: {error}");
+    }
+}
+
+/// Files and `http` sources are one list, and a load fills the files alone.
+#[cfg(feature = "lists-http")]
+#[test]
+fn an_http_source_is_an_empty_feed_beside_the_files() {
+    let list = build(
+        "sources: [{file: a}, {http: 'https://h/b?s3cret'}]",
+        b"192.0.2.1",
+    );
+    assert!(holds(&list, "192.0.2.1"));
+    assert_eq!(list.sources.len(), 1);
+    assert_eq!(list.warnings().count(), 0);
+    let feed = &list.feeds[0];
+    assert_eq!(feed.held.load().filled.entries, 0);
+    feed.held
+        .store(Arc::new(feed.download.read(b"192.0.2.2\n::1")));
+    assert!(holds(&list, "192.0.2.1") && holds(&list, "192.0.2.2"));
+    assert!(holds(&list, "::ffff:192.0.2.2") && holds(&list, "::1"));
+    assert!(!holds(&list, "192.0.2.3"));
+    assert!(!format!("{list:?}").contains("s3cret"));
+}
+
+#[cfg(feature = "lists-http")]
+#[test]
+fn a_feed_is_kept_when_all_of_its_source_is_the_same_and_its_addresses_when_a_body_reads_the_same()
+{
+    let built = |keys: &str, source: &str, ca: &[u8]| {
+        let text = format!("  - name: l\n    {keys}\n    sources: [{{file: f}}, {{{source}}}]\n");
+        parse(&text).expect("a list").lists[0]
+            .build(Path::new("/dir"), &|path| {
+                Ok(if path.ends_with("f") {
+                    b"192.0.2.1".to_vec()
+                } else {
+                    ca.to_vec()
+                })
+            })
+            .expect("the files are read")
+    };
+    let kept = |list: &AddressSet, by: &mut AddressSet| {
+        by.keep_feeds(std::slice::from_ref(list));
+        Arc::ptr_eq(&by.feeds[0], &list.feeds[0])
+    };
+    let (keys, source) = ("min_prefix: {ipv4: 9}", "http: 'https://h/a?b', ca_file: c");
+    let list = built(keys, source, b"one");
+    let held = list.feeds[0].download.read(b"192.0.2.2");
+    list.feeds[0].held.store(Arc::new(held));
+    list.feeds[0].last_success.store(7, Ordering::Relaxed);
+    assert!(kept(&list, &mut built(keys, source, b"one")));
+    for (keys, source, ca, reads_as) in [
+        ("min_prefix: {ipv4: 10}", source, "one", false),
+        (keys, source, "two", true),
+        (keys, "http: 'https://h/a?c', ca_file: c", "one", false),
+        (keys, "http: 'https://h/a?b'", "one", true),
+        (
+            keys,
+            "http: 'https://h/a?b', ca_file: c, interval: 2h",
+            "one",
+            true,
+        ),
+        (
+            keys,
+            "http: 'https://h/a?b', ca_file: c, max_bytes: 9",
+            "one",
+            true,
+        ),
+        (
+            keys,
+            "http: 'https://h/a?b', ca_file: c, format: jsonl, field: ip",
+            "one",
+            false,
+        ),
+    ] {
+        let mut changed = built(keys, source, ca.as_bytes());
+        assert!(!kept(&list, &mut changed), "{keys} {source} {ca}");
+        let feed = &changed.feeds[0];
+        let last_success = feed.last_success.load(Ordering::Relaxed);
+        assert_eq!(last_success == 7, reads_as, "{keys} {source} {ca}");
+        assert_eq!(
+            holds(&changed, "192.0.2.2"),
+            reads_as,
+            "{keys} {source} {ca}"
         );
     }
+    let mut renamed = built(keys, source, b"one");
+    renamed.name = Arc::from("m");
+    assert!(kept(&list, &mut renamed), "the name of the feed is its own");
+}
+
+#[cfg(not(feature = "lists-http"))]
+#[test]
+fn an_http_source_fails_the_load_of_a_build_without_it() {
+    let config =
+        parse("  - name: l\n    sources: [{http: 'https://h/a?s3cret'}]\n").expect("a list");
+    let error = config.lists[0]
+        .build(Path::new("/dir"), &|_| Ok(Vec::new()))
+        .expect_err("the build has no `http` source");
+    assert_eq!(
+        error.to_string(),
+        r#"list "l": "https://h/a": this build has no `http` source: it needs the cargo feature `lists-http`"#
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -387,7 +603,7 @@ proptest! {
             let scanned = parsed.iter().any(|range| range.contains(address));
             prop_assert_eq!(list.contains(address), scanned, "{}", address);
         }
-        prop_assert!(list.v4.0.windows(2).all(|pair| pair[0].1 < pair[1].0));
-        prop_assert!(list.v6.0.windows(2).all(|pair| pair[0].1 < pair[1].0));
+        prop_assert!(list.files.v4.0.windows(2).all(|pair| pair[0].1 < pair[1].0));
+        prop_assert!(list.files.v6.0.windows(2).all(|pair| pair[0].1 < pair[1].0));
     }
 }

@@ -16,7 +16,9 @@ use metrics::{
 };
 
 use crate::access::Match;
-use crate::list::AddressSet;
+#[cfg(feature = "lists-http")]
+use crate::list::Download;
+use crate::list::{AddressSet, Filled};
 use crate::loader::{Loaded, Warning};
 use crate::request::{Evaluation, Failure, Summary};
 
@@ -368,23 +370,58 @@ pub(crate) fn ruleset_load(took: Duration) {
     histogram!("foulwaf_ruleset_load_seconds").record(took.as_secs_f64());
 }
 
-/// What the lists of a load that becomes active left out, and the time each took to build (D235, D242).
+/// What the files of the lists of a load that becomes active left out, and the time each list took to build (D235,
+/// D242).
 pub(crate) fn lists(lists: &[AddressSet]) {
     for list in lists {
-        histogram!("foulwaf_list_build_seconds", "list" => Arc::clone(&list.name))
-            .record(list.took.as_secs_f64());
-        for source in &list.sources {
-            for (reason, count) in [("invalid", source.invalid), ("too_broad", source.too_broad)] {
-                counter!(
-                    "foulwaf_list_rejected_total",
-                    "list" => Arc::clone(&list.name),
-                    "source" => Arc::clone(&source.file),
-                    "reason" => reason,
-                )
-                .increment(u64::from(count));
-            }
+        list_built(&list.name, list.took, &list.sources);
+    }
+}
+
+/// What `sources`, now part of `list`, left out, and the time they took to build.
+pub(crate) fn list_built(list: &Arc<str>, took: Duration, sources: &[Filled]) {
+    histogram!("foulwaf_list_build_seconds", "list" => Arc::clone(list)).record(took.as_secs_f64());
+    for source in sources {
+        for (reason, count) in [("invalid", source.invalid), ("too_broad", source.too_broad)] {
+            counter!(
+                "foulwaf_list_rejected_total",
+                "list" => Arc::clone(list),
+                "source" => Arc::clone(&source.source),
+                "reason" => reason,
+            )
+            .increment(u64::from(count));
         }
     }
+}
+
+/// A download that ended, by its `result` (D235).
+#[cfg(feature = "lists-http")]
+pub(crate) fn list_fetched(download: &Download, result: &'static str, took: Duration) {
+    let (list, source) = (&download.list, &download.http.url.label);
+    counter!(
+        "foulwaf_list_fetch_total",
+        "list" => Arc::clone(list),
+        "source" => Arc::clone(source),
+        "result" => result,
+    )
+    .increment(1);
+    histogram!(
+        "foulwaf_list_fetch_seconds",
+        "list" => Arc::clone(list),
+        "source" => Arc::clone(source),
+    )
+    .record(took.as_secs_f64());
+}
+
+/// The bytes of a body, taken or not (D235).
+#[cfg(feature = "lists-http")]
+pub(crate) fn list_downloaded(download: &Download, bytes: u64) {
+    counter!(
+        "foulwaf_list_fetch_bytes_total",
+        "list" => Arc::clone(&download.list),
+        "source" => Arc::clone(&download.http.url.label),
+    )
+    .increment(bytes);
 }
 
 /// The sizes the pool started with: they need a restart to change.
@@ -440,13 +477,24 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
         gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(warned as f64);
     }
     for list in &loaded.lists {
-        for source in &list.sources {
+        let entries = |source: &Filled| {
             gauge!(
                 "foulwaf_list_entries",
                 "list" => Arc::clone(&list.name),
-                "source" => Arc::clone(&source.file),
+                "source" => Arc::clone(&source.source),
             )
             .set(f64::from(source.entries));
+        };
+        list.sources.iter().for_each(entries);
+        for feed in &list.feeds {
+            entries(&feed.held.load().filled);
+            // 0 before the first success, so that its age tells a source that never had one too.
+            gauge!(
+                "foulwaf_list_last_success_timestamp_seconds",
+                "list" => Arc::clone(&list.name),
+                "source" => Arc::clone(&feed.download.http.url.label),
+            )
+            .set(Duration::from_secs(feed.last_success.load(Ordering::Relaxed)).as_secs_f64());
         }
     }
 }
@@ -646,19 +694,7 @@ pub(crate) fn describe() {
         "foulwaf_ruleset_warnings",
         "What the active program warns of: each rule of phases 3 and 4, compiled and never run, and a body guard that cannot work."
     );
-    describe_gauge!(
-        "foulwaf_list_entries",
-        "Addresses and ranges a source gives its list, before the list merges them."
-    );
-    describe_counter!(
-        "foulwaf_list_rejected_total",
-        "Entries of a source left out of its list at each load, by reason: invalid (no address or range) or too_broad (min_prefix)."
-    );
-    describe_histogram!(
-        "foulwaf_list_build_seconds",
-        Unit::Seconds,
-        "Time to read, parse and merge the sources of a list, at each load."
-    );
+    describe_lists();
     describe_gauge!("foulwaf_build_info", "The version of foulwaf: always 1.");
     describe_gauge!("foulwaf_workers", "Evaluation threads.");
     describe_gauge!("foulwaf_workers_busy", "Evaluation threads handling a job.");
@@ -690,6 +726,40 @@ pub(crate) fn describe() {
     describe_counter!(
         "foulwaf_errors_total",
         "Requests answered with an error, or left unanswered (kind=\"task_failed\"), by kind."
+    );
+}
+
+/// Describes the metrics of the lists (D235).
+fn describe_lists() {
+    describe_gauge!(
+        "foulwaf_list_entries",
+        "Addresses and ranges a source gives its list, before the list merges them."
+    );
+    describe_counter!(
+        "foulwaf_list_rejected_total",
+        "Entries of a source left out of its list at each load or download, by reason: invalid (no address or range) or too_broad (min_prefix)."
+    );
+    describe_counter!(
+        "foulwaf_list_fetch_total",
+        "Downloads of a source of a list, by result: ok, not_modified, status, transport, parse (no address in the body), too_large or panic."
+    );
+    describe_histogram!(
+        "foulwaf_list_fetch_seconds",
+        Unit::Seconds,
+        "Time a download of a source of a list took, whatever its result."
+    );
+    describe_counter!(
+        "foulwaf_list_fetch_bytes_total",
+        "Bytes read of the bodies of a source of a list."
+    );
+    describe_gauge!(
+        "foulwaf_list_last_success_timestamp_seconds",
+        "When a download of a source of a list last succeeded, in Unix seconds: 0 before the first."
+    );
+    describe_histogram!(
+        "foulwaf_list_build_seconds",
+        Unit::Seconds,
+        "Time to read, parse and merge the files of a list at each load, or the body of a source at each download that changes it."
     );
 }
 

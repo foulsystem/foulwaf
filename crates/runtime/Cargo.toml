@@ -13,6 +13,10 @@ build = "build.rs"
 [lints]
 workspace = true
 
+[features]
+# The `http` source of `lists:` (D81, D243). Without it, a config that names one fails at load.
+lists-http = ["dep:rustls", "dep:ureq"]
+
 [dependencies]
 arc-swap.workspace = true
 foulwaf-engine = { path = "../engine" }
@@ -20,6 +24,7 @@ metrics.workspace = true
 oneshot.workspace = true
 # The conditions of `routes` (D77); the tests read the audit line with it too (D109).
 regex.workspace = true
+rustls = { workspace = true, optional = true }
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
@@ -29,6 +34,7 @@ tracing.workspace = true
 # `log_filter` is parsed with the config, so that a bad one fails a start and a reload alike (D170); the apps install
 # the subscriber. The tests that read a log use it too (D106).
 tracing-subscriber.workspace = true
+ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

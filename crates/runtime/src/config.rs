@@ -497,8 +497,7 @@ impl Config {
         path: &Path,
         read: &Reader<'_>,
     ) -> Result<Self, ConfigError> {
-        let mut raw: RawConfig =
-            serde_saphyr::from_str(text).map_err(|source| parse_error(path, source))?;
+        let mut raw: RawConfig = from_text(text).map_err(|source| parse_error(path, source))?;
         let dir = dir_of(path);
         let entries = std::mem::take(&mut raw.applications);
         let mut applications: Vec<(Resolved, Blocks)> = Vec::with_capacity(entries.len());
@@ -964,11 +963,29 @@ fn read_application(path: PathBuf, read: &Reader<'_>) -> Result<Resolved, Config
         source,
     })?;
     let text = std::str::from_utf8(&bytes).map_err(|error| rejected(&path, error))?;
-    let fields: Fields =
-        serde_saphyr::from_str(text).map_err(|source| parse_error(&path, source))?;
+    let fields: Fields = from_text(text).map_err(|source| parse_error(&path, source))?;
     Ok(Resolved {
         fields,
         file: Some(ApplicationFile { path, bytes }),
+    })
+}
+
+/// Parses the YAML of a config or application file. An error shows the lines around it, unless they may hold a URL,
+/// whose query string may be a secret: it then gives the position and the reason alone (D243).
+fn from_text<T: de::DeserializeOwned>(text: &str) -> Result<T, serde_saphyr::Error> {
+    // The last one stands for what the parser cut from a very long line.
+    let may_hold_a_url = |text: &str| {
+        ["://", "http:", "?", "…"]
+            .iter()
+            .any(|mark| text.contains(mark))
+    };
+    serde_saphyr::from_str(text).map_err(|error| match error {
+        serde_saphyr::Error::WithSnippet { regions, error, .. }
+            if regions.iter().any(|shown| may_hold_a_url(&shown.text)) =>
+        {
+            *error
+        }
+        error => error,
     })
 }
 
@@ -1142,7 +1159,7 @@ fn within(
 
 /// A positive duration written as an integer and a unit: `250ms`, `2s`, `5m`, `1h`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Interval(Duration);
+pub(crate) struct Interval(pub(crate) Duration);
 
 impl<'de> Deserialize<'de> for Interval {
     fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1692,6 +1709,28 @@ mod tests {
 
     fn message_with(text: &str, files: &[(&str, &str)]) -> String {
         parse_with(text, files).unwrap_err().to_string()
+    }
+
+    /// D243.
+    #[test]
+    fn an_error_shows_its_lines_unless_they_may_hold_a_url() {
+        let shown =
+            "# See https://example.com/?a\n\n\n\nbind: 127.0.0.1:1\ndefault_aplication: a\n";
+        let error = message(shown);
+        assert!(error.contains("| default_aplication: a"), "{error}");
+
+        let file = |text| {
+            let config = "bind: 127.0.0.1:1\napplications: [{file: a.yaml}]\n";
+            message_with(config, &[("/etc/foulwaf/a.yaml", text)])
+        };
+        let error = file("name: a\ndirective: SecRuleEngine On\n");
+        assert!(error.contains("| directive: SecRuleEngine On"), "{error}");
+        let error = file("name: a\nhttp: 'https://h/a?s3cret'\n");
+        assert!(
+            error.contains("a.yaml") && error.contains("line 2"),
+            "{error}"
+        );
+        assert!(!error.contains("s3cret"), "{error}");
     }
 
     const APPLICATION_FILE: &str = "name: api\ndirectives: SecRuleEngine On\n";

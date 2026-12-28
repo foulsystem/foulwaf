@@ -63,7 +63,7 @@ jobs:
           - shard: engine-integration
             args: -p foulwaf-engine --test *
           - shard: others
-            args: --workspace --exclude foulwaf-engine
+            args: --workspace --exclude foulwaf-engine --all-features
     name: careful (${{ matrix.shard }})
     env:
       # renovate: datasource=crate depName=cargo-careful

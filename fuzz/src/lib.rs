@@ -747,7 +747,7 @@ fn the_runtime_config_seeds_with_routes_load_or_are_refused() {
     }
 }
 
-/// The seed with every key of `lists`, `allow`, `deny` and `client_list` loads; the ones with a fault in them (D242)
+/// The seed with every key of `lists`, `allow`, `deny` and `client_list` loads; the ones with a fault in them (D242, D243)
 /// are refused.
 #[cfg(test)]
 #[test]
@@ -760,7 +760,11 @@ fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
     for (seed, said) in [
         (
             &include_bytes!("../seeds/runtime_config/list-unknown-source.yaml")[..],
-            "unknown field `http`",
+            "unknown field `crowdsec`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/list-http-userinfo.yaml")[..],
+            "a user or a password",
         ),
         (
             &include_bytes!("../seeds/runtime_config/list-jsonl-without-field.yaml")[..],

@@ -7,6 +7,7 @@ lists:
     sources:
       - {file: /var/lib/lists/drop.txt, format: text}
       - {file: /var/lib/lists/drop_v6.json, format: jsonl, field: cidr}
+      - {http: 'https://lists.example.com:8443/drop?key=k', interval: 15m, max_bytes: 1048576, ca_file: ca.pem, format: jsonl, field: ip}
     min_prefix: {ipv4: 7, ipv6: 29}
 allow: {lists: office}
 deny: {lists: [spamhaus-drop]}
