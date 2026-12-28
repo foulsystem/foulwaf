@@ -15,6 +15,8 @@ use foulwaf_engine::Program;
 
 use crate::access::Match;
 use crate::audit::{self, AuditWriter};
+#[cfg(feature = "crowdsec")]
+use crate::bans::Pullers;
 use crate::config::{AuditTarget, Config, ConfigFile};
 #[cfg(feature = "lists-http")]
 use crate::fetch;
@@ -132,6 +134,8 @@ pub(crate) struct State {
     /// Told the lists of each config that becomes active.
     #[cfg(feature = "lists-http")]
     follower: fetch::Follower,
+    #[cfg(feature = "crowdsec")]
+    pullers: Pullers,
 }
 
 impl std::fmt::Debug for State {
@@ -186,7 +190,12 @@ impl State {
                     .try_for_each(|require| require(file.config()))
                     .map_err(LoadError::Refused)?;
                 let geo = file.config().geo.load(file.dir(), &current.geo)?;
-                loader::load(&file).map(|loaded| (file, loaded, geo))
+                let loaded = loader::load(&file)?;
+                #[cfg(feature = "crowdsec")]
+                self.pullers
+                    .prepare(&loaded.lists)
+                    .map_err(LoadError::Thread)?;
+                Ok((file, loaded, geo))
             });
         if self.stopped.load(Ordering::Relaxed) {
             return Ok(ReloadOutcome {
@@ -219,6 +228,9 @@ impl State {
         for list in &mut loaded.lists {
             list.keep_feeds(&current.loaded.lists);
         }
+        #[cfg(feature = "crowdsec")]
+        self.pullers
+            .follow(&mut loaded.lists, &current.loaded.lists);
         telemetry::lists(&loaded.lists);
         #[cfg(feature = "lists-http")]
         self.follower.follow(&loaded.lists);
@@ -384,6 +396,11 @@ impl Runtime {
         let startup = Arc::new(file);
         #[cfg(feature = "lists-http")]
         let (follower, fetcher) = fetch::start(&loaded.lists)?;
+        #[cfg(feature = "crowdsec")]
+        let (pullers, loaded) = {
+            let mut loaded = loaded;
+            (Pullers::start(&mut loaded.lists)?, loaded)
+        };
         let (wake, woken) = mpsc::channel();
         let state = Arc::new(State {
             active: ArcSwap::from_pointee(Active {
@@ -398,6 +415,8 @@ impl Runtime {
             counters,
             #[cfg(feature = "lists-http")]
             follower,
+            #[cfg(feature = "crowdsec")]
+            pullers,
         });
         let poller = Poller::start(Arc::clone(&state), woken)?;
         let rule_costs = (!profiles.is_empty()).then(|| RuleCosts {
@@ -664,6 +683,9 @@ impl Drop for Poller {
         self.0.stopped.store(true, Ordering::Relaxed);
         // It fails when the thread is gone, which is what is asked.
         let _ = self.0.wake.send(Wake::Stop);
+        // Here, as the state outlives the runtime in `Gauges`.
+        #[cfg(feature = "crowdsec")]
+        self.0.pullers.stop();
     }
 }
 
@@ -753,3 +775,7 @@ mod geo_reload;
 #[cfg(test)]
 #[cfg(feature = "lists-http")]
 mod lists;
+
+#[cfg(test)]
+#[cfg(feature = "crowdsec")]
+mod bans;

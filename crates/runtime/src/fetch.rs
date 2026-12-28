@@ -252,7 +252,7 @@ fn fetch(download: &Download, validators: &Validators, limits: Limits) -> Result
         .take(max_bytes.get().saturating_add(1))
         .read_to_end(&mut body);
     let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
-    telemetry::list_downloaded(download, size);
+    telemetry::list_downloaded(&download.list, &download.http.url.label, size);
     read.map_err(ureq::Error::from)?;
     if size > max_bytes.get() {
         return Err(Failure::TooLarge(max_bytes));
@@ -383,7 +383,7 @@ impl Job {
             Ok(Answer::Changed { .. }) => "ok",
             Err(failure) => failure.label(),
         };
-        telemetry::list_fetched(download, result, now.duration_since(started));
+        telemetry::list_fetched(list, source, result, now.duration_since(started));
         let delay = match answer {
             Ok(answer) => {
                 if let Answer::Changed {

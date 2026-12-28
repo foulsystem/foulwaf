@@ -9,8 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# The `http` source of `lists:` (D243), in the released binary (D244).
-default = ["lists-http"]
+# The `http` (D243) and `crowdsec` (D256) sources of `lists:`, in the released binary (D244).
+default = ["crowdsec", "lists-http"]
+crowdsec = ["foulwaf-runtime/crowdsec"]
 lists-http = ["foulwaf-runtime/lists-http"]
 
 [dependencies]

@@ -281,7 +281,7 @@ fn check_exits_1_when_the_os_refuses_the_compile_thread() {
     assert_eq!(result.status.code(), Some(1), "{}", result.stderr);
     assert_eq!(result.stdout, "");
     assert!(
-        result.stderr.contains("cannot start the compile thread"),
+        result.stderr.contains("cannot start a thread"),
         "{}",
         result.stderr
     );
@@ -935,6 +935,92 @@ fn a_build_without_http_lists_refuses_them() {
         result.stderr
     );
     assert!(!result.stderr.contains("s3cret"), "{}", result.stderr);
+}
+
+/// D256: the API key of a LAPI, and what is in the place of its file's path, reach neither the logs of the agent, those
+/// of its HTTP client included, nor its metrics, nor `--check`; and a stop does not wait for a pull.
+#[cfg(feature = "crowdsec")]
+#[test]
+fn the_api_key_of_a_lapi_is_in_no_output_of_the_agent() {
+    let lapi = TcpListener::bind("127.0.0.1:0").expect("binds");
+    let url = format!("http://{}", lapi.local_addr().expect("an address"));
+    let lists = |key: &str| {
+        format!(
+            "log_filter: trace\nlists:\n  - name: bans\n    sources: [{{crowdsec: '{url}', api_key_file: {key}, interval: 1s}}]\ndeny: {{lists: [bans]}}\n"
+        )
+    };
+    let keys = tempfile::tempdir().expect("a directory");
+    let key = keys.path().join("key");
+    std::fs::write(&key, "s3cret\n").expect("writes the key");
+    let mut agent = Agent::start_from(binary, &lists(&key.display().to_string()), DENY);
+
+    let (mut pull, _) = lapi.accept().expect("the first pull");
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        pull.read_exact(&mut byte).expect("a request");
+        head.extend(byte);
+    }
+    assert!(String::from_utf8_lossy(&head).contains("x-api-key: s3cret\r\n"));
+    let body = r#"{"new":[{"id":1,"type":"ban","scope":"Ip","value":"192.0.2.1","duration":"4h","origin":"cscli"}]}"#;
+    write!(
+        pull,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("answers");
+    let decisions = r#"foulwaf_crowdsec_decisions{list="bans",type="ban",origin="cscli"} 1"#;
+    let metrics = eventually("the ban", || {
+        let (_, metrics) = get(agent.metrics, "/metrics")?;
+        metrics.contains(decisions).then_some(metrics)
+    });
+
+    let config = agent.dir.path().join("foulwaf.yaml");
+    let good = check(&config);
+    assert_eq!(good.status.code(), Some(0), "{}", good.stderr);
+    // The key where the path of its file goes.
+    agent.rewrite(&lists("s3cret"), DENY);
+    let bad = check(&config);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stderr.contains("cannot read `api_key_file`"));
+    agent.signal("HUP");
+    eventually("the refused reload", || {
+        agent.stderr().contains("reload failed").then_some(())
+    });
+
+    // The refused reload stopped nothing: the next pull comes, and is not answered.
+    let _held = lapi.accept().expect("the second pull");
+    let started = Instant::now();
+    agent.signal("TERM");
+    assert_eq!(agent.exited().code(), Some(0));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    for output in [
+        agent.stderr(),
+        metrics,
+        good.stderr,
+        good.stdout,
+        bad.stderr,
+        bad.stdout,
+    ] {
+        assert!(!output.contains("s3cret"), "{output}");
+    }
+}
+
+/// D256.
+#[cfg(not(feature = "crowdsec"))]
+#[test]
+fn a_build_without_crowdsec_refuses_its_source() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let result = check(&config_in(
+        &dir,
+        "bind: 127.0.0.1:9000\nlists: [{name: bans, sources: [{crowdsec: 'http://127.0.0.1:8080', api_key_file: key}]}]\n",
+    ));
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        result.stderr.contains("the cargo feature `crowdsec`"),
+        "{}",
+        result.stderr
+    );
 }
 
 #[test]

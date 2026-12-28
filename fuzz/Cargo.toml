@@ -52,7 +52,8 @@ foulwaf-address = { path = "../crates/address" }
 foulwaf-crowdsec = { path = "../crates/crowdsec" }
 foulwaf-engine = { path = "../crates/engine" }
 foulwaf-geoip = { path = "../crates/geoip" }
-foulwaf-runtime = { path = "../crates/runtime" }
+# With `crowdsec`, so that `runtime_config` reads its source; no target makes a pull.
+foulwaf-runtime = { path = "../crates/runtime", features = ["crowdsec"] }
 # Without `lists-http`: no target downloads, so none needs `ring` (D244).
 foulwaf-spoa = { path = "../apps/spoa", default-features = false }
 spop = "=0.15.0"

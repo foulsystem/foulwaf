@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[cfg(feature = "crowdsec")]
+use foulwaf_crowdsec::Changes;
 use foulwaf_engine::{MatchedRule, RuleEngine, Severity};
 use metrics::{
     Counter, Histogram, SharedString, Unit, counter, describe_counter, describe_gauge,
@@ -16,9 +18,9 @@ use metrics::{
 };
 
 use crate::access::{By, Match};
+#[cfg(feature = "crowdsec")]
+use crate::bans::Lapi;
 use crate::geo::{Databases, Value};
-#[cfg(feature = "lists-http")]
-use crate::list::Download;
 use crate::list::{AddressSet, Filled};
 use crate::loader::{Loaded, Warning};
 use crate::request::{Evaluation, Failure, Summary};
@@ -396,9 +398,13 @@ pub(crate) fn list_built(list: &Arc<str>, took: Duration, sources: &[Filled]) {
 }
 
 /// A download that ended, by its `result` (D235).
-#[cfg(feature = "lists-http")]
-pub(crate) fn list_fetched(download: &Download, result: &'static str, took: Duration) {
-    let (list, source) = (&download.list, &download.http.url.label);
+#[cfg(any(feature = "lists-http", feature = "crowdsec"))]
+pub(crate) fn list_fetched(
+    list: &Arc<str>,
+    source: &Arc<str>,
+    result: &'static str,
+    took: Duration,
+) {
     counter!(
         "foulwaf_list_fetch_total",
         "list" => Arc::clone(list),
@@ -415,14 +421,50 @@ pub(crate) fn list_fetched(download: &Download, result: &'static str, took: Dura
 }
 
 /// The bytes of a body, taken or not (D235).
-#[cfg(feature = "lists-http")]
-pub(crate) fn list_downloaded(download: &Download, bytes: u64) {
+#[cfg(any(feature = "lists-http", feature = "crowdsec"))]
+pub(crate) fn list_downloaded(list: &Arc<str>, source: &Arc<str>, bytes: u64) {
     counter!(
         "foulwaf_list_fetch_bytes_total",
-        "list" => Arc::clone(&download.list),
-        "source" => Arc::clone(&download.http.url.label),
+        "list" => Arc::clone(list),
+        "source" => Arc::clone(source),
     )
     .increment(bytes);
+}
+
+/// The bans that came and went (D235).
+#[cfg(feature = "crowdsec")]
+pub(crate) fn crowdsec_changed(list: &Arc<str>, changes: Changes) {
+    for (change, count) in [
+        ("new", changes.new),
+        ("deleted", changes.deleted),
+        ("expired", changes.expired),
+    ] {
+        counter!("foulwaf_crowdsec_changes_total", "list" => Arc::clone(list), "change" => change)
+            .increment(u64::try_from(count).unwrap_or(u64::MAX));
+    }
+}
+
+/// The decisions of one type and scope that a pull skipped (D235).
+#[cfg(feature = "crowdsec")]
+pub(crate) fn crowdsec_ignored(
+    list: &Arc<str>,
+    kind: SharedString,
+    scope: SharedString,
+    count: u64,
+) {
+    counter!(
+        "foulwaf_crowdsec_ignored_total",
+        "list" => Arc::clone(list),
+        "type" => kind,
+        "scope" => scope,
+    )
+    .increment(count);
+}
+
+/// A pull of every ban that ended, whatever its result (D235).
+#[cfg(feature = "crowdsec")]
+pub(crate) fn crowdsec_startup_pull(list: &Arc<str>) {
+    counter!("foulwaf_crowdsec_startup_pulls_total", "list" => Arc::clone(list)).increment(1);
 }
 
 /// The handles of `foulwaf_geo_lookups_total` for one database, registered when first recorded (D205).
@@ -518,26 +560,57 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded, geo: &
         .set(Duration::from_secs(held.database.build_epoch()).as_secs_f64());
         gauge!("foulwaf_geo_database_bytes", "database" => held.key).set(held.bytes as f64);
     }
-    for list in &loaded.lists {
-        let entries = |source: &Filled| {
+    loaded.lists.iter().for_each(publish_list);
+}
+
+/// Sets the gauges of a list and its sources.
+fn publish_list(list: &AddressSet) {
+    let entries = |source: &Arc<str>, entries: u32| {
+        gauge!(
+            "foulwaf_list_entries",
+            "list" => Arc::clone(&list.name),
+            "source" => Arc::clone(source),
+        )
+        .set(f64::from(entries));
+    };
+    // 0 before the first success, so that its age tells a source that never had one too.
+    let last_success = |source: &Arc<str>, unix: &AtomicU64| {
+        gauge!(
+            "foulwaf_list_last_success_timestamp_seconds",
+            "list" => Arc::clone(&list.name),
+            "source" => Arc::clone(source),
+        )
+        .set(Duration::from_secs(unix.load(Ordering::Relaxed)).as_secs_f64());
+    };
+    for file in &list.sources {
+        entries(&file.source, file.entries);
+    }
+    for feed in &list.feeds {
+        entries(
+            &feed.download.http.url.label,
+            feed.held.load().filled.entries,
+        );
+        last_success(&feed.download.http.url.label, &feed.last_success);
+    }
+    #[cfg(feature = "crowdsec")]
+    if let Some(Lapi { source, bans, .. }) = &list.lapi {
+        let origins = bans.origins();
+        entries(&source.url, origins.values().sum());
+        last_success(&source.url, &bans.last_success);
+        for (origin, count) in origins {
             gauge!(
-                "foulwaf_list_entries",
+                "foulwaf_crowdsec_decisions",
                 "list" => Arc::clone(&list.name),
-                "source" => Arc::clone(&source.source),
+                "type" => "ban",
+                "origin" => origin,
             )
-            .set(f64::from(source.entries));
-        };
-        list.sources.iter().for_each(entries);
-        for feed in &list.feeds {
-            entries(&feed.held.load().filled);
-            // 0 before the first success, so that its age tells a source that never had one too.
-            gauge!(
-                "foulwaf_list_last_success_timestamp_seconds",
-                "list" => Arc::clone(&list.name),
-                "source" => Arc::clone(&feed.download.http.url.label),
-            )
-            .set(Duration::from_secs(feed.last_success.load(Ordering::Relaxed)).as_secs_f64());
+            .set(f64::from(count));
         }
+        let synced = bans.synced.load(Ordering::Relaxed);
+        gauge!("foulwaf_crowdsec_synced", "list" => Arc::clone(&list.name))
+            .set(f64::from(u8::from(synced)));
+        gauge!("foulwaf_crowdsec_consecutive_failures", "list" => Arc::clone(&list.name))
+            .set(f64::from(bans.failures.load(Ordering::Relaxed)));
     }
 }
 
@@ -810,7 +883,7 @@ fn describe_lists() {
     );
     describe_counter!(
         "foulwaf_list_fetch_total",
-        "Downloads of a source of a list, by result: ok, not_modified, status, transport, parse (no address in the body), too_large or panic."
+        "Downloads of a source of a list, by result: ok, not_modified, status, transport, parse (no address in the body, or no answer of a LAPI), too_large or panic."
     );
     describe_histogram!(
         "foulwaf_list_fetch_seconds",
@@ -828,7 +901,31 @@ fn describe_lists() {
     describe_histogram!(
         "foulwaf_list_build_seconds",
         Unit::Seconds,
-        "Time to read, parse and merge the files of a list at each load, or the body of a source at each download that changes it."
+        "Time to read, parse and merge the files of a list at each load, or the body of a source at each download that changes it, or to merge the bans of a LAPI at each change."
+    );
+    describe_gauge!(
+        "foulwaf_crowdsec_synced",
+        "Whether the last pull of a LAPI succeeded: 0 before the first of a source, and of one that a reload changed."
+    );
+    describe_gauge!(
+        "foulwaf_crowdsec_consecutive_failures",
+        "Pulls of a LAPI that failed since the last that succeeded."
+    );
+    describe_gauge!(
+        "foulwaf_crowdsec_decisions",
+        "Bans a LAPI gives its list, by type (ban) and origin; past 32 origins, the others are other."
+    );
+    describe_counter!(
+        "foulwaf_crowdsec_ignored_total",
+        "Decisions of a LAPI left out of its list at each pull, by type and scope: of ban on Ip or Range, those that cannot be read or are too broad (min_prefix)."
+    );
+    describe_counter!(
+        "foulwaf_crowdsec_startup_pulls_total",
+        "Pulls of every ban of a LAPI, whatever their result: at the start, every hour, after a failure and after a reload that changed the source."
+    );
+    describe_counter!(
+        "foulwaf_crowdsec_changes_total",
+        "Bans of a LAPI that came and went, by change: new, deleted (by the LAPI) or expired (by their own time)."
     );
 }
 

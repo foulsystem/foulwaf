@@ -1,0 +1,8 @@
+bind: 127.0.0.1:9000
+default_application: main
+lists:
+  - name: l
+    sources: [{crowdsec: 'http://127.0.0.1:8080'}]
+applications:
+  - name: main
+    directives: "SecRuleEngine On"

@@ -1053,8 +1053,8 @@ fn the_runtime_config_seeds_with_routes_load_or_are_refused() {
     }
 }
 
-/// The seed with every key of `lists`, `allow`, `deny` and `client_list` loads; the ones with a fault in them (D242, D243)
-/// are refused.
+/// The seed with every key of `lists`, `allow`, `deny` and `client_list` loads; the ones with a fault in them (D242, D243,
+/// D256) are refused.
 #[cfg(test)]
 #[test]
 fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
@@ -1062,11 +1062,19 @@ fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
         |seed: &[u8]| ConfigFile::from_bytes(PathBuf::from("/fuzz/fuzz.yaml"), seed.to_vec());
     let lists = load(include_bytes!("../seeds/runtime_config/lists.yaml"))
         .expect("the seed is a valid config");
-    assert_eq!(lists.config().lists.len(), 2);
+    assert_eq!(lists.config().lists.len(), 3);
     for (seed, said) in [
         (
             &include_bytes!("../seeds/runtime_config/list-unknown-source.yaml")[..],
-            "unknown field `crowdsec`",
+            "unknown field `asn`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/list-crowdsec-without-key-file.yaml")[..],
+            "needs `api_key_file`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/list-crowdsec-interval-out-of-range.yaml")[..],
+            "not between 1s and 1h",
         ),
         (
             &include_bytes!("../seeds/runtime_config/list-http-userinfo.yaml")[..],

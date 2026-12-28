@@ -73,7 +73,7 @@ pub enum LoadError {
         /// The I/O error.
         source: std::io::Error,
     },
-    /// The `http` source of a list cannot be downloaded as the config has it (D243).
+    /// The `http` or `crowdsec` source of a list cannot be used as the config has it (D243, D256).
     #[error("list {list:?}: {label:?}: {reason}")]
     ListSource {
         /// The list.
@@ -81,7 +81,16 @@ pub enum LoadError {
         /// The URL, without its query string.
         label: String,
         /// Why.
-        reason: &'static str,
+        reason: String,
+    },
+    /// Two `crowdsec` sources have the same URL and the same API key (D256).
+    #[error(
+        "lists {:?} and {:?}: the same `crowdsec` URL and API key, with which the LAPI would give each change to one of them alone: make a key for each, with `cscli bouncers add`",
+        lists[0], lists[1]
+    )]
+    SharedApiKey {
+        /// The lists.
+        lists: [String; 2],
     },
     /// A database of `geo` cannot be used (D248).
     #[error("`geo.{key}`: {}: {fault}", path.display())]
@@ -115,9 +124,9 @@ pub enum LoadError {
         /// The application.
         application: String,
     },
-    /// The OS refused the thread that compiles (D213). The message holds the OS error and the variant has no
-    /// source: a chain printed with `{:#}` would show it twice.
-    #[error("cannot start the compile thread: {0}")]
+    /// The OS refused the thread that compiles (D213), or one that pulls bans (D256). The message holds the OS error and
+    /// the variant has no source: a chain printed with `{:#}` would show it twice.
+    #[error("cannot start a thread: {0}")]
     Thread(std::io::Error),
     /// The integration refuses the config (`Runtime::require`): its process cannot run it.
     #[error(transparent)]
@@ -456,7 +465,7 @@ fn program_warnings(application: &str, program: &Program) -> Vec<Warning> {
     deferred.into_iter().chain(faults).collect()
 }
 
-/// Builds the lists of `file`, whose files, `ca_file` included, are inputs of the load (D81, D243).
+/// Builds the lists of `file`, whose files, `ca_file` and `api_key_file` included, are inputs of the load (D81, D243).
 fn build_lists(
     file: &ConfigFile,
     resolver: &DiskAndEmbedded<'_>,
@@ -478,9 +487,11 @@ fn build_lists(
         crate::fetch::check(download).map_err(|reason| LoadError::ListSource {
             list: download.list.to_string(),
             label: download.http.url.label.to_string(),
-            reason,
+            reason: reason.to_owned(),
         })?;
     }
+    #[cfg(feature = "crowdsec")]
+    crate::bans::check(&lists)?;
     Ok(lists)
 }
 

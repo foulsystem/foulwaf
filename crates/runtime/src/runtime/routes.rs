@@ -62,6 +62,24 @@ pub(super) fn started(text: &str) -> (Runtime, Receiver<usize>) {
     start(file)
 }
 
+/// Whether the application `a` denies `client`.
+#[cfg(any(feature = "crowdsec", feature = "lists-http"))]
+pub(super) fn denied(runtime: &Runtime, client: &str) -> bool {
+    let mut request = get(Some("a"), "/");
+    request.connection.client_addr = client.parse().unwrap();
+    let answer = runtime.submit(request).reply.recv_timeout(WAIT).unwrap();
+    answer.unwrap().denial.is_some()
+}
+
+#[cfg(any(feature = "crowdsec", feature = "lists-http"))]
+pub(super) fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !holds() {
+        assert!(started.elapsed() < WAIT, "never: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub(super) fn get(application: Option<&str>, path: &str) -> Request {
     Request {
         application: application.map(str::to_owned),

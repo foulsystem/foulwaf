@@ -4,7 +4,7 @@ use std::path::Path;
 
 use metrics::with_local_recorder;
 
-use super::routes::{application, get, start, write};
+use super::routes::{application, denied, eventually, start, write};
 use super::*;
 use crate::fetch::tests::{CERTIFICATE, OTHER_CERTIFICATE, Reply, Server, WAIT, answer, page};
 use crate::testmetrics::Recorded;
@@ -28,21 +28,6 @@ fn written(dir: &Path, text: &str) -> std::path::PathBuf {
     let path = dir.join("foulwaf.yaml");
     write(&path, text);
     path
-}
-
-fn denied(runtime: &Runtime, client: &str) -> bool {
-    let mut request = get(Some("a"), "/");
-    request.connection.client_addr = client.parse().unwrap();
-    let answer = runtime.submit(request).reply.recv_timeout(WAIT).unwrap();
-    answer.unwrap().denial.is_some()
-}
-
-fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !holds() {
-        assert!(started.elapsed() < WAIT, "never: {what}");
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 /// The value of the gauge `name` of the source of `server`.
