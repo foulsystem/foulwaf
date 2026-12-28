@@ -315,6 +315,8 @@ pub fn geoip_compare(data: &[u8]) {
     };
     let ours = match Database::open(data.to_vec()) {
         Ok(ours) => ours,
+        // `maxminddb` lets a key it does not know be given twice, which the format forbids.
+        Err(OpenError::RepeatedKey) => return,
         Err(error) => {
             // `maxminddb` has a budget of 65,536 values, ours of 1,024, and a value takes a byte or, behind a
             // pointer, two for two.
