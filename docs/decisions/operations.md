@@ -995,7 +995,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:**
   - Where an answer contradicts itself, the store chooses a missing ban, never a wrong one. A LAPI that sent an id both as over and as active would not have it banned until it sends it again.
   - A decision that cannot be read ends the ban that its id had.
-  - An address can stay banned after the LAPI freed it, until the ban's own end or the next startup pull: the LAPI removes some active decisions without naming them in `deleted` ([research note](../research/crowdsec.md#the-cursor)). Each renewal of a blocklist is one of these cases, so the store can hold several bans for each one the LAPI has, and they count towards the cap. What to do about it is open (`docs/TODECIDE.md`), and is settled before a list uses the store.
+  - An address can stay banned after the LAPI freed it, until the ban's own end or the next startup pull: the LAPI removes some active decisions without naming them in `deleted` ([research note](../research/crowdsec.md#the-cursor)). Each renewal of a blocklist is one of these cases, so the store can hold several bans for each one the LAPI has, and they count towards the cap. D254 bounds it with a startup pull every hour.
   - Rounding can end a ban half a second before the LAPI does. `Instant` stops while Linux is suspended, so a ban then lasts longer by that time.
   - The answer and the store are both in memory while an answer is applied, and `addresses` builds the whole set again each time.
   - A LAPI with more than 2,000,000 decisions, those that are over and not yet flushed included, gives no list: each startup pull is an error.

@@ -9,10 +9,10 @@ use foulwaf_address::MinPrefix;
 use ureq::http::{HeaderValue, StatusCode, Uri};
 use ureq::{Agent, Timeout};
 
-use crate::{Answer, Error};
+use crate::{Answer, Error, Full};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// What a pull may take (D254).
 #[derive(Clone, Copy, Debug)]
@@ -45,11 +45,11 @@ pub enum Kind {
 
 /// What a pull gave.
 #[derive(Debug)]
-pub struct Pulled {
+pub(crate) struct Pulled {
     /// The bytes of the body that were read.
-    pub bytes: u64,
+    pub(crate) bytes: u64,
     /// The answer, once it was read whole.
-    pub answer: Result<Answer, Failure>,
+    pub(crate) answer: Result<Answer, Failure>,
 }
 
 /// Why a pull failed.
@@ -70,6 +70,12 @@ pub enum Failure {
     /// The body has more bytes than this.
     #[error("the answer is over {0} bytes")]
     TooLarge(u64),
+    /// The store has no room for the bans of a delta.
+    #[error(transparent)]
+    Full(#[from] Full),
+    /// The pull panicked, or the store did, which can also be between two pulls.
+    #[error("a pull or the store of the bans panicked")]
+    Panic,
 }
 
 impl Failure {
@@ -79,8 +85,9 @@ impl Failure {
         match self {
             Self::Status(_) => "status",
             Self::Transport(_) | Self::Io(_) => "transport",
-            Self::Answer(Error::TooMany(_)) | Self::TooLarge(_) => "too_large",
+            Self::Answer(Error::TooMany(_)) | Self::TooLarge(_) | Self::Full(_) => "too_large",
             Self::Answer(_) => "parse",
+            Self::Panic => "panic",
         }
     }
 }
@@ -187,8 +194,7 @@ impl Client {
         })
     }
 
-    /// Pulls once.
-    pub fn pull(&self, kind: Kind) -> Pulled {
+    pub(crate) fn pull(&self, kind: Kind) -> Pulled {
         let mut bytes = 0;
         let answer = self.read(kind, &mut bytes);
         Pulled { bytes, answer }
