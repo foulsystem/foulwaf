@@ -570,7 +570,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The example's `--check` is no longer silent: it prints the warning for rule 200012.
 - **Revisit when:** an operator needs the opt-out with neither the warning nor a `pass` rule (a setting of the application would then say so), or a dashboard needs the kinds apart (a `kind` label on the gauge), or a third kind of warning joins, or a `ctl:requestBodyAccess` is built (the load-time value is then no longer every request's).
 
-## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248, D249, D250)
+## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248, D249, D250, D251)
 
 - **Decision:** the agent reads MaxMind DB (`.mmdb`) files the operator supplies and looks the client address of each request up in them. This is a design: nothing of it is built, and `crates/geoip` holds only the test databases. [`docs/research/geoip.md`](../research/geoip.md) holds the measurements and the sources.
   - **Files:** a top-level `geo:` key (D30) with `country`, the path of a Country database, `asn`, the path of an ASN database, and `check_interval`. Each path is optional. The key says what the operator means the file to be, and the file's `database_type` must agree: it must contain `Country` under `country` and `ASN` under `asn`. A load checks the metadata, that the tree fits in the file, and that type; a file of another type is a load error that names the key, the path and the type found. Each file is read whole into memory; none is mapped. foulwaf ships no database.
@@ -867,7 +867,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D234, whose reader is built, with the choices above.
 - **Revisit when:** a real database fails at the budget, or gives a code that is not two letters; or a field is wanted that needs another type.
 
-## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249, D250)
+## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249, D250, D251)
 
 - **Decision:** increments 4 and 5 of [`docs/research/geoip.md`](../research/geoip.md#increments) are built: `geo:` with `country` and `asn`, the load, its metrics, and `request.client.geo`. The reply's variables, the `country` and `asn` conditions, the record finished by the audit writer and the reload of a changed file are not. `check_interval` stays an unknown key that fails the load.
   - **Config:** a relative path is relative to the directory of the config file, as a list's `file` is (D242). `geo: {}` is no database, as an absent `geo:` is. `geo:` without a value, and a path that is empty or has no value, fail the load, as an `allow` with no value does (D242).
@@ -892,7 +892,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D234, built in part, with the choices above. D219, whose cuts gain `as_org`. D247, whose reader is now called.
 - **Revisit when:** the next increments of the research note are built; each replaces what is said here of its absence.
 
-## D250: The `country` and `asn` conditions: what is built, and what D234 and D240 left open (amends D44, D83, D234, D239, D240, D242, D247, D248, D249)
+## D250: The `country` and `asn` conditions: what is built, and what D234 and D240 left open (amends D44, D83, D234, D239, D240, D242, D247, D248, D249; amended by D251)
 
 - **Decision:** increment 7 of [`docs/research/geoip.md`](../research/geoip.md#increments) is built: `country` and `asn`, each `in` or `not_in` a list, in a route's `match` and in the `allow` and `deny` of the top level and of an application, as D234 and D240 say. The record of a list deny finished by the audit writer and the reload of a changed file are not.
   - **Where:** `crates/runtime/src/geo/condition.rs`, one type for routes and blocks. A list is sorted, and `unknown` is an item of it.
@@ -923,3 +923,26 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Tests (D28):** `geo::condition::tests` (each form, the case, `ZZ`, `an_unquoted_no_is_norway`, `an_as_number_is_any_whole_number_of_yaml`, each load error with its place); `geo::tests::an_allow_that_exempts_unknown_addresses_unsaid_is_warned_of`; `route::tests::a_country_an_as_number_and_a_list_must_all_hold`; `access::tests` (`the_first_entry_that_holds_the_client_answers`, `an_application_replaces_a_default_block_whole`); `runtime::geo` (`a_request_is_looked_up_once`, `a_corrupt_record_is_unknown_to_a_condition`, `a_panic_in_a_lookup_fails_that_request_alone`, `a_route_looks_up_a_client_only_when_its_other_conditions_hold`, `a_list_s_deny_alone_keeps_the_location_from_the_reply`, `a_reload_that_takes_the_database_of_a_condition_is_refused`); `tests/crs.rs::the_records_of_a_located_client_hold_to_the_schema`; `apps/spoa/tests/e2e.rs::a_country_denies_and_an_as_number_allows_with_the_location`; the `runtime_config` seeds `geo-conditions.yaml`, `deny-country-without-its-database.yaml`, `allow-as-number-as-text.yaml` and `route-country-in-and-not-in.yaml` (D22).
 - **Amends:** D44, whose reader now takes YAML 1.2's booleans alone. D83, for the warning. D234 and D240, built in part, with the choices above. D239 and D242, which left the two conditions out. D247, for `ZZ`. D248, whose lookup came before the blocks, and whose guard did not cover the routes. D249, whose request with no application had no location.
 - **Revisit when:** a list needs a name shared by several blocks; an operator needs the entry that matched in the record; or the lookup of a list deny moves to the audit writer.
+
+## D251: The audit writer does not finish the record of a list deny (amends D234, D248, D250)
+
+- **Decision:** increment 8 of [`docs/research/geoip.md`](../research/geoip.md#increments) is not built. A request that a list of `deny` answers keeps the path of D248 and D250: `Runtime::submit` looks the client up and serialises the record, and the audit writer only writes lines. The location is in the audit record and not in the reply, as D234 says. The user decided it on 2026-12-28, after the increment was built and measured.
+- **Because:**
+  - It saved about 1.4 µs for each list deny, on the thread of the integration, and up to about 8 µs with `verbose` and 100 headers.
+  - It moved that work from the threads of the integration, which do it in parallel, to the one audit writer. The writer then kept up with less than half the records, and lost lines at rates where it had lost none. The queue is shared, so the lines of other requests were lost with those of the denied ones.
+  - It took about 470 more lines and a second path for records.
+- **Measured** (release, fat LTO, Apple M5, macOS, system allocator, the test databases, 2026-12-28; each program run twice, the trees with and without the change in turn, load average 4 to 9):
+
+  | With `geo:` | Today | With increment 8 |
+  | --- | ---: | ---: |
+  | `submit` of a list deny, `relevant`, 10 headers | 1.7 µs | 0.3 µs |
+  | the same, `verbose`, 100 headers | 7.7 to 7.9 µs | 0.15 to 0.16 µs |
+  | records the writer keeps up with, `relevant`, 10 headers | about 460,000 a second | about 200,000 |
+  | the same, `verbose`, 100 headers | about 180,000 a second | about 60,000 |
+  | lines lost at 300,000 denials a second, `relevant`, 10 headers | 1.5 to 2.1 % | 19 to 34 % |
+  | lines lost at 100,000 denials a second, `verbose`, 100 headers | none | 17 to 39 % |
+
+  `submit` is the 10th percentile of 300 batches of 100 requests. The lines lost are those of list denials sent at a steady rate by four threads for 2 s, with a `queue_size` of 1,024 and a log on disk.
+- **Cost:** a flood of clients on a `deny` list costs the threads of the integration a lookup and a record for each request.
+- **Amends:** D234, whose unfinished record is not built: its amendment of D71 falls, and D71's writer only does I/O. D248 and D250, where a list deny is looked up "until" the audit writer does it: it stays so.
+- **Revisit when:** a profile of an agent under a flood of denied clients shows the lookup or the record of a list deny among what limits it; or the audit log gains more than one writer, or a queue of its own for these records.
