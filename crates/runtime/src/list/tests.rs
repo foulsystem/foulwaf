@@ -1,10 +1,7 @@
-//! What a list's file holds, what a list refuses, the load errors, and the lookup against a naive scan (D28).
+//! What a list's file holds, what a list refuses, and the load errors (D28).
 
 use std::fmt::Write as _;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr};
-
-use proptest::prelude::*;
 
 use super::*;
 use crate::config::{Config, ConfigError};
@@ -247,15 +244,6 @@ fn a_file_that_gives_no_address_is_an_empty_list_and_warns() {
     let list = build(JSONL, b"{\"cidr\":\"192.0.2.1\"}");
     assert_eq!(counts(&list), (0, 0, 0));
     assert_eq!(list.warnings().count(), 1);
-}
-
-#[test]
-fn ranges_merge_into_sorted_disjoint_ones() {
-    let merged = |ranges: &[(u32, u32)]| Ranges::merged(ranges.to_vec()).0.into_vec();
-    assert_eq!(merged(&[(5, 9), (1, 3)]), [(1, 3), (5, 9)]);
-    assert_eq!(merged(&[(1, 9), (2, 3), (4, 12)]), [(1, 12)]);
-    assert_eq!(merged(&[(1, 5), (5, 6)]), [(1, 6)]);
-    assert_eq!(merged(&[(1, 1), (1, 1)]), [(1, 1)]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -553,57 +541,4 @@ fn an_http_source_fails_the_load_of_a_build_without_it() {
         error.to_string(),
         r#"list "l": "https://h/a": this build has no `http` source: it needs the cargo feature `lists-http`"#
     );
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Properties.
-
-/// A range of a few networks, so that ranges overlap, touch and repeat.
-fn range() -> impl Strategy<Value = String> {
-    prop_oneof![
-        (0u32..0x400, 20u32..=32).prop_map(|(host, prefix)| {
-            format!("{}/{prefix}", Ipv4Addr::from(0xc000_0000 | host))
-        }),
-        (any::<u32>(), 8u32..=32)
-            .prop_map(|(network, prefix)| format!("{}/{prefix}", Ipv4Addr::from(network))),
-        (0u128..0x400, 116u32..=128).prop_map(|(host, prefix)| {
-            format!("{}/{prefix}", Ipv6Addr::from(0x2001_0db8_u128 << 96 | host))
-        }),
-        (any::<u128>(), 29u32..=128)
-            .prop_map(|(network, prefix)| format!("{}/{prefix}", Ipv6Addr::from(network))),
-    ]
-}
-
-fn probe() -> impl Strategy<Value = IpAddr> {
-    prop_oneof![
-        (0u32..0x500).prop_map(|host| IpAddr::V4(Ipv4Addr::from(0xc000_0000 | host))),
-        any::<u32>().prop_map(|address| IpAddr::V4(Ipv4Addr::from(address))),
-        (0u128..0x500).prop_map(|host| IpAddr::V6(Ipv6Addr::from(0x2001_0db8_u128 << 96 | host))),
-        any::<u128>().prop_map(|address| IpAddr::V6(Ipv6Addr::from(address))),
-    ]
-}
-
-proptest! {
-    #[test]
-    fn a_lookup_is_a_scan_of_every_range(
-        ranges in prop::collection::vec(range(), 0..40),
-        probes in prop::collection::vec(probe(), 1..40),
-    ) {
-        let list = build(TEXT, ranges.join("\n").as_bytes());
-        let parsed: Vec<Cidr> = ranges.iter().filter_map(|range| Cidr::parse(range)).collect();
-        prop_assert_eq!(parsed.len(), ranges.len());
-        // The ends of each range and the addresses beside them, where a search goes wrong.
-        let edges = parsed.iter().flat_map(|range| match *range {
-            Cidr::V4 { network, mask } => [network, network | !mask, network.wrapping_sub(1), (network | !mask).wrapping_add(1)]
-                .map(|address| IpAddr::V4(Ipv4Addr::from(address))),
-            Cidr::V6 { network, mask } => [network, network | !mask, network.wrapping_sub(1), (network | !mask).wrapping_add(1)]
-                .map(|address| IpAddr::V6(Ipv6Addr::from(address))),
-        });
-        for address in probes.into_iter().chain(edges) {
-            let scanned = parsed.iter().any(|range| range.contains(address));
-            prop_assert_eq!(list.contains(address), scanned, "{}", address);
-        }
-        prop_assert!(list.files.v4.0.windows(2).all(|pair| pair[0].1 < pair[1].0));
-        prop_assert!(list.files.v6.0.windows(2).all(|pair| pair[0].1 < pair[1].0));
-    }
 }

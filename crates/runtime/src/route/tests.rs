@@ -1,6 +1,6 @@
-//! The conditions, one test each, the load errors, and the properties of ranges and of the host suffix (D28).
+//! The conditions, one test each, the load errors, and the properties of the host suffix (D28).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 
 use foulwaf_engine::Connection;
@@ -364,26 +364,6 @@ fn a_block_of_ipv6_wider_than_the_mapped_range_takes_no_ipv4_address() {
     assert!(!holds("client: '::/0'", &request()));
     assert!(holds("client: '::ffff:0:0/96'", &request()));
     assert!(holds("client: '::/0'", &with_client("2001:db8::1")));
-}
-
-#[test]
-fn a_range_with_bits_after_its_prefix_is_masked() {
-    let masked = Cidr::parse("192.0.2.77/24").expect("a range");
-    assert_eq!(masked, Cidr::parse("192.0.2.0/24").expect("a range"));
-    let masked = Cidr::parse("2001:db8:0:0:ffff::1/32").expect("a range");
-    assert_eq!(masked, Cidr::parse("2001:db8::/32").expect("a range"));
-}
-
-#[test]
-fn a_bare_address_is_one_address() {
-    assert_eq!(
-        Cidr::parse("192.0.2.1").expect("an address"),
-        Cidr::parse("192.0.2.1/32").expect("a range")
-    );
-    assert_eq!(
-        Cidr::parse("2001:db8::1").expect("an address"),
-        Cidr::parse("2001:db8::1/128").expect("a range")
-    );
 }
 
 /// The lists `office` (192.0.2.0/24) and `guests` (`2001:db8::/32`), built, and the config that has them, both databases
@@ -850,50 +830,7 @@ fn a_route_on_the_wrong_shape_is_refused() {
 // ---------------------------------------------------------------------------------------------------------------
 // Properties.
 
-/// The first `prefix` bits of `a` and `b`, compared one at a time, from the most significant.
-fn naive_equal(a: u128, b: u128, width: u32, prefix: u32) -> bool {
-    (0..prefix).all(|bit| {
-        let shift = width - 1 - bit;
-        (a >> shift) & 1 == (b >> shift) & 1
-    })
-}
-
 proptest! {
-    #[test]
-    fn an_ipv4_range_holds_what_the_first_bits_hold(
-        network in any::<u32>(),
-        prefix in 0u32..=32,
-        probe in any::<u32>(),
-        noise in any::<u32>(),
-    ) {
-        let cidr = Cidr::parse(&format!("{}/{prefix}", Ipv4Addr::from(network))).expect("a range");
-        let expected = naive_equal(u128::from(network), u128::from(probe), 32, prefix);
-        prop_assert_eq!(cidr.contains(IpAddr::V4(Ipv4Addr::from(probe))), expected);
-        // An address that differs from the network after the prefix only is always inside.
-        let host_bits = u32::MAX.checked_shr(prefix).unwrap_or(0);
-        let inside = (network & !host_bits) | (noise & host_bits);
-        prop_assert!(cidr.contains(IpAddr::V4(Ipv4Addr::from(inside))));
-    }
-
-    #[test]
-    fn an_ipv6_range_holds_what_the_first_bits_hold(
-        network in any::<u128>(),
-        prefix in 0u32..=128,
-        probe in any::<u128>(),
-        noise in any::<u128>(),
-    ) {
-        // Left out: the block of IPv4-mapped addresses, which D226's reading moves to IPv4 and a test above holds.
-        prop_assume!(!naive_equal(network, 0xffff_0000_0000, 128, prefix.min(96)) || prefix < 96);
-        prop_assume!(!naive_equal(probe, 0xffff_0000_0000, 128, 96));
-        let cidr = Cidr::parse(&format!("{}/{prefix}", Ipv6Addr::from(network))).expect("a range");
-        let expected = naive_equal(network, probe, 128, prefix);
-        prop_assert_eq!(cidr.contains(IpAddr::V6(Ipv6Addr::from(probe))), expected);
-        let host_bits = u128::MAX.checked_shr(prefix).unwrap_or(0);
-        let inside = (network & !host_bits) | (noise & host_bits);
-        prop_assume!(!naive_equal(inside, 0xffff_0000_0000, 128, 96));
-        prop_assert!(cidr.contains(IpAddr::V6(Ipv6Addr::from(inside))));
-    }
-
     #[test]
     fn a_host_suffix_holds_on_a_label_boundary_only(
         head in "[a-z0-9.]{0,10}",

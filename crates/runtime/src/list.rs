@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use foulwaf_address::{Addresses, Cidr, Entries, MinPrefix};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::address::Cidr;
 use crate::config::{Interval, Reader};
 use crate::loader::{LoadError, Warning};
 
@@ -135,20 +135,6 @@ enum Format {
     Jsonl { field: String },
 }
 
-/// The shortest prefixes a list takes: a broader entry is refused.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, default)]
-struct MinPrefix {
-    ipv4: u8,
-    ipv6: u8,
-}
-
-impl Default for MinPrefix {
-    fn default() -> Self {
-        Self { ipv4: 8, ipv6: 29 }
-    }
-}
-
 /// Why a list is refused, with the list at fault.
 #[derive(Debug, thiserror::Error)]
 #[error("list {list:?}: {fault}")]
@@ -256,7 +242,7 @@ impl List {
             match origin {
                 Origin::File(file) => {
                     let label = Arc::from(file.as_str());
-                    sources.push(entries.read(label, format, self.min_prefix, &read(file)?));
+                    sources.push(format.fill(&mut entries, label, self.min_prefix, &read(file)?));
                 }
                 Origin::Http(http) => {
                     if !cfg!(feature = "lists-http") {
@@ -286,19 +272,21 @@ impl List {
     }
 }
 
-/// The entries of sources, before they are merged.
-#[derive(Default)]
-struct Entries {
-    v4: Vec<(u32, u32)>,
-    v6: Vec<(u128, u128)>,
+/// What a line of a source holds.
+enum Line {
+    /// No entry.
+    Blank,
+    /// No address or range.
+    Invalid,
+    Entry(Cidr),
 }
 
-impl Entries {
-    /// Adds the entries of `content`, and says what it gave, as the source `label`.
-    fn read(
-        &mut self,
+impl Format {
+    /// Adds the entries of `content` to `entries`, and says what it gave, as the source `label`.
+    fn fill(
+        &self,
+        entries: &mut Entries,
         label: Arc<str>,
-        format: &Format,
         min_prefix: MinPrefix,
         content: &[u8],
     ) -> Filled {
@@ -311,41 +299,19 @@ impl Entries {
         // A byte order mark would hide the first entry.
         let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
         for line in content.split(|&byte| byte == b'\n') {
-            match format.read(line) {
+            match self.read(line) {
                 Line::Blank => {}
                 Line::Invalid => filled.invalid += 1,
                 Line::Entry(range) if min_prefix.refuses(range) => filled.too_broad += 1,
                 Line::Entry(range) => {
                     filled.entries += 1;
-                    // The host bits of `network` are 0: the sum is the last address and does not overflow.
-                    match range {
-                        Cidr::V4 { network, mask } => self.v4.push((network, network + !mask)),
-                        Cidr::V6 { network, mask } => self.v6.push((network, network + !mask)),
-                    }
+                    entries.push(range);
                 }
             }
         }
         filled
     }
 
-    fn merged(self) -> Addresses {
-        Addresses {
-            v4: Ranges::merged(self.v4),
-            v6: Ranges::merged(self.v6),
-        }
-    }
-}
-
-/// What a line of a source holds.
-enum Line {
-    /// No entry.
-    Blank,
-    /// No address or range.
-    Invalid,
-    Entry(Cidr),
-}
-
-impl Format {
     fn read(&self, line: &[u8]) -> Line {
         let entry = match self {
             Self::Text => {
@@ -382,15 +348,6 @@ impl Format {
     }
 }
 
-impl MinPrefix {
-    fn refuses(self, range: Cidr) -> bool {
-        match range {
-            Cidr::V4 { mask, .. } => mask.count_ones() < u32::from(self.ipv4),
-            Cidr::V6 { mask, .. } => mask.count_ones() < u32::from(self.ipv6),
-        }
-    }
-}
-
 /// A list as a load built it: what its files hold and gave, and its `http` sources.
 #[derive(Debug)]
 pub struct AddressSet {
@@ -402,23 +359,6 @@ pub struct AddressSet {
     pub(crate) feeds: Vec<Arc<Feed>>,
     /// The time to read, parse and merge the files.
     pub(crate) took: Duration,
-}
-
-/// Addresses and ranges, merged.
-#[derive(Debug)]
-struct Addresses {
-    v4: Ranges<u32>,
-    v6: Ranges<u128>,
-}
-
-impl Addresses {
-    /// `address` is canonical: an IPv4-mapped IPv6 address is found nowhere.
-    fn contains(&self, address: IpAddr) -> bool {
-        match address {
-            IpAddr::V4(address) => self.v4.contains(u32::from(address)),
-            IpAddr::V6(address) => self.v6.contains(u128::from(address)),
-        }
-    }
 }
 
 /// An `http` source of a list, and what its last good download gave. A reload that leaves the source as it is keeps the
@@ -472,7 +412,9 @@ impl Download {
     pub(crate) fn read(&self, content: &[u8]) -> Held {
         let mut entries = Entries::default();
         let label = Arc::clone(&self.http.url.label);
-        let filled = entries.read(label, &self.format, self.min_prefix, content);
+        let filled = self
+            .format
+            .fill(&mut entries, label, self.min_prefix, content);
         Held {
             addresses: entries.merged(),
             filled,
@@ -549,32 +491,6 @@ pub(crate) fn first_holding<'lists>(
         .iter()
         .filter_map(|&place| lists.get(place))
         .find(|list| list.contains(address))
-}
-
-/// Ranges of numbers, ends included: sorted and disjoint.
-#[derive(Debug, PartialEq, Eq)]
-struct Ranges<T>(Box<[(T, T)]>);
-
-impl<T: Copy + Ord> Ranges<T> {
-    fn merged(mut ranges: Vec<(T, T)>) -> Self {
-        ranges.sort_unstable();
-        // `dedup_by` hands the later range first, and drops it when it was merged into the earlier one.
-        ranges.dedup_by(|(start, end), (_, kept_end)| {
-            let overlaps = *start <= *kept_end;
-            if overlaps {
-                *kept_end = (*kept_end).max(*end);
-            }
-            overlaps
-        });
-        Self(ranges.into_boxed_slice())
-    }
-
-    fn contains(&self, number: T) -> bool {
-        let started = self.0.partition_point(|&(start, _)| start <= number);
-        self.0[..started]
-            .last()
-            .is_some_and(|&(_, end)| number <= end)
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
