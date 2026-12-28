@@ -1,17 +1,23 @@
-# The agent's image (D138): the static-PIE musl binary alone, on `scratch`, run as nobody. The context holds one
-# directory per target, `<PREFIX><target>/foulwaf-spoa`, and `TARGETARCH`, which BuildKit sets in the global scope,
-# picks the stage: release.yml's context holds release-rust.yml's `bin-<target>` artifacts, `e2e/compose.yaml` sets
-# `PREFIX` empty on target/musl. By hand, after `just musl aarch64-unknown-linux-musl`:
+# The agent's image (D138): the static-PIE musl binary and its licence texts (D246), on `scratch`, run as nobody. The
+# context holds one directory per target, `<PREFIX><target>/`, with these files, and `TARGETARCH`, which BuildKit sets
+# in the global scope, picks the stage: release.yml's context holds release-rust.yml's `bin-<target>` artifacts,
+# `e2e/compose.yaml` sets `PREFIX` empty on target/musl. By hand, after `just musl aarch64-unknown-linux-musl`:
 # docker build -f apps/spoa/Containerfile --build-arg PREFIX= --platform linux/arm64 target/musl
 ARG PREFIX=bin-
 
 FROM scratch AS bin-amd64
 ARG PREFIX
 COPY --chmod=0555 ${PREFIX}x86_64-unknown-linux-musl/foulwaf-spoa /usr/bin/foulwaf-spoa
+COPY ${PREFIX}x86_64-unknown-linux-musl/LICENSE ${PREFIX}x86_64-unknown-linux-musl/NOTICE \
+    ${PREFIX}x86_64-unknown-linux-musl/THIRD-PARTY-LICENSES.txt ${PREFIX}x86_64-unknown-linux-musl/COPYRIGHT-library.html \
+    /usr/share/licenses/foulwaf-spoa/
 
 FROM scratch AS bin-arm64
 ARG PREFIX
 COPY --chmod=0555 ${PREFIX}aarch64-unknown-linux-musl/foulwaf-spoa /usr/bin/foulwaf-spoa
+COPY ${PREFIX}aarch64-unknown-linux-musl/LICENSE ${PREFIX}aarch64-unknown-linux-musl/NOTICE \
+    ${PREFIX}aarch64-unknown-linux-musl/THIRD-PARTY-LICENSES.txt ${PREFIX}aarch64-unknown-linux-musl/COPYRIGHT-library.html \
+    /usr/share/licenses/foulwaf-spoa/
 
 FROM bin-${TARGETARCH}
 LABEL org.opencontainers.image.licenses="Apache-2.0"

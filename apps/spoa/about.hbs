@@ -1,0 +1,15 @@
+Licences of the third-party code in the foulwaf-spoa binary. foulwaf's own are in LICENSE and NOTICE, those of the Rust
+standard library in COPYRIGHT-library.html.
+
+First the crates, by licence text, then musl, the C library Rust links, and the Go standard library, golang.org/x/net
+(same text as Go's) and gjson, from which NOTICE lists the code ported.
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{{id}}}), for:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

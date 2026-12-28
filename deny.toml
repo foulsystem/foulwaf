@@ -15,6 +15,7 @@ yanked = "deny"
 # ISC: `ring`, `rustls-webpki` and `untrusted`, the TLS of that source.
 # Unicode-3.0: `unicode-ident`, which `thiserror`'s proc macros pull in (D39).
 # Zlib: `foldhash`, hashbrown's default hasher, reached through the runtime's dependencies.
+# On one line: `just musl` reads it for the licence texts it generates (D246).
 allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 
 [bans]
