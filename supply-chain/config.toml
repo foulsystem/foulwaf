@@ -75,7 +75,7 @@ version = "1.12.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.cc]]
-version = "1.15.0"
+version = "1.16.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cfg-if]]
@@ -259,7 +259,7 @@ version = "1.0.19"
 criteria = "safe-to-deploy"
 
 [[exemptions.js-sys]]
-version = "0.3.107"
+version = "0.3.108"
 criteria = "safe-to-deploy"
 
 [[exemptions.lazy_static]]
@@ -402,6 +402,10 @@ criteria = "safe-to-deploy"
 version = "4.4.2"
 criteria = "safe-to-run"
 
+[[exemptions.pastey]]
+version = "0.2.4"
+criteria = "safe-to-run"
+
 [[exemptions.petgraph]]
 version = "0.8.3"
 criteria = "safe-to-deploy"
@@ -419,15 +423,15 @@ version = "0.2.21"
 criteria = "safe-to-deploy"
 
 [[exemptions.proc-macro-error-attr3]]
-version = "3.1.1"
+version = "3.2.0"
 criteria = "safe-to-run"
 
 [[exemptions.proc-macro-error3]]
-version = "3.1.1"
+version = "3.2.0"
 criteria = "safe-to-run"
 
 [[exemptions.proc-macro2]]
-version = "1.0.107"
+version = "1.0.113"
 criteria = "safe-to-deploy"
 
 [[exemptions.procfs]]
@@ -627,7 +631,7 @@ version = "2.0.119"
 criteria = "safe-to-deploy"
 
 [[exemptions.syn]]
-version = "3.0.10"
+version = "3.0.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.tempfile]]
@@ -635,11 +639,11 @@ version = "3.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror]]
-version = "2.0.24"
+version = "2.0.27"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror-impl]]
-version = "2.0.24"
+version = "2.0.27"
 criteria = "safe-to-deploy"
 
 [[exemptions.thread_local]]
@@ -647,7 +651,7 @@ version = "1.1.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio]]
-version = "1.55.0"
+version = "1.55.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-macros]]
@@ -711,23 +715,23 @@ version = "0.11.0+wasi-snapshot-preview1"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen-macro]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen-macro-support]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen-shared]]
-version = "0.2.130"
+version = "0.2.131"
 criteria = "safe-to-deploy"
 
 [[exemptions.web-sys]]
-version = "0.3.107"
+version = "0.3.108"
 criteria = "safe-to-deploy"
 
 [[exemptions.webpki-roots]]
@@ -792,10 +796,14 @@ criteria = "safe-to-deploy"
 
 [[exemptions.windows-sys]]
 version = "0.59.0"
-criteria = "safe-to-deploy"
+criteria = "safe-to-run"
 
 [[exemptions.windows-sys]]
 version = "0.61.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-sys]]
+version = "0.101.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.windows-targets]]
