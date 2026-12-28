@@ -418,6 +418,13 @@ dependencies = [
 [[package]]
 name = "foulwaf-crowdsec"
 version = "0.4.0"
+dependencies = [
+ "foulwaf-address",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "foulwaf-engine"

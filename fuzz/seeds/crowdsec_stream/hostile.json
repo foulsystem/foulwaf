@@ -1,0 +1,1 @@
+{"x":{"new":[1]},"new":[null,7,-1.5,"a",[{}],{"id":-1,"type":7,"scope":{"a":[]},"value":null,"duration":true,"origin":[]},{"id":18446744073709551615,"type":"\u00e9","scope":"","value":"2001:db8::/29","duration":"9223372036854775807ns"},{"id":4,"type":"ban","scope":"Range","value":"2001:db8::/29","duration":"9223372036854775807ns"}]}

@@ -1,0 +1,1 @@
+{"new":[{"id":1,"type":"BAN","scope":"ip","value":"::ffff:192.0.2.1","duration":"1h"},{"id":1,"type":"ban","scope":"Range","value":"192.0.2.0/24","duration":"1.5s","origin":"x"},{"id":2,"type":"ban","scope":"Range","value":"10.0.0.0/7","duration":"1h"},{"id":3,"type":"ban","scope":"Ip","value":"192.0.2.3","duration":"-1s"}],"deleted":[{"id":1}]}

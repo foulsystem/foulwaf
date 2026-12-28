@@ -1,6 +1,6 @@
 # Research: CrowdSec decisions in the SPOE agent
 
-Status: decided in D41, D81, D230 and D232.
+Status: decided in D41, D81, D230, D232, D235 and D253.
 
 Sources: cs-haproxy-spoa-bouncer at tag `v0.4.1` (HEAD `f3a79a1`), go-cs-bouncer
 `v0.0.21` (the version the bouncer's `go.mod` pins), CrowdSec `v1.7.0` to `v1.8.3`
@@ -411,7 +411,7 @@ nothing is lost; a **startup** that is cut short looks like a smaller ban list.
 
 What the client can rely on, on every release:
 
-- A deleted decision (`cscli decisions delete`, or an alert deleted) has its
+- A deleted decision (`cscli decisions delete`) has its
   `until` set to the time of the deletion, so a deletion and an expiry are the
   same thing to the stream: the decision comes in `deleted` on the first delta
   after its end (`fixtures:04-delta-delete`, `fixtures:13-delta-expired`), and
@@ -420,6 +420,23 @@ What the client can rely on, on every release:
   no more (`fixtures:06-delta-nothing`, `fixtures:14-delta-after-expired`). A
   client that stops pulling for longer than a decision's life never hears of its
   end from a delta: it expires the decision itself from `duration`.
+- Not every end comes in `deleted`: the LAPI also removes active decisions from
+  its database, and no delta names those. A client that keeps decisions by id
+  holds them until their own end or the next startup pull. The cases:
+  - an update of the community blocklist or of a subscribed one deletes the older
+    decisions of the same origin and value, then inserts new ones with new ids
+    (`v1.7.0:pkg/database/alerts.go:336-341`,
+    `v1.8.3:pkg/database/alerts.go:332-337`). Run at v1.7.0 and v1.8.3: after
+    three renewals of a list of 2 addresses the LAPI has 2 decisions and such a
+    client 8, and a deletion by address then names the last id alone;
+  - `cscli alerts delete` (`v1.7.0:pkg/database/alerts.go:892`, `:929`,
+    `v1.8.3:pkg/database/alerts.go:922`, `:959`; run at v1.7.0, v1.7.8, v1.8.0
+    and v1.8.3);
+  - a LAPI that comes back on an empty database with the same API key: the next
+    delta is a 200 (run at v1.7.0 and v1.8.3);
+  - on v1.7, the flush of the alerts past `max_items`, whose active decisions go
+    with them (`v1.7.0:pkg/database/flush.go:294`; read, not run). v1.8 keeps an
+    alert that has one (`v1.8.3:pkg/database/flush.go:355-360`).
 - A startup's `deleted` holds every expired decision the LAPI has not yet flushed
   from its database, whatever its age (`fixtures:15-startup-decisions`). It is not
   a list of what the client holds.
@@ -885,12 +902,9 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
   at about 15k IPs and paid blocklists far higher *(not verified in source)*. Size
   for 100k to 1M. Per decision, and a value has as many as it has bans now that
   the client asks for all of them (D232), 179 bytes of JSON at startup
-  ([Size and time](#size-and-time)) and about 100
-  bytes in the writer map *(inferred)*, plus a small snapshot entry: 100k decisions
-  cost about 20 MB transient at startup and 10 to 15 MB steady *(inferred)*; 1M is
-  ten times that. Two snapshots coexist briefly during a swap. Rebuilding a 100k
-  snapshot every 10 s is a few milliseconds of one thread *(inferred)*; if that
-  grows, apply deltas to a persistent structure instead.
+  ([Size and time](#size-and-time)).
+  D253 has the measured memory, and why the set is made again at each delta. Two
+  snapshots coexist briefly during a swap.
 - **Startup sync.** The first pull can take seconds on a large LAPI. Do not block
   CRS on it: start serving with an empty ban list, log, and expose a
   `foulwaf_crowdsec_synced` gauge and the time of the last good pull.

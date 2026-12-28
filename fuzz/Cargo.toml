@@ -48,6 +48,8 @@ undocumented_unsafe_blocks = "warn"
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+foulwaf-address = { path = "../crates/address" }
+foulwaf-crowdsec = { path = "../crates/crowdsec" }
 foulwaf-engine = { path = "../crates/engine" }
 foulwaf-geoip = { path = "../crates/geoip" }
 foulwaf-runtime = { path = "../crates/runtime" }
@@ -161,6 +163,20 @@ bench = false
 [[bin]]
 name = "geoip_compare"
 path = "fuzz_targets/geoip_compare.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crowdsec_stream"
+path = "fuzz_targets/crowdsec_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "go_duration"
+path = "fuzz_targets/go_duration.rs"
 test = false
 doc = false
 bench = false
