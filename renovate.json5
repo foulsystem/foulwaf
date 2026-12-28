@@ -7,7 +7,31 @@
     "extends": ["github>foulsystem/.github:renovate.default.json5"],
     // The research experiments pin the versions their measurements were taken with.
     "ignorePaths": ["docs/research/experiments/**"],
+    "customManagers": [
+        {
+            "customType": "regex",
+            "description": "The `rust` images of the justfile, `<name>_image := \"<tag>@<digest>\"`.",
+            "managerFilePatterns": ["justfile"],
+            "matchStrings": ["\\n[a-z]+_image := \"(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""],
+            "depNameTemplate": "rust",
+            "datasourceTemplate": "docker",
+        },
+    ],
     "packageRules": [
+        {
+            "description": "The toolchain and the two `rust` images of the justfile move together, once Docker Hub has both images: an image with another Rust fails `just musl` and `just gungraun`.",
+            "matchFileNames": ["rust-toolchain.toml", "justfile"],
+            "matchPackageNames": ["rust"],
+            "groupName": "rust",
+            "minimumGroupSize": 3,
+        },
+        {
+            "description": "A rebuilt image under the same tag waits for the next channel: its digest alone would count in the group above.",
+            "matchFileNames": ["justfile"],
+            "matchPackageNames": ["rust"],
+            "matchUpdateTypes": ["digest"],
+            "enabled": false,
+        },
         {
             "description": "Every crate of Cargo.lock and Cargo.toml in one pull request a week; a major gets its own.",
             "matchManagers": ["cargo"],
