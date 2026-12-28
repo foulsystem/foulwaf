@@ -21,6 +21,7 @@ use tracing_subscriber::filter::Builder;
 
 use crate::access::{self, Access, Blocks, WrittenAllow, WrittenDeny};
 use crate::disk::read_regular;
+use crate::geo::Geo;
 use crate::list::{self, List};
 use crate::route::{self, Route};
 
@@ -438,6 +439,8 @@ pub struct Config {
     pub lists: Vec<List>,
     /// `routes`, in file order: the first that matches a request chooses its application (D77, D239); none by default.
     pub routes: Vec<Route>,
+    /// `geo`: the databases that locate a client (D234, D248); none by default.
+    pub geo: Geo,
     /// `workers`: the evaluation threads; default the available parallelism.
     pub workers: NonZeroUsize,
     /// `queue_size`: the slots of the evaluation queue and of the audit channel (D40); default 1024.
@@ -652,6 +655,8 @@ struct RawConfig {
     deny: Option<WrittenDeny>,
     #[serde(default)]
     routes: Vec<route::Written>,
+    #[serde(default, deserialize_with = "present")]
+    geo: Option<Geo>,
     workers: Option<NonZeroUsize>,
     queue_size: Option<NonZeroUsize>,
     max_in_flight: Option<NonZeroUsize>,
@@ -1081,6 +1086,7 @@ impl Config {
             applications,
             lists: raw.lists,
             routes,
+            geo: raw.geo.unwrap_or_default(),
             workers: raw.workers.unwrap_or_else(default_workers),
             queue_size: raw.queue_size.unwrap_or(DEFAULT_QUEUE_SIZE),
             max_in_flight,
@@ -2299,6 +2305,7 @@ mod properties {
                     .collect(),
                 lists: Vec::new(),
                 routes: Vec::new(),
+                geo: Geo::default(),
                 workers: NonZeroUsize::new(workers).expect("one or more"),
                 queue_size: NonZeroUsize::new(queue_size).expect("one or more"),
                 max_in_flight: NonZeroUsize::new(max_in_flight).expect("one or more"),

@@ -12,6 +12,7 @@ mod disk;
 mod embedded;
 #[cfg(feature = "lists-http")]
 mod fetch;
+mod geo;
 mod list;
 mod loader;
 mod pool;
@@ -30,6 +31,7 @@ pub use config::{
 };
 /// The type of `Request::connection`, so that an integration builds a request without depending on the engine (D29).
 pub use foulwaf_engine::Connection;
+pub use geo::{Geo, GeoFault};
 pub use list::{AddressSet, List};
 pub use loader::{ContentHash, LoadError, Refusal, Warning};
 pub use pool::Reply;

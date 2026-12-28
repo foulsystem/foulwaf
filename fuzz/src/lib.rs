@@ -1028,6 +1028,34 @@ fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
     }
 }
 
+/// The seed with both keys of `geo` loads, and reads no database; the ones with a fault in it (D248) are refused.
+#[cfg(test)]
+#[test]
+fn the_runtime_config_seeds_with_geo_load_or_are_refused() {
+    let load =
+        |seed: &[u8]| ConfigFile::from_bytes(PathBuf::from("/fuzz/fuzz.yaml"), seed.to_vec());
+    let geo = load(include_bytes!("../seeds/runtime_config/geo.yaml"))
+        .expect("the seed is a valid config");
+    assert_ne!(geo.config().geo, foulwaf_runtime::Geo::default());
+    for (seed, said) in [
+        (
+            &include_bytes!("../seeds/runtime_config/geo-empty-path.yaml")[..],
+            "empty path",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/geo-unknown-key.yaml")[..],
+            "unknown field `city`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/geo-without-a-value.yaml")[..],
+            "geo",
+        ),
+    ] {
+        let error = load(seed).expect_err("the seed has a fault");
+        assert!(error.to_string().contains(said), "{error}");
+    }
+}
+
 /// The config of [`audit_record`]: every record `verbose`, the default redaction, a rule that matches each argument,
 /// cookie and header and copies its name and value into `msg` and `logdata`, and two chains whose later link reads
 /// what the first matched, through `MATCHED_VAR` and through a `TX` capture.

@@ -12,6 +12,7 @@ on:
     # `deep.yml` holds Valgrind's pin (D105).
     paths:
       - "crates/engine/**"
+      - "crates/geoip/**"
       - "crates/runtime/**"
       - "conformance/**"
       - third_party/**

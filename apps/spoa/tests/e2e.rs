@@ -156,6 +156,64 @@ fn check_exits_1_and_names_the_rule_on_a_config_that_does_not_compile() {
     assert!(result.stderr.contains("main"), "{}", result.stderr);
 }
 
+/// D248: `--check` opens the databases of `geo` as a start does, whose error it prints.
+#[test]
+fn check_exits_1_on_a_database_that_a_start_refuses() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/geoip/tests/fixtures/test-data")
+        .canonicalize()
+        .expect("the test databases are there");
+    let dir = tempfile::tempdir().expect("a directory");
+    fs::write(dir.path().join("text"), "not a database\n").expect("writes the file");
+    fs::create_dir(dir.path().join("directory")).expect("makes the directory");
+    std::os::unix::fs::symlink("/dev/zero", dir.path().join("device")).expect("makes the link");
+    let config = |key: &str, path: &Path| {
+        let geo = format!("geo: {{{key}: {path:?}}}\n");
+        let deny = application(&format!("SecRuleEngine On\n{DENY}"));
+        config_in(&dir, &format!("bind: 127.0.0.1:9000\n{geo}{deny}"))
+    };
+    for (key, path, said) in [
+        ("country", "absent".into(), "cannot read the file"),
+        ("country", "text".into(), "not a MaxMind DB file"),
+        ("asn", "directory".into(), "not a regular file"),
+        ("asn", "device".into(), "not a regular file"),
+        (
+            "country",
+            data.join("GeoLite2-ASN-Test.mmdb"),
+            "GeoLite2-ASN",
+        ),
+        (
+            "asn",
+            data.join("GeoLite2-Country-Test.mmdb"),
+            "GeoLite2-Country",
+        ),
+        (
+            "country",
+            data.join("GeoLite2-City-Test.mmdb"),
+            "GeoLite2-City",
+        ),
+        ("asn", data.join("GeoLite2-City-Test.mmdb"), "GeoLite2-City"),
+    ] {
+        let config = config(key, &path);
+        let result = check(&config);
+        assert_eq!(result.status.code(), Some(1), "{path:?}");
+        assert_eq!(result.stdout, "");
+        let named = format!("error: `geo.{key}`: {}: ", dir.path().join(&path).display());
+        assert!(result.stderr.starts_with(&named), "{}", result.stderr);
+        assert!(result.stderr.contains(said), "{}", result.stderr);
+        let started = binary()
+            .arg("--config")
+            .arg(&config)
+            .output()
+            .expect("runs the binary");
+        assert_eq!(started.status.code(), Some(1), "{path:?}");
+        let stderr = String::from_utf8(started.stderr).expect("UTF-8");
+        assert!(stderr.ends_with(&result.stderr), "{stderr}");
+    }
+    let good = config("country", &data.join("GeoLite2-Country-Test.mmdb"));
+    assert_eq!(check(&good).status.code(), Some(0));
+}
+
 #[test]
 fn check_exits_1_on_a_config_that_does_not_parse() {
     let dir = tempfile::tempdir().expect("a directory");
