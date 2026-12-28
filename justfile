@@ -145,7 +145,8 @@ profile *args:
         exit 1
     fi
 
-# Replay the fuzz seeds on stable (D22): the files of `fuzz/seeds/` and, for `seclang`, every CRS configuration file.
+# Replay the fuzz seeds on stable (D22): the files of `fuzz/seeds/`, every CRS configuration file for `seclang`, and
+# the test databases of `crates/geoip` for the GeoIP targets.
 fuzz-smoke:
     cargo test --manifest-path fuzz/Cargo.toml --lib --locked
 
@@ -354,7 +355,8 @@ nightly-toolchain:
 # Fuzz one target with libFuzzer (D22, D72), in `fork` processes when given: just fuzz seclang 60
 # The pinned nightly's cargo and rustc go first in PATH: cargo-fuzz needs `-Z` flags, and rustup's proxies would pick
 # the stable of rust-toolchain.toml. The host's target is named: cargo-fuzz defaults to the one it was built for.
-# libFuzzer writes to fuzz/corpus/<target>; fuzz/seeds/<target>, and for `seclang` the CRS rules, only seed it.
+# libFuzzer writes to fuzz/corpus/<target>; fuzz/seeds/<target>, and for `seclang` the CRS rules, only seed it. The
+# seeds of the GeoIP targets are the test databases of crates/geoip.
 # Ported from speculaire `justfile` at 397c06bd (D24).
 fuzz target seconds="300" fork="0": nightly-toolchain
     #!/usr/bin/env bash
@@ -364,8 +366,11 @@ fuzz target seconds="300" fork="0": nightly-toolchain
     host="$(rustc -vV | sed -n 's/^host: //p')"
     cd fuzz
     mkdir -p "corpus/{{ target }}"
-    seeds=("seeds/{{ target }}")
-    [[ "{{ target }}" != seclang ]] || seeds+=(../third_party/coreruleset/rules)
+    case "{{ target }}" in
+    geoip_*) seeds=(../crates/geoip/tests/fixtures/bad-data ../crates/geoip/tests/fixtures/test-data) ;;
+    seclang) seeds=(seeds/seclang ../third_party/coreruleset/rules) ;;
+    *) seeds=("seeds/{{ target }}") ;;
+    esac
     cargo fuzz run --target "$host" {{ target }} "corpus/{{ target }}" "${seeds[@]}" \
         -- -max_total_time={{ seconds }} -fork={{ fork }}
 
