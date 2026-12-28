@@ -7,6 +7,7 @@
 //! `foulwaf_otlp_dropped_total`.
 
 use std::collections::HashMap;
+use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -231,7 +232,7 @@ impl SpanProcessor for Tail {
 
 /// The export thread's end: posts batches of kept traces to the collector.
 struct Exporter {
-    /// `host:port`, to connect to.
+    /// `host:port`, resolved at each post.
     address: String,
     /// The `Host` header.
     host: String,
@@ -286,6 +287,13 @@ impl Exporter {
     }
 
     async fn post(&self, spans: Vec<SpanData>) -> anyhow::Result<()> {
+        // Here, not in `connect`: tokio looks a name up on its blocking pool, which panics when the OS refuses it a
+        // thread. Only the export thread waits, for as long as the resolver's own limits.
+        let addresses: Vec<SocketAddr> = self
+            .address
+            .to_socket_addrs()
+            .with_context(|| format!("cannot resolve {}", self.address))?
+            .collect();
         let body = ExportTraceServiceRequest {
             resource_spans: group_spans_by_resource_and_scope(spans, &self.resource),
         }
@@ -295,7 +303,7 @@ impl Exporter {
             .header(CONTENT_TYPE, "application/x-protobuf")
             .body(Full::new(Bytes::from(body)))?;
         let exchange = async {
-            let stream = TcpStream::connect(&self.address).await?;
+            let stream = TcpStream::connect(&addresses[..]).await?;
             let (mut sender, connection) =
                 hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
             tokio::spawn(connection);
@@ -328,9 +336,10 @@ fn gather(queue: &Receiver<Vec<SpanData>>) -> Option<Vec<SpanData>> {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{SocketAddr, TcpListener};
+    use std::net::TcpListener;
     use std::path::PathBuf;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
     use std::time::SystemTime;
 
     use foulwaf_runtime::ConfigFile;
@@ -740,5 +749,28 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.lines().count(), 3, "{text}");
+    }
+
+    /// The name of the collector is resolved on the export thread: tokio would look it up on a thread of its own, and
+    /// panic when the OS refuses it.
+    #[test]
+    fn a_post_to_a_host_name_starts_no_thread() {
+        let (address, posts) = collector(vec![200]);
+        let tracing = tracing(&format!("http://localhost:{}", address.port()), "");
+        let exporter = Exporter::new(&tracing, &resource(), dropped().0).expect("a URI");
+        let started = Arc::new(AtomicUsize::new(0));
+        let threads = Arc::clone(&started);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                threads.fetch_add(1, Ordering::Relaxed);
+            })
+            .build()
+            .expect("a runtime");
+        runtime
+            .block_on(exporter.post(vec![span(1, 0, Duration::ZERO, vec![])]))
+            .expect("posted");
+        posts.recv_timeout(Duration::from_secs(10)).expect("a post");
+        assert_eq!(started.load(Ordering::Relaxed), 0);
     }
 }

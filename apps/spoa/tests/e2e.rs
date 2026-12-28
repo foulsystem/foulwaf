@@ -1011,6 +1011,31 @@ fn log_level_filters_what_the_agent_says() {
     );
 }
 
+/// D245: the spans of a failed export are counted in `/metrics`, where each reason is there from the start.
+#[test]
+fn the_spans_of_a_failed_export_are_in_the_metrics() {
+    let tracing = "tracing:\n  otlp_endpoint: http://localhost:1\n  sample_ratio: 1\n";
+    let agent = Agent::start(tracing, DENY);
+    let dropped = |reason: &str| {
+        let (_, metrics) = get(agent.metrics, "/metrics")?;
+        let series = format!("foulwaf_otlp_dropped_total{{reason=\"{reason}\"}} ");
+        let value = metrics
+            .lines()
+            .find_map(|line| line.strip_prefix(&series))?;
+        value.parse::<u64>().ok()
+    };
+    for reason in ["buffer_full", "queue_full", "export_failed"] {
+        assert_eq!(dropped(reason), Some(0), "{reason}");
+    }
+
+    agent.connect().request();
+
+    eventually("the failed export to be counted", || {
+        dropped("export_failed").filter(|spans| *spans > 0)
+    });
+    assert!(agent.stderr().contains("cannot export the traces"));
+}
+
 /// D170: at `info` a request adds no line (D32); a `log_filter` that a SIGHUP brings shows a request's spans, from
 /// its connection down to each phase on the worker thread; a bad one fails the reload and the one before stays.
 #[test]
