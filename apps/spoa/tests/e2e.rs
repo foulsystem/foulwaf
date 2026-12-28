@@ -679,6 +679,84 @@ fn a_list_denies_and_allows_with_the_variables_of_the_contract() {
     assert_eq!(count(&["foulwaf_list_entries{", "} 1"]), 2);
 }
 
+/// D243: the query string of a URL reaches neither the logs of the agent, those of its HTTP client included, nor its
+/// metrics, nor `--check`; and a stop waits neither for a download nor for the next one.
+#[cfg(feature = "lists-http")]
+#[test]
+fn the_secret_of_a_list_s_url_is_in_no_output_of_the_agent() {
+    // Takes the connection, and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+    listener.set_nonblocking(true).expect("sets it");
+    let (silent, closed) = (listener.local_addr().expect("an address"), free_addr());
+    let lists = |max_bytes: &str| {
+        format!(
+            "log_filter: trace\nlists:\n  - name: banned\n    sources:\n      - {{http: 'https://{closed}/a?s3cret', max_bytes: {max_bytes}}}\n      - {{http: 'https://{silent}/b?s3cret'}}\ndeny: {{lists: [banned]}}\n"
+        )
+    };
+    // A proxy that is not there: the downloads do not go through it.
+    let proxied = || {
+        let mut command = binary();
+        command.env("HTTPS_PROXY", "http://127.0.0.1:1");
+        command
+    };
+    let mut agent = Agent::start_from(proxied, &lists("1"), DENY);
+    let failed = |agent: &Agent| {
+        let stderr = agent.stderr();
+        stderr
+            .contains("cannot download the source of a list")
+            .then_some(stderr)
+    };
+    let stderr = eventually("a failed download", || failed(&agent));
+    assert!(stderr.contains(&format!("https://{closed}/a")), "{stderr}");
+    let (_, metrics) = get(agent.metrics, "/metrics").expect("the metrics");
+    assert!(metrics.contains("foulwaf_list_fetch_total{"), "{metrics}");
+
+    let config = agent.dir.path().join("foulwaf.yaml");
+    let good = check(&config);
+    assert_eq!(good.status.code(), Some(0), "{}", good.stderr);
+    agent.rewrite(&lists("none"), DENY);
+    let bad = check(&config);
+    assert_eq!(bad.status.code(), Some(1));
+    agent.signal("HUP");
+    eventually("the refused reload", || {
+        agent.stderr().contains("reload failed").then_some(())
+    });
+
+    // The second source holds the thread.
+    let _held = eventually("a direct connection", || listener.accept().ok());
+    let started = Instant::now();
+    agent.signal("TERM");
+    assert_eq!(agent.exited().code(), Some(0));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    for output in [
+        agent.stderr(),
+        metrics,
+        good.stderr,
+        good.stdout,
+        bad.stderr,
+    ] {
+        assert!(!output.contains("s3cret"), "{output}");
+    }
+}
+
+/// The released binary (D243).
+#[cfg(not(feature = "lists-http"))]
+#[test]
+fn a_build_without_http_lists_refuses_them() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let result = check(&config_in(
+        &dir,
+        "bind: 127.0.0.1:9000\nlists: [{name: banned, sources: [{http: 'https://lists.test/a?s3cret'}]}]\n",
+    ));
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        result.stderr.contains("the cargo feature `lists-http`"),
+        "{}",
+        result.stderr
+    );
+    assert!(!result.stderr.contains("s3cret"), "{}", result.stderr);
+}
+
 #[test]
 fn the_agent_serves_reloads_on_sighup_and_drains_on_sigterm() {
     let json = "log_level: info\nlog_format: json\n";
