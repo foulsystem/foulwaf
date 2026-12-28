@@ -1,0 +1,15 @@
+[package]
+name = "foulwaf-geoip"
+description = "the reader of the MaxMind DB files that give the country and the AS of an address (D234, D247)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
