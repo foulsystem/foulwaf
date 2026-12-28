@@ -1,0 +1,52 @@
+# The tests against a real CrowdSec LAPI (D257): `e2e/crowdsec.sh` runs it, under a project name of its own a run, and sets
+# the variables below. No port of the host is chosen here: Docker gives a free one.
+
+x-lapi: &lapi
+  image: crowdsecurity/crowdsec:${LAPI_VERSION:?}
+  environment:
+    # The local API alone: no Central API, no log to read, no hub.
+    DISABLE_ONLINE_API: "true"
+    DISABLE_AGENT: "true"
+    NO_HUB_UPGRADE: "true"
+    CROWDSEC_BYPASS_DB_VOLUME_CHECK: "true"
+    BOUNCER_KEY_foulwaf: ${LAPI_KEY:?}
+  healthcheck:
+    test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/health"]
+    interval: 1s
+    retries: 60
+  ports: ["127.0.0.1::8080"]
+  # The entrypoint of v1.7.0 downloads these two parsers from the hub, even without the agent, unless they are local.
+  configs:
+    - {source: docker-logs, target: /etc/crowdsec/parsers/s00-raw/docker-logs.yaml}
+    - {source: cri-logs, target: /etc/crowdsec/parsers/s00-raw/cri-logs.yaml}
+
+configs:
+  docker-logs: {content: "name: crowdsecurity/docker-logs"}
+  cri-logs: {content: "name: crowdsecurity/cri-logs"}
+
+services:
+  lapi: *lapi
+  # The LAPI that a reload turns to.
+  lapi-two: *lapi
+
+  # The release image (D138) of the binary of `just musl <arch>-unknown-linux-musl build`, as in `compose.yaml`.
+  agent:
+    build:
+      context: ../target/musl
+      dockerfile: ../../apps/spoa/Containerfile
+      args:
+        PREFIX: ""
+    command: [--config, /foulwaf/foulwaf.yaml]
+    user: ${E2E_USER:?}
+    volumes:
+      - ${OUT:?}/agent:/foulwaf
+    ports: ["127.0.0.1::9001"]
+
+  haproxy:
+    image: haproxy:${HAPROXY_VERSION:?}
+    depends_on: [agent]
+    environment:
+      FOULWAF_SPOA_ADDR: agent:9000
+    volumes:
+      - ${OUT:?}/haproxy:/usr/local/etc/haproxy:ro
+    ports: ["127.0.0.1::8080"]

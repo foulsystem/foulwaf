@@ -6,7 +6,7 @@ name: alert
 # crashing inputs of `fuzz` among them. It reads the run's metadata only and checks out nothing.
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] runs no code and reads no artifact of the run it follows
-    workflows: [fuzz, oracle, rapx, deep, advisories, scorecard, betterleaks-github, mutants-nightly, lint-workflows, ci, e2e]
+    workflows: [fuzz, oracle, rapx, deep, advisories, scorecard, betterleaks-github, mutants-nightly, lint-workflows, crowdsec, ci, e2e]
     types: [completed]
     # No run of a pull request's branch is followed, which spares a skipped run for each.
     branches: [main]
