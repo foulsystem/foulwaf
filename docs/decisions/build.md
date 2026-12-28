@@ -278,7 +278,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** the flavor's `default.supp` is made for Debian trixie's glibc, and the runner's is newer: an error inside `ld.so` or libc would need a `--suppressions` file.
 - **Revisit when:** such errors appear (run the job in a `debian:trixie-slim` container instead), or the tests run musl binaries (D49), which take the `-musl` flavor.
 
-## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94; amended by D195, D209)
+## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94; amended by D195, D209, D244)
 
 - **Decision:** `.github/workflows/release.yml` is D27's stage 5, two calls to `foulsystem/.github` at `@main` (D94):
   - **Trigger:** a pushed `v<version>` tag. The organisation's rulesets (`foulsystem/meta` `rulesets.tf`) let only the maintainer create one and nobody move or delete it. A pull request that changes the workflow, the Containerfile, the justfile or the Cargo files runs both calls without publishing. The first release is `v0.1.0`, the `version` of `[workspace.package]`.
@@ -435,3 +435,16 @@ Repository conventions, Rust conventions, and how the work is done.
   - Agents pay for each byte of output they read. Over the probe's 2,318 diagnostics, cargo's JSON took 1,956 bytes each, the rendered text 433 and one line 111.
 - **Cost:** longer signatures. The recipe leaves out clippy's help and suggested fix, which `just clippy` shows, and needs `jq`. `fuzz/Cargo.toml`, a workspace of its own, copies the lint table, so a lint is added in both files.
 - **Revisit when:** cargo or clippy prints one line per diagnostic with the lint's name (`--message-format=short` leaves the name out).
+
+## D244: The released binary downloads lists (amends D138, D243)
+
+- **Decision:** the user chose it on 2026-12-28, with the size in view, and accepted `ring`, no proxy, and that a secret in the path of a URL shows in logs and metrics.
+  - `lists-http` is a default feature of `foulwaf-spoa`, so `just musl` builds, tests and releases it with no option of its own: on x86_64 for a pull request, on both targets on `main` (D209), and in the image of `just e2e`.
+  - The feature stays: `--no-default-features` gives the agent without TLS. `just clippy` and `just lint` check that build, and `just test` runs the tests of the runtime and the agent in it.
+  - The fuzz crate takes the agent without it.
+  - The image stays `FROM scratch` with the binary alone: the public roots are in the binary (D243).
+- **Because:** a feature left out of the release is one that its users must build themselves. A default feature needs no change in the workflows, and what CI tests is what ships.
+- **Cost:** the size D243 measured. `ring` compiles C and assembly in each build of the agent. `just test` builds the two crates once more. A fix in rustls, `ring` or the roots now asks for a release.
+- **Measured (2026-12-28, aarch64, Docker Desktop):** `just musl aarch64-unknown-linux-musl` passes and gives a binary of 9,556,456 bytes. In the image, it downloads `https://www.spamhaus.org/drop/drop_v4.json` with the built-in roots: 1,768 ranges.
+- **Amends:** D138, whose agent opened no TLS connection: it opens one for each `http` source. D243, for the default features and the release.
+- **Revisit when:** a deployment asks for the smaller binary, which would be a second artifact, or nobody builds without the feature, which could then go.
