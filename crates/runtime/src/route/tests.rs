@@ -8,9 +8,11 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::config::Config;
+use crate::geo::Databases;
+use crate::geo::tests::{GOOGLE, LINKOPING, databases, nowhere};
 
 /// A GET of `/` for `example.com`, from 192.0.2.1 to 203.0.113.5:443.
-fn request() -> Request {
+pub(crate) fn request() -> Request {
     Request {
         application: None,
         id: "t".to_owned(),
@@ -75,8 +77,23 @@ fn route(conditions: &str) -> Route {
     config.routes.remove(0)
 }
 
+/// Whether `route` matches `request`, whose client no database locates.
+fn matches(route: &Route, request: &Request, lists: &[AddressSet]) -> bool {
+    matches_in(&nowhere(), route, request, lists)
+}
+
+fn matches_in(
+    databases: &Databases,
+    route: &Route,
+    request: &Request,
+    lists: &[AddressSet],
+) -> bool {
+    let client = Client::new(request.connection.client_addr, databases);
+    route.matches(request, lists, &client)
+}
+
 fn holds(conditions: &str, request: &Request) -> bool {
-    route(conditions).matches(request, &[])
+    matches(&route(conditions), request, &[])
 }
 
 #[test]
@@ -85,8 +102,8 @@ fn an_empty_match_holds_for_every_request() {
         .expect("an empty match is a route")
         .routes
         .remove(0);
-    assert!(catch_all.matches(&request(), &[]));
-    assert!(catch_all.matches(&with_uri("/anything?x=1"), &[]));
+    assert!(matches(&catch_all, &request(), &[]));
+    assert!(matches(&catch_all, &with_uri("/anything?x=1"), &[]));
 }
 
 #[test]
@@ -369,12 +386,12 @@ fn a_bare_address_is_one_address() {
     );
 }
 
-/// The lists `office` (192.0.2.0/24) and `guests` (`2001:db8::/32`), built, and the config that has them and the route
-/// `r`, with `conditions`.
+/// The lists `office` (192.0.2.0/24) and `guests` (`2001:db8::/32`), built, and the config that has them, both databases
+/// and the route `r`, with `conditions`.
 fn with_lists(conditions: &str) -> (Config, Vec<AddressSet>) {
     let config = Config::from_yaml(
         &format!(
-            "{}  - name: r\n    application: a\n    match: {{{conditions}}}\nlists:\n  - {{name: office, sources: [{{file: office}}]}}\n  - {{name: guests, sources: [{{file: guests}}]}}\n",
+            "geo: {{country: c, asn: a}}\n{}  - name: r\n    application: a\n    match: {{{conditions}}}\nlists:\n  - {{name: office, sources: [{{file: office}}]}}\n  - {{name: guests, sources: [{{file: guests}}]}}\n",
             config("")
         ),
         Path::new("test.yaml"),
@@ -403,11 +420,40 @@ fn a_client_list_holds_when_one_of_its_lists_holds_the_client() {
         ("client_list: office, method: POST", false, false),
     ] {
         let (config, lists) = with_lists(conditions);
-        let matches = |request: &Request| config.routes[0].matches(request, &lists);
+        let matches = |request: &Request| matches(&config.routes[0], request, &lists);
         assert_eq!(matches(&request()), office_holds, "{conditions}");
         assert_eq!(matches(&guest), guest_holds, "{conditions}");
         assert!(!matches(&elsewhere), "{conditions}");
     }
+}
+
+/// D234: every condition of the route must hold, `country`, `asn` and `client_list` among them.
+#[test]
+fn a_country_an_as_number_and_a_list_must_all_hold() {
+    // Sweden, AS 29518, and no country, AS 15169; `office` holds neither.
+    let (sweden, google) = (with_client(LINKOPING), with_client(GOOGLE));
+    let databases = databases();
+    for (conditions, of_sweden, of_google) in [
+        ("country: {in: SE}, asn: {in: 29518}", true, false),
+        ("country: {in: SE}, asn: {in: 15169}", false, false),
+        ("country: {in: unknown}, asn: {in: 15169}", false, true),
+        ("country: {in: SE}, client_list: office", false, false),
+        ("country: {in: SE}, method: GET", true, false),
+        ("country: {in: SE}, method: POST", false, false),
+    ] {
+        let (config, lists) = with_lists(conditions);
+        let matches = |request| matches_in(&databases, &config.routes[0], request, &lists);
+        assert_eq!(matches(&sweden), of_sweden, "{conditions}");
+        assert_eq!(matches(&google), of_google, "{conditions}");
+    }
+    let (config, lists) = with_lists("country: {in: unknown}, client_list: office");
+    assert!(matches_in(
+        &databases,
+        &config.routes[0],
+        &request(),
+        &lists
+    ));
+    assert!(!matches_in(&databases, &config.routes[0], &google, &lists));
 }
 
 #[test]
@@ -419,13 +465,17 @@ fn an_unknown_list_is_refused() {
     );
 }
 
-/// A `match` of a `client_list` alone is not the empty one, which only the last route may have.
+/// A `match` of a `client_list`, a `country` or an `asn` alone is not the empty one, which only the last route may have.
 #[test]
-fn a_route_on_a_list_alone_may_come_before_another() {
-    let text = config("")
-        + "  - {name: x, application: a, match: {client_list: l}}\n  - {name: y, application: b, match: {}}\nlists: [{name: l, sources: [{file: f}]}]\n";
-    let config = Config::from_yaml(&text, Path::new("test.yaml")).expect("two routes");
-    assert_eq!(config.routes.len(), 2);
+fn a_route_on_a_list_or_a_location_alone_may_come_before_another() {
+    for condition in ["client_list: l", "country: {in: SE}", "asn: {in: 1}"] {
+        let text = format!(
+            "geo: {{country: c, asn: a}}\n{}  - {{name: x, application: a, match: {{{condition}}}}}\n  - {{name: y, application: b, match: {{}}}}\nlists: [{{name: l, sources: [{{file: f}}]}}]\n",
+            config("")
+        );
+        let config = Config::from_yaml(&text, Path::new("test.yaml")).expect("two routes");
+        assert_eq!(config.routes.len(), 2);
+    }
 }
 
 #[test]
@@ -520,15 +570,6 @@ fn the_conditions_not_built_yet_are_unknown_keys() {
     for key in ["action: deny", "shadow: b", "shadow_sample: 0.1"] {
         let error = refused(&format!(
             "  - name: x\n    application: a\n    match: {{}}\n    {key}\n"
-        ));
-        assert!(
-            error.contains(key.split(':').next().unwrap_or_default()),
-            "{error}"
-        );
-    }
-    for key in ["country: {in: [FR]}", "asn: {in: [1]}"] {
-        let error = refused(&format!(
-            "  - name: x\n    application: a\n    match:\n      {key}\n"
         ));
         assert!(
             error.contains(key.split(':').next().unwrap_or_default()),
@@ -789,7 +830,7 @@ fn routes_are_equal_when_their_regexes_are_written_alike() {
 
 #[test]
 fn a_condition_of_the_wrong_type_says_what_it_takes() {
-    let error = refused("  - name: x\n    application: a\n    match:\n      server_port: 1.5\n");
+    let error = refused("  - name: x\n    application: a\n    match:\n      server_port: true\n");
     assert!(error.contains("an item or a list of items"), "{error}");
 }
 
@@ -893,7 +934,7 @@ proptest! {
         let everything = route(
             "host: {regex: ''}\npath: {prefix: /}\nquery: {regex: ''}\nheader: {name: host, present: true}",
         );
-        let _ = everything.matches(&request, &[]);
-        let _ = route("host: {suffix: example.com}").matches(&request, &[]);
+        let _ = matches(&everything, &request, &[]);
+        let _ = matches(&route("host: {suffix: example.com}"), &request, &[]);
     }
 }

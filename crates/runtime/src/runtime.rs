@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use foulwaf_engine::Program;
 
-use crate::access::Action;
+use crate::access::Match;
 use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Config, ConfigFile};
 #[cfg(feature = "lists-http")]
 use crate::fetch;
-use crate::geo::Location;
+use crate::geo::{Client, Location};
 use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
 use crate::pool::{self, Evaluator, Pool, Selected, Submitted};
 use crate::profile::{Profiles, RuleCosts};
@@ -387,6 +387,9 @@ impl Runtime {
     ///
     /// The application's `allow`, then its `deny`, may answer it here, without an evaluation (D240).
     ///
+    /// The client is looked up in the databases of `geo` once: at the first `country` or `asn` condition reached, or else
+    /// once an application is found and its blocks are read (D234, D250).
+    ///
     /// The reply carries an error at once, without queueing, when the application is unknown and there is no default, or
     /// when the queue is full; later, when the job expired in the queue, its evaluation panicked or failed, or it
     /// passed the application's `evaluation_timeout` with `on_timeout: error` (D85).
@@ -402,21 +405,35 @@ impl Runtime {
                 .find(|app| &*app.name == wanted)
                 .map(|app| (app, &app.meters))
         };
-        // The first route that matches, then the integration's name, then the default (D77, D239).
-        let selected = loaded
-            .routes
-            .iter()
-            .find(|chosen| chosen.route.matches(&request, &loaded.lists))
-            .map(|chosen| (&chosen.application, &chosen.meters))
-            .or_else(|| request.application.as_deref().and_then(find))
-            .or_else(|| config.default_application.as_deref().and_then(find));
-        let Some((application, meters)) = selected else {
-            let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
-            self.state.counters.failure(&failure);
-            return Submitted {
-                reply: pool::replied(Err(failure)),
-                location: Location::default(),
-            };
+        let client = Client::new(request.connection.client_addr, &loaded.geo);
+        // The first route that matches, then the integration's name, then the default (D77, D239). As in a worker: a
+        // panic, of a lookup or of a condition, answers this request, and the integration's thread keeps serving (D40).
+        let selected = catch_unwind(AssertUnwindSafe(|| {
+            loaded
+                .routes
+                .iter()
+                .find(|chosen| chosen.route.matches(&request, &loaded.lists, &client))
+                .map(|chosen| (&chosen.application, &chosen.meters))
+                .or_else(|| request.application.as_deref().and_then(find))
+                .or_else(|| config.default_application.as_deref().and_then(find))
+        }));
+        let (application, meters) = match selected {
+            Ok(Some(selected)) => selected,
+            // No application counts the request.
+            unselected => {
+                let failure = match unselected {
+                    Ok(_) => Failure::UnknownApplication(request.application.unwrap_or_default()),
+                    Err(payload) => {
+                        pool::log_panic(None, &request, payload.as_ref());
+                        Failure::Panicked
+                    }
+                };
+                self.state.counters.failure(&failure);
+                return Submitted {
+                    reply: pool::replied(Err(failure)),
+                    location: client.into_location(),
+                };
+            }
         };
         self.state.counters.request(meters);
         let mut selected = Selected {
@@ -431,20 +448,21 @@ impl Runtime {
             access: None,
             location: Location::default(),
         };
-        // As in a worker: a panic answers this request, and the integration's thread keeps serving (D40).
+        // As above.
         let answer = catch_unwind(AssertUnwindSafe(|| {
-            let client = request.connection.client_addr;
-            // Before the lists: a request they answer has a record too.
-            selected.location = loaded.geo.locate(client);
-            selected.access = application.access.check(&loaded.lists, client);
+            selected.access = application.access.check(&loaded.lists, &client);
+            // If no condition has: the record and the reply say where the client is.
+            client.location();
             let found = selected.access.as_ref()?;
             telemetry::access(&application.name, found);
             found.answer()
         }));
-        let location = match &selected.access {
+        selected.location = client.into_location();
+        let location = if selected.access.as_ref().is_some_and(Match::is_deny_by_list) {
             // Its record alone has it (D234).
-            Some(found) if found.action == Action::Deny => Location::default(),
-            _ => selected.location.clone(),
+            Location::default()
+        } else {
+            selected.location.clone()
         };
         let reply = match answer {
             Ok(Some(summary)) => self.pool.answer(&selected, &request, summary),

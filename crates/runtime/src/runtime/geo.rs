@@ -1,4 +1,5 @@
-//! Where the audit records say a client is, what each lookup counts, and what a reload does to both (D234, D248).
+//! Where the audit records say a client is, what the `country` and `asn` conditions do with it, what each lookup counts,
+//! and what a reload does to them (D234, D248, D250).
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -10,17 +11,9 @@ use serde_json::{Value, json};
 use super::access::Broken;
 use super::routes::{WAIT, get, write};
 use super::*;
+use crate::geo::tests::{GOOGLE, LINKOPING, LONDON};
 use crate::pool::Reply;
 use crate::testmetrics::Recorded;
-
-/// In the Country test database, and not in the ASN one.
-const LONDON: &str = "81.2.69.142";
-
-/// In both test databases.
-const LINKOPING: &str = "89.160.20.112";
-
-/// In the ASN test database, and not in the Country one.
-const GOOGLE: &str = "1.0.0.1";
 
 /// Copies the test database `name` of `crates/geoip` to `to`.
 fn copy(name: &str, to: &Path) {
@@ -79,24 +72,46 @@ impl Setup {
         self.dir.path().join("audit.jsonl")
     }
 
-    /// The `request.client` of each record of `runtime`, which it stops.
-    fn clients(&self, runtime: Runtime) -> Vec<Value> {
+    /// The records of `runtime`, which it stops.
+    fn records(&self, runtime: Runtime) -> Vec<Value> {
         drop(runtime); // the writer ends once it has written what is queued
         std::fs::read_to_string(self.log())
             .unwrap()
             .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The `request.client` of each.
+    fn clients(&self, runtime: Runtime) -> Vec<Value> {
+        self.records(runtime)
+            .into_iter()
             .map(|record| record["request"]["client"].clone())
             .collect()
     }
+
+    /// Breaks the record of `GOOGLE` in the ASN database, and no other, with a text that is not UTF-8.
+    fn corrupt(&self) {
+        let path = self.dir.path().join("asn.mmdb");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let name = b"Google Inc.";
+        let at = bytes.windows(name.len()).position(|part| part == name);
+        bytes[at.unwrap()] = 0xff;
+        std::fs::write(&path, bytes).unwrap();
+    }
+}
+
+/// A request of `client` for `uri`, which names no application.
+fn from(client: &str, uri: &str) -> Request {
+    let mut request = get(None, uri);
+    request.connection.client_addr = client.parse().unwrap();
+    request
 }
 
 /// Submits a request of `client` for `uri`, and waits for its answer, which is no failure.
 fn submit(runtime: &Runtime, client: &str, uri: &str) -> crate::Summary {
-    let mut request = get(None, uri);
-    request.connection.client_addr = client.parse().unwrap();
     runtime
-        .submit(request)
+        .submit(from(client, uri))
         .reply
         .recv_timeout(WAIT)
         .unwrap()
@@ -182,40 +197,54 @@ fn lookups(recorded: &Recorded) -> Vec<(&'static str, f64)> {
     .collect()
 }
 
-/// D40: the request alone fails, not the integration's thread, which is this one.
+/// D40, D250: the request alone fails, not the integration's thread, which is this one, wherever the lookup was made. No
+/// application counts one that failed while its routes were read.
 #[test]
 fn a_panic_in_a_lookup_fails_that_request_alone() {
-    let setup = Setup::new();
-    let runtime = setup.start(BOTH);
-    let broken = Broken {
-        breaks: |key| key.name() == "foulwaf_geo_lookups_total",
-        broke: Cell::new(false),
-    };
-    let submitted = with_local_recorder(&broken, || runtime.submit(get(None, "/")));
-    assert!(broken.broke.get());
-    let answer = submitted.reply.try_recv().unwrap();
-    assert!(matches!(answer, Err(Failure::Panicked)), "{answer:?}");
-    assert_eq!(submitted.location, Location::default());
-    assert_eq!(runtime.stats().panics, 1);
-    assert!(submit(&runtime, LONDON, "/?x=bad").denial.is_some());
+    let route = "routes: [{name: r, application: a, match: {country: {in: FR}}}]\n";
+    for (config, requests) in [("", 1), ("deny: {country: {in: FR}}\n", 1), (route, 0)] {
+        let setup = Setup::new();
+        let runtime = setup.start(&format!("{BOTH}{config}"));
+        let broken = Broken {
+            breaks: |key| key.name() == "foulwaf_geo_lookups_total",
+            broke: Cell::new(false),
+        };
+        let (log, guard) = crate::testlog::capture();
+        let submitted = with_local_recorder(&broken, || runtime.submit(get(None, "/")));
+        drop(guard);
+        assert!(broken.broke.get());
+        let answer = submitted.reply.try_recv().unwrap();
+        assert!(matches!(answer, Err(Failure::Panicked)), "{answer:?}");
+        assert_eq!(submitted.location, Location::default());
+        let expected = Stats {
+            requests,
+            panics: 1,
+            ..Stats::default()
+        };
+        assert_eq!(runtime.stats(), expected, "{config}");
+        assert_eq!(log.text().matches("request panicked").count(), 1);
+        assert!(submit(&runtime, LONDON, "/?x=bad").denial.is_some());
+    }
 }
 
-/// D249: the reply of a request that a list denies has no location, which its record has; that of a request that fails
-/// after its lookup has it.
+/// D249: the reply of a request that a list denies has no location, which its record has, though a country would have
+/// denied it too; that of a request that fails after its lookup has it.
 #[test]
 fn a_list_s_deny_alone_keeps_the_location_from_the_reply() {
-    for (block, denied) in [("allow", false), ("deny", true)] {
+    for (block, denied, silent) in [
+        ("allow: {lists: listed}", false, false),
+        ("deny: {lists: listed}", true, true),
+        ("deny: {country: {in: SE}, lists: listed}", true, true),
+        ("deny: {country: {in: SE}}", true, false),
+        ("deny: {asn: {not_in: 1}}", true, false),
+    ] {
         let setup = Setup::new();
         write(&setup.dir.path().join("list"), &format!("{LINKOPING}\n"));
         let lists = "lists: [{name: listed, sources: [{file: list}]}]\n";
-        let runtime = setup.start(&format!(
-            "audit: all\n{BOTH}{lists}{block}: {{lists: [listed]}}\n"
-        ));
+        let runtime = setup.start(&format!("audit: all\n{BOTH}{lists}{block}\n"));
         let submit = || {
-            let mut request = get(None, "/");
-            request.connection.client_addr = LINKOPING.parse().unwrap();
-            let submitted = runtime.submit(request);
-            assert_eq!(submitted.location == Location::default(), denied, "{block}");
+            let submitted = runtime.submit(from(LINKOPING, "/"));
+            assert_eq!(submitted.location == Location::default(), silent, "{block}");
             submitted.reply.try_recv().unwrap()
         };
         assert_eq!(submit().unwrap().denial.is_some(), denied);
@@ -229,16 +258,92 @@ fn a_list_s_deny_alone_keeps_the_location_from_the_reply() {
     }
 }
 
-/// A text that is not UTF-8 breaks the record of `GOOGLE` in the ASN database, and no other.
+/// D234: the conditions of two routes and of both blocks, the record and the reply share one lookup. The metric has no
+/// value of the client.
+#[test]
+fn a_request_is_looked_up_once() {
+    for (by, access) in [
+        ("asn", json!({"action": "deny", "asn": 29_518})),
+        ("country", json!({"action": "deny", "country": "SE"})),
+    ] {
+        looked_up_once(by, &access);
+    }
+}
+
+fn looked_up_once(by: &str, access: &Value) {
+    let setup = Setup::new();
+    let country = if by == "country" { "SE" } else { "FR" };
+    let runtime = setup.start(&format!(
+        "{BOTH}allow: {{country: {{in: FR}}}}
+deny: {{country: {{in: {country}}}, asn: {{in: 29518}}}}
+routes:
+  - {{name: france, application: a, match: {{country: {{in: FR}}}}}}
+  - {{name: sweden, application: a, match: {{country: {{in: SE}}, asn: {{in: 29518}}}}}}
+"
+    ));
+    let recorded = Recorded::default();
+    let submitted = with_local_recorder(&recorded, || runtime.submit(from(LINKOPING, "/")));
+    assert_eq!(submitted.location.asn, Some(29_518));
+    assert!(
+        submitted
+            .reply
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .denial
+            .is_some()
+    );
+    assert_eq!(
+        lookups(&recorded),
+        [
+            ("database=asn,result=found", 1.0),
+            ("database=country,result=found", 1.0)
+        ]
+    );
+    let denied = format!("foulwaf_access_total{{application=a,action=deny,by={by},list=}}");
+    assert_eq!(recorded.get(&denied), Some(1.0));
+    let records = setup.records(runtime);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["route"], "sweden");
+    assert_eq!(records[0]["access"], *access);
+    assert_eq!(records[0]["request"]["client"]["geo"]["country"], "SE");
+}
+
+/// D234: a lookup that fails leaves the address with no value.
+#[test]
+fn a_corrupt_record_is_unknown_to_a_condition() {
+    for (condition, denied) in [
+        ("in: 15169", false),
+        ("in: [1, unknown]", true),
+        ("not_in: 15169", true),
+        ("not_in: [15169, unknown]", false),
+    ] {
+        let setup = Setup::new();
+        setup.corrupt();
+        let runtime = setup.start(&format!("{BOTH}deny: {{asn: {{{condition}}}}}\n"));
+        let answer = submit(&runtime, GOOGLE, "/");
+        assert_eq!(answer.denial.is_some(), denied, "{condition}");
+        let access = json!({"action": "deny", "asn": null});
+        let expected: Vec<Value> = denied.then_some(access).into_iter().collect();
+        let records = setup.records(runtime);
+        let said: Vec<Value> = records.iter().map(|line| line["access"].clone()).collect();
+        assert_eq!(said, expected, "{condition}");
+    }
+}
+
+#[test]
+fn an_unknown_country_is_null_in_the_record() {
+    let setup = Setup::new();
+    let runtime = setup.start(&format!("{BOTH}deny: {{country: {{in: unknown}}}}\n"));
+    assert!(submit(&runtime, GOOGLE, "/").denial.is_some());
+    let access = json!({"action": "deny", "country": null});
+    assert_eq!(setup.records(runtime)[0]["access"], access);
+}
+
 #[test]
 fn a_corrupt_record_is_counted_and_costs_the_request_the_fields_of_its_database_alone() {
     let setup = Setup::new();
-    let path = setup.dir.path().join("asn.mmdb");
-    let mut bytes = std::fs::read(&path).unwrap();
-    let name = b"Google Inc.";
-    let at = bytes.windows(name.len()).position(|part| part == name);
-    bytes[at.unwrap()] = 0xff;
-    std::fs::write(&path, bytes).unwrap();
+    setup.corrupt();
     let runtime = setup.start(&format!("audit: all\n{BOTH}"));
     let recorded = Recorded::default();
     with_local_recorder(&recorded, || {
@@ -304,6 +409,65 @@ fn a_reload_adds_changes_and_removes_the_databases() {
     assert_eq!(geo[1].unwrap()["country"], "SE");
     assert_eq!(geo[1].unwrap()["asn"], 29_518);
     assert_eq!(geo[2..], [Some(&system), Some(&system), None]);
+}
+
+/// D31: conditions and the databases they need come and stay together.
+#[test]
+fn a_reload_that_takes_the_database_of_a_condition_is_refused() {
+    let block = "deny: {country: {in: SE}}\n";
+    let route = "routes: [{name: r, application: a, match: {country: {in: SE}}}]\n";
+    for conditions in [block.to_owned(), format!("{block}{route}")] {
+        let setup = Setup::new();
+        let runtime = setup.start(BOTH);
+        assert_eq!(submit(&runtime, LINKOPING, "/").denial, None);
+        setup.write(&format!("{BOTH}{conditions}"));
+        assert!(runtime.reload().unwrap().changed);
+        let before = runtime.sha256();
+        for without in ["", "geo: {asn: asn.mmdb}\n"] {
+            setup.write(&format!("{without}{conditions}"));
+            let error = runtime.reload().unwrap_err().to_string();
+            assert!(error.contains("`geo.country` names none"), "{error}");
+            assert_eq!(runtime.sha256(), before);
+            let submitted = runtime.submit(from(LINKOPING, "/"));
+            assert_eq!(submitted.location.asn, Some(29_518));
+            assert!(
+                submitted
+                    .reply
+                    .try_recv()
+                    .unwrap()
+                    .unwrap()
+                    .denial
+                    .is_some()
+            );
+        }
+    }
+}
+
+/// D234, D250: a request that no application takes is looked up when a condition of a route is reached, after those that
+/// need no lookup, and its reply then says where it is from.
+#[test]
+fn a_route_looks_up_a_client_only_when_its_other_conditions_hold() {
+    for (conditions, looked_up) in [
+        ("method: POST", false),
+        ("path: {prefix: /a}", false),
+        ("header: {name: x, present: true}", false),
+        ("host: {exact: a.test}", false),
+        ("method: GET, path: {prefix: /}", true),
+    ] {
+        let setup = Setup::new();
+        let path = setup.write(&format!(
+            "{BOTH}routes: [{{name: r, application: a, match: {{country: {{in: FR}}, {conditions}}}}}]\n"
+        ));
+        let text = std::fs::read_to_string(&path).unwrap();
+        write(&path, &text.replace("default_application: a\n", ""));
+        let runtime = Runtime::start(ConfigFile::read(&path).unwrap()).unwrap();
+        let recorded = Recorded::default();
+        let submitted = with_local_recorder(&recorded, || runtime.submit(from(LINKOPING, "/")));
+        let answer = submitted.reply.try_recv().unwrap();
+        assert!(matches!(answer, Err(Failure::UnknownApplication(_))));
+        assert_eq!(submitted.location.asn.is_some(), looked_up, "{conditions}");
+        assert_eq!(!lookups(&recorded).is_empty(), looked_up, "{conditions}");
+    }
 }
 
 /// A request that no application takes has no record, and `foulwaf_requests_total` does not count it either.

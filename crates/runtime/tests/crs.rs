@@ -613,7 +613,8 @@ fn the_records_of_a_list_hold_to_the_schema() {
     }
 }
 
-/// D234: the records of a located client hold to the schema, at each level and when a list answers.
+/// D234, D240, D250: the records of a located client hold to the schema, at each level, and say which list, country or AS
+/// number answered.
 #[test]
 fn the_records_of_a_located_client_hold_to_the_schema() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoip/tests/fixtures/test-data");
@@ -624,18 +625,47 @@ fn the_records_of_a_located_client_hold_to_the_schema() {
     let dir = tempfile::tempdir().expect("a directory");
     let listed = dir.path().join("l");
     std::fs::write(&listed, "89.160.20.112\n").expect("the list is written");
-    let lists = format!("audit: all\nlists: [{{name: l, sources: [{{file: {listed:?}}}]}}]\n");
-    for top_level in [
-        "audit: relevant\n".to_owned(),
-        "audit: all\n".to_owned(),
-        "audit: verbose\n".to_owned(),
-        format!("{lists}allow: {{lists: l}}\n"),
-        format!("{lists}deny: {{lists: l}}\n"),
-        format!("{lists}deny: {{lists: l, log_only: true}}\n"),
+    let lists = format!("lists: [{{name: l, sources: [{{file: {listed:?}}}]}}]\n");
+    let none = serde_json::Value::Null;
+    for (level, block, access) in [
+        ("relevant", "", none.clone()),
+        ("all", "", none.clone()),
+        ("verbose", "", none.clone()),
+        (
+            "all",
+            "allow: {lists: l}",
+            serde_json::json!({"action": "allow", "list": "l"}),
+        ),
+        (
+            "relevant",
+            "deny: {lists: l}",
+            serde_json::json!({"action": "deny", "list": "l"}),
+        ),
+        (
+            "relevant",
+            "deny: {lists: l, log_only: true}",
+            serde_json::json!({"action": "would_deny", "list": "l"}),
+        ),
+        (
+            "all",
+            "allow: {country: {in: se}}",
+            serde_json::json!({"action": "allow", "country": "SE"}),
+        ),
+        (
+            "relevant",
+            "deny: {country: {not_in: FR}}",
+            serde_json::json!({"action": "deny", "country": "SE"}),
+        ),
+        (
+            "relevant",
+            "deny: {asn: {in: 29518}, log_only: true}",
+            serde_json::json!({"action": "would_deny", "asn": 29_518}),
+        ),
     ] {
         let sink = Sink::default();
         let geo = format!("geo: {{country: {country:?}, asn: {asn:?}}}\n");
-        let runtime = start(&format!("{top_level}{geo}"), "", Some(sink.clone()));
+        let top_level = format!("audit: {level}\n{geo}{lists}{block}\n");
+        let runtime = start(&top_level, "", Some(sink.clone()));
         let mut attack = request("attack", SQLI);
         attack.connection.client_addr = [89, 160, 20, 112].into();
         runtime
@@ -653,6 +683,11 @@ fn the_records_of_a_located_client_hold_to_the_schema() {
             serde_json::json!({"continent": "EU", "country": "SE", "registered_country": "DE", "asn": 29_518, "as_org": "Bredband2 AB"}),
             "{top_level}"
         );
+        assert_eq!(record["access"], access, "{top_level}");
+        let denies = !access.is_null() && access["action"] != "allow";
+        let reasons = record["reasons"].as_array();
+        let said = reasons.is_some_and(|reasons| reasons.contains(&"access".into()));
+        assert_eq!(said, denies, "{record}");
     }
 }
 

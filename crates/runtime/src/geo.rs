@@ -1,5 +1,6 @@
 //! GeoIP: the `geo` of the config, and the databases a load reads from it (D234, D248).
 
+use std::cell::OnceCell;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -12,8 +13,12 @@ use crate::disk::read_regular;
 use crate::loader::LoadError;
 use crate::telemetry::Lookups;
 
+mod condition;
+
+pub(crate) use condition::{Fault, GeoMatch, RawCondition, RawNumber, Value, written};
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// `geo` as the config writes it: the MaxMind DB files that locate a client. A relative path is relative to the
 /// directory of the config file. With neither, no request is located.
@@ -84,6 +89,38 @@ pub struct Location {
     pub organisation: Option<Arc<str>>,
 }
 
+/// The client of a request, looked up when its location is first asked for, and once at most.
+#[derive(Debug)]
+pub(crate) struct Client<'databases> {
+    address: IpAddr,
+    databases: &'databases Databases,
+    location: OnceCell<Location>,
+}
+
+impl<'databases> Client<'databases> {
+    pub(crate) fn new(address: IpAddr, databases: &'databases Databases) -> Self {
+        Self {
+            address,
+            databases,
+            location: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn address(&self) -> IpAddr {
+        self.address
+    }
+
+    pub(crate) fn location(&self) -> &Location {
+        self.location
+            .get_or_init(|| self.databases.locate(self.address))
+    }
+
+    /// What the lookup found; nothing when there was none, or when it panicked.
+    pub(crate) fn into_location(self) -> Location {
+        self.location.into_inner().unwrap_or_default()
+    }
+}
+
 impl Geo {
     /// Reads and opens the databases; `dir` is the directory of the config file. They are no input of the content
     /// hash (D234).
@@ -143,7 +180,7 @@ impl Databases {
     }
 
     /// Looks `client` up in each database.
-    pub(crate) fn locate(&self, client: IpAddr) -> Location {
+    fn locate(&self, client: IpAddr) -> Location {
         let country = self
             .country
             .as_ref()

@@ -212,10 +212,9 @@ fn check_object(
     }
 }
 
-/// The check fails what breaks the schema, so it can pass what holds to it.
-#[test]
-fn the_check_fails_what_breaks_the_schema() {
-    let valid = serde_json::json!({
+/// A record that holds to the schema, with every field that has a check of its own.
+fn valid() -> Value {
+    serde_json::json!({
         "v": 1,
         "ts": "2023-11-14T22:13:20.001Z",
         "sha256": "0".repeat(64),
@@ -245,7 +244,13 @@ fn the_check_fails_what_breaks_the_schema() {
         "queue_us": 0,
         "eval_us": 0,
         "phases_us": {"request_headers": 0, "request_body": 0, "logging": 0},
-    });
+    })
+}
+
+/// The check fails what breaks the schema, so it can pass what holds to it.
+#[test]
+fn the_check_fails_what_breaks_the_schema() {
+    let valid = valid();
     assert_eq!(errors(&valid), Vec::<String>::new());
     for (pointer, broken) in [
         ("/v", serde_json::json!(2)),
@@ -311,4 +316,31 @@ fn the_check_fails_what_breaks_the_schema() {
     let mut record = valid;
     record.as_object_mut().expect("an object").remove("verdict");
     assert!(!errors(&record).is_empty(), "verdict is required");
+}
+
+/// D240, D250: one of the three, and no more; no value is `null`.
+#[test]
+fn an_access_says_the_list_the_country_or_the_as_number_that_answered() {
+    let errors_of = |access| {
+        let mut record = valid();
+        record["access"] = access;
+        errors(&record)
+    };
+    for access in [
+        serde_json::json!({"action": "deny", "country": "SE"}),
+        serde_json::json!({"action": "deny", "country": null}),
+        serde_json::json!({"action": "allow", "asn": 64_496}),
+        serde_json::json!({"action": "allow", "asn": null}),
+    ] {
+        assert_eq!(errors_of(access), Vec::<String>::new());
+    }
+    for access in [
+        serde_json::json!({"action": "deny"}),
+        serde_json::json!({"action": "deny", "list": "office", "country": "SE"}),
+        serde_json::json!({"action": "deny", "country": "SE", "asn": 1}),
+        serde_json::json!({"action": "deny", "country": "unknown"}),
+        serde_json::json!({"action": "deny", "asn": "64496"}),
+    ] {
+        assert!(!errors_of(access.clone()).is_empty(), "{access}");
+    }
 }

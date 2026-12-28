@@ -1,0 +1,19 @@
+bind: 127.0.0.1:9000
+default_application: main
+geo: {country: GeoLite2-Country.mmdb, asn: GeoLite2-ASN.mmdb}
+lists:
+  - name: office
+    sources: [{file: office.txt}]
+allow: {lists: office, country: {not_in: [SE, no, unknown]}}
+deny:
+  country: {in: NO}
+  asn: {in: [64496, 0x10, 1_000, unknown]}
+  log_only: true
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+    deny: {asn: {not_in: 64496}}
+routes:
+  - name: hosting
+    application: main
+    match: {asn: {in: [64496, 64511]}, country: {not_in: unknown}, client_list: office}

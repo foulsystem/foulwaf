@@ -821,6 +821,44 @@ fn an_ack_says_where_the_databases_place_the_client() {
     }
 }
 
+/// D240, D249, D250: a client that its country denies gets the variables of a list's deny, and where it is; one that
+/// `asn` allows passes whatever its request holds. Both on one connection.
+#[test]
+fn a_country_denies_and_an_as_number_allows_with_the_location() {
+    let data =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/geoip/tests/fixtures/test-data");
+    let agent = Agent::start(
+        &format!(
+            "geo: {{country: {:?}, asn: {:?}}}\nallow: {{asn: {{in: 15169}}}}\ndeny: {{country: {{in: [NO, SE]}}}}\n",
+            data.join("GeoLite2-Country-Test.mmdb"),
+            data.join("GeoLite2-ASN-Test.mmdb")
+        ),
+        DENY,
+    );
+    let mut haproxy = agent.connect();
+    let mut ask = |client: [u8; 4]| {
+        haproxy.request_with(vec![
+            ("src-ip", Data::Ipv4(client.into())),
+            ("query", Data::String(b"x=bad")),
+        ])
+    };
+    let denied = ask([89, 160, 20, 112]);
+    assert_eq!(var(&denied, "action"), Some(&text("deny")));
+    assert_eq!(var(&denied, "status"), Some(&Value::Int(403)));
+    assert_eq!(var(&denied, "ruleid"), Some(&Value::Int(0)));
+    assert_eq!(var(&denied, "rules_hit"), Some(&Value::Int(0)));
+    assert_eq!(var(&denied, "geo_country"), Some(&text("SE")));
+    assert_eq!(var(&denied, "geo_asn"), Some(&Value::Int(29_518)));
+
+    let allowed = ask([1, 0, 0, 1]);
+    assert_eq!(var(&allowed, "action"), None);
+    assert_eq!(var(&allowed, "geo_asn"), Some(&Value::Int(15_169)));
+
+    // Neither: the rule denies.
+    let ruled = ask([81, 2, 69, 142]);
+    assert_eq!(var(&ruled, "ruleid"), Some(&Value::Int(1)));
+}
+
 /// D243: the query string of a URL reaches neither the logs of the agent, those of its HTTP client included, nor its
 /// metrics, nor `--check`; and a stop waits neither for a download nor for the next one.
 #[cfg(feature = "lists-http")]

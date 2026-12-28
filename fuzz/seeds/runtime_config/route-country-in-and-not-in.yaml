@@ -1,0 +1,9 @@
+bind: 127.0.0.1:9000
+geo: {country: GeoLite2-Country.mmdb}
+applications:
+  - name: main
+    directives: "SecRuleEngine On"
+routes:
+  - name: r
+    application: main
+    match: {country: {in: [SE], not_in: [FR]}}

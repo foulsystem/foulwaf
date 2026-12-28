@@ -32,7 +32,7 @@ pub struct Submitted {
     /// Its verdict, or its failure, once there is one.
     pub reply: Reply,
     /// Where its client is, for the integration to say with the reply, whichever it is. Nothing when no application
-    /// takes the request, or when a list of `deny` answers it (D234, D249).
+    /// takes the request and no condition of a route looked it up, or when a list of `deny` answers it (D234, D249).
     pub location: Location,
 }
 
@@ -59,7 +59,7 @@ pub(crate) struct Selected {
     pub(crate) audit_slow_threshold: Option<Duration>,
     /// What its records hide (D79, D151).
     pub(crate) redaction: Arc<Redaction>,
-    /// What the application's `allow` and `deny` say of the request, when a list holds its client (D240).
+    /// What the application's `allow` and `deny` say of the request, when an entry holds its client (D240).
     pub(crate) access: Option<Match>,
     /// Where the databases of `geo` say its client is (D234).
     pub(crate) location: Location,
@@ -112,14 +112,19 @@ impl Selected {
     ) -> Failure {
         let failure = Failure::Panicked;
         counters.failed_transaction(&failure, &self.meters, took);
-        tracing::error!(
-            application = &**self.application(),
-            id = %request.id,
-            panic = panic_message(payload),
-            "the handling of a request panicked; the thread keeps serving"
-        );
+        log_panic(Some(self.application()), request, payload);
         failure
     }
+}
+
+/// Logs the panic of the handling of `request`, whose application there may not be yet.
+pub(crate) fn log_panic(application: Option<&str>, request: &Request, payload: &(dyn Any + Send)) {
+    tracing::error!(
+        application,
+        id = %request.id,
+        panic = panic_message(payload),
+        "the handling of a request panicked; the thread keeps serving"
+    );
 }
 
 struct Job {
