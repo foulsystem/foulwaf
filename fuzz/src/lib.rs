@@ -5,8 +5,8 @@
 //! `just fuzz-smoke`) replays the seeds plus mutated variants, one test per target of [`TARGETS`]. A target adds a
 //! function here, a shim in `fuzz_targets/`, a `[[bin]]` in `Cargo.toml`, an entry in `targets!` and seeds in
 //! `seeds/<target>/`. A target may read more seeds from the repository (`smoke::seeds`): `seclang` replays every
-//! CRS configuration file. To start libFuzzer from them too, name their directories:
-//! `cargo fuzz run seclang seeds/seclang ../third_party/coreruleset/rules`.
+//! CRS configuration file, and the GeoIP targets the test databases of `crates/geoip` alone. To start libFuzzer from
+//! them too, name their directories: `cargo fuzz run seclang seeds/seclang ../third_party/coreruleset/rules`.
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +29,7 @@ use tokio_util::codec::{Decoder, Encoder};
 use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId};
+use foulwaf_geoip::{Database, FormatError, OpenError};
 use foulwaf_runtime::{ConfigFile, Denial, Failure, List, Request, Runtime, Summary};
 use foulwaf_spoa::ack::{Answer, FrameSize, Target};
 use foulwaf_spoa::codec::{Codec, Error as CodecError};
@@ -70,6 +71,8 @@ targets!(
     cookies,
     runtime_config,
     list_file,
+    geoip_file,
+    geoip_compare,
     audit_record,
     spoa_headers,
     spoa_notify,
@@ -199,6 +202,235 @@ pub fn ops_rules_query(data: &[u8]) {
     drop(foulwaf_spoa::ops::rules::Query::parse(
         &String::from_utf8_lossy(data),
     ));
+}
+
+/// Arbitrary bytes as the file of a GeoIP database (D234, D247): it opens or is refused, the lookups of
+/// [`geoip_addresses`] answer or fail, an IPv4-mapped address as its IPv4 one, and never a panic (D10).
+///
+/// The seeds are the databases of `crates/geoip/tests/fixtures/`.
+///
+/// # Panics
+///
+/// When an address and its mapped form have different answers: that is the finding.
+pub fn geoip_file(data: &[u8]) {
+    let Ok(database) = Database::open(data.to_vec()) else {
+        return;
+    };
+    for address in geoip_addresses(data) {
+        let country = database.country(address);
+        let autonomous_system = database.autonomous_system(address);
+        if let IpAddr::V4(v4) = address {
+            let mapped = v4.to_ipv6_mapped().into();
+            assert_eq!(country, database.country(mapped));
+            assert_eq!(autonomous_system, database.autonomous_system(mapped));
+        }
+    }
+}
+
+/// The addresses to look up in the file `data`: its last 16 bytes, which a reader ignores after the metadata, as an
+/// IPv6 address, and the last four as an IPv4 one; then, for the seeds, one address of each half of the IPv4
+/// addresses and three that the test databases hold.
+fn geoip_addresses(data: &[u8]) -> impl Iterator<Item = IpAddr> {
+    let last = data.last_chunk::<16>().copied().unwrap_or_default();
+    let [.., a, b, c, d] = last;
+    [
+        IpAddr::from(last),
+        IpAddr::from([a, b, c, d]),
+        IpAddr::from([1, 2, 3, 4]),
+        IpAddr::from([128, 0, 0, 1]),
+        IpAddr::from([2, 125, 160, 216]),
+        IpAddr::from([1, 128, 0, 0]),
+        IpAddr::from([0x2001, 0x218, 0, 0, 0, 0, 0, 0]),
+    ]
+    .into_iter()
+}
+
+/// The input of [`geoip_file`], given to the `maxminddb` crate too: when both readers answer, they give the same
+/// fields, and when only `maxminddb` does, ours has one of the reasons below (D247). When only ours does, the fault is
+/// in what it does not read, and nothing is compared.
+///
+/// # Panics
+///
+/// When the two differ in another way: that is the finding.
+pub fn geoip_compare(data: &[u8]) {
+    let Ok(theirs) = maxminddb::Reader::from_source(data) else {
+        return;
+    };
+    let ours = match Database::open(data.to_vec()) {
+        Ok(ours) => ours,
+        Err(error) => {
+            // `maxminddb` has a budget of 65,536 values, ours of 1,024, and a value takes a byte or, behind a
+            // pointer, two for two.
+            assert_eq!(error, OpenError::Metadata(FormatError::Budget));
+            let marker = data
+                .windows(14)
+                .rposition(|bytes| bytes == b"\xab\xcd\xefMaxMind.com");
+            assert!(marker.is_some_and(|at| data.len() - at - 14 >= 512));
+            return;
+        }
+    };
+    assert_eq!(ours.database_type(), theirs.metadata().database_type);
+    assert_eq!(ours.build_epoch(), theirs.metadata().build_epoch);
+    for address in geoip_addresses(data) {
+        // `maxminddb` looks a mapped address up in `::ffff:0:0/96`; ours reads it as IPv4 (D81).
+        let address = address.to_canonical();
+        if address.is_ipv6() && theirs.metadata().ip_version == 4 {
+            // An error for `maxminddb`; for ours the database has no record of it.
+            assert_eq!(ours.country(address), Ok(None));
+            assert_eq!(ours.autonomous_system(address), Ok(None));
+            continue;
+        }
+        let Ok(found) = theirs.lookup(address) else {
+            continue;
+        };
+        if let Ok(expected) = found.decode::<GeoipCountry<'_>>() {
+            match ours.country(address) {
+                Ok(country) => assert_eq!(
+                    country.map(|found| {
+                        [found.continent, found.country, found.registered_country]
+                            .map(|code| code.map(|code| code.as_str().to_owned()))
+                    }),
+                    expected.map(|found| found.codes().map(|code| code.map(str::to_owned))),
+                    "{address}"
+                ),
+                // `maxminddb` takes any text as a code.
+                Err(FormatError::Code) => assert!(
+                    expected.is_some_and(|found| found
+                        .codes()
+                        .into_iter()
+                        .flatten()
+                        .any(|code| code.len() != 2
+                            || !code.bytes().all(|b| b.is_ascii_alphabetic()))),
+                    "{address}: every code has two letters"
+                ),
+                Err(error) => assert_over_budget(error, &found),
+            }
+        }
+        if let Ok(expected) = found.decode::<GeoipAs<'_>>() {
+            match ours.autonomous_system(address) {
+                Ok(found) => assert_eq!(
+                    found.map(|found| (found.number, found.organisation)),
+                    expected.map(|found| (
+                        found.autonomous_system_number,
+                        found.autonomous_system_organization
+                    )),
+                    "{address}"
+                ),
+                // `maxminddb` has no limit of its own.
+                Err(FormatError::Length) => assert!(
+                    expected
+                        .and_then(|found| found.autonomous_system_organization)
+                        .is_some_and(|text| text.len() > 1024),
+                    "{address}: the organisation is short"
+                ),
+                Err(error) => assert_over_budget(error, &found),
+            }
+        }
+    }
+}
+
+/// `error` is that of our budget of 1,024 values, where `maxminddb` has 65,536, and the record at `found` can need as
+/// many: a value costs one, or two behind a pointer. A record that `maxminddb` cannot decode whole is not counted.
+#[track_caller]
+fn assert_over_budget(error: FormatError, found: &maxminddb::LookupResult<'_, &[u8]>) {
+    assert_eq!(error, FormatError::Budget, "only maxminddb answers");
+    if let Ok(Some(GeoipCount(values))) = found.decode() {
+        assert!(values * 2 >= 1024, "a record of {values} values");
+    }
+}
+
+/// How many values a record holds, keys included, each pointer followed.
+struct GeoipCount(usize);
+
+impl<'de> serde::Deserialize<'de> for GeoipCount {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(GeoipCounter).map(Self)
+    }
+}
+
+struct GeoipCounter;
+
+/// Methods of a visitor that count one value, whatever it is.
+macro_rules! count_one {
+    ($($method:ident: $kind:ty),+ $(,)?) => {
+        $(fn $method<E>(self, _: $kind) -> Result<usize, E> {
+            Ok(1)
+        })+
+    };
+}
+
+impl<'de> serde::de::Visitor<'de> for GeoipCounter {
+    type Value = usize;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any value")
+    }
+
+    count_one!(
+        visit_bool: bool,
+        visit_i64: i64,
+        visit_u64: u64,
+        visit_u128: u128,
+        visit_f64: f64,
+        visit_str: &str,
+        visit_bytes: &[u8],
+    );
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut items: A) -> Result<usize, A::Error> {
+        let mut values = 1;
+        while let Some(GeoipCount(item)) = items.next_element()? {
+            values += item;
+        }
+        Ok(values)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut entries: A) -> Result<usize, A::Error> {
+        let mut values = 1;
+        while let Some((GeoipCount(key), GeoipCount(value))) = entries.next_entry()? {
+            values += key + value;
+        }
+        Ok(values)
+    }
+}
+
+/// The fields of D234 in a Country record, as `maxminddb` decodes them.
+#[derive(serde::Deserialize)]
+struct GeoipCountry<'file> {
+    #[serde(borrow)]
+    continent: Option<GeoipContinent<'file>>,
+    #[serde(borrow)]
+    country: Option<GeoipPlace<'file>>,
+    #[serde(borrow)]
+    registered_country: Option<GeoipPlace<'file>>,
+}
+
+#[derive(serde::Deserialize)]
+struct GeoipContinent<'file> {
+    code: Option<&'file str>,
+}
+
+#[derive(serde::Deserialize)]
+struct GeoipPlace<'file> {
+    iso_code: Option<&'file str>,
+}
+
+impl<'file> GeoipCountry<'file> {
+    fn codes(&self) -> [Option<&'file str>; 3] {
+        [
+            self.continent.as_ref().and_then(|found| found.code),
+            self.country.as_ref().and_then(|found| found.iso_code),
+            self.registered_country
+                .as_ref()
+                .and_then(|found| found.iso_code),
+        ]
+    }
+}
+
+/// The fields of D234 in an ASN record, as `maxminddb` decodes them.
+#[derive(serde::Deserialize)]
+struct GeoipAs<'file> {
+    autonomous_system_number: Option<u32>,
+    autonomous_system_organization: Option<&'file str>,
 }
 
 /// The bytes up to the first NUL are an `@ipMatch` operand, the rest is a value it is matched against (D226). The

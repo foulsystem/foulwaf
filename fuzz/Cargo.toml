@@ -49,10 +49,14 @@ undocumented_unsafe_blocks = "warn"
 [dependencies]
 libfuzzer-sys = "0.4.13"
 foulwaf-engine = { path = "../crates/engine" }
+foulwaf-geoip = { path = "../crates/geoip" }
 foulwaf-runtime = { path = "../crates/runtime" }
 # Without `lists-http`: no target downloads, so none needs `ring` (D244).
 foulwaf-spoa = { path = "../apps/spoa", default-features = false }
 spop = "=0.14.0"
+# The oracle of `geoip_compare` (D247), pinned: another release may refuse other files.
+maxminddb = "=0.34.1"
+serde = { version = "1.0.230", features = ["derive"] }
 bytes = "1.12.2"
 tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
 
@@ -143,6 +147,20 @@ bench = false
 [[bin]]
 name = "list_file"
 path = "fuzz_targets/list_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "geoip_file"
+path = "fuzz_targets/geoip_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "geoip_compare"
+path = "fuzz_targets/geoip_compare.rs"
 test = false
 doc = false
 bench = false
