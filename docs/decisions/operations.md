@@ -570,7 +570,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - The example's `--check` is no longer silent: it prints the warning for rule 200012.
 - **Revisit when:** an operator needs the opt-out with neither the warning nor a `pass` rule (a setting of the application would then say so), or a dashboard needs the kinds apart (a `kind` label on the gauge), or a third kind of warning joins, or a `ctl:requestBodyAccess` is built (the load-time value is then no longer every request's).
 
-## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248)
+## D234: GeoIP from MaxMind DB files: the fields, where they go and the order in a request (amends D30, D31, D32, D71, D77, D81, D83, D101, D151; amended by D240, D247, D248, D249)
 
 - **Decision:** the agent reads MaxMind DB (`.mmdb`) files the operator supplies and looks the client address of each request up in them. This is a design: nothing of it is built, and `crates/geoip` holds only the test databases. [`docs/research/geoip.md`](../research/geoip.md) holds the measurements and the sources.
   - **Files:** a top-level `geo:` key (D30) with `country`, the path of a Country database, `asn`, the path of an ASN database, and `check_interval`. Each path is optional. The key says what the operator means the file to be, and the file's `database_type` must agree: it must contain `Country` under `country` and `ASN` under `asn`. A load checks the metadata, that the tree fits in the file, and that type; a file of another type is a load error that names the key, the path and the type found. Each file is read whole into memory; none is mapped. foulwaf ships no database.
@@ -867,7 +867,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D234, whose reader is built, with the choices above.
 - **Revisit when:** a real database fails at the budget, or gives a code that is not two letters; or a field is wanted that needs another type.
 
-## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247)
+## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249)
 
 - **Decision:** increments 4 and 5 of [`docs/research/geoip.md`](../research/geoip.md#increments) are built: `geo:` with `country` and `asn`, the load, its metrics, and `request.client.geo`. The reply's variables, the `country` and `asn` conditions, the record finished by the audit writer and the reload of a changed file are not. `check_interval` stays an unknown key that fails the load.
   - **Config:** a relative path is relative to the directory of the config file, as a list's `file` is (D242). `geo: {}` is no database, as an absent `geo:` is. `geo:` without a value, and a path that is empty or has no value, fail the load, as an `allow` with no value does (D242).
