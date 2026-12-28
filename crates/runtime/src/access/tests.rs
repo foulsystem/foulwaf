@@ -213,6 +213,7 @@ fn a_bad_block_is_refused_at_the_top_level_and_in_an_application() {
         ("deny: {country: {in: [FR]}}", "unknown field `country`"),
         ("allow: {asn: {in: [1]}}", "unknown field `asn`"),
         ("deny: {lists: [office], log_only: maybe}", "maybe"),
+        ("deny: {lists: [office], log_only: yes}", "yes"),
         ("allow:", ""),
         ("deny:", ""),
     ] {
