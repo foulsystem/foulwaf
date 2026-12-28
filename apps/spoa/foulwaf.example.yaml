@@ -147,6 +147,26 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # allow: {lists: office}
 # deny: {lists: [spamhaus-drop], log_only: true}
 
+# GeoIP: MaxMind DB files that say where a client is, in `request.client.geo` of the audit record (D234, D248). Each is
+# optional, read whole into memory, and relative to this file's directory. One that is missing, is no database, or is of
+# another type than its key asks for fails the load; a City database is refused under either key.
+#
+#   country   a Country database: `continent`, `country` and `registered_country`, as two-letter codes.
+#   asn       an ASN database: `asn`, the number of the autonomous system, and `as_org`, its organisation.
+#
+# foulwaf ships no database. GeoLite2, of MaxMind, needs an account, and its licence a refresh within 30 days of each
+# release: `geoipupdate` does it. DB-IP Lite needs no account, has a release a month and no `registered_country`. Both
+# must be credited where their data shows.
+#
+# A file replaced under an unchanged config is not noticed: restart the agent. Alert on the age of
+# `foulwaf_geo_database_build_timestamp_seconds`.
+#
+# The client is the address HAProxy sends as `src-ip`: behind another proxy, HAProxy must restore the real one
+# (`http-request set-src`), or `foulwaf_geo_lookups_total` counts `not_found` or the proxy's own location is recorded.
+# geo:
+#   country: /var/lib/GeoIP/GeoLite2-Country.mmdb
+#   asn: /var/lib/GeoIP/GeoLite2-ASN.mmdb
+
 default_application: main
 applications:
   - name: main
