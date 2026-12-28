@@ -357,6 +357,7 @@ fn assert_list(
     replaced: &BTreeMap<String, f64>,
 ) {
     assert_access(seen);
+    assert_databases(levels, replaced);
     let list = "list=\"office\"";
     let source = "source=\"office.txt\"";
     let entries = format!("foulwaf_list_entries{{{list},{source}}}");
@@ -371,6 +372,44 @@ fn assert_list(
         assert_eq!(seen.get(&builds), Some(&1), "{builds}");
     }
     assert!(replaced.contains_key(&entries.replace("office\"", "other\"")));
+}
+
+/// D248: the gauges of the databases of `geo`: those of the active ones only, after the changing reload too.
+fn assert_databases(levels: &BTreeMap<String, f64>, replaced: &BTreeMap<String, f64>) {
+    let of = |levels: &BTreeMap<String, f64>| -> Vec<(String, f64)> {
+        levels
+            .iter()
+            .filter(|(name, _)| name.starts_with("foulwaf_geo_"))
+            .map(|(name, value)| (name.clone(), *value))
+            .collect()
+    };
+    let built = |database: &str, kind: &str, epoch: f64| {
+        let labels = format!("database=\"{database}\",type=\"{kind}\"");
+        let name = format!("foulwaf_geo_database_build_timestamp_seconds{{{labels}}}");
+        (name, epoch)
+    };
+    let bytes = |database: &str, size: f64| {
+        let name = format!("foulwaf_geo_database_bytes{{database=\"{database}\"}}");
+        (name, size)
+    };
+    // The `build_epoch` of both files, and their sizes.
+    let (epoch, asn, country) = (1_792_695_177.0, 11_958.0, 13_353.0);
+    assert_eq!(
+        of(levels),
+        [
+            built("asn", "GeoLite2-ASN", epoch),
+            built("country", "GeoLite2-Country", epoch),
+            bytes("asn", asn),
+            bytes("country", country),
+        ]
+    );
+    assert_eq!(
+        of(replaced),
+        [
+            built("country", "DBIPLite-Country", epoch),
+            bytes("country", country),
+        ]
+    );
 }
 
 /// The gauges one publish sets. A worker sends its reply and then drops its `Busy` mark, so the reply can come before
@@ -411,14 +450,36 @@ fn write_with_bare(path: &Path) {
     std::fs::write(path.with_file_name("guests.txt"), "198.51.100.1\n")
         .expect("the list is written");
     let lists = "lists:\n  - {name: office, sources: [{file: office.txt}]}\n  - {name: guests, sources: [{file: guests.txt}]}\n";
-    let text = config_text("workers: 1\nqueue_size: 8\n", &crs_directives("")) + &bare + lists;
+    let geo = "geo: {country: country.mmdb, asn: asn.mmdb}\n";
+    for (name, database) in [
+        ("country.mmdb", database("GeoLite2-Country-Test.mmdb")),
+        ("asn.mmdb", database("GeoLite2-ASN-Test.mmdb")),
+    ] {
+        std::fs::write(path.with_file_name(name), database).expect("the database is written");
+    }
+    let text =
+        config_text("workers: 1\nqueue_size: 8\n", &crs_directives("")) + &bare + lists + geo;
     std::fs::write(path, text).expect("the config is written");
 }
 
-/// The CRS application `main` alone, changed, and the list `other` on the file of `office` (D242).
+/// A test database of `crates/geoip`.
+fn database(name: &str) -> Vec<u8> {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoip/tests/fixtures/test-data");
+    std::fs::read(data.join(name)).expect("the test database is there")
+}
+
+/// The CRS application `main` alone, changed, and the list `other` on the file of `office` (D242). `geo` has no `asn` any
+/// more, and the file of its `country` is a database of another type (D248).
 fn write_changed(path: &Path) {
-    let extra =
-        "workers: 1\nqueue_size: 8\nlists: [{name: other, sources: [{file: office.txt}]}]\n";
+    let mut country = database("GeoLite2-Country-Test.mmdb");
+    let (old, new) = (b"GeoLite2-Country", b"DBIPLite-Country");
+    let at = country
+        .windows(old.len())
+        .position(|bytes| bytes == old)
+        .expect("the type is in the file");
+    country[at..at + new.len()].copy_from_slice(new);
+    std::fs::write(path.with_file_name("country.mmdb"), country).expect("the database is written");
+    let extra = "workers: 1\nqueue_size: 8\nlists: [{name: other, sources: [{file: office.txt}]}]\ngeo: {country: country.mmdb}\n";
     write_config(path, extra, &crs_directives("# changed"));
 }
 

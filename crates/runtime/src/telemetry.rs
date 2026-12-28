@@ -435,7 +435,7 @@ pub(crate) struct Sizes {
 /// set again, as the `ruleset_info` of a replaced program, is one the exporter prunes at its next scrape.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "gauges; a count of threads, slots or rules is far below 2^52"
+    reason = "gauges; a count of threads, slots, rules or bytes is far below 2^52"
 )]
 pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
     gauge!("foulwaf_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
@@ -475,6 +475,15 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
             })
             .sum();
         gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(warned as f64);
+    }
+    for held in loaded.geo.iter() {
+        gauge!(
+            "foulwaf_geo_database_build_timestamp_seconds",
+            "database" => held.key,
+            "type" => held.database.database_type().to_owned(),
+        )
+        .set(Duration::from_secs(held.database.build_epoch()).as_secs_f64());
+        gauge!("foulwaf_geo_database_bytes", "database" => held.key).set(held.bytes as f64);
     }
     for list in &loaded.lists {
         let entries = |source: &Filled| {
@@ -695,6 +704,14 @@ pub(crate) fn describe() {
         "What the active program warns of: each rule of phases 3 and 4, compiled and never run, and a body guard that cannot work."
     );
     describe_lists();
+    describe_gauge!(
+        "foulwaf_geo_database_build_timestamp_seconds",
+        "When the active database was built, in Unix seconds, by its key in geo and its type."
+    );
+    describe_gauge!(
+        "foulwaf_geo_database_bytes",
+        "Bytes of the active database, held in memory."
+    );
     describe_gauge!("foulwaf_build_info", "The version of foulwaf: always 1.");
     describe_gauge!("foulwaf_workers", "Evaluation threads.");
     describe_gauge!("foulwaf_workers_busy", "Evaluation threads handling a job.");

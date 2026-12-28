@@ -20,6 +20,7 @@ lists-http = ["dep:rustls", "dep:ureq"]
 [dependencies]
 arc-swap.workspace = true
 foulwaf-engine = { path = "../engine" }
+foulwaf-geoip = { path = "../geoip" }
 metrics.workspace = true
 oneshot.workspace = true
 # The conditions of `routes` (D77); the tests read the audit line with it too (D109).
