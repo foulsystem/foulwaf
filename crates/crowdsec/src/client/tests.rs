@@ -1,7 +1,7 @@
 //! The pulls, against a server in this process (D28).
 
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::{env, thread};
@@ -194,9 +194,12 @@ fn a_refused_connection_is_a_failure() {
         failure(refused),
         ("transport", "connection refused".to_owned())
     );
-    // The answer to an unknown name depends on the machine's resolver.
     let unknown = Failure::from(ureq::Error::HostNotFound);
     assert_eq!(unknown.to_string(), "host not found");
+    // No resolver is asked for a name with an empty label.
+    let lookup = ("a..b", 80).to_socket_addrs().unwrap_err();
+    let lookup = Failure::from(ureq::Error::Io(lookup));
+    assert_eq!(lookup.to_string(), "the lookup of the host name failed");
 }
 
 #[test]
