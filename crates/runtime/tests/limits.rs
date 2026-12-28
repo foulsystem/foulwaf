@@ -38,6 +38,7 @@ fn start(extra: &str) -> Runtime {
 fn answer(runtime: &Runtime, request: Request) -> Summary {
     runtime
         .submit(request)
+        .reply
         .recv_timeout(WAIT)
         .expect("a reply comes")
         .expect("the request is evaluated")

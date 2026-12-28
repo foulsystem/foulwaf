@@ -26,6 +26,16 @@ use crate::telemetry::{self, Counters, Meters};
 /// What a submitted request comes back through. It can be awaited by any executor or blocked on (`recv`).
 pub type Reply = oneshot::Receiver<Result<Summary, Failure>>;
 
+/// A submitted request.
+#[derive(Debug)]
+pub struct Submitted {
+    /// Its verdict, or its failure, once there is one.
+    pub reply: Reply,
+    /// Where its client is, for the integration to say with the reply, whichever it is. Nothing when no application
+    /// takes the request, or when a list of `deny` answers it (D234, D249).
+    pub location: Location,
+}
+
 /// How the pool runs one request on one program, up to a deadline (D85), adding the cost of each rule to the
 /// thread's profile when there is one (D190). [`evaluate`](crate::request::evaluate) in production; a test puts its
 /// own to hold a thread or to panic.

@@ -432,6 +432,7 @@ fn published(gauges: &Gauges, tally: &Tally) -> BTreeMap<String, f64> {
 fn evaluate(runtime: &Runtime, request: Request) {
     runtime
         .submit(request)
+        .reply
         .recv_timeout(Duration::from_secs(60))
         .expect("a reply comes")
         .expect("evaluated");

@@ -53,7 +53,11 @@ fn allow_and_deny_answer_at_once_and_no_evaluation_runs() {
     );
     let (runtime, rules) = start(config(dir.path(), &text));
 
-    let answer = runtime.submit(from("192.0.2.1", "a")).try_recv().unwrap();
+    let answer = runtime
+        .submit(from("192.0.2.1", "a"))
+        .reply
+        .try_recv()
+        .unwrap();
     let denied = answer.unwrap();
     assert_eq!(
         denied.denial,
@@ -63,12 +67,19 @@ fn allow_and_deny_answer_at_once_and_no_evaluation_runs() {
         })
     );
     assert_eq!((denied.rule_ids, denied.anomaly_score), (Vec::new(), 0));
-    let answer = runtime.submit(from("192.0.2.7", "a")).try_recv().unwrap();
+    let answer = runtime
+        .submit(from("192.0.2.7", "a"))
+        .reply
+        .try_recv()
+        .unwrap();
     assert_eq!(answer.unwrap(), crate::Summary::default());
     assert!(rules.try_recv().is_err(), "no program ran");
 
     // Another client reaches the program.
-    let answer = runtime.submit(from("192.0.3.1", "a")).recv_timeout(WAIT);
+    let answer = runtime
+        .submit(from("192.0.3.1", "a"))
+        .reply
+        .recv_timeout(WAIT);
     assert_eq!(status(&answer.unwrap()), None);
     assert_eq!(rules.try_recv(), Ok(1));
     assert_eq!(runtime.stats().requests, 3);
@@ -85,7 +96,7 @@ fn a_log_only_deny_leaves_the_answer_to_the_program() {
     let submit = |uri: &[u8]| {
         let mut request = from("192.0.2.1", "a");
         request.uri = uri.to_vec();
-        runtime.submit(request).recv_timeout(WAIT).unwrap()
+        runtime.submit(request).reply.recv_timeout(WAIT).unwrap()
     };
     assert_eq!(status(&submit(b"/")), None);
     assert_eq!(status(&submit(b"/?x=bad")), Some(400));
@@ -102,7 +113,10 @@ fn detection_only_does_not_soften_a_deny() {
             "deny: {{lists: [office]}}\napplications:\n  - name: a\n    directives: {directives:?}\n"
         );
         let runtime = Runtime::start(config(dir.path(), &text)).unwrap();
-        let answer = runtime.submit(from("192.0.2.1", "a")).recv_timeout(WAIT);
+        let answer = runtime
+            .submit(from("192.0.2.1", "a"))
+            .reply
+            .recv_timeout(WAIT);
         assert_eq!(status(&answer.unwrap()), Some(403), "{mode}");
     }
 }
@@ -121,7 +135,7 @@ fn the_blocks_are_those_of_the_application_the_request_reaches() {
         let mut request = from("192.0.2.1", "a");
         request.application = application.map(str::to_owned);
         request.uri = path.as_bytes().to_vec();
-        status(&runtime.submit(request).recv_timeout(WAIT).unwrap())
+        status(&runtime.submit(request).reply.recv_timeout(WAIT).unwrap())
     };
     assert_eq!(submit(Some("a"), "/"), None);
     assert_eq!(submit(Some("b"), "/open"), None);
@@ -142,7 +156,7 @@ fn a_reload_swaps_the_lists_the_routes_and_the_applications_together() {
     );
     let (runtime, rules) = start(config(dir.path(), &first));
     let submit = |client: &str| {
-        let answer = runtime.submit(from(client, "a")).recv_timeout(WAIT);
+        let answer = runtime.submit(from(client, "a")).reply.recv_timeout(WAIT);
         (status(&answer.unwrap()), rules.try_recv().ok())
     };
     assert_eq!(submit("192.0.2.1"), (Some(403), None));
@@ -200,7 +214,7 @@ fn lines(audit: &str, deny: &str) -> Vec<serde_json::Value> {
     );
     let runtime = Runtime::start(config(dir.path(), &text)).unwrap();
     for client in ["192.0.2.1", "192.0.2.7"] {
-        let answer = runtime.submit(from(client, "a")).recv_timeout(WAIT);
+        let answer = runtime.submit(from(client, "a")).reply.recv_timeout(WAIT);
         answer.unwrap().unwrap();
     }
     drop(runtime); // the writer ends once it has written what is queued
@@ -314,7 +328,11 @@ fn a_panic_while_a_list_answers_fails_that_request_alone() {
         broke: Cell::new(false),
     };
     let answer = with_local_recorder(&broken, || {
-        runtime.submit(from("192.0.2.1", "a")).try_recv().unwrap()
+        runtime
+            .submit(from("192.0.2.1", "a"))
+            .reply
+            .try_recv()
+            .unwrap()
     });
     assert!(broken.broke.get());
     assert!(matches!(answer, Err(Failure::Panicked)), "{answer:?}");
@@ -327,7 +345,10 @@ fn a_config_without_blocks_evaluates_every_request() {
         "bind: 127.0.0.1:9000\napplications:\n{}",
         application("a", 1)
     ));
-    let answer = runtime.submit(from("192.0.2.1", "a")).recv_timeout(WAIT);
+    let answer = runtime
+        .submit(from("192.0.2.1", "a"))
+        .reply
+        .recv_timeout(WAIT);
     assert_eq!(status(&answer.unwrap()), None);
     assert_eq!(rules.try_recv(), Ok(1));
 }

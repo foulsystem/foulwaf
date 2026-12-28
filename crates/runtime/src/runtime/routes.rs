@@ -84,6 +84,7 @@ pub(super) fn get(application: Option<&str>, path: &str) -> Request {
 fn reached(runtime: &Runtime, rules: &Receiver<usize>, request: Request) -> Result<usize, String> {
     runtime
         .submit(request)
+        .reply
         .recv_timeout(WAIT)
         .unwrap()
         .map_err(|failure| format!("{failure:?}"))?;
@@ -254,7 +255,11 @@ fn the_audit_record_names_the_route_that_chose() {
     .unwrap();
     let runtime = Runtime::start(file).unwrap();
     for path in ["/api", "/"] {
-        let reply = runtime.submit(get(None, path)).recv_timeout(WAIT).unwrap();
+        let reply = runtime
+            .submit(get(None, path))
+            .reply
+            .recv_timeout(WAIT)
+            .unwrap();
         assert!(reply.is_ok(), "{reply:?}");
     }
     drop(runtime); // the writer ends once it has written what is queued

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::access::Broken;
 use super::routes::{WAIT, get, write};
 use super::*;
+use crate::pool::Reply;
 use crate::testmetrics::Recorded;
 
 /// In the Country test database, and not in the ASN one.
@@ -94,7 +95,12 @@ impl Setup {
 fn submit(runtime: &Runtime, client: &str, uri: &str) -> crate::Summary {
     let mut request = get(None, uri);
     request.connection.client_addr = client.parse().unwrap();
-    runtime.submit(request).recv_timeout(WAIT).unwrap().unwrap()
+    runtime
+        .submit(request)
+        .reply
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap()
 }
 
 /// The `geo` of the record of a request of `client`, under `geo` as the config writes it.
@@ -185,13 +191,42 @@ fn a_panic_in_a_lookup_fails_that_request_alone() {
         breaks: |key| key.name() == "foulwaf_geo_lookups_total",
         broke: Cell::new(false),
     };
-    let answer = with_local_recorder(&broken, || {
-        runtime.submit(get(None, "/")).try_recv().unwrap()
-    });
+    let submitted = with_local_recorder(&broken, || runtime.submit(get(None, "/")));
     assert!(broken.broke.get());
+    let answer = submitted.reply.try_recv().unwrap();
     assert!(matches!(answer, Err(Failure::Panicked)), "{answer:?}");
+    assert_eq!(submitted.location, Location::default());
     assert_eq!(runtime.stats().panics, 1);
     assert!(submit(&runtime, LONDON, "/?x=bad").denial.is_some());
+}
+
+/// D249: the reply of a request that a list denies has no location, which its record has; that of a request that fails
+/// after its lookup has it.
+#[test]
+fn a_list_s_deny_alone_keeps_the_location_from_the_reply() {
+    for (block, denied) in [("allow", false), ("deny", true)] {
+        let setup = Setup::new();
+        write(&setup.dir.path().join("list"), &format!("{LINKOPING}\n"));
+        let lists = "lists: [{name: listed, sources: [{file: list}]}]\n";
+        let runtime = setup.start(&format!(
+            "audit: all\n{BOTH}{lists}{block}: {{lists: [listed]}}\n"
+        ));
+        let submit = || {
+            let mut request = get(None, "/");
+            request.connection.client_addr = LINKOPING.parse().unwrap();
+            let submitted = runtime.submit(request);
+            assert_eq!(submitted.location == Location::default(), denied, "{block}");
+            submitted.reply.try_recv().unwrap()
+        };
+        assert_eq!(submit().unwrap().denial.is_some(), denied);
+        let broken = Broken {
+            breaks: |key| key.name() == "foulwaf_access_total",
+            broke: Cell::new(false),
+        };
+        let answer = with_local_recorder(&broken, submit);
+        assert!(matches!(answer, Err(Failure::Panicked)), "{answer:?}");
+        assert_eq!(setup.clients(runtime)[0]["geo"]["country"], "SE");
+    }
 }
 
 /// A text that is not UTF-8 breaks the record of `GOOGLE` in the ASN database, and no other.
@@ -292,19 +327,30 @@ fn a_request_without_an_application_is_not_looked_up_and_one_the_queue_refuses_i
     let runtime = Runtime::start_with(ConfigFile::read(&path).unwrap(), None, &evaluator).unwrap();
     let recorded = Recorded::default();
     with_local_recorder(&recorded, || {
-        let unknown = runtime.submit(get(None, "/")).recv_timeout(WAIT).unwrap();
+        let submit = |application| {
+            let mut request = get(application, "/");
+            request.connection.client_addr = LINKOPING.parse().unwrap();
+            runtime.submit(request)
+        };
+        let unknown = submit(None);
+        assert_eq!(unknown.location, Location::default());
+        let unknown = unknown.reply.recv_timeout(WAIT).unwrap();
         assert!(matches!(unknown, Err(Failure::UnknownApplication(_))));
         assert_eq!(lookups(&recorded), []);
         // One is held by the worker, one waits: the third, at the latest, is refused.
         let replies: Vec<Reply> = (0..3)
-            .map(|_| runtime.submit(get(Some("a"), "/")))
+            .map(|_| {
+                let submitted = submit(Some("a"));
+                assert_eq!(submitted.location.asn, Some(29_518));
+                submitted.reply
+            })
             .collect();
         assert!(runtime.stats().queue_rejected > 0);
         assert_eq!(
             lookups(&recorded),
             [
-                ("database=asn,result=not_found", 3.0),
-                ("database=country,result=not_found", 3.0)
+                ("database=asn,result=found", 3.0),
+                ("database=country,result=found", 3.0)
             ]
         );
         drop(release);

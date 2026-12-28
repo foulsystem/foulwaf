@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use foulwaf_engine::Program;
 
+use crate::access::Action;
 use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Config, ConfigFile};
 #[cfg(feature = "lists-http")]
 use crate::fetch;
 use crate::geo::Location;
 use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
-use crate::pool::{self, Evaluator, Pool, Reply, Selected};
+use crate::pool::{self, Evaluator, Pool, Selected, Submitted};
 use crate::profile::{Profiles, RuleCosts};
 use crate::request::{self, Failure, Request};
 use crate::telemetry::{self, Counters, ReloadResult, Sizes, Stats};
@@ -378,18 +379,19 @@ impl Runtime {
         loader::load(file).map(|loaded| loaded.warnings)
     }
 
-    /// Queues `request` for evaluation. The reply is a one-shot channel: block on it with `recv`, or `.await` it.
+    /// Queues `request` for evaluation. The reply is a one-shot channel: block on it with `recv`, or `.await` it. Beside
+    /// it is where the client is, which is known before the evaluation.
     ///
     /// The application is the one of the first route that matches; else the one `request` names; else the default
     /// (D77, D239).
     ///
     /// The application's `allow`, then its `deny`, may answer it here, without an evaluation (D240).
     ///
-    /// It carries an error at once, without queueing, when the application is unknown and there is no default, or
+    /// The reply carries an error at once, without queueing, when the application is unknown and there is no default, or
     /// when the queue is full; later, when the job expired in the queue, its evaluation panicked or failed, or it
     /// passed the application's `evaluation_timeout` with `on_timeout: error` (D85).
     #[must_use]
-    pub fn submit(&self, request: Request) -> Reply {
+    pub fn submit(&self, request: Request) -> Submitted {
         let active = self.state.active.load();
         let config = active.file.config();
         let loaded = &active.loaded;
@@ -411,7 +413,10 @@ impl Runtime {
         let Some((application, meters)) = selected else {
             let failure = Failure::UnknownApplication(request.application.unwrap_or_default());
             self.state.counters.failure(&failure);
-            return pool::replied(Err(failure));
+            return Submitted {
+                reply: pool::replied(Err(failure)),
+                location: Location::default(),
+            };
         };
         self.state.counters.request(meters);
         let mut selected = Selected {
@@ -436,11 +441,17 @@ impl Runtime {
             telemetry::access(&application.name, found);
             found.answer()
         }));
-        match answer {
+        let location = match &selected.access {
+            // Its record alone has it (D234).
+            Some(found) if found.action == Action::Deny => Location::default(),
+            _ => selected.location.clone(),
+        };
+        let reply = match answer {
             Ok(Some(summary)) => self.pool.answer(&selected, &request, summary),
             Ok(None) => self.pool.submit(selected, request, config.queue_timeout),
             Err(payload) => self.pool.panicked(&selected, &request, payload.as_ref()),
-        }
+        };
+        Submitted { reply, location }
     }
 
     /// Recomputes the content hash from disk; when it differs from the active one, recompiles everything from the
