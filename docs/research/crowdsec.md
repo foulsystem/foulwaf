@@ -465,9 +465,14 @@ What differs:
 - **v1.7 can skip a decision.** `created_at` is the clock of the LAPI replica that
   inserted the alert and `last_pull` the clock of the replica that answered: a
   decision committed after a pull started but stamped before it (one replica is
-  enough for that), or written by a replica whose clock is behind, is never in a
-  delta *(read in the code, not reproduced)*. The id cursor of v1.8 closes
-  this for one database (`v1.8.1:decisions.go:303-305`,
+  enough for that), or written by a replica whose clock is behind *(read in the
+  code, not reproduced)*, is never in a delta. Run on 2026-12-28 with one replica,
+  5 imports of 5,000 addresses a release and a delta every 0.1 s: the deltas named
+  4,000 of the 5,000 in 2 imports at v1.7.0, 3,000 in one and none in four at
+  v1.7.8, all of them at v1.8.3; without a pull during the import, v1.7.8 named
+  all. With a pull a second, one import at v1.7.8, committed in 0.2 s, lost 1,000.
+  The id cursor of v1.8 closes this for one database
+  (`v1.8.1:decisions.go:303-305`,
   `v1.8.1:pkg/database/ent/schema/bouncer.go:33-36`). What is left on v1.8 is two
   transactions that take their ids in one order and commit in the other, on a
   database whose sequence allows it *(inferred from the code, not reproduced)*.

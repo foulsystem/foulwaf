@@ -63,5 +63,11 @@
             "matchPackageNames": ["ghcr.io/coreruleset/go-ftw"],
             "automerge": false,
         },
+        {
+            "description": "A CrowdSec release is supported once its answers are recorded (D230): a person records them in the pull request that moves the newest patch the tests run on, never automerged (D257).",
+            "matchDatasources": ["docker"],
+            "matchPackageNames": ["crowdsecurity/crowdsec"],
+            "automerge": false,
+        },
     ],
 }
