@@ -30,7 +30,9 @@ use foulwaf_engine::libinjection;
 use foulwaf_engine::transform::Transformation;
 use foulwaf_engine::{Connection, Program, Resolver, Source, UniqueId};
 use foulwaf_geoip::{Database, FormatError, OpenError};
-use foulwaf_runtime::{ConfigFile, Denial, Failure, List, Request, Runtime, Summary};
+use foulwaf_runtime::{
+    Code, ConfigFile, Country, Denial, Failure, List, Location, Request, Runtime, Summary,
+};
 use foulwaf_spoa::ack::{Answer, FrameSize, Target};
 use foulwaf_spoa::codec::{Codec, Error as CodecError};
 
@@ -506,10 +508,10 @@ pub fn ip_match(data: &[u8]) {
 
 /// Arbitrary bytes as a frame from HAProxy, through the agent's codec and, when it is a NOTIFY, the agent's reading of
 /// the `coraza-req` message into a request: a request or a `BadMessage`, and never a panic (D10, D15, D100). Then the
-/// ACKs the agent would send for it, with the id the frame gives and the frame's own stream and frame ids, and a
-/// verdict whose `rule_ids` are the input's bytes: each must encode within the negotiated `max-frame-size`, at its
-/// smallest, 256, and at 16380, the default (D98, D101). The id the frame gives is the request's: the agent names the
-/// span and the ACK of a request with it (`connection::handle`).
+/// ACKs the agent would send for it, with the id the frame gives and the frame's own stream and frame ids, a verdict
+/// whose `rule_ids` are the input's bytes, and a location whose organisation is the input's text (D249): each must
+/// encode within the negotiated `max-frame-size`, at its smallest, 256, and at 16380, the default (D98, D101). The id
+/// the frame gives is the request's: the agent names the span and the ACK of a request with it (`connection::handle`).
 ///
 /// The frame is read through the codec with a limit of 16380, HAProxy's default `max-frame-size`, where `spop`'s own
 /// default is 1 MiB (`spop 0.14.0:src/lib.rs:66`): a longer frame is refused, and no ACK follows.
@@ -545,6 +547,19 @@ pub fn spoa_notify(data: &[u8]) {
                 "the request's id is the one the frame gives"
             );
         }
+        // The database reader gives an organisation of 1,024 bytes at most; the last character may pass it here.
+        let text = String::from_utf8_lossy(data);
+        let organisation: String = text.chars().take(1024).collect();
+        let code = data.first_chunk::<2>().and_then(|two| Code::new(two).ok());
+        let location = Location {
+            country: Country {
+                continent: code,
+                country: code,
+                registered_country: code,
+            },
+            asn: data.first_chunk().copied().map(u32::from_le_bytes),
+            organisation: Some(organisation.into()),
+        };
         let failure = Failure::Timeout;
         let summary = Summary {
             denial: Some(Denial {
@@ -563,11 +578,13 @@ pub fn spoa_notify(data: &[u8]) {
         let mut answers = vec![Answer::Verdict {
             id: &id,
             summary: &summary,
+            location: &location,
         }];
         answers.push(match &answered {
             Ok(Some(request)) => Answer::Failed {
                 id: &request.id,
                 failure: &failure,
+                location: &location,
             },
             Ok(None) => Answer::Ignored,
             Err(_) => Answer::Bad { id: &id },

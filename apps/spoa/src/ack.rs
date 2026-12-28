@@ -15,7 +15,7 @@
 
 use std::fmt::Write as _;
 
-use foulwaf_runtime::{Failure, Summary};
+use foulwaf_runtime::{Code, Failure, Location, Summary};
 use spop::frames::Ack;
 use spop::{MAX_FRAME_SIZE_LIMIT, MIN_FRAME_SIZE, TypedDataRef, VarScope, varint_len};
 
@@ -130,6 +130,8 @@ pub enum Answer<'reply> {
         id: &'reply str,
         /// The runtime's summary.
         summary: &'reply Summary,
+        /// Where the runtime says the client is.
+        location: &'reply Location,
     },
     /// The runtime had no verdict for the request `id`.
     Failed {
@@ -137,6 +139,8 @@ pub enum Answer<'reply> {
         id: &'reply str,
         /// Why.
         failure: &'reply Failure,
+        /// Where the runtime says the client is.
+        location: &'reply Location,
     },
     /// The NOTIFY was not read into a request. `id` is the one the agent has for it: HAProxy's, or the default
     /// (`notify::id`, D100).
@@ -233,12 +237,37 @@ fn total(vars: &[Var]) -> usize {
         .fold(0_usize, |sum, var| sum.saturating_add(var.len()))
 }
 
-/// The ACK for `answer`, whose frame fits `target.max_frame_size` (D101).
+/// The variables of `location`, in the order they take the room that is left (D249): the country, which the rules of a
+/// proxy read most, first, and the organisation, the one that can be long, last.
+fn located(location: &Location) -> impl Iterator<Item = Var> {
+    let Location {
+        country,
+        asn,
+        organisation,
+    } = location;
+    let code =
+        |name, code: Option<Code>| code.map(|code| Var::text(name, code.as_str().to_owned()));
+    [
+        code("geo_country", country.country),
+        code("geo_continent", country.continent),
+        code("geo_registered_country", country.registered_country),
+        asn.map(|asn| Var::int("geo_asn", asn)),
+        organisation
+            .as_deref()
+            .map(|organisation| Var::text("geo_as_org", organisation.to_owned())),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// The ACK for `answer`, whose frame fits `target.max_frame_size` (D101, D249).
 ///
 /// The variables, as coraza-spoa types them, all of scope `txn`:
 /// - a verdict: `id` (STRING), `rules_hit` and `anomaly_score` (INT64), `rule_ids` (STRING); and for a denial
 ///   `status` (INT64), `action` (STRING, `deny`), `data` (STRING, empty) and `ruleid` (INT64);
 /// - a failure: `id` and `error` (INT64, an [`ErrorCode`]);
+/// - a verdict or a failure, beside coraza-spoa's, what is known of the client's location: `geo_country`,
+///   `geo_continent`, `geo_registered_country` and `geo_as_org` (STRING), and `geo_asn` (INT64);
 /// - a bad message: `id` and `error`;
 /// - an ignored NOTIFY: none.
 ///
@@ -250,14 +279,20 @@ fn total(vars: &[Var]) -> usize {
 ///    frame;
 /// 3. `rule_ids` holds the longest prefix, in the order the runtime gives, of whole ids that fits what is left;
 ///    it is left out only when not even the empty one fits. `rules_hit` counts every rule whatever `rule_ids`
-///    holds, so HAProxy can tell that the list is cut.
+///    holds, so HAProxy can tell that the list is cut;
+/// 4. each variable of the location, in the order of [`located`], stays whole when it fits what is left, else it is
+///    left out.
 ///
 /// The order of the variables in the frame is not contractual: HAProxy sets each on its own.
 #[must_use]
 pub fn ack(target: Target, answer: Answer<'_>) -> Ack {
-    let (id, vars, rule_ids) = match answer {
+    let (id, vars, rule_ids, location) = match answer {
         Answer::Ignored => return Ack::new(target.stream, target.frame),
-        Answer::Verdict { id, summary } => {
+        Answer::Verdict {
+            id,
+            summary,
+            location,
+        } => {
             let mut vars = vec![
                 Var::int(
                     "rules_hit",
@@ -273,16 +308,27 @@ pub fn ack(target: Target, answer: Answer<'_>) -> Ack {
                     Var::int("ruleid", denial.rule_id),
                 ]);
             }
-            (Some(id), vars, Some(summary.rule_ids.as_slice()))
+            (
+                Some(id),
+                vars,
+                Some(summary.rule_ids.as_slice()),
+                Some(location),
+            )
         }
-        Answer::Failed { id, failure } => (
+        Answer::Failed {
+            id,
+            failure,
+            location,
+        } => (
             Some(id),
             vec![Var::int("error", ErrorCode::from(failure).value())],
             None,
+            Some(location),
         ),
         Answer::Bad { id } => (
             Some(id),
             vec![Var::int("error", ErrorCode::BadMessage.value())],
+            None,
             None,
         ),
     };
@@ -304,9 +350,17 @@ pub fn ack(target: Target, answer: Answer<'_>) -> Ack {
     }
     let joined = rule_ids.and_then(|ids| fit_rule_ids(ids, room));
     let rule_ids = joined.map(|joined| Var::text("rule_ids", joined));
+    if let Some(rule_ids) = &rule_ids {
+        room = room.saturating_sub(rule_ids.len());
+    }
+    let location = location.into_iter().flat_map(located).filter(|var| {
+        let left = room.checked_sub(var.len());
+        room = left.unwrap_or(room);
+        left.is_some()
+    });
 
     let mut ack = Ack::new(target.stream, target.frame);
-    for var in id.into_iter().chain(vars).chain(rule_ids) {
+    for var in id.into_iter().chain(vars).chain(rule_ids).chain(location) {
         ack = var.put(ack);
     }
     ack
@@ -337,7 +391,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use bytes::BytesMut;
-    use foulwaf_runtime::Denial;
+    use foulwaf_runtime::{Country, Denial};
     use spop::SpopCodec;
     use tokio_util::codec::Encoder;
 
@@ -413,7 +467,8 @@ mod tests {
         assert_eq!(
             vars(Answer::Verdict {
                 id: "r1",
-                summary: &summary
+                summary: &summary,
+                location: &Location::default(),
             }),
             expected([
                 ("id", text("r1")),
@@ -434,7 +489,8 @@ mod tests {
         assert_eq!(
             vars(Answer::Verdict {
                 id: "r2",
-                summary: &summary
+                summary: &summary,
+                location: &Location::default(),
             }),
             expected([
                 ("id", text("r2")),
@@ -456,7 +512,8 @@ mod tests {
         assert_eq!(
             vars(Answer::Verdict {
                 id: "r3",
-                summary: &summary
+                summary: &summary,
+                location: &Location::default(),
             }),
             expected([
                 ("id", text("r3")),
@@ -480,6 +537,7 @@ mod tests {
         let vars = vars(Answer::Verdict {
             id: "r4",
             summary: &summary,
+            location: &Location::default(),
         });
         assert_eq!(vars.get("status"), Some(&int(413)));
         assert_eq!(vars.get("ruleid"), Some(&int(0)));
@@ -496,6 +554,7 @@ mod tests {
         let vars = vars(Answer::Verdict {
             id: "r5",
             summary: &summary,
+            location: &Location::default(),
         });
         assert_eq!(vars.get("status"), Some(&int(65535)));
         assert_eq!(vars.get("ruleid"), Some(&int(4_294_967_295)));
@@ -520,7 +579,8 @@ mod tests {
             assert_eq!(
                 vars(Answer::Failed {
                     id: "f1",
-                    failure: &failure
+                    failure: &failure,
+                    location: &Location::default(),
                 }),
                 expected([("id", text("f1")), ("error", int(code))]),
                 "{failure}"
@@ -566,6 +626,7 @@ mod tests {
                     Answer::Verdict {
                         id: "x",
                         summary: &summary,
+                        location: &Location::default(),
                     },
                 ),
                 256,
@@ -594,6 +655,7 @@ mod tests {
                 Answer::Verdict {
                     id: "",
                     summary: &summary,
+                    location: &Location::default(),
                 },
             ),
             256,
@@ -623,6 +685,7 @@ mod tests {
                     Answer::Verdict {
                         id: "request-1",
                         summary: &summary,
+                        location: &Location::default(),
                     },
                 ),
                 max,
@@ -680,6 +743,7 @@ mod tests {
             Answer::Verdict {
                 id: &long,
                 summary: &summary,
+                location: &Location::default(),
             },
         );
         assert_eq!(vars.get("id"), None);
@@ -707,6 +771,7 @@ mod tests {
                 Answer::Verdict {
                     id: &id,
                     summary: &summary,
+                    location: &Location::default(),
                 },
             );
             assert_eq!(vars.get("action"), Some(&text("deny")), "length {length}");
@@ -731,8 +796,118 @@ mod tests {
             Answer::Failed {
                 id: &long,
                 failure: &Failure::Timeout,
+                location: &Location::default(),
             },
         );
         assert_eq!(vars, expected([("error", int(2005))]), "too long, so no id");
+    }
+
+    fn code(letters: &str) -> Code {
+        Code::new(letters.as_bytes()).expect("two letters")
+    }
+
+    /// A location whose fields all differ, with `organisation`.
+    fn everywhere(organisation: &str) -> Location {
+        Location {
+            country: Country {
+                continent: Some(code("EU")),
+                country: Some(code("GB")),
+                registered_country: Some(code("US")),
+            },
+            asn: Some(20_712),
+            organisation: Some(organisation.into()),
+        }
+    }
+
+    /// The bytes that `spop` writes for one variable, without a use of the lengths of [`ack`].
+    fn written(name: &'static str, value: &Read) -> usize {
+        let length = |ack| encode(ack, 16380).len();
+        let empty = Ack::new(STREAM, FRAME);
+        let one = match value {
+            Read::Int(value) => empty.clone().set_var(VarScope::Transaction, name, *value),
+            Read::Text(value) => {
+                let value = value.as_str();
+                empty.clone().set_var(VarScope::Transaction, name, value)
+            }
+        };
+        length(one) - length(empty)
+    }
+
+    /// At every size of frame up to one that holds everything: the variables of D101 are those of a client that is
+    /// nowhere, and each of the location's, in its order, is there whole exactly when what is left holds it.
+    #[test]
+    fn ack_gives_a_location_the_room_that_is_left_and_no_more() {
+        let summary = |rules: u32| Summary {
+            denial: Some(denial(403, 949_110)),
+            rule_ids: (0..rules).map(|rule| 942_100 + rule).collect(),
+            anomaly_score: 5,
+        };
+        let (few, many) = (summary(3), summary(150));
+        let long = "o".repeat(1024);
+        let partial = Location {
+            asn: Some(u32::MAX),
+            ..Location::default()
+        };
+        let locations = [
+            everywhere("Andrews & Arnold Ltd"),
+            everywhere(""),
+            everywhere("Société Générale 株式会社"),
+            everywhere(&long),
+            partial,
+        ];
+        let nowhere = Location::default();
+        for location in &locations {
+            let answers = |location| {
+                [
+                    Answer::Verdict {
+                        id: "r1",
+                        summary: &few,
+                        location,
+                    },
+                    Answer::Verdict {
+                        id: "r1",
+                        summary: &many,
+                        location,
+                    },
+                    Answer::Failed {
+                        id: "r1",
+                        failure: &Failure::QueueFull,
+                        location,
+                    },
+                ]
+            };
+            let codes = &location.country;
+            let letters = |code: Option<Code>| code.map(|code| text(code.as_str()));
+            let wanted = [
+                ("geo_country", letters(codes.country)),
+                ("geo_continent", letters(codes.continent)),
+                ("geo_registered_country", letters(codes.registered_country)),
+                ("geo_asn", location.asn.map(|asn| int(asn.into()))),
+                ("geo_as_org", location.organisation.as_deref().map(text)),
+            ]
+            .map(|(name, value)| value.map(|value| (name, written(name, &value), value)));
+            for (answer, bare) in answers(location).into_iter().zip(answers(&nowhere)) {
+                let mut left_out = 0;
+                for max in 256..=2560 {
+                    let bare = encode(ack(target(max), bare), max);
+                    let mut expected = read(&bare);
+                    let mut room = usize::try_from(max).expect("fits") + 4 - bare.len();
+                    left_out = 0;
+                    for (name, length, value) in wanted.iter().flatten() {
+                        if *length <= room {
+                            room -= length;
+                            expected.insert((*name).to_owned(), value.clone());
+                        } else {
+                            left_out += 1;
+                        }
+                    }
+                    assert_eq!(vars_at(max, answer), expected, "max {max}");
+                    if left_out == 0 {
+                        break;
+                    }
+                }
+                assert_eq!(left_out, 0, "the largest frame holds everything");
+            }
+        }
     }
 }

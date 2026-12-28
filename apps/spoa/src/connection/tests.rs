@@ -4,7 +4,7 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use foulwaf_runtime::Summary;
+use foulwaf_runtime::{Location, Reply, Summary};
 use tokio::io::{DuplexStream, ReadBuf};
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -19,16 +19,21 @@ use crate::testlog::capture;
 
 pub(crate) type Sent = (Request, oneshot::Sender<Result<Summary, Failure>>);
 
-/// The runtime of these tests: every request goes to the test, with the sender of its reply.
+/// The runtime of these tests: every request goes to the test, with the sender of its reply. Its client is in the
+/// autonomous system of the number of its port, and nowhere without one.
 pub(crate) struct Fake(pub(crate) UnboundedSender<Sent>);
 
 impl Submit for Fake {
-    fn submit(&self, request: Request) -> Reply {
+    fn submit(&self, request: Request) -> Submitted {
         // In the spans the runtime's work for the request is in.
         tracing::debug!(id = %request.id, "submitted");
-        let (reply, receiver) = oneshot::channel();
-        self.0.send((request, reply)).expect("the test listens");
-        receiver
+        let location = Location {
+            asn: Some(request.client_port.into()).filter(|port| *port > 0),
+            ..Location::default()
+        };
+        let (sender, reply): (_, Reply) = oneshot::channel();
+        self.0.send((request, sender)).expect("the test listens");
+        Submitted { reply, location }
     }
 }
 
@@ -755,6 +760,35 @@ async fn a_request_is_submitted_in_its_notify_span() {
             .all(|line| line.contains(" DEBUG ") || line.contains(" TRACE ")),
         "{text}"
     );
+}
+
+/// D249: a verdict, a failure and a job the runtime dropped are each answered with the location of their own request.
+#[tokio::test]
+async fn every_reply_says_where_its_client_is() {
+    let (result, ()) = with_agent(20, async |mut peer, mut requests| {
+        peer.handshake().await;
+        let headers = spec::hdrs_bin(&HEADERS);
+        for (stream, port) in [(1, 64_496), (2, 64_497), (3, 64_498)] {
+            let args = vec![
+                ("src-port", Data::Int64(port)),
+                ("headers", Data::Binary(&headers)),
+            ];
+            let name = "coraza-req";
+            peer.send(&spec::notify(stream, 1, &[Spec { name, args }]))
+                .await;
+            let (_, reply) = requests.recv().await.expect("submitted");
+            match stream {
+                1 => reply.send(Ok(Summary::default())).expect("awaited"),
+                2 => reply.send(Err(Failure::QueueFull)).expect("awaited"),
+                _ => drop(reply),
+            }
+            let ack = peer.ack().await;
+            assert_eq!(int(&ack, "geo_asn"), Some(port));
+            assert_eq!(int(&ack, "error").is_some(), stream > 1);
+        }
+    })
+    .await;
+    result.expect("closed by the peer");
 }
 
 /// D171: a failed request says why in its span's `error`, which keeps its trace.

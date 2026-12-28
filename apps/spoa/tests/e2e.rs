@@ -738,6 +738,89 @@ fn a_list_denies_and_allows_with_the_variables_of_the_contract() {
     assert_eq!(count(&["foulwaf_list_entries{", "} 1"]), 2);
 }
 
+/// The `geo_*` variables of `ack`, by name.
+fn geo(ack: spec::Ack) -> Vec<(String, Value)> {
+    let mut vars: Vec<(String, Value)> = ack
+        .vars
+        .into_iter()
+        .filter(|var| var.name.starts_with("geo_"))
+        .map(|var| (var.name, var.value))
+        .collect();
+    vars.sort_by(|one, other| one.0.cmp(&other.0));
+    vars
+}
+
+/// D249: what the test databases say of a client is in the ACK of a pass, of a rule's deny, of an `allow` and of a
+/// `log_only` deny, and not in that of a list's deny. The values are those of the databases' JSON sources.
+#[test]
+fn an_ack_says_where_the_databases_place_the_client() {
+    let data =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/geoip/tests/fixtures/test-data");
+    let database = |key: &str, name: &str| format!("{key}: {:?}", data.join(name));
+    let country = database("country", "GeoLite2-Country-Test.mmdb");
+    let asn = database("asn", "GeoLite2-ASN-Test.mmdb");
+    let both = format!("geo: {{{country}, {asn}}}\n");
+    let dir = tempfile::tempdir().expect("a directory");
+    let list = dir.path().join("list");
+    fs::write(&list, "89.160.20.112\n").expect("writes the list");
+    let listed = |block: &str| {
+        format!("{both}lists: [{{name: listed, sources: [{{file: {list:?}}}]}}]\n{block}\n")
+    };
+    let named = |vars: &[(&str, Value)]| -> Vec<(String, Value)> {
+        vars.iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect()
+    };
+    let system = [
+        ("geo_as_org", text("Bredband2 AB")),
+        ("geo_asn", Value::Int(29_518)),
+    ];
+    let place = [
+        ("geo_continent", text("EU")),
+        ("geo_country", text("SE")),
+        ("geo_registered_country", text("DE")),
+    ];
+    let all = named(&[system.as_slice(), &place].concat());
+    let ask = |agent: &Agent, client: [u8; 4], query: &'static [u8]| {
+        agent.connect().request_with(vec![
+            ("src-ip", Data::Ipv4(client.into())),
+            ("query", Data::String(query)),
+        ])
+    };
+    let linkoping = [89, 160, 20, 112];
+
+    let agent = Agent::start(&both, DENY);
+    let denied = ask(&agent, linkoping, b"x=bad");
+    assert_eq!(var(&denied, "action"), Some(&text("deny")));
+    assert_eq!(geo(denied), all);
+    assert_eq!(geo(ask(&agent, linkoping, b"x=ok")), all);
+    // In one database only, then in neither.
+    let london = named(&[
+        ("geo_continent", text("EU")),
+        ("geo_country", text("GB")),
+        ("geo_registered_country", text("US")),
+    ]);
+    assert_eq!(geo(ask(&agent, [81, 2, 69, 142], b"x=ok")), london);
+    let google = named(&[
+        ("geo_as_org", text("Google Inc.")),
+        ("geo_asn", Value::Int(15_169)),
+    ]);
+    assert_eq!(geo(ask(&agent, [1, 0, 0, 1], b"x=ok")), google);
+    assert_eq!(geo(ask(&agent, [127, 0, 0, 1], b"x=ok")), []);
+
+    for (config, expected) in [
+        (String::new(), named(&[])),
+        (format!("geo: {{{country}}}\n"), named(&place)),
+        (format!("geo: {{{asn}}}\n"), named(&system)),
+        (listed("allow: {lists: [listed]}"), all.clone()),
+        (listed("deny: {lists: [listed], log_only: true}"), all),
+        (listed("deny: {lists: [listed]}"), named(&[])),
+    ] {
+        let agent = Agent::start(&config, DENY);
+        assert_eq!(geo(ask(&agent, linkoping, b"x=ok")), expected, "{config}");
+    }
+}
+
 /// D243: the query string of a URL reaches neither the logs of the agent, those of its HTTP client included, nor its
 /// metrics, nor `--check`; and a stop waits neither for a download nor for the next one.
 #[cfg(feature = "lists-http")]
