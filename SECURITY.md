@@ -15,6 +15,8 @@ In scope:
 - a multipart body of more files than `SecUploadFileLimit` (D225) that the rules of `coraza.conf-recommended` do not deny: the files past the limit are not stored, so their file names and part headers are not inspected, where Coraza inspects them. Such a body sets `MULTIPART_FILE_LIMIT_EXCEEDED` and `MULTIPART_STRICT_ERROR`, and it is denied only by a rule on one of the two, which is rule 200003 of that file (it tests `MULTIPART_STRICT_ERROR`). A deployment that does not load it, nor a rule of its own on one of the two variables, is not in scope: it chose to have the files within the limit inspected and the others not;
 - a rule file that loads without error but is not evaluated as written (D2 makes unsupported features a load error);
 - a way to read request data that the audit log or a capture should not contain: a value `audit_redact` or `audit_redact_args` covers, or a cookie, appearing unredacted where D79, D80 and D151 say it is hidden;
+- a request that gets past a `deny`, or takes an `allow` or a route, whose conditions as written do not say so (D239, D240, D250);
+- a downloaded list or a GeoIP database that crashes or hangs the agent, or grows its memory or CPU use past what its size limit and its format explain: both are untrusted input, like requests (D243, D247);
 - once CrowdSec is built (planned): a CrowdSec LAPI answer that crashes or hangs the agent, or grows its memory or CPU use: LAPI answers are untrusted input, like requests (D41).
 
 Out of scope: a payload that CRS itself misses, in Coraza and ModSecurity as well; report it to the [Core Rule Set](https://github.com/coreruleset/coreruleset/security).
