@@ -58,7 +58,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 
 ## D44: `serde-saphyr` reads the YAML config (amended by D250)
 
-- **Decision:** the runtime parses the config (D30) with `serde-saphyr` 3.1.0.
+- **Decision:** the runtime parses the config (D30) with `serde-saphyr` 3.2.0.
 - **Because:** `serde_yaml` is archived. `serde-saphyr` is maintained, pure Rust, and deserialises straight into serde types, which D30's typed parse needs.
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.

@@ -86,7 +86,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching, the syntax tree of the regex that reads characters (D148) and the prefilter's literal extraction (D8, D10) |
 | crate `aho-corasick` | 1.1.5 | `@pm` / `@pmFromFile`: ASCII-case-insensitive leftmost-longest search (D12, D61); Coraza's twin is `petar-dambovaliev/aho-corasick` |
 | crate `regex-automata` | 0.4.19 | the lazy-DFA cache limit (D45) |
-| crate `serde-saphyr` | 3.1.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |
+| crate `serde-saphyr` | 3.2.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |
 | crate `anyhow` | 1.0.105 | error reporting of binaries, here the conformance runner's `main` (D39) |
 | crate `arc-swap` | 1.9.5 | the reload swap (D31) |
 | crate `sha2` | 0.11 | the config hash (D31, D39) |
