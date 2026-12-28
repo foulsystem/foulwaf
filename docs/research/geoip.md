@@ -256,7 +256,7 @@ The docs will show the first, with GeoLite2, and name DB-IP Lite as the source t
 
 ## The fields, the config and the names
 
-Recorded in D234; none of it is built.
+Recorded in D234; D248 says what of it is built.
 
 **The fields.** The keys of a GeoLite2 Country record (counted in `GeoLite2-Country-Test.json`, 244 records) and of an ASN record (`GeoLite2-ASN-Test.json`, 720):
 
@@ -366,7 +366,7 @@ The source JSON is the oracle for the fields: for each of its networks (244 in C
 
 ## Increments
 
-After routes (D77) and the `file` source of lists (D81) exist, and before the CrowdSec client (D41). Each step names the tests it makes pass (D28).
+After routes (D77) and the `file` source of lists (D81) exist, and before the CrowdSec client (D41). Each step names the tests it makes pass (D28). D247 records steps 1 to 3, D248 steps 4 and 5.
 
 1. **The tree.** `foulwaf-geoip`: `Database::open(bytes)`, the metadata, and one lookup that returns the offset of a record. Tests: the tree files of `test-data/` (three record sizes, IPv4, IPv6 and mixed) give the networks their names state; `GeoIP2-City-Test-Invalid-Node-Count.mmdb` and the files of `bad-data/` that upstream says must not open are refused with a typed error; `MaxMind-DB-test-metadata-payload-limit.mmdb` opens without a copy of its strings; no file of `bad-data/` panics.
 2. **The records.** The lookups of a country and of an AS, the step over every other value, the budget. Tests: every network of the two source JSON files gives its fields; a record with a missing key gives that field absent (the two networks with no country, the 202 with no organisation); the records of `MaxMind-DB-test-decoder.mmdb` give no field and no error; each hostile record of `test-data/` gives an error or no field, within the budget; an IPv4-mapped IPv6 address gives the IPv4 record (as D81 stores it); an IPv6 address in `MaxMind-DB-test-ipv4-24.mmdb` gives no record.
@@ -386,4 +386,4 @@ After routes (D77) and the `file` source of lists (D81) exist, and before the Cr
 - DB-IP's country and ASN files and IPinfo's sample were opened and their first records read; DB-IP's City Lite is known from its documentation only, and IPinfo's full file was not downloaded (it needs an account).
 - The Kubernetes options are a design: none was deployed, and the state of image volumes comes from a search.
 - x86_64 was measured for the binary size only, under emulation; memory and times are aarch64, in a Linux VM on a laptop, not on a server.
-- The 10 to 20 KB of our own reader are an estimate, since no binary links it yet, and every time and memory figure here was measured with the crate; D247 has the reader's own times on the test databases.
+- The 10 to 20 KB of our own reader are an estimate: the size of the agent that links it was not compared. Every time and memory figure here was measured with the crate; D247 has the reader's own times on the test databases, and D248 what a request costs more.
