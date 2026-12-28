@@ -305,30 +305,35 @@ fn evaluate(case: &'static Case) -> Result<Verdict, Failure> {
     ))
 }
 
-/// A case and the profile its evaluations fill.
+/// A case and the profile its evaluations fill, both leaked by the setup. The benchmark takes it by value:
+/// `library_benchmark` calls it from a closure (`gungraun-macros 0.10.2:src/lib_bench.rs:2038-2050`), which would
+/// reborrow a `&'static mut` argument for less than `'static`.
 #[derive(Debug)]
 struct Profiled {
     case: &'static Case,
-    profile: RuleProfile,
+    profile: &'static mut RuleProfile,
 }
 
 /// The case of `paranoia` and `fixture`, and a profile of its program that one evaluation already filled.
-fn profiled(paranoia: Paranoia, fixture: &Fixture) -> &'static mut Profiled {
+fn profiled(paranoia: Paranoia, fixture: &Fixture) -> Profiled {
     let case = case(paranoia, fixture);
     let mut profile = case.program.rule_profile();
     check::evaluate_profiled(&case.program, &case.request, &mut profile)
         .expect("the request is evaluated");
-    Box::leak(Box::new(Profiled { case, profile }))
+    Profiled {
+        case,
+        profile: Box::leak(Box::new(profile)),
+    }
 }
 
 #[library_benchmark(setup = profiled)]
 #[bench::clean_pl1(Paranoia::Pl1, &CLEAN)]
 #[bench::attack_pl1(Paranoia::Pl1, &ATTACK)]
-fn evaluate_profiled(profiled: &'static mut Profiled) -> Result<Verdict, Failure> {
+fn evaluate_profiled(profiled: Profiled) -> Result<Verdict, Failure> {
     black_box(check::evaluate_profiled(
         black_box(&profiled.case.program),
         black_box(&profiled.case.request),
-        &mut profiled.profile,
+        profiled.profile,
     ))
 }
 
