@@ -3,8 +3,8 @@
 # and go-ftw images pinned in the workflows, the agent's musl build and the user that writes the log.
 name: foulwaf-e2e
 
-# The agents and the HAProxys of the body guard's check (`e2e/cut-body.sh`, D224): the same image and the same reference
-# HAProxy config as below, over other agent configs.
+# The agents and the HAProxys of the checks of the body guard (`e2e/cut-body.sh`, D224) and of the location (D249): the
+# same image and the same reference HAProxy config as below, over other agent configs.
 x-cut-agent: &cut-agent
   build:
     context: ../target/musl
@@ -70,6 +70,24 @@ services:
     depends_on: [agent-optout]
     environment:
       FOULWAF_SPOA_ADDR: agent-optout:9000
+
+  # The location's check (D249): an agent with a test database, and a HAProxy with one more frontend, `geo.cfg`.
+  agent-geo:
+    <<: *cut-agent
+    command: [--config, /foulwaf/e2e/geo.yaml]
+    volumes:
+      - ./geo.yaml:/foulwaf/e2e/geo.yaml:ro
+      - ../crates/geoip/tests/fixtures/test-data:/geo:ro
+  haproxy-geo:
+    <<: *cut-haproxy
+    command: [haproxy, -W, -db, -f, /usr/local/etc/haproxy/haproxy.cfg, -f, /geo.cfg]
+    depends_on: [agent-geo]
+    environment:
+      FOULWAF_SPOA_ADDR: agent-geo:9000
+    volumes:
+      - ../apps/spoa/haproxy:/usr/local/etc/haproxy:ro
+      - ./geo.cfg:/geo.cfg:ro
+    ports: ["127.0.0.1::8081"]
 
   # Run by `just e2e` with `docker compose run`, once the others are up.
   ftw:
