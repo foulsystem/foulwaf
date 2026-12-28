@@ -19,6 +19,7 @@ lists-http = ["dep:rustls", "dep:ureq"]
 
 [dependencies]
 arc-swap.workspace = true
+foulwaf-address = { path = "../address" }
 foulwaf-engine = { path = "../engine" }
 foulwaf-geoip = { path = "../geoip" }
 metrics.workspace = true

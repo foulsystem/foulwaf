@@ -10,11 +10,11 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU16;
 
+use foulwaf_address::Cidr;
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{self, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::address::Cidr;
 use crate::config::{Application, present};
 use crate::geo::{self, Client, Geo, GeoMatch, RawCondition, RawNumber};
 use crate::list::{self, AddressSet, List, UnknownList};
