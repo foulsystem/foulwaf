@@ -224,7 +224,11 @@ fn the_check_fails_what_breaks_the_schema() {
         "access": {"action": "would_deny", "list": "office"},
         "reasons": ["relevant", "slow", "access"],
         "request": {
-            "client": {"address": "192.0.2.1", "port": 1},
+            "client": {
+                "address": "192.0.2.1",
+                "port": 1,
+                "geo": {"continent": "EU", "country": "GB", "registered_country": "US", "asn": 1, "as_org": "a"},
+            },
             "server": {"address": "::1", "port": 443},
             "method": "GET",
             "uri": {"base64": "Lz9xPf8i"},
@@ -249,6 +253,17 @@ fn the_check_fails_what_breaks_the_schema() {
         ("/sha256", serde_json::json!("h")),
         ("/request/client/address", serde_json::json!("localhost")),
         ("/request/client/port", serde_json::json!(65_536)),
+        ("/request/client/geo/continent", serde_json::json!("Europe")),
+        ("/request/client/geo/country", serde_json::json!(null)),
+        (
+            "/request/client/geo/registered_country",
+            serde_json::json!("U1"),
+        ),
+        ("/request/client/geo/asn", serde_json::json!("1")),
+        (
+            "/request/client/geo/as_org",
+            serde_json::json!({"base64": "Zg=="}),
+        ),
         ("/request/uri", serde_json::json!({"base64": "%%%"})),
         (
             "/request/uri",
@@ -278,6 +293,9 @@ fn the_check_fails_what_breaks_the_schema() {
     for (object, extra) in [
         ("", "route"),
         ("/request", "body"),
+        ("/request/client", "country"),
+        ("/request/server", "geo"),
+        ("/request/client/geo", "city"),
         ("/verdict", "reason"),
         ("/phases_us", "queue"),
         ("/access", "by"),

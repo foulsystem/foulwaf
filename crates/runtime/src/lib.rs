@@ -24,6 +24,8 @@ mod sync;
 mod telemetry;
 #[cfg(test)]
 mod testlog;
+#[cfg(test)]
+mod testmetrics;
 
 pub use config::{
     Application, AuditLevel, AuditTarget, Bind, Config, ConfigError, ConfigFile, LogFilter,

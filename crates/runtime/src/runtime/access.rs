@@ -266,10 +266,12 @@ fn a_would_deny_is_logged_at_every_level_with_the_answer_of_the_program() {
     }
 }
 
-/// A recorder that panics at the first counter whose `outcome` is `deny`, as a bug in what an answered request records
-/// would, and works for the others.
-#[derive(Default)]
-struct Broken(Cell<bool>);
+/// A recorder that panics at the counters `breaks` picks, as a bug on the integration's thread would, and works for
+/// the others.
+pub(super) struct Broken {
+    pub(super) breaks: fn(&Key) -> bool,
+    pub(super) broke: Cell<bool>,
+}
 
 impl Recorder for Broken {
     fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
@@ -279,11 +281,8 @@ impl Recorder for Broken {
     fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
 
     fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
-        if key
-            .labels()
-            .any(|label| label.value() == "deny" && label.key() == "outcome")
-        {
-            self.0.set(true);
+        if (self.breaks)(key) {
+            self.broke.set(true);
             panic!("a broken recorder");
         }
         Counter::noop()
@@ -307,11 +306,17 @@ fn a_panic_while_a_list_answers_fails_that_request_alone() {
         application("a", 1)
     );
     let (runtime, _rules) = start(config(dir.path(), &text));
-    let broken = Broken::default();
+    let broken = Broken {
+        breaks: |key| {
+            key.labels()
+                .any(|label| label.value() == "deny" && label.key() == "outcome")
+        },
+        broke: Cell::new(false),
+    };
     let answer = with_local_recorder(&broken, || {
         runtime.submit(from("192.0.2.1", "a")).try_recv().unwrap()
     });
-    assert!(broken.0.get());
+    assert!(broken.broke.get());
     assert!(matches!(answer, Err(Failure::Panicked)), "{answer:?}");
     assert_eq!(runtime.stats().panics, 1);
 }

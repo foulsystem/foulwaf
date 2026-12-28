@@ -84,10 +84,32 @@
       "required": ["address", "port"],
       "additionalProperties": false
     },
+    "client": {
+      "type": "object",
+      "properties": {
+        "address": { "type": "string", "format": "ip" },
+        "port": { "$ref": "#/$defs/u16" },
+        "geo": {
+          "description": "What the databases of geo say of the address (D234). A field they do not give is absent, and so is the object when they give none.",
+          "type": "object",
+          "properties": {
+            "continent": { "description": "The continent the address is on.", "$ref": "#/$defs/code" },
+            "country": { "description": "The country the address is in.", "$ref": "#/$defs/code" },
+            "registered_country": { "description": "The country its holder registered the address in.", "$ref": "#/$defs/code" },
+            "asn": { "description": "The number of the autonomous system of the address.", "$ref": "#/$defs/u32" },
+            "as_org": { "description": "The organisation of that autonomous system, cut at 280 bytes.", "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["address", "port"],
+      "additionalProperties": false
+    },
+    "code": { "type": "string", "pattern": "^[A-Za-z]{2}$" },
     "request": {
       "type": "object",
       "properties": {
-        "client": { "$ref": "#/$defs/peer" },
+        "client": { "$ref": "#/$defs/client" },
         "server": { "$ref": "#/$defs/peer" },
         "method": { "$ref": "#/$defs/bytes" },
         "uri": { "description": "With the values of the arguments audit_redact_args names hidden.", "$ref": "#/$defs/bytes" },

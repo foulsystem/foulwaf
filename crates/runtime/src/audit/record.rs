@@ -7,12 +7,14 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use foulwaf_engine::{Interruption, MatchedRule, MatchedValue, RuleEngine, Severity, Verdict};
+use foulwaf_geoip::Code;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::redact::{Redaction, Seen};
 use crate::access::{Action, Match};
 use crate::config::AuditLevel;
+use crate::geo::Location;
 use crate::request::{Evaluation, Failure, Request, Summary};
 
 /// `v`: it changes when a field changes meaning or goes; a new optional field keeps it (D151).
@@ -22,6 +24,8 @@ const VERSION: u8 = 1;
 /// `internal/corazarules/rule_match.go:192`), and where the name (D237) and the value (D219) of a match are.
 const MSG_LIMIT: usize = 280;
 const NAME_LIMIT: usize = 280;
+/// Where the organisation of an AS is cut (D248).
+const ORGANISATION_LIMIT: usize = 280;
 const MATCH_LIMIT: usize = 1024;
 
 /// The room a line starts with: a line of a simple request fits, a longer one grows the buffer once or twice, where
@@ -38,6 +42,8 @@ pub(crate) struct Origin<'config> {
     pub(crate) route: Option<&'config str>,
     /// What the application's `allow` and `deny` say of the request, when a list holds its client (D240).
     pub(crate) access: Option<&'config Match>,
+    /// Where the databases of `geo` say the client is (D234).
+    pub(crate) location: &'config Location,
     /// `audit`, if the config sets it (D79).
     pub(crate) level: Option<AuditLevel>,
     /// `audit_slow_threshold`, if the config sets it (D152).
@@ -108,9 +114,10 @@ pub(crate) fn record(
             .filter_map(|(holds, reason)| holds.then_some(reason))
             .collect(),
         request: RequestPart {
-            client: Peer {
+            client: ClientPart {
                 address: request.connection.client_addr,
                 port: request.client_port,
+                geo: GeoPart::of(origin.location),
             },
             server: Peer::from(request.server),
             method: Bytes::from(&request.method),
@@ -213,7 +220,7 @@ struct Phases {
 
 #[derive(Serialize)]
 struct RequestPart<'transaction> {
-    client: Peer,
+    client: ClientPart<'transaction>,
     server: Peer,
     method: Bytes<'transaction>,
     uri: Bytes<'transaction>,
@@ -223,6 +230,49 @@ struct RequestPart<'transaction> {
     body_len: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     body_truncated: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ClientPart<'transaction> {
+    address: IpAddr,
+    port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geo: Option<GeoPart<'transaction>>,
+}
+
+/// Where the client is (D234).
+#[derive(Serialize)]
+struct GeoPart<'transaction> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continent: Option<&'transaction str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    country: Option<&'transaction str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registered_country: Option<&'transaction str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asn: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    as_org: Option<Bytes<'transaction>>,
+}
+
+impl<'transaction> GeoPart<'transaction> {
+    /// None when the databases say nothing of the client.
+    fn of(location: &'transaction Location) -> Option<Self> {
+        let Location {
+            country,
+            asn,
+            organisation,
+        } = location;
+        (*location != Location::default()).then(|| Self {
+            continent: country.continent.as_ref().map(Code::as_str),
+            country: country.country.as_ref().map(Code::as_str),
+            registered_country: country.registered_country.as_ref().map(Code::as_str),
+            asn: *asn,
+            as_org: organisation.as_ref().map(|organisation| {
+                Bytes::bounded(Cow::Borrowed(organisation.as_bytes()), ORGANISATION_LIMIT)
+            }),
+        })
+    }
 }
 
 #[derive(Serialize)]
