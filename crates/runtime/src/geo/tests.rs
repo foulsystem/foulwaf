@@ -14,13 +14,9 @@ pub(crate) fn databases() -> Databases {
     let geo = Geo {
         country: Some(fixture("GeoLite2-Country-Test.mmdb")),
         asn: Some(fixture("GeoLite2-ASN-Test.mmdb")),
+        ..Geo::default()
     };
-    geo.load(Path::new("")).unwrap()
-}
-
-/// No database.
-pub(crate) fn nowhere() -> Databases {
-    Geo::default().load(Path::new("")).unwrap()
+    geo.load(Path::new(""), &Databases::default()).unwrap()
 }
 
 /// A test database of `crates/geoip`.
@@ -37,13 +33,19 @@ fn config(dir: &Path, geo: &str) -> Result<ConfigFile, crate::ConfigError> {
     ConfigFile::read(&path)
 }
 
-/// What a load of `geo` says, which `Runtime::check` says too.
+/// The databases of the config file `file`.
+fn load(file: &ConfigFile) -> Databases {
+    let geo = &file.config().geo;
+    geo.load(file.dir(), &Databases::default()).unwrap()
+}
+
+/// What `Runtime::check` says of `geo`, which a start says too.
 fn refused(dir: &Path, geo: &str) -> String {
     let file = config(dir, geo).unwrap();
-    let error = loader::load(&file).unwrap_err();
+    let error = crate::Runtime::check(&file).unwrap_err();
     assert!(matches!(error, LoadError::Geo { .. }), "{error:?}");
-    let checked = crate::Runtime::check(&file).unwrap_err();
-    assert_eq!(checked.to_string(), error.to_string());
+    let started = crate::Runtime::start(file).unwrap_err();
+    assert_eq!(started.to_string(), error.to_string());
     error.to_string()
 }
 
@@ -53,20 +55,43 @@ fn a_block_without_a_path_locates_nobody_and_a_key_without_a_value_is_refused() 
     for geo in ["", "geo: {}\n"] {
         let file = config(dir.path(), geo).unwrap();
         assert_eq!(file.config().geo, Geo::default());
-        assert_eq!(loader::load(&file).unwrap().geo.iter().count(), 0);
+        assert_eq!(load(&file).iter().count(), 0);
     }
     for (geo, said) in [
         ("geo:\n", "geo"),
         ("geo: {country: }\n", "empty path"),
         ("geo: {asn: ''}\n", "empty path"),
         ("geo: {city: a}\n", "unknown field `city`"),
-        (
-            "geo: {country: a, check_interval: 1h}\n",
-            "unknown field `check_interval`",
-        ),
     ] {
         let error = config(dir.path(), geo).unwrap_err().to_string();
         assert!(error.contains(said), "{geo}: {error}");
+    }
+}
+
+#[test]
+fn the_databases_are_checked_every_minute_unless_the_config_says_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let every = |geo: &str| {
+        let file = config(dir.path(), geo).unwrap();
+        file.config().geo.check_interval()
+    };
+    let minutes = |count| Some(Duration::from_mins(count));
+    assert_eq!(every("geo: {country: a}\n"), minutes(1));
+    assert_eq!(every("geo: {asn: a, check_interval: 1h}\n"), minutes(60));
+    // Nothing to check.
+    assert_eq!(every("geo: {check_interval: 1h}\n"), None);
+    assert_eq!(every(""), None);
+    // What `reload.check_interval` refuses, in the same words.
+    let said = |text: &str| config(dir.path(), text).unwrap_err().to_string();
+    for value in ["0s", "1", "1.5s", "1d", "ms", ""] {
+        let error = said(&format!("geo: {{country: a, check_interval: '{value}'}}\n"));
+        let reload = said(&format!("reload: {{check_interval: '{value}'}}\n"));
+        // What follows the place.
+        let reason = |error: &str| {
+            let (_, reason) = error.lines().next().unwrap().split_once("column ").unwrap();
+            reason.split_once(": ").unwrap().1.to_owned()
+        };
+        assert!(error.contains(&reason(&reload)), "{value}: {error}");
     }
 }
 
@@ -84,9 +109,8 @@ fn a_relative_path_is_relative_to_the_config_file() {
         &format!("geo: {{country: {country:?}, asn: asn.mmdb}}\n"),
     )
     .unwrap();
-    let loaded = loader::load(&file).unwrap();
-    let held: Vec<_> = loaded
-        .geo
+    let databases = load(&file);
+    let held: Vec<_> = databases
         .iter()
         .map(|held| (held.key, held.database.database_type(), held.bytes))
         .collect();
@@ -163,7 +187,7 @@ fn a_database_is_read_before_a_program_is_compiled() {
     let dir = tempfile::tempdir().unwrap();
     let bad = "applications: [{name: a, directives: SecBogus}]\n";
     let file = config(dir.path(), bad).unwrap();
-    let error = loader::load(&file).unwrap_err();
+    let error = crate::Runtime::check(&file).unwrap_err();
     assert!(!matches!(error, LoadError::Geo { .. }), "{error:?}");
     refused(dir.path(), &format!("geo: {{country: absent}}\n{bad}"));
 }
@@ -184,9 +208,7 @@ fn a_database_is_no_input_of_the_content_hash() {
     bytes.push(0);
     std::fs::write(&database, &bytes).unwrap();
     assert_eq!(polled(), Some(first.hash));
-    let second = loader::load(&file).unwrap();
-    assert_eq!(second.geo.iter().next().unwrap().bytes, bytes.len());
-    assert_eq!(second.hash, first.hash);
+    assert_eq!(loader::load(&file).unwrap().hash, first.hash);
 
     std::fs::remove_file(&database).unwrap();
     assert_eq!(polled(), Some(first.hash));

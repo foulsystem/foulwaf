@@ -1046,7 +1046,7 @@ fn the_runtime_config_seeds_with_lists_load_or_are_refused() {
 }
 
 /// The seeds with both keys of `geo` and with its conditions load, and read no database; the ones with a fault in them
-/// (D248, D250) are refused.
+/// (D248, D250, D252) are refused.
 #[cfg(test)]
 #[test]
 fn the_runtime_config_seeds_with_geo_load_or_are_refused() {
@@ -1079,6 +1079,10 @@ fn the_runtime_config_seeds_with_geo_load_or_are_refused() {
         (
             &include_bytes!("../seeds/runtime_config/geo-unknown-key.yaml")[..],
             "unknown field `city`",
+        ),
+        (
+            &include_bytes!("../seeds/runtime_config/geo-check-interval-of-zero.yaml")[..],
+            "zero",
         ),
         (
             &include_bytes!("../seeds/runtime_config/geo-without-a-value.yaml")[..],

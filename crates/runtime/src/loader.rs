@@ -15,7 +15,7 @@ use crate::audit::Redaction;
 use crate::config::{AuditLevel, ConfigError, ConfigFile, OnTimeout};
 use crate::disk::read_regular;
 use crate::embedded;
-use crate::geo::{Databases, GeoFault};
+use crate::geo::GeoFault;
 use crate::list::AddressSet;
 use crate::route::Route;
 use crate::telemetry::Meters;
@@ -301,8 +301,6 @@ pub(crate) struct Loaded {
     pub(crate) lists: Vec<AddressSet>,
     /// The routes of the config, in its order (D77, D239).
     pub(crate) routes: Vec<LoadedRoute>,
-    /// The databases of `geo`, which are no input of the hash: a changed one changes no program (D234, D248).
-    pub(crate) geo: Databases,
     /// What the audit records hide, from `audit_redact` and `audit_redact_args` (D79, D151).
     pub(crate) redaction: Arc<Redaction>,
     pub(crate) inputs: Vec<Input>,
@@ -353,9 +351,8 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
     let resolver = DiskAndEmbedded::new(file.dir());
     let mut applications = Vec::with_capacity(file.config().applications.len());
     let mut warnings: Vec<Warning> = config_warnings(file).collect();
-    // Before the applications: a list or a database that cannot be read costs no compile.
+    // Before the applications: a list that cannot be read costs no compile.
     let lists = build_lists(file, &resolver)?;
-    let geo = file.config().geo.load(file.dir())?;
     warnings.extend(lists.iter().flat_map(AddressSet::warnings));
     for app in &file.config().applications {
         let name = match &app.file {
@@ -430,7 +427,6 @@ fn compile(file: &ConfigFile) -> Result<Loaded, LoadError> {
         applications,
         lists,
         routes,
-        geo,
         redaction: Arc::new(Redaction::new(
             &file.config().audit_redact,
             &file.config().audit_redact_args,

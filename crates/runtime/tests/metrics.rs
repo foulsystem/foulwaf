@@ -237,8 +237,7 @@ fn the_runtime_records_the_metrics_of_d32() {
         count(&format!("foulwaf_queue_wait_seconds{{{main}}}")),
         Some(4)
     );
-    assert_eq!(count("foulwaf_reload_total{result=\"unchanged\"}"), Some(1));
-    assert_eq!(count("foulwaf_reload_total{result=\"reloaded\"}"), Some(1));
+    assert_reloads(&seen);
     // The start and the reload that changed the programs; not the one that found nothing to do.
     assert_eq!(count("foulwaf_ruleset_load_seconds{}"), Some(2));
 
@@ -257,6 +256,17 @@ fn the_runtime_records_the_metrics_of_d32() {
             described.contains(name),
             "{name} is recorded, not described"
         );
+    }
+}
+
+/// The changing reload also finds another database under `country` (D252).
+fn assert_reloads(seen: &BTreeMap<String, u64>) {
+    for series in [
+        "foulwaf_reload_total{result=\"unchanged\"}",
+        "foulwaf_reload_total{result=\"reloaded\"}",
+        "foulwaf_geo_reload_total{database=\"country\",result=\"success\"}",
+    ] {
+        assert_eq!(seen.get(series), Some(&1), "{series}");
     }
 }
 

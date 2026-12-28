@@ -8,8 +8,8 @@ use foulwaf_geoip::Country;
 
 use super::*;
 use crate::config::{Config, ConfigError};
-use crate::geo::Location;
-use crate::geo::tests::{GOOGLE, LINKOPING, LONDON, databases, nowhere};
+use crate::geo::tests::{GOOGLE, LINKOPING, LONDON, databases};
+use crate::geo::{Databases, Location};
 use crate::request::Request;
 
 /// In no database.
@@ -65,7 +65,7 @@ fn holds_in(condition: &str, code: &str) -> bool {
     };
     let client = Client {
         address: NOWHERE.parse().unwrap(),
-        databases: &nowhere(),
+        databases: &Databases::default(),
         location: OnceCell::from(location),
     };
     holds_for(condition, &client)

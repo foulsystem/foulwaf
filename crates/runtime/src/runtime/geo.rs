@@ -16,7 +16,7 @@ use crate::pool::Reply;
 use crate::testmetrics::Recorded;
 
 /// Copies the test database `name` of `crates/geoip` to `to`.
-fn copy(name: &str, to: &Path) {
+pub(super) fn copy(name: &str, to: &Path) {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoip/tests/fixtures/test-data");
     std::fs::copy(data.join(name), to).unwrap();
 }
@@ -33,14 +33,14 @@ fn source(name: &str, network: &str) -> Value {
 }
 
 /// A config file in a directory that holds the databases `country.mmdb` and `asn.mmdb`, with its audit log.
-struct Setup {
-    dir: tempfile::TempDir,
+pub(super) struct Setup {
+    pub(super) dir: tempfile::TempDir,
 }
 
-const BOTH: &str = "geo: {country: country.mmdb, asn: asn.mmdb}\n";
+pub(super) const BOTH: &str = "geo: {country: country.mmdb, asn: asn.mmdb}\n";
 
 impl Setup {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         copy(
             "GeoLite2-Country-Test.mmdb",
@@ -51,7 +51,7 @@ impl Setup {
     }
 
     /// Writes the config of `text`, whose application denies `x=bad`.
-    fn write(&self, text: &str) -> std::path::PathBuf {
+    pub(super) fn write(&self, text: &str) -> std::path::PathBuf {
         let path = self.dir.path().join("foulwaf.yaml");
         let log = self.log();
         let directives = r#"SecRule ARGS:x "@streq bad" "id:1,phase:2,deny""#;
@@ -64,7 +64,7 @@ impl Setup {
         path
     }
 
-    fn start(&self, text: &str) -> Runtime {
+    pub(super) fn start(&self, text: &str) -> Runtime {
         Runtime::start(ConfigFile::read(&self.write(text)).unwrap()).unwrap()
     }
 
@@ -73,7 +73,7 @@ impl Setup {
     }
 
     /// The records of `runtime`, which it stops.
-    fn records(&self, runtime: Runtime) -> Vec<Value> {
+    pub(super) fn records(&self, runtime: Runtime) -> Vec<Value> {
         drop(runtime); // the writer ends once it has written what is queued
         std::fs::read_to_string(self.log())
             .unwrap()
@@ -102,7 +102,7 @@ impl Setup {
 }
 
 /// A request of `client` for `uri`, which names no application.
-fn from(client: &str, uri: &str) -> Request {
+pub(super) fn from(client: &str, uri: &str) -> Request {
     let mut request = get(None, uri);
     request.connection.client_addr = client.parse().unwrap();
     request

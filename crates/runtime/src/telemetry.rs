@@ -16,7 +16,7 @@ use metrics::{
 };
 
 use crate::access::{By, Match};
-use crate::geo::Value;
+use crate::geo::{Databases, Value};
 #[cfg(feature = "lists-http")]
 use crate::list::Download;
 use crate::list::{AddressSet, Filled};
@@ -449,6 +449,12 @@ impl Lookups {
     }
 }
 
+/// A load of the database of the key `database`, whose file changed.
+pub(crate) fn geo_reloaded(database: &'static str, loaded: bool) {
+    let result = if loaded { "success" } else { "error" };
+    counter!("foulwaf_geo_reload_total", "database" => database, "result" => result).increment(1);
+}
+
 /// The sizes the pool started with: they need a restart to change.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sizes {
@@ -456,13 +462,14 @@ pub(crate) struct Sizes {
     pub(crate) queue_capacity: usize,
 }
 
-/// Sets every gauge (D161): the build, the pool and the programs of `loaded`, the active ones. A gauge this does not
-/// set again, as the `ruleset_info` of a replaced program, is one the exporter prunes at its next scrape.
+/// Sets every gauge (D161): the build, the pool, the programs of `loaded` and the databases `geo`, the active ones. A
+/// gauge this does not set again, as the `ruleset_info` of a replaced program, is one the exporter prunes at its next
+/// scrape.
 #[expect(
     clippy::cast_precision_loss,
     reason = "gauges; a count of threads, slots, rules or bytes is far below 2^52"
 )]
-pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
+pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded, geo: &Databases) {
     gauge!("foulwaf_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
     gauge!("foulwaf_workers").set(sizes.workers as f64);
     gauge!("foulwaf_queue_capacity").set(sizes.queue_capacity as f64);
@@ -502,7 +509,7 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
             .sum();
         gauge!("foulwaf_ruleset_warnings", "application" => Arc::clone(name)).set(warned as f64);
     }
-    for held in loaded.geo.iter() {
+    for held in geo.iter() {
         gauge!(
             "foulwaf_geo_database_build_timestamp_seconds",
             "database" => held.key,
@@ -736,18 +743,7 @@ pub(crate) fn describe() {
         "What the active program warns of: each rule of phases 3 and 4, compiled and never run, and a body guard that cannot work."
     );
     describe_lists();
-    describe_gauge!(
-        "foulwaf_geo_database_build_timestamp_seconds",
-        "When the active database was built, in Unix seconds, by its key in geo and its type."
-    );
-    describe_gauge!(
-        "foulwaf_geo_database_bytes",
-        "Bytes of the active database, held in memory."
-    );
-    describe_counter!(
-        "foulwaf_geo_lookups_total",
-        "Lookups of a client in a database of geo, by result: found, not_found (no record of the address) or error (a corrupt record)."
-    );
+    describe_geo();
     describe_gauge!("foulwaf_build_info", "The version of foulwaf: always 1.");
     describe_gauge!("foulwaf_workers", "Evaluation threads.");
     describe_gauge!("foulwaf_workers_busy", "Evaluation threads handling a job.");
@@ -779,6 +775,26 @@ pub(crate) fn describe() {
     describe_counter!(
         "foulwaf_errors_total",
         "Requests answered with an error, or left unanswered (kind=\"task_failed\"), by kind."
+    );
+}
+
+/// Describes the metrics of the databases of `geo` (D234).
+fn describe_geo() {
+    describe_gauge!(
+        "foulwaf_geo_database_build_timestamp_seconds",
+        "When the active database was built, in Unix seconds, by its key in geo and its type."
+    );
+    describe_gauge!(
+        "foulwaf_geo_database_bytes",
+        "Bytes of the active database, held in memory."
+    );
+    describe_counter!(
+        "foulwaf_geo_lookups_total",
+        "Lookups of a client in a database of geo, by result: found, not_found (no record of the address) or error (a corrupt record)."
+    );
+    describe_counter!(
+        "foulwaf_geo_reload_total",
+        "Loads of a database of geo whose file changed, by result: success, or error, which keeps the one in use."
     );
 }
 

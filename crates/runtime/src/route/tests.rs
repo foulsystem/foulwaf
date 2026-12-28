@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::config::Config;
 use crate::geo::Databases;
-use crate::geo::tests::{GOOGLE, LINKOPING, databases, nowhere};
+use crate::geo::tests::{GOOGLE, LINKOPING, databases};
 
 /// A GET of `/` for `example.com`, from 192.0.2.1 to 203.0.113.5:443.
 pub(crate) fn request() -> Request {
@@ -79,7 +79,7 @@ fn route(conditions: &str) -> Route {
 
 /// Whether `route` matches `request`, whose client no database locates.
 fn matches(route: &Route, request: &Request, lists: &[AddressSet]) -> bool {
-    matches_in(&nowhere(), route, request, lists)
+    matches_in(&Databases::default(), route, request, lists)
 }
 
 fn matches_in(

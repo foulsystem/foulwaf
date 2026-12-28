@@ -1,6 +1,6 @@
 # Research: GeoIP from MaxMind DB files
 
-Status: decided in D234. Increments 1 to 7 are built (D247, D248, D249, D250); 8 is not to be (D251).
+Status: decided in D234. Every increment is built (D247, D248, D249, D250, D252) but the eighth, dropped (D251).
 
 Sources: the MaxMind DB specification and test data of `maxmind/MaxMind-DB` at `45a9156` (2026-12-25; cited as `spec:<line>` for `MaxMind-DB-spec.md`); the `maxminddb` crate at v0.34.1 (`cf5ba9e`, cited as `maxminddb:<path>:<line>`); cs-haproxy-spoa-bouncer at v0.4.1 (`f3a79a1`, cited as `v0.4.1:<path>:<line>`); coraza-spoa at `381ab07`; Coraza v3.9.0; HAProxy v3.2.0; `maxmind/geoipupdate` at `9d0009b` (v8.0.0+230); foulwaf at `168192c3`; the web pages named in [Where the files come from](#where-the-files-come-from), read on 2026-12-27; and the GeoLite2 files of 2026-12-25 (Country 3,417,708 bytes, ASN 9,097,526, City 50,345,157), downloaded for the measurements only. Every measurement is from 2026-12-27 on one machine (Apple M5, 10 cores, 24 GB, macOS 27.3.1; Docker 29.10.2, whose Linux VM runs kernel 7.0.14 on aarch64 with 10 CPUs and 8,124,452 kB), with throwaway programs that are not in the tree. Numbers marked *(inferred)* were not measured. [Read and not run](#read-and-not-run) lists what was only read.
 
@@ -256,7 +256,7 @@ The docs will show the first, with GeoLite2, and name DB-IP Lite as the source t
 
 ## The fields, the config and the names
 
-Recorded in D234; D248, D249 and D250 say what of it is built.
+Recorded in D234; D248, D249, D250 and D252 say how it is built.
 
 **The fields.** The keys of a GeoLite2 Country record (counted in `GeoLite2-Country-Test.json`, 244 records) and of an ASN record (`GeoLite2-ASN-Test.json`, 720):
 
@@ -366,7 +366,7 @@ The source JSON is the oracle for the fields: for each of its networks (244 in C
 
 ## Increments
 
-After routes (D77) and the `file` source of lists (D81) exist, and before the CrowdSec client (D41). Each step names the tests it makes pass (D28). D247 records steps 1 to 3, D248 steps 4 and 5, D249 step 6, D250 step 7, and D251 why step 8 is not built.
+After routes (D77) and the `file` source of lists (D81) exist, and before the CrowdSec client (D41). Each step names the tests it makes pass (D28). D247 records steps 1 to 3, D248 steps 4 and 5, D249 step 6, D250 step 7, D251 why step 8 is not built, and D252 step 9.
 
 1. **The tree.** `foulwaf-geoip`: `Database::open(bytes)`, the metadata, and one lookup that returns the offset of a record. Tests: the tree files of `test-data/` (three record sizes, IPv4, IPv6 and mixed) give the networks their names state; `GeoIP2-City-Test-Invalid-Node-Count.mmdb` and the files of `bad-data/` that upstream says must not open are refused with a typed error; `MaxMind-DB-test-metadata-payload-limit.mmdb` opens without a copy of its strings; no file of `bad-data/` panics.
 2. **The records.** The lookups of a country and of an AS, the step over every other value, the budget. Tests: every network of the two source JSON files gives its fields; a record with a missing key gives that field absent (the two networks with no country, the 202 with no organisation); the records of `MaxMind-DB-test-decoder.mmdb` give no field and no error; each hostile record of `test-data/` gives an error or no field, within the budget; an IPv4-mapped IPv6 address gives the IPv4 record (as D81 stores it); an IPv6 address in `MaxMind-DB-test-ipv4-24.mmdb` gives no record.
