@@ -75,10 +75,22 @@ fn line(event: &Event<'_>) -> String {
 fn play(
     interval: u64,
     end: u64,
-    mut lapi: impl FnMut(Kind, &Cell<u64>) -> Result<Answer, Failure>,
+    lapi: impl FnMut(Kind, &Cell<u64>) -> Result<Answer, Failure>,
 ) -> Vec<String> {
-    let start = Instant::now();
-    let time = Rc::new(Cell::new(0));
+    follow(Store::default(), Instant::now(), 0, interval, end, lapi).0
+}
+
+/// As [`play`], for a thread that has the bans of `store` when it begins with this LAPI, `from` after `start`. Gives its
+/// bans too.
+fn follow(
+    store: Store,
+    start: Instant,
+    from: u64,
+    interval: u64,
+    end: u64,
+    mut lapi: impl FnMut(Kind, &Cell<u64>) -> Result<Answer, Failure>,
+) -> (Vec<String>, Store) {
+    let time = Rc::new(Cell::new(from));
     let lines = Rc::new(RefCell::new(Vec::new()));
     let write = |text: String| lines.borrow_mut().push(format!("{}: {text}", time.get()));
     let begun = Cell::new(0);
@@ -107,17 +119,21 @@ fn play(
         write(line(&event));
     };
     let clock = || start + Duration::from_millis(time.get());
-    let (_alive, dropped) = mpsc::channel();
-    let mut state = State::new(pull, Duration::from_millis(interval), tell, start);
+    let (_alive, orders) = mpsc::channel();
+    let interval = Duration::from_millis(interval);
+    let mut state = State::new(store, pull, interval, tell, clock());
     for _ in 0..10_000 {
         let next = state.next(clock()).duration_since(start).as_millis();
         let next = u64::try_from(next).unwrap();
         if next > end {
-            drop(state);
-            return lines.take();
+            let store = state.store;
+            return (lines.take(), store);
         }
         time.set(time.get().max(next));
-        state.step(&clock, &dropped);
+        assert!(matches!(
+            state.step(&clock, &orders),
+            Err(TryRecvError::Empty)
+        ));
         assert_eq!(told, made);
         assert_eq!(begun.get(), made.borrow().len() as u64);
     }
@@ -416,6 +432,48 @@ fn bans_end_by_themselves_while_the_lapi_is_away_and_at_most_once_a_second() {
     );
 }
 
+/// A reload that names another LAPI, or another key.
+#[test]
+fn the_bans_of_a_client_stay_until_the_first_answer_of_the_next_and_end_at_their_time() {
+    let start = Instant::now();
+    for (first, told) in [
+        (answer(&[(1, 5, HOUR)], &[]), "+1 -1 x0 [5]"),
+        (answer(&[], &[]), "+0 -1 x0 []"),
+        // The same bans: it was told of them when one ended.
+        (answer(&[(2, 2, HOUR)], &[]), ""),
+    ] {
+        let bans = [(1, 1, 30_000), (2, 2, HOUR)];
+        let (_, store) = follow(Store::default(), start, 0, 10_000, 15_000, |kind, _| {
+            Ok(match kind {
+                Kind::Startup => answer(&bans, &[]),
+                Kind::Delta => answer(&[], &[]),
+            })
+        });
+        let mut first = Some(first);
+        let (lines, _) = follow(store, start, 17_000, 5000, 42_000, |_, time| {
+            if time.get() < 37_000 {
+                return Err(Failure::Status(403));
+            }
+            Ok(first.take().unwrap_or_default())
+        });
+        let mut expected = vec![
+            // At once, and as at a start.
+            "17000: Startup".to_owned(),
+            "17000: status 1, 10s".to_owned(),
+            "27000: Startup".to_owned(),
+            "27000: status 2, 10s".to_owned(),
+            "30000: +0 -0 x1 [2]".to_owned(),
+            "37000: Startup".to_owned(),
+        ];
+        if !told.is_empty() {
+            expected.push(format!("37000: {told}"));
+        }
+        expected
+            .extend(["37000: ok after 2", "42000: Delta", "42000: ok after 0"].map(str::to_owned));
+        assert_eq!(lines, expected);
+    }
+}
+
 /// Each renewal of a blocklist gives its addresses new ids and names none of the old ones as deleted
 /// (`docs/research/crowdsec.md` § The cursor).
 #[test]
@@ -524,8 +582,9 @@ fn a_store_that_panics_is_replaced_and_the_caller_keeps_its_bans_until_the_next_
 fn bans_the_caller_was_not_told_for_its_panic_are_told_again() {
     let start = Instant::now();
     let told = RefCell::new(Vec::new());
-    let (_alive, dropped) = mpsc::channel();
+    let (_alive, orders) = mpsc::channel();
     let mut state = State::new(
+        Store::default(),
         |kind| Pulled {
             bytes: 0,
             answer: Ok(match kind {
@@ -541,7 +600,7 @@ fn bans_the_caller_was_not_told_for_its_panic_are_told_again() {
         start,
     );
     for seconds in [0, 10, 20] {
-        state.step(&|| start + Duration::from_secs(seconds), &dropped);
+        let _ = state.step(&|| start + Duration::from_secs(seconds), &orders);
     }
     drop(state);
     assert_eq!(
@@ -557,6 +616,18 @@ fn bans_the_caller_was_not_told_for_its_panic_are_told_again() {
             "ok after 0"
         ]
     );
+}
+
+/// The pulls of `pull`, one after the other.
+fn order(
+    pull: impl FnMut(Kind) -> Pulled + Send + 'static,
+    tell: impl FnMut(Event<'_>) + Send + 'static,
+) -> Order {
+    Order {
+        pull: Box::new(pull),
+        interval: Duration::ZERO,
+        tell: Box::new(tell),
+    }
 }
 
 /// The events of a thread as lines, and no more once it has ended.
@@ -575,7 +646,8 @@ fn the_thread_hands_over_the_bans_of_a_lapi_and_ends_when_it_is_dropped_while_it
     let (url, _) = serve(&sized(body), Then::Close);
     let client = Client::new(&url, "key", MinPrefix::default()).unwrap();
     let (tell, told) = mpsc::channel();
-    let puller = start(client, Duration::from_hours(1), move |event| {
+    let puller = start().unwrap();
+    puller.follow(client, Duration::from_hours(1), move |event| {
         tell.send(match event {
             Event::Pulled {
                 pull,
@@ -590,8 +662,7 @@ fn the_thread_hands_over_the_bans_of_a_lapi_and_ends_when_it_is_dropped_while_it
             other => line(&other),
         })
         .unwrap();
-    })
-    .unwrap();
+    });
     assert_eq!(told.recv_timeout(WAIT).unwrap(), "pulling");
     assert_eq!(told.recv_timeout(WAIT).unwrap(), "+1 -0 x0 [1]");
     assert_eq!(
@@ -616,7 +687,8 @@ fn a_thread_dropped_during_a_pull_ends_with_it_and_says_nothing_of_it() {
             answer: Ok(answer(&[(1, 1, HOUR)], &[])),
         }
     };
-    let puller = spawn(pull, Duration::ZERO, tell).unwrap();
+    let puller = start().unwrap();
+    puller.order(order(pull, tell));
     pulls.recv_timeout(WAIT).unwrap();
     // It does not wait for the pull, which only ends after it.
     drop(puller);
@@ -624,6 +696,47 @@ fn a_thread_dropped_during_a_pull_ends_with_it_and_says_nothing_of_it() {
     assert_eq!(told.recv_timeout(WAIT).unwrap(), "pulling");
     assert_eq!(told.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
     assert_eq!(pulls.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+#[test]
+fn a_thread_that_follows_nothing_ends_when_it_is_dropped() {
+    let (orders, given) = mpsc::channel();
+    drop(orders);
+    run(&given);
+}
+
+/// The old answer would end the bans that the caller holds, and the caller is not told of it.
+#[test]
+fn an_answer_that_comes_once_another_client_is_followed_changes_nothing() {
+    let (pulling, pulls) = mpsc::channel();
+    let (open, gate) = mpsc::channel();
+    let old = move |_| {
+        pulling.send(()).unwrap();
+        gate.recv().unwrap()
+    };
+    let gives = |answer| Pulled {
+        bytes: 0,
+        answer: Ok(answer),
+    };
+    let (tell, told) = listen();
+    let puller = start().unwrap();
+    puller.order(order(old, tell));
+    open.send(gives(answer(&[(1, 1, HOUR)], &[]))).unwrap();
+    for said in ["pulling", "+1 -0 x0 [1]", "ok after 0", "pulling"] {
+        assert_eq!(told.recv_timeout(WAIT).unwrap(), said);
+    }
+    pulls.recv_timeout(WAIT).unwrap();
+    pulls.recv_timeout(WAIT).unwrap();
+
+    let (tell, told_since) = listen();
+    puller.order(order(move |_| gives(answer(&[(1, 1, HOUR)], &[])), tell));
+    open.send(gives(answer(&[(3, 3, HOUR)], &[1]))).unwrap();
+    // The old listener is dropped, and told nothing more.
+    assert_eq!(told.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+    // The store held what the caller does.
+    for said in ["pulling", "+0 -0 x0 [1]", "ok after 0"] {
+        assert_eq!(told_since.recv_timeout(WAIT).unwrap(), said);
+    }
 }
 
 mod properties {
@@ -709,8 +822,9 @@ mod properties {
                     known.replace(Some((banned(bans), count)));
                 }
             };
-            let (_alive, dropped) = mpsc::channel();
-            let mut state = State::new(pull, Duration::from_millis(interval), tell, start);
+            let (_alive, orders) = mpsc::channel();
+            let interval = Duration::from_millis(interval);
+            let mut state = State::new(Store::default(), pull, interval, tell, start);
 
             // The address and the end of each ban, by the answers that were applied.
             let mut bans = BTreeMap::<u64, (u8, u64)>::new();
@@ -729,7 +843,7 @@ mod properties {
                 let before = known.borrow().clone();
                 BEFORE_PANIC.set(step.store_panics);
                 current.replace(Some(step.clone()));
-                state.step(&clock, &dropped);
+                let _ = state.step(&clock, &orders);
                 let store_panicked = BEFORE_PANIC.take().is_none() && step.store_panics.is_some();
 
                 let kind = pulled.take();
