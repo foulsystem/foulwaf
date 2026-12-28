@@ -116,6 +116,9 @@ impl From<Error> for Failure {
     }
 }
 
+/// The bytes of the longest key. A longer one is another file, and would fail each pull without a word of the key.
+const MAX_KEY: usize = 1024;
+
 /// Why a [`Client`] cannot be made. None quotes the URL or the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Unusable {
@@ -132,8 +135,10 @@ pub enum Unusable {
     /// The path ends in `/v1`, which each request adds.
     #[error("the URL of the LAPI ends in `/v1`: leave it out, expected http://host[:port][/path]")]
     Version,
-    /// The key is empty, or has a character that no header takes.
-    #[error("the API key is empty or cannot be sent in a header")]
+    /// The key is empty, is over [`MAX_KEY`], or has a character that no header takes.
+    #[error(
+        "the API key is empty, is over {MAX_KEY} bytes or has a character that no header takes: expected the key alone"
+    )]
     Key,
 }
 
@@ -176,7 +181,7 @@ impl Client {
     ) -> Result<Self, Unusable> {
         let stream = stream(url)?;
         let mut key = HeaderValue::from_str(key).map_err(|_| Unusable::Key)?;
-        if key.is_empty() {
+        if key.is_empty() || key.len() > MAX_KEY {
             return Err(Unusable::Key);
         }
         key.set_sensitive(true);
@@ -203,8 +208,8 @@ impl Client {
         })
     }
 
-    /// Whether both pull the same URL, but for its last slashes, with the same key: the LAPI then gives each change to one
-    /// of them alone (D254).
+    /// Whether both pull the same URL with the same key: the LAPI then gives each change to one of them alone (D254). The
+    /// case of the host, the port 80 and the last slashes make no difference; two names of one host do.
     #[must_use]
     pub fn shares_cursor(&self, other: &Self) -> bool {
         self.stream == other.stream && self.key == other.key
@@ -261,11 +266,14 @@ fn stream(url: &str) -> Result<String, Unusable> {
     {
         return Err(Unusable::Url);
     }
+    // One spelling of each, for `Client::shares_cursor`.
+    let authority = plain.to_ascii_lowercase();
+    let authority = authority.strip_suffix(":80").unwrap_or(&authority);
     let path = uri.path().trim_end_matches('/');
     if path.ends_with("/v1") {
         return Err(Unusable::Version);
     }
     Ok(format!(
-        "http://{plain}{path}/v1/decisions/stream?dedup=false"
+        "http://{authority}{path}/v1/decisions/stream?dedup=false"
     ))
 }

@@ -209,7 +209,7 @@ impl Schedule {
         mem::take(&mut self.failures)
     }
 
-    /// Plans the pull after one that failed, and gives the delay to it (D232).
+    /// Plans the pull after one that failed, and gives the delay to it (D232, D256).
     fn failed(&mut self, now: Instant) -> Duration {
         self.failures = self.failures.saturating_add(1);
         let delay = match self.stage {
@@ -220,11 +220,12 @@ impl Schedule {
                     Stage::Starting(_) | Stage::Following(_) => 0,
                 };
                 self.stage = Stage::Failing(before.saturating_add(1));
-                Duration::from_mins(match before {
-                    0 => 5,
-                    1 => 10,
-                    _ => 15,
-                })
+                match before {
+                    0 => self.interval.min(Duration::from_mins(5)),
+                    1 => Duration::from_mins(5),
+                    2 => Duration::from_mins(10),
+                    _ => Duration::from_mins(15),
+                }
             }
         };
         self.due = after(now, delay);
@@ -270,7 +271,11 @@ impl<Fetch: FnMut(Kind) -> Pulled, Tell: FnMut(Event<'_>)> State<Fetch, Tell> {
         orders: &Receiver<Order>,
     ) -> Result<Order, TryRecvError> {
         let started = clock();
-        let kind = (started >= self.schedule.due).then(|| self.schedule.kind(started));
+        let due = self.schedule.due;
+        // The bans whose time ran out before the pull was due end first, as it can last minutes: with a reload, it comes
+        // right after another. None of them is left then, so the next step pulls.
+        let overdue = self.store.next_expiry().is_some_and(|expiry| expiry <= due);
+        let kind = (started >= due && !overdue).then(|| self.schedule.kind(started));
         let Pulled { bytes, answer } = match kind {
             Some(kind) => {
                 tell(&mut self.tell, Event::Pulling);

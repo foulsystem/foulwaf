@@ -257,15 +257,16 @@ fn an_hourly_pull_that_fails_is_tried_again_and_the_hour_starts_at_the_one_that_
         [
             0,
             HOUR,
-            HOUR + 5 * MINUTE,
-            HOUR + 15 * MINUTE,
-            2 * HOUR + 15 * MINUTE
+            HOUR + 10_000,
+            HOUR + 310_000,
+            HOUR + 910_000,
+            2 * HOUR + 910_000
         ]
     );
 }
 
 #[test]
-fn a_lapi_that_never_answers_is_tried_every_10_s_for_a_minute_then_after_5_10_and_15_minutes() {
+fn a_lapi_that_never_answers_is_tried_every_10_s_for_a_minute_then_as_after_a_success() {
     let lines = play(10_000, 50 * MINUTE, |_, _| Err(Failure::Status(403)));
     assert_eq!(
         lines,
@@ -283,15 +284,17 @@ fn a_lapi_that_never_answers_is_tried_every_10_s_for_a_minute_then_after_5_10_an
             "50000: Startup",
             "50000: status 6, 10s",
             "60000: Startup",
-            "60000: status 7, 300s",
-            "360000: Startup",
-            "360000: status 8, 600s",
-            "960000: Startup",
-            "960000: status 9, 900s",
-            "1860000: Startup",
-            "1860000: status 10, 900s",
-            "2760000: Startup",
-            "2760000: status 11, 900s",
+            "60000: status 7, 10s",
+            "70000: Startup",
+            "70000: status 8, 300s",
+            "370000: Startup",
+            "370000: status 9, 600s",
+            "970000: Startup",
+            "970000: status 10, 900s",
+            "1870000: Startup",
+            "1870000: status 11, 900s",
+            "2770000: Startup",
+            "2770000: status 12, 900s",
         ]
     );
     // The minute is of time, and not of six pulls: the delays count from the end of a pull.
@@ -299,30 +302,35 @@ fn a_lapi_that_never_answers_is_tried_every_10_s_for_a_minute_then_after_5_10_an
         time.set(time.get() + 25_000);
         Err(Failure::Transport("too slow"))
     });
-    assert_eq!(startups(&slow), [0, 35_000, 360_000]);
+    assert_eq!(startups(&slow), [0, 35_000, 70_000, 395_000]);
 }
 
 #[test]
-fn a_pull_that_fails_after_a_success_is_tried_after_5_10_and_15_minutes() {
-    // It fails from 10 s to 50 minutes, and from an hour on.
-    let lines = play(10_000, 70 * MINUTE, |_, time| match time.get() {
-        0 | 3_000_000..=3_599_999 => Ok(answer(&[], &[])),
+fn a_pull_that_fails_after_a_success_is_tried_after_the_interval_then_5_10_and_15_minutes() {
+    let once = |_, time: &Cell<u64>| match time.get() {
+        0 => Ok(answer(&[], &[])),
         _ => Err(Failure::Io(io::ErrorKind::ConnectionRefused)),
-    });
-    let failed_or_after: Vec<_> = lines
+    };
+    let lines = play(10_000, 50 * MINUTE, once);
+    let failed: Vec<_> = lines
         .iter()
-        .filter(|line| line.contains("transport") || line.ends_with("ok after 5"))
+        .filter(|line| line.contains("transport"))
         .collect();
     assert_eq!(
-        failed_or_after,
+        failed,
         [
-            "10000: transport 1, 300s",
-            "310000: transport 2, 600s",
-            "910000: transport 3, 900s",
-            "1810000: transport 4, 900s",
-            "2710000: transport 5, 900s",
-            "3610000: transport 6, 900s",
+            "10000: transport 1, 10s",
+            "20000: transport 2, 300s",
+            "320000: transport 3, 600s",
+            "920000: transport 4, 900s",
+            "1820000: transport 5, 900s",
+            "2720000: transport 6, 900s",
         ]
+    );
+    // A long interval does not make the first delay longer than the second.
+    assert_eq!(
+        startups(&play(HOUR, HOUR + 30 * MINUTE, once)),
+        [0, 60, 65, 70, 80].map(|minutes| minutes * MINUTE)
     );
     assert_eq!(pulls(&lines)[1], (10_000, Kind::Delta));
     assert!(
@@ -343,9 +351,9 @@ fn deltas_resume_after_a_success_and_the_delays_start_again() {
             .iter()
             .filter(|line| line.contains("status"))
             .collect::<Vec<_>>(),
-        ["10000: status 1, 300s", "320000: status 1, 300s"]
+        ["10000: status 1, 10s", "320000: status 1, 10s"]
     );
-    assert_eq!(startups(&lines), [0, 310_000, 620_000]);
+    assert_eq!(startups(&lines), [0, 20_000, 330_000]);
     assert_eq!(
         lines
             .iter()
@@ -380,7 +388,7 @@ fn a_failure_keeps_the_bans() {
         ("too_large", &|| Ok(full())),
         ("panic", &|| Err(Failure::Panic)),
     ] {
-        let lines = play(10_000, 310_000, |_, time| match time.get() {
+        let lines = play(10_000, 20_000, |_, time| match time.get() {
             10_000 => fail(),
             0 => Ok(answer(&[(1, 1, HOUR)], &[])),
             // What the failed pull missed.
@@ -393,10 +401,10 @@ fn a_failure_keeps_the_bans() {
                 "0: +1 -0 x0 [1]",
                 "0: ok after 0",
                 "10000: Delta",
-                &format!("10000: {label} 1, 300s"),
-                "310000: Startup",
-                "310000: +1 -0 x0 [12]",
-                "310000: ok after 1",
+                &format!("10000: {label} 1, 10s"),
+                "20000: Startup",
+                "20000: +1 -0 x0 [12]",
+                "20000: ok after 1",
             ]
         );
     }
@@ -424,7 +432,9 @@ fn bans_end_by_themselves_while_the_lapi_is_away_and_at_most_once_a_second() {
             // Between two pulls.
             "5000: +0 -0 x1 [23456]",
             "10000: Delta",
-            "10000: status 1, 300s",
+            "10000: status 1, 10s",
+            "20000: Startup",
+            "20000: status 2, 300s",
             "60000: +0 -0 x1 [3456]",
             "61000: +0 -0 x2 [56]",
             "90000: +0 -0 x1 [6]",
@@ -472,6 +482,41 @@ fn the_bans_of_a_client_stay_until_the_first_answer_of_the_next_and_end_at_their
             .extend(["37000: ok after 2", "42000: Delta", "42000: ok after 0"].map(str::to_owned));
         assert_eq!(lines, expected);
     }
+}
+
+/// A pull that a reload overtakes can outlast a ban, and the first of the next client comes right after it.
+#[test]
+fn the_bans_that_ended_before_a_pull_was_due_end_before_it_and_do_not_put_it_off() {
+    let start = Instant::now();
+    // One ends each second, and the clock moves by one each time it is read.
+    let bans: Vec<_> = (1..=100).map(|id| (id, 1, id * 1000)).collect();
+    let mut store = Store::default();
+    store.replace(answer(&bans, &[]), start);
+    let seconds = Cell::new(20);
+    let clock = || {
+        seconds.set(seconds.get() + 1);
+        start + Duration::from_secs(seconds.get())
+    };
+    let told = RefCell::new(Vec::new());
+    let mut state = State::new(
+        store,
+        |_| Pulled {
+            bytes: 0,
+            answer: Err(Failure::Status(500)),
+        },
+        Duration::from_secs(10),
+        |event: Event<'_>| told.borrow_mut().push(line(&event)),
+        start + Duration::from_secs(20),
+    );
+    let (_alive, orders) = mpsc::channel();
+    for _ in 0..2 {
+        let _ = state.step(&clock, &orders);
+    }
+    drop(state);
+    assert_eq!(
+        told.into_inner(),
+        ["+0 -0 x22 [1]", "pulling", "status 1, 10s"]
+    );
 }
 
 /// Each renewal of a blocklist gives its addresses new ids and names none of the old ones as deleted
@@ -528,9 +573,9 @@ fn a_ban_lasts_from_the_end_of_its_pull() {
 /// What a thread does whose store panics half-way through a pull at 10 s, or through the end of a ban at 5 s.
 #[test]
 fn a_store_that_panics_is_replaced_and_the_caller_keeps_its_bans_until_the_next_startup_pull() {
-    let bans = [(1, 1, 5000), (2, 2, 20_000), (3, 3, HOUR)];
+    let bans = [(1, 1, 5000), (2, 2, 15_000), (3, 3, HOUR)];
     // Of the delta, a ban is taken, and one of two is not.
-    let in_a_pull = play(10_000, 310_000, |_, time| {
+    let in_a_pull = play(10_000, 20_000, |_, time| {
         Ok(match time.get() {
             0 => answer(&bans[1..], &[]),
             10_000 => {
@@ -547,14 +592,14 @@ fn a_store_that_panics_is_replaced_and_the_caller_keeps_its_bans_until_the_next_
             "0: +2 -0 x0 [23]",
             "0: ok after 0",
             "10000: Delta",
-            "10000: panic 1, 300s",
-            // Nothing is told at 20 s, when a ban is over.
-            "310000: Startup",
-            "310000: +3 -0 x0 [345]",
-            "310000: ok after 1",
+            "10000: panic 1, 10s",
+            // Nothing is told at 15 s, when a ban is over.
+            "20000: Startup",
+            "20000: +3 -0 x0 [345]",
+            "20000: ok after 1",
         ]
     );
-    let between_two = play(10_000, 305_000, |_, time| {
+    let between_two = play(10_000, 15_000, |_, time| {
         Ok(match time.get() {
             0 => {
                 BEFORE_PANIC.set(Some(bans.len()));
@@ -570,10 +615,10 @@ fn a_store_that_panics_is_replaced_and_the_caller_keeps_its_bans_until_the_next_
             "0: Startup",
             "0: +3 -0 x0 [123]",
             "0: ok after 0",
-            "5000: panic 1, 300s",
-            "305000: Startup",
-            "305000: +0 -0 x0 []",
-            "305000: ok after 1",
+            "5000: panic 1, 10s",
+            "15000: Startup",
+            "15000: +0 -0 x0 []",
+            "15000: ok after 1",
         ]
     );
 }
@@ -823,6 +868,7 @@ mod properties {
                 }
             };
             let (_alive, orders) = mpsc::channel();
+            let soonest = interval.min(10_000);
             let interval = Duration::from_millis(interval);
             let mut state = State::new(Store::default(), pull, interval, tell, start);
 
@@ -835,7 +881,7 @@ mod properties {
                 let next = state.next(clock()).duration_since(start).as_millis();
                 let next = u64::try_from(next).unwrap();
                 if lost {
-                    prop_assert!(next >= now + 10_000);
+                    prop_assert!(next >= now + soonest);
                 } else if let Some(end) = bans.values().map(|ban| ban.1).min() {
                     prop_assert!(next <= end.max(now + 1000));
                 }
