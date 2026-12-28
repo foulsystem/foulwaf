@@ -294,9 +294,12 @@ fn a_bad_source_is_refused_with_its_line() {
         ("{file: a, format: jsonl}", "needs `field`"),
         ("{file: a, field: ip}", "`field` is for `format: jsonl`"),
         ("{file: a, format: csv}", "csv"),
-        ("{format: text}", "one of `file` and `http`"),
-        ("{file: }", "one of `file` and `http`"),
-        ("{file: a, http: 'https://h/a'}", "one of `file` and `http`"),
+        ("{format: text}", "one of `file`, `http` and `crowdsec`"),
+        ("{file: }", "one of `file`, `http` and `crowdsec`"),
+        (
+            "{file: a, http: 'https://h/a'}",
+            "one of `file`, `http` and `crowdsec`",
+        ),
         ("{file: a, interval: 1h}", "are for `http`"),
         ("{file: a, max_bytes: 1}", "are for `http`"),
         ("{file: a, ca_file: b}", "are for `http`"),
@@ -332,15 +335,161 @@ fn a_duplicate_name_is_refused() {
     assert!(error.contains(r#"list "l": defined twice"#), "{error}");
 }
 
-/// D242: these keys come with the sources they belong to.
+/// No key of a `crowdsec` source may be on another, nor the reverse, whatever the build.
 #[test]
-fn a_source_that_is_not_built_is_an_unknown_key() {
-    let error =
-        refused("  - name: l\n    sources:\n      - {crowdsec: {url: 'http://127.0.0.1:8080'}}\n");
+fn a_key_of_another_source_is_refused() {
+    let lapi = "crowdsec: 'http://lapi', api_key_file: k";
+    for (source, said) in [
+        (
+            "file: a, api_key_file: k",
+            "`api_key_file` is for `crowdsec`",
+        ),
+        (
+            "http: 'https://h/a', api_key_file: k",
+            "`api_key_file` is for `crowdsec`",
+        ),
+        (
+            &format!("{lapi}, max_bytes: 1"),
+            "`max_bytes` and `ca_file` are for `http`",
+        ),
+        (
+            &format!("{lapi}, ca_file: c"),
+            "`max_bytes` and `ca_file` are for `http`",
+        ),
+        (
+            &format!("{lapi}, format: text"),
+            "are for `file` and `http`",
+        ),
+        (&format!("{lapi}, field: ip"), "are for `file` and `http`"),
+        (&format!("{lapi}, file: a"), "a source has one of"),
+        (
+            &format!("{lapi}, http: 'https://h/a'"),
+            "a source has one of",
+        ),
+        ("api_key_file: k", "a source has one of"),
+    ] {
+        let error = refused(&format!(
+            "  - name: l\n    sources:\n      - {{{source}}}\n"
+        ));
+        assert!(error.contains(said), "{source}: {error}");
+        assert!(error.contains("line 5"), "{source}: {error}");
+    }
+}
+
+#[cfg(not(feature = "crowdsec"))]
+#[test]
+fn a_crowdsec_source_is_refused_by_a_build_without_it() {
+    let error = refused(
+        "  - name: l\n    sources:\n      - {crowdsec: 'http://s3cret@lapi', api_key_file: s3cret}\n",
+    );
     assert!(
-        error.contains("unknown field `crowdsec`") && error.contains("line 5"),
+        error
+            .contains("this build has no `crowdsec` source: it needs the cargo feature `crowdsec`"),
         "{error}"
     );
+    assert!(
+        error.contains("line 5") && !error.contains("s3cret"),
+        "{error}"
+    );
+}
+
+#[cfg(feature = "crowdsec")]
+#[test]
+fn a_crowdsec_source_is_a_url_a_key_file_and_an_interval() {
+    let of = |interval: &str| {
+        let text = format!("{{crowdsec: 'http://lapi:8080/a', api_key_file: k{interval}}}");
+        match source(&text).origin {
+            Origin::Crowdsec(source) => source,
+            other => panic!("{other:?}"),
+        }
+    };
+    let made = |seconds| {
+        let interval = Some(Duration::from_secs(seconds));
+        bans::Source::new(
+            "http://lapi:8080/a".to_owned(),
+            Some("k".to_owned()),
+            interval,
+        )
+        .unwrap()
+    };
+    assert_eq!(of(""), made(10));
+    assert_eq!(of(", interval: 1s"), made(1));
+    assert_eq!(of(", interval: 1h"), made(3600));
+
+    for (source, said) in [
+        ("crowdsec: 'http://lapi'", "needs `api_key_file`"),
+        (
+            "crowdsec: 'http://lapi', api_key_file: ''",
+            "needs `api_key_file`",
+        ),
+        (
+            "crowdsec: 'http://lapi', api_key_file: k, interval: 999ms",
+            "between 1s and 1h",
+        ),
+        (
+            "crowdsec: 'http://lapi', api_key_file: k, interval: 3601s",
+            "between 1s and 1h",
+        ),
+        (
+            "crowdsec: 'https://lapi/s3cret', api_key_file: k",
+            "there is no TLS",
+        ),
+        (
+            "crowdsec: 's3cret', api_key_file: k",
+            "does not start with `http://`",
+        ),
+        (
+            "crowdsec: 'http://s3cret@lapi', api_key_file: k",
+            "is not valid",
+        ),
+        (
+            "crowdsec: 'http://lapi/?key=s3cret', api_key_file: k",
+            "is not valid",
+        ),
+        (
+            "crowdsec: 'http://lapi/v1', api_key_file: k",
+            "ends in `/v1`",
+        ),
+        // Where a key may be put by mistake: the value is not shown.
+        (
+            "crowdsec: 'http://lapi', api_key: s3cret",
+            "unknown field `api_key`",
+        ),
+        ("api_key: s3cret, crowdsec: lapi", "unknown field `api_key`"),
+        ("api_key: s3cret", "unknown field `api_key`"),
+        ("crowdsec: {url: lapi, api_key: s3cret}", ""),
+    ] {
+        let error = refused(&format!(
+            "  - name: l\n    sources:\n      - {{{source}}}\n"
+        ));
+        assert!(
+            error.contains(said) && error.contains("line 5"),
+            "{source}: {error}"
+        );
+        assert!(!error.contains("s3cret"), "{source}: {error}");
+    }
+    let block = refused(
+        "  - name: l\n    sources:\n      - interval: 10s\n        api_key: s3cret\n        crowdsec: lapi\n",
+    );
+    assert!(
+        block.contains("line 6") && !block.contains("s3cret"),
+        "{block}"
+    );
+    // Far from the URL, which hides the lines around it too.
+    for name in ["key", "apikey", "api-key", "apiKey", "token"] {
+        let far = refused(&format!(
+            "  - name: l\n    sources:\n      - crowdsec: 'http://lapi'\n        interval: 10s\n\n\n\n\n        {name}: s3cret\n"
+        ));
+        assert!(
+            far.contains(&format!("unknown field `{name}`")) && !far.contains("s3cret"),
+            "{far}"
+        );
+    }
+
+    let two = refused(
+        "  - name: l\n    sources: [{crowdsec: 'http://a', api_key_file: k}, {file: f}, {crowdsec: 'http://b', api_key_file: k}]\n",
+    );
+    assert!(two.contains(r#"list "l": two `crowdsec` sources"#), "{two}");
 }
 
 /// The one source of a config, `source`.
@@ -351,9 +500,11 @@ fn source(source: &str) -> Source {
 
 #[test]
 fn an_http_source_has_the_defaults_of_d81() {
-    let http = |text: &str| match source(text).origin {
-        Origin::Http(http) => http,
-        Origin::File(file) => panic!("{file} is a file"),
+    let http = |text: &str| {
+        let Origin::Http(http) = source(text).origin else {
+            panic!("no `http` source: {text}");
+        };
+        http
     };
     let plain = http("{http: 'https://lists.test/a?key=s3cret'}");
     assert_eq!(plain.interval, Duration::from_secs(3600));

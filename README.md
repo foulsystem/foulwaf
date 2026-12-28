@@ -17,10 +17,10 @@ A small, fast web application firewall in Rust that runs the [OWASP Core Rule Se
 - **Compatible:** the CRS regression suite gates every change.
 - **Drop-in:** it speaks the wire contract of [coraza-spoa](https://github.com/corazawaf/coraza-spoa), so an existing Coraza SPOE configuration works with the HAProxy-side settings of D18 and the body guard of D224, on HAProxy 3.2+.
 - **Access control:** allow and deny clients by address list, country or AS number, and choose the rules of a request by route (D234, D239, D242).
-- **CrowdSec (planned):** optionally, the same agent will enforce the CrowdSec ban list (D41).
+- **CrowdSec:** the bans of a CrowdSec LAPI can fill an address list, which `deny` then blocks (D41, D256).
 - **Linux only:** static musl binaries for x86_64 and aarch64 (D49).
 
-**Status:** pre-1.0. The engine runs CRS in process and passes most of the CRS regression suite; `conformance/baseline.json` holds the exact count, which CI never lets fall. The runtime and the SPOE agent (`apps/spoa`) are built and tagged; the first rollout is in detect mode (D139). The CrowdSec ban list and the other planned parts are listed in [`ARCHITECTURE.md`](ARCHITECTURE.md). [`docs/roadmap.md`](docs/roadmap.md) has the milestones.
+**Status:** pre-1.0. The engine runs CRS in process and passes most of the CRS regression suite; `conformance/baseline.json` holds the exact count, which CI never lets fall. The runtime and the SPOE agent (`apps/spoa`) are built and tagged; the first rollout is in detect mode (D139). The planned parts are listed in [`ARCHITECTURE.md`](ARCHITECTURE.md). [`docs/roadmap.md`](docs/roadmap.md) has the milestones.
 
 ## Development
 

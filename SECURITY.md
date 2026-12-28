@@ -16,8 +16,7 @@ In scope:
 - a rule file that loads without error but is not evaluated as written (D2 makes unsupported features a load error);
 - a way to read request data that the audit log or a capture should not contain: a value `audit_redact` or `audit_redact_args` covers, or a cookie, appearing unredacted where D79, D80 and D151 say it is hidden;
 - a request that gets past a `deny`, or takes an `allow` or a route, whose conditions as written do not say so (D239, D240, D250);
-- a downloaded list or a GeoIP database that crashes or hangs the agent, or grows its memory or CPU use past what its size limit and its format explain: both are untrusted input, like requests (D243, D247);
-- once CrowdSec is built (planned): a CrowdSec LAPI answer that crashes or hangs the agent, or grows its memory or CPU use: LAPI answers are untrusted input, like requests (D41).
+- a downloaded list, an answer of a CrowdSec LAPI or a GeoIP database that crashes or hangs the agent, or grows its memory or CPU use past what its size limit and its format explain: all are untrusted input, like requests (D41, D243, D247).
 
 Out of scope: a payload that CRS itself misses, in Coraza and ModSecurity as well; report it to the [Core Rule Set](https://github.com/coreruleset/coreruleset/security).
 

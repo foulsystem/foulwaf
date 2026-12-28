@@ -150,7 +150,7 @@ impl Entries {
 }
 
 /// Addresses and ranges, merged.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Addresses {
     v4: Ranges<u32>,
     v6: Ranges<u128>,
@@ -168,7 +168,7 @@ impl Addresses {
 }
 
 /// Ranges of numbers, ends included: sorted and disjoint.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Ranges<T>(Box<[(T, T)]>);
 
 impl<T: Copy + Ord> Ranges<T> {

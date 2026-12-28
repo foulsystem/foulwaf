@@ -6,6 +6,8 @@
 
 mod access;
 mod audit;
+#[cfg(feature = "crowdsec")]
+mod bans;
 mod config;
 mod disk;
 mod embedded;

@@ -87,7 +87,7 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # `deny` below and the `client_list` of a route name them.
 #
 #   name         unique and not empty: the `list` of the audit record and of the metrics.
-#   sources      each a `file` or an `http` URL; a relative path is relative to this file's directory.
+#   sources      each a `file`, an `http` URL or a `crowdsec` LAPI; a relative path is relative to this file's directory.
 #     format: text   (the default) the first word of each line; `#` and `;` start a comment. A line of two addresses, or
 #                    with a space before its `/24`, is refused as no address.
 #     format: jsonl  a JSON object a line, with the address at its key `field`; one without that key is ignored.
@@ -117,6 +117,25 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # except that a URL under the wrong key may be quoted by the error of the load. A user, a password or a header cannot be
 # set. No proxy is used, whatever the environment says.
 #
+# A `crowdsec` source is the URL of a CrowdSec LAPI, v1.7.0 or later, over `http://` alone: its bans of addresses and
+# ranges fill the list (D256). A list takes one, beside its other sources.
+#
+#   api_key_file   a file that holds the API key and nothing else, which `cscli bouncers add <name>` makes. A new key
+#                  applies at the next reload.
+#   interval       10s by default, from 1s to 1h: how soon a ban, or its end by hand, applies.
+#
+# Give each agent a key of its own: the LAPI sends each change once to a key, so two agents that share one miss each the
+# bans that the other was sent, with no error. The agent refuses two lists with one URL and one key, and cannot see
+# another agent. The key and the bans cross the network in clear: keep the LAPI on this host or on a network you trust.
+#
+# The agent waits for no LAPI: the list has no ban until the first answer. While the LAPI is away the bans stay, each until
+# its own time. After a failed pull the next is one `interval` later, 5 minutes at the most, then 5 minutes, 10, and every
+# 15; in the first minute of a source, every 10 seconds. Alert on `foulwaf_crowdsec_synced`, 0 while pulls fail.
+#
+# A reload that changes the URL, the key, the `interval` or `min_prefix` keeps the bans until the new source answers. A list
+# that is renamed starts empty: its `deny` lets everyone pass until the first answer. A pull lasts 5 minutes at the most, on
+# a LAPI that is very slow: no ban ends while it runs, and a reload waits for it before it pulls the new source.
+#
 # lists:
 #   - name: office
 #     sources:
@@ -129,6 +148,9 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 #     sources:
 #       - {http: 'https://lists.example.com/banned.txt', interval: 15m}
 #       - {http: 'https://lists.internal/banned.json', ca_file: internal-ca.pem, format: jsonl, field: ip}
+#   - name: crowdsec
+#     sources:
+#       - {crowdsec: 'http://127.0.0.1:8080', api_key_file: /run/secrets/crowdsec-key}
 
 # `allow` and `deny` answer a request by its client, before it is queued and without its program (D240). Each takes
 # `lists`, `country` and `asn` (see `geo` below), and one that holds the client is enough. A client of `allow` passes;

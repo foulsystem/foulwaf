@@ -16,10 +16,13 @@ workspace = true
 [features]
 # The `http` source of `lists:` (D81, D243). Without it, a config that names one fails at load.
 lists-http = ["dep:rustls", "dep:ureq"]
+# The `crowdsec` source of `lists:` (D81, D256), likewise.
+crowdsec = ["dep:foulwaf-crowdsec"]
 
 [dependencies]
 arc-swap.workspace = true
 foulwaf-address = { path = "../address" }
+foulwaf-crowdsec = { path = "../crowdsec", optional = true }
 foulwaf-engine = { path = "../engine" }
 foulwaf-geoip = { path = "../geoip" }
 metrics.workspace = true

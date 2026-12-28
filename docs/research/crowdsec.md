@@ -1,6 +1,6 @@
 # Research: CrowdSec decisions in the SPOE agent
 
-Status: decided in D41, D81, D230, D232, D235, D253 and D254.
+Status: decided in D41, D81, D230, D232, D235, D253, D254 and D256.
 
 Sources: cs-haproxy-spoa-bouncer at tag `v0.4.1` (HEAD `f3a79a1`), go-cs-bouncer
 `v0.0.21` (the version the bouncer's `go.mod` pins), CrowdSec `v1.7.0` to `v1.8.3`

@@ -1,7 +1,8 @@
 //! Lists: named sets of addresses and ranges, each the union of its sources (D81, D242).
 //!
 //! A [`List`] is what the config says; a load reads its files into an [`AddressSet`], which a request searches without
-//! a lock or an allocation. Each `http` source is a [`Feed`] of the set, which `fetch` fills on its own (D243).
+//! a lock or an allocation. Each `http` source is a [`Feed`] of the set, which `fetch` fills on its own (D243), and a
+//! `crowdsec` source is its `Lapi`, which `bans` does (D256).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -18,6 +19,8 @@ use foulwaf_address::{Addresses, Cidr, Entries, MinPrefix};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+#[cfg(feature = "crowdsec")]
+use crate::bans::{self, Lapi};
 use crate::config::{Interval, Reader};
 use crate::loader::{LoadError, Warning};
 
@@ -48,6 +51,7 @@ pub struct List {
 #[serde(try_from = "RawSource")]
 struct Source {
     origin: Origin,
+    /// The default for a `crowdsec` source, which has none.
     format: Format,
 }
 
@@ -56,6 +60,8 @@ enum Origin {
     /// `file`, as written: it labels the metrics. A relative one is relative to the directory of the config file.
     File(String),
     Http(Http),
+    #[cfg(feature = "crowdsec")]
+    Crowdsec(bans::Source),
 }
 
 impl Source {
@@ -64,6 +70,16 @@ impl Source {
         match &self.origin {
             Origin::File(file) => file,
             Origin::Http(http) => &http.url.label,
+            #[cfg(feature = "crowdsec")]
+            Origin::Crowdsec(source) => &source.url,
+        }
+    }
+
+    fn is_crowdsec(&self) -> bool {
+        match self.origin {
+            Origin::File(_) | Origin::Http(_) => false,
+            #[cfg(feature = "crowdsec")]
+            Origin::Crowdsec(_) => true,
         }
     }
 }
@@ -152,9 +168,11 @@ enum Fault {
     #[error("`sources` is an empty list")]
     NoSource,
     #[error(
-        "two sources have the label {0:?} in the metrics: a `file` as written, an `http` URL without its query string"
+        "two sources have the label {0:?} in the metrics: a `file` as written, a URL without its query string"
     )]
     RepeatedSource(String),
+    #[error("two `crowdsec` sources: a list takes one, so give each LAPI a list of its own")]
+    RepeatedCrowdsec,
     #[error("`min_prefix` is over 32 for `ipv4` or 128 for `ipv6`")]
     MinPrefix,
 }
@@ -162,12 +180,24 @@ enum Fault {
 /// Why a source is refused. None quotes the URL, which may hold a secret.
 #[derive(Debug, thiserror::Error)]
 enum SourceFault {
-    #[error("a source has one of `file` and `http`")]
+    #[error("a source has one of `file`, `http` and `crowdsec`")]
     Origin,
     #[error("`file` is an empty path")]
     EmptyFile,
-    #[error("`interval`, `max_bytes` and `ca_file` are for `http`")]
+    #[error(
+        "`max_bytes` and `ca_file` are for `http`, and `interval` is for `http` and `crowdsec`"
+    )]
     KeyOfHttp,
+    #[error("`api_key_file` is for `crowdsec`")]
+    KeyOfCrowdsec,
+    #[error("`format` and `field` are for `file` and `http`")]
+    FormatOfCrowdsec,
+    #[cfg(feature = "crowdsec")]
+    #[error(transparent)]
+    Crowdsec(#[from] bans::Fault),
+    #[cfg(not(feature = "crowdsec"))]
+    #[error("this build has no `crowdsec` source: it needs the cargo feature `crowdsec`")]
+    NoCrowdsec,
     #[error("`http` takes an `https://` URL")]
     NotHttps,
     #[error("the URL of `http` has a user or a password, which is not supported")]
@@ -216,18 +246,18 @@ pub(crate) fn find(names: &[String], lists: &[List]) -> Result<Vec<usize>, Unkno
 pub(crate) struct UnknownList(String);
 
 impl List {
-    /// Reads and merges the files, and sets up an empty [`Feed`] for each `http` source. `dir` is the directory of the
+    /// Reads and merges the files, and sets up the `http` and `crowdsec` sources, empty. `dir` is the directory of the
     /// config file, and `read` supplies the files, so that a fuzz target reads no disk. An entry that is no address or
     /// range, or that `min_prefix` finds too broad, is left out and counted.
     ///
     /// # Errors
     ///
     /// Returns [`LoadError::List`] for the first file `read` fails on, and [`LoadError::ListSource`] for an `http`
-    /// source when the build has none.
+    /// source when the build has none, or a `crowdsec` source without a key that can be used.
     pub fn build(&self, dir: &Path, read: &Reader<'_>) -> Result<AddressSet, LoadError> {
         let started = Instant::now();
         let name: Arc<str> = Arc::from(self.name.as_str());
-        let read = |file: &String| {
+        let read_file = |file: &String| {
             let path = dir.join(file);
             read(&path).map_err(|error| LoadError::List {
                 list: self.name.clone(),
@@ -238,27 +268,44 @@ impl List {
         let mut entries = Entries::default();
         let mut sources = Vec::new();
         let mut feeds = Vec::new();
+        #[cfg(feature = "crowdsec")]
+        let mut lapi = None;
         for Source { origin, format } in &self.sources {
             match origin {
                 Origin::File(file) => {
                     let label = Arc::from(file.as_str());
-                    sources.push(format.fill(&mut entries, label, self.min_prefix, &read(file)?));
+                    sources.push(format.fill(
+                        &mut entries,
+                        label,
+                        self.min_prefix,
+                        &read_file(file)?,
+                    ));
                 }
                 Origin::Http(http) => {
                     if !cfg!(feature = "lists-http") {
                         return Err(LoadError::ListSource {
                             list: self.name.clone(),
                             label: http.url.label.to_string(),
-                            reason: "this build has no `http` source: it needs the cargo feature `lists-http`",
+                            reason: "this build has no `http` source: it needs the cargo feature `lists-http`"
+                                .to_owned(),
                         });
                     }
                     feeds.push(Arc::new(Feed::new(Download {
                         list: Arc::clone(&name),
                         min_prefix: self.min_prefix,
                         format: format.clone(),
-                        ca: http.ca_file.as_ref().map(read).transpose()?,
+                        ca: http.ca_file.as_ref().map(read_file).transpose()?,
                         http: http.clone(),
                     })));
+                }
+                #[cfg(feature = "crowdsec")]
+                Origin::Crowdsec(source) => {
+                    let loaded = source.load(self.min_prefix, dir, read);
+                    lapi = Some(loaded.map_err(|reason| LoadError::ListSource {
+                        list: self.name.clone(),
+                        label: source.url.to_string(),
+                        reason,
+                    })?);
                 }
             }
         }
@@ -267,6 +314,8 @@ impl List {
             files: entries.merged(),
             sources,
             feeds,
+            #[cfg(feature = "crowdsec")]
+            lapi,
             took: started.elapsed(),
         })
     }
@@ -348,7 +397,7 @@ impl Format {
     }
 }
 
-/// A list as a load built it: what its files hold and gave, and its `http` sources.
+/// A list as a load built it: what its files hold and gave, and its other sources.
 #[derive(Debug)]
 pub struct AddressSet {
     pub(crate) name: Arc<str>,
@@ -357,6 +406,9 @@ pub struct AddressSet {
     pub(crate) sources: Vec<Filled>,
     /// The `http` sources, each with addresses of its own, so that one changes alone.
     pub(crate) feeds: Vec<Arc<Feed>>,
+    /// The `crowdsec` source.
+    #[cfg(feature = "crowdsec")]
+    pub(crate) lapi: Option<Lapi>,
     /// The time to read, parse and merge the files.
     pub(crate) took: Duration,
 }
@@ -473,6 +525,14 @@ impl AddressSet {
     #[must_use]
     pub fn contains(&self, address: IpAddr) -> bool {
         let address = address.to_canonical();
+        #[cfg(feature = "crowdsec")]
+        if self
+            .lapi
+            .as_ref()
+            .is_some_and(|lapi| lapi.bans.contains(address))
+        {
+            return true;
+        }
         self.files.contains(address)
             || self
                 .feeds
@@ -510,18 +570,18 @@ struct RawList {
 struct RawSource {
     file: Option<String>,
     http: Option<String>,
+    crowdsec: Option<String>,
+    api_key_file: Option<String>,
     interval: Option<Interval>,
     max_bytes: Option<NonZeroU64>,
     ca_file: Option<String>,
-    #[serde(default)]
-    format: RawFormat,
+    format: Option<RawFormat>,
     field: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RawFormat {
-    #[default]
     Text,
     Jsonl,
 }
@@ -541,6 +601,8 @@ impl TryFrom<RawList> for List {
             Some(Fault::NoSource)
         } else if raw.min_prefix.ipv4 > 32 || raw.min_prefix.ipv6 > 128 {
             Some(Fault::MinPrefix)
+        } else if raw.sources.iter().filter(|of| of.is_crowdsec()).count() > 1 {
+            Some(Fault::RepeatedCrowdsec)
         } else {
             repeated.map(|source| Fault::RepeatedSource(source.label().to_owned()))
         };
@@ -562,12 +624,33 @@ impl TryFrom<RawSource> for Source {
     type Error = SourceFault;
 
     fn try_from(raw: RawSource) -> Result<Self, SourceFault> {
-        let of_http = raw.interval.is_some() || raw.max_bytes.is_some() || raw.ca_file.is_some();
-        let origin = match (raw.file, raw.http) {
-            (Some(file), None) if file.is_empty() => return Err(SourceFault::EmptyFile),
-            (Some(_), None) if of_http => return Err(SourceFault::KeyOfHttp),
-            (Some(file), None) => Origin::File(file),
-            (None, Some(url)) => {
+        let of_http = raw.max_bytes.is_some() || raw.ca_file.is_some();
+        let origin = match (raw.file, raw.http, raw.crowdsec) {
+            (Some(file), None, None) if file.is_empty() => return Err(SourceFault::EmptyFile),
+            (Some(_), None, None) if of_http || raw.interval.is_some() => {
+                return Err(SourceFault::KeyOfHttp);
+            }
+            (Some(_), None, None) | (None, Some(_), None) if raw.api_key_file.is_some() => {
+                return Err(SourceFault::KeyOfCrowdsec);
+            }
+            (Some(file), None, None) => Origin::File(file),
+            (None, None, Some(_)) if of_http => return Err(SourceFault::KeyOfHttp),
+            (None, None, Some(_)) if raw.format.is_some() || raw.field.is_some() => {
+                return Err(SourceFault::FormatOfCrowdsec);
+            }
+            (None, None, Some(url)) => {
+                #[cfg(feature = "crowdsec")]
+                {
+                    let interval = raw.interval.map(|interval| interval.0);
+                    Origin::Crowdsec(bans::Source::new(url, raw.api_key_file, interval)?)
+                }
+                #[cfg(not(feature = "crowdsec"))]
+                {
+                    drop(url);
+                    return Err(SourceFault::NoCrowdsec);
+                }
+            }
+            (None, Some(url), None) => {
                 let interval = raw.interval.map_or(DEFAULT_INTERVAL, |interval| interval.0);
                 if !INTERVAL_RANGE.contains(&interval) {
                     return Err(SourceFault::Interval);
@@ -582,9 +665,9 @@ impl TryFrom<RawSource> for Source {
                     ca_file: raw.ca_file,
                 })
             }
-            (Some(_), Some(_)) | (None, None) => return Err(SourceFault::Origin),
+            _ => return Err(SourceFault::Origin),
         };
-        let format = match (raw.format, raw.field) {
+        let format = match (raw.format.unwrap_or(RawFormat::Text), raw.field) {
             (RawFormat::Text, None) => Format::Text,
             (RawFormat::Text, Some(_)) => return Err(SourceFault::FieldOfText),
             (RawFormat::Jsonl, Some(field)) => Format::Jsonl { field },
