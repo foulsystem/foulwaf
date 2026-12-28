@@ -31,6 +31,11 @@ impl<T: Copy + Ord> Condition<T> {
     fn holds(&self, value: Option<T>) -> bool {
         self.listed.binary_search(&value).is_ok() != self.negated
     }
+
+    /// Whether it holds for an address without a value and its list does not say so.
+    fn takes_unknown_unsaid(&self) -> bool {
+        self.negated && self.holds(None)
+    }
 }
 
 /// What a condition of a block held for: the client's value, `None` when it has none.
@@ -63,6 +68,15 @@ impl GeoMatch {
             let asn = client.location().asn;
             condition.holds(asn).then_some(Value::Asn(asn))
         })
+    }
+
+    /// The keys of the conditions that are `not_in` a list without `unknown`, and so hold for an unknown address.
+    pub(crate) fn take_unknown_unsaid(&self) -> impl Iterator<Item = &'static str> {
+        let country = self.country.as_ref().map(Condition::takes_unknown_unsaid);
+        let asn = self.asn.as_ref().map(Condition::takes_unknown_unsaid);
+        [("country", country), ("asn", asn)]
+            .into_iter()
+            .filter_map(|(key, unsaid)| unsaid.unwrap_or_default().then_some(key))
     }
 
     /// The conditions as written, checked but for their databases.

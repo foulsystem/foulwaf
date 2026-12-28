@@ -495,6 +495,7 @@ pub(crate) fn publish(sizes: Sizes, counters: &Counters, loaded: &Loaded) {
                 Warning::PhasesNotEvaluated { .. }
                 | Warning::BodyGuard { .. }
                 | Warning::IgnoredKey(_)
+                | Warning::AllowsUnknown { .. }
                 | Warning::ListSource { .. }
                 | Warning::NoApplication => 0,
             })

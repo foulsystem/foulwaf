@@ -100,6 +100,11 @@ impl Access {
         };
         Some(Match { action, by })
     }
+
+    /// The conditions of `allow` that exempt the unknown addresses without a word of it, by key.
+    pub(crate) fn exempt_unknown_unsaid(&self) -> impl Iterator<Item = &'static str> {
+        self.allow.geo.take_unknown_unsaid()
+    }
 }
 
 impl Match {

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::ConfigFile;
-use crate::loader;
+use crate::loader::{self, Warning};
 
 /// In both test databases, in the Country one alone and in the ASN one alone.
 pub(crate) const LINKOPING: &str = "89.160.20.112";
@@ -190,4 +190,53 @@ fn a_database_is_no_input_of_the_content_hash() {
 
     std::fs::remove_file(&database).unwrap();
     assert_eq!(polled(), Some(first.hash));
+}
+
+/// D250: only a `not_in` of an `allow` in force that does not name `unknown` is warned of, on each load.
+#[test]
+fn an_allow_that_exempts_unknown_addresses_unsaid_is_warned_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let (country, asn) = (
+        fixture("GeoLite2-Country-Test.mmdb"),
+        fixture("GeoLite2-ASN-Test.mmdb"),
+    );
+    let warnings = |default: &str, own: &str| {
+        let text = format!(
+            "geo: {{country: {country:?}, asn: {asn:?}}}\n{default}\napplications:\n  - name: a\n    directives: SecRule ARGS \"@rx x\" \"id:1,phase:2,deny\"\n    {own}\n"
+        );
+        crate::Runtime::check(&config(dir.path(), &text).unwrap()).unwrap()
+    };
+    let of = |keys: &[&'static str]| -> Vec<Warning> {
+        keys.iter()
+            .map(|key| Warning::AllowsUnknown {
+                application: "a".to_owned(),
+                key,
+            })
+            .collect()
+    };
+    let silent = "allow: {country: {not_in: FR}}";
+    for (default, own, expected) in [
+        ("", silent, of(&["country"])),
+        ("", "allow: {asn: {not_in: [64496]}}", of(&["asn"])),
+        (
+            "",
+            "allow: {country: {not_in: FR}, asn: {not_in: 1}}",
+            of(&["country", "asn"]),
+        ),
+        // The default, where the application takes it.
+        (silent, "", of(&["country"])),
+        (silent, "allow: {}", of(&[])),
+        // The list says it, or inspects them.
+        ("", "allow: {country: {not_in: [FR, unknown]}}", of(&[])),
+        ("", "allow: {country: {in: [FR, unknown]}}", of(&[])),
+        ("", "allow: {country: {in: FR}}", of(&[])),
+        // Nobody is exempted.
+        ("", "deny: {country: {not_in: FR}}", of(&[])),
+    ] {
+        assert_eq!(warnings(default, own), expected, "{default} {own}");
+    }
+    assert_eq!(
+        warnings("", silent)[0].to_string(),
+        "application \"a\": `allow` with `country: {not_in: ..}` lets an address the database does not know, and any whose lookup fails, pass uninspected: add `unknown` to the list to inspect them"
+    );
 }

@@ -177,7 +177,7 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 #
 # So `deny` with `not_in` denies unknown addresses, health checks from private ones included, unless its list names
 # `unknown`. And `allow` with `not_in` and no `unknown`, or with `in` and `unknown`, exempts from CRS every address the
-# database does not know, and every client when lookups fail: do not write it unless you mean that.
+# database does not know, and every client when lookups fail: do not write it unless you mean that. A load warns of the first.
 #
 # Three examples of `deny`, of which a config, or an application, has one. Try each with `log_only: true` first. A block
 # list of countries; the only countries served, with the unknown addresses; a block list of AS numbers, only recorded:

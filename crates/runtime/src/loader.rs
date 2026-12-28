@@ -135,6 +135,13 @@ pub enum Warning {
     IgnoredKey(String),
     /// The config defines no application.
     NoApplication,
+    /// An `allow` whose `country` or `asn` is `not_in` a list that does not name `unknown` (D250).
+    AllowsUnknown {
+        /// The application, whether the block is its own or the default.
+        application: String,
+        /// `country` or `asn`.
+        key: &'static str,
+    },
     /// A list's file with entries that the list does not hold, or that gives it none (D81, D242).
     ListSource {
         /// The list.
@@ -174,6 +181,10 @@ impl fmt::Display for Warning {
             Self::NoApplication => {
                 f.write_str("the config defines no application: every request fails")
             }
+            Self::AllowsUnknown { application, key } => write!(
+                f,
+                "application {application:?}: `allow` with `{key}: {{not_in: ..}}` lets an address the database does not know, and any whose lookup fails, pass uninspected: add `unknown` to the list to inspect them"
+            ),
             Self::ListSource {
                 list,
                 file,
@@ -207,6 +218,7 @@ impl Warning {
         match self {
             Self::IgnoredKey(key) => tracing::warn!(key, "ignored coraza-spoa key"),
             Self::NoApplication
+            | Self::AllowsUnknown { .. }
             | Self::ListSource { .. }
             | Self::PhasesNotEvaluated { .. }
             | Self::BodyGuard { .. } => {
@@ -311,6 +323,14 @@ fn config_warnings(file: &ConfigFile) -> impl Iterator<Item = Warning> {
                 .is_empty()
                 .then_some(Warning::NoApplication),
         )
+        .chain(config.applications.iter().flat_map(|app| {
+            app.access
+                .exempt_unknown_unsaid()
+                .map(|key| Warning::AllowsUnknown {
+                    application: app.name.clone(),
+                    key,
+                })
+        }))
 }
 
 /// Compiles the applications of `file`, on a thread that ends with the compile (D213).
