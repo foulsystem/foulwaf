@@ -25,19 +25,23 @@ conformance/src/request.rs:237:40: replace > with >= in expand_template
 conformance/src/request.rs:269:13: delete match arm b'+' in base64_decode
 conformance/src/request.rs:277:20: replace > with < in base64_decode
 conformance/src/request.rs:280:26: replace | with ^ in base64_decode
-crates/engine/src/compile/draft.rs:275:5: replace check_link -> Result<(), CompileError> with Ok(())
-crates/engine/src/compile/draft.rs:276:9: delete match arm Action::Id(_) in check_link
-crates/engine/src/compile/draft.rs:277:9: delete match arm Action::Phase(_) in check_link
-crates/engine/src/compile/draft.rs:278:9: delete match arm Action::Block in check_link
-crates/engine/src/compile/draft.rs:279:9: delete match arm Action::Pass in check_link
-crates/engine/src/compile/draft.rs:280:9: delete match arm Action::Deny in check_link
-crates/engine/src/compile/draft.rs:281:9: delete match arm Action::Status(_) in check_link
-crates/engine/src/compile/draft.rs:282:9: delete match arm Action::SkipAfter(_) in check_link
-crates/engine/src/compile/draft.rs:312:13: delete match arm Action::NoLog in default_action
-crates/engine/src/compile/draft.rs:314:13: delete match arm Action::NoAuditLog in default_action
-crates/engine/src/eval/mod.rs:285:21: replace > with >= in eval_op
-crates/engine/src/eval/mod.rs:293:16: replace && with || in eval_op
-crates/engine/src/program.rs:110:9: replace <impl std::fmt::Display for Warning>::fmt -> std::fmt::Result with Ok(Default::default())
-crates/engine/src/transaction.rs:303:36: replace match guard score > 0 with true in Transaction<'p, 'r>::process_logging
-crates/engine/src/transaction.rs:303:42: replace > with >= in Transaction<'p, 'r>::process_logging
-crates/engine/src/transform/mod.rs:269:42: replace match guard prefix.len() == bytes.len() with false in apply_chain
+crates/engine/src/compile/draft.rs:241:9: delete match arm Action::Id(_) in check_link
+crates/engine/src/compile/draft.rs:242:9: delete match arm Action::Phase(_) in check_link
+crates/engine/src/compile/draft.rs:243:9: delete match arm Action::Block in check_link
+crates/engine/src/compile/draft.rs:244:9: delete match arm Action::Pass in check_link
+crates/engine/src/compile/draft.rs:245:9: delete match arm Action::Deny in check_link
+crates/engine/src/compile/draft.rs:246:9: delete match arm Action::Status(_) in check_link
+crates/engine/src/compile/draft.rs:247:9: delete match arm Action::SkipAfter(_) in check_link
+crates/engine/src/compile/exclusions.rs:124:5: replace replaces -> bool with false
+crates/engine/src/compile/exclusions.rs:148:5: replace name -> &'static str with ""
+crates/engine/src/compile/exclusions.rs:148:5: replace name -> &'static str with "xyzzy"
+crates/engine/src/compile/exclusions.rs:149:9: delete match arm Action::Id(_) in name
+crates/engine/src/compile/exclusions.rs:150:9: delete match arm Action::Phase(_) in name
+crates/engine/src/compile/setup.rs:103:21: delete match arm Matcher::Numeric{operand, ..} | Matcher::Text{operand, ..} in harmless
+crates/engine/src/compile/setup.rs:186:26: replace |= with &= in values
+crates/engine/src/compile/setup.rs:230:46: replace >= with < in matches
+crates/engine/src/compile/setup.rs:231:46: replace > with == in matches
+crates/engine/src/program.rs:132:9: replace <impl std::fmt::Display for UnevaluatedRule>::fmt -> std::fmt::Result with Ok(Default::default())
+crates/engine/src/transaction.rs:369:36: replace match guard score > 0 with true in Transaction<'program, 'request>::process_logging
+crates/engine/src/transaction.rs:369:42: replace > with >= in Transaction<'program, 'request>::process_logging
+crates/engine/src/transform/mod.rs:273:42: replace match guard prefix.len() == bytes.len() with false in apply_chain
