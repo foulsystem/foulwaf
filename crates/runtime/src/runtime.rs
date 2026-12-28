@@ -14,6 +14,8 @@ use foulwaf_engine::Program;
 use crate::access::Match;
 use crate::audit::{self, AuditWriter};
 use crate::config::{AuditTarget, Config, ConfigFile};
+#[cfg(feature = "lists-http")]
+use crate::fetch;
 use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
 use crate::pool::{self, Evaluator, Pool, Reply, Selected};
 use crate::profile::{Profiles, RuleCosts};
@@ -116,6 +118,9 @@ pub(crate) struct State {
     /// The config the runtime started with, whose settings fixed at start stay in force.
     startup: Arc<ConfigFile>,
     counters: Arc<Counters>,
+    /// Told the lists of each config that becomes active.
+    #[cfg(feature = "lists-http")]
+    follower: fetch::Follower,
 }
 
 impl std::fmt::Debug for State {
@@ -169,7 +174,7 @@ impl State {
                     .map_err(LoadError::Refused)?;
                 loader::load(&file).map(|loaded| (file, loaded))
             });
-        let (file, loaded) = match built {
+        let (file, mut loaded) = match built {
             Ok(built) => built,
             Err(error) => {
                 self.counters.reload(ReloadResult::Error);
@@ -190,7 +195,12 @@ impl State {
         for observer in &hooks.observers {
             observer(file.config());
         }
+        for list in &mut loaded.lists {
+            list.keep_feeds(&current.loaded.lists);
+        }
         telemetry::lists(&loaded.lists);
+        #[cfg(feature = "lists-http")]
+        self.follower.follow(&loaded.lists);
         // Counted before the swap: whoever sees the new programs answer sees the reload counted too.
         self.counters.reload(ReloadResult::Reloaded);
         self.active.store(Arc::new(Active {
@@ -248,6 +258,8 @@ pub struct Runtime {
     // Field order is drop order: the poller stops, then the workers (which hold the audit queues) finish, then the
     // audit writer drains what they sent.
     _poller: Option<Poller>,
+    #[cfg(feature = "lists-http")]
+    _fetcher: fetch::Fetcher,
     pool: Pool,
     _audit: Option<AuditWriter>,
     rule_costs: Option<RuleCosts>,
@@ -323,6 +335,8 @@ impl Runtime {
         let pool = pool?;
         let interval = config.reload_check_interval;
         let startup = Arc::new(file);
+        #[cfg(feature = "lists-http")]
+        let (follower, fetcher) = fetch::start(&loaded.lists)?;
         let state = Arc::new(State {
             active: ArcSwap::from_pointee(Active {
                 file: Arc::clone(&startup),
@@ -331,6 +345,8 @@ impl Runtime {
             reloading: Mutex::new(Hooks::default()),
             startup,
             counters,
+            #[cfg(feature = "lists-http")]
+            follower,
         });
         let poller = interval
             .map(|interval| Poller::start(Arc::clone(&state), interval))
@@ -342,6 +358,8 @@ impl Runtime {
         Ok(Self {
             state,
             _poller: poller,
+            #[cfg(feature = "lists-http")]
+            _fetcher: fetcher,
             pool,
             _audit: writer,
             rule_costs,
@@ -590,3 +608,7 @@ mod routes;
 
 #[cfg(test)]
 mod access;
+
+#[cfg(test)]
+#[cfg(feature = "lists-http")]
+mod lists;

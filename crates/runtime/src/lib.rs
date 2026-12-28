@@ -10,6 +10,8 @@ mod audit;
 mod config;
 mod disk;
 mod embedded;
+#[cfg(feature = "lists-http")]
+mod fetch;
 mod list;
 mod loader;
 mod pool;

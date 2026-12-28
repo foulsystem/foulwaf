@@ -72,6 +72,16 @@ pub enum LoadError {
         /// The I/O error.
         source: std::io::Error,
     },
+    /// The `http` source of a list cannot be downloaded as the config has it (D243).
+    #[error("list {list:?}: {label:?}: {reason}")]
+    ListSource {
+        /// The list.
+        list: String,
+        /// The URL, without its query string.
+        label: String,
+        /// Why.
+        reason: &'static str,
+    },
     /// An application's directives did not compile. The error names the file and line.
     #[error("application {application:?}: {source}")]
     Compile {
@@ -415,7 +425,7 @@ fn program_warnings(application: &str, program: &Program) -> Vec<Warning> {
     deferred.into_iter().chain(faults).collect()
 }
 
-/// Builds the lists of `file`, whose files are inputs of the load (D81).
+/// Builds the lists of `file`, whose files, `ca_file` included, are inputs of the load (D81, D243).
 fn build_lists(
     file: &ConfigFile,
     resolver: &DiskAndEmbedded<'_>,
@@ -425,11 +435,22 @@ fn build_lists(
         resolver.record(&path.to_string_lossy(), &bytes);
         Ok(bytes)
     };
-    file.config()
+    let lists: Vec<AddressSet> = file
+        .config()
         .lists
         .iter()
         .map(|list| list.build(file.dir(), &read))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    #[cfg(feature = "lists-http")]
+    for feed in lists.iter().flat_map(|list| &list.feeds) {
+        let download = &feed.download;
+        crate::fetch::check(download).map_err(|reason| LoadError::ListSource {
+            list: download.list.to_string(),
+            label: download.http.url.label.to_string(),
+            reason,
+        })?;
+    }
+    Ok(lists)
 }
 
 /// The hash a load of `config` with `inputs` would give now: the config file is read again and so is every file
