@@ -360,7 +360,18 @@ fn a_client_is_made_of_a_plain_url_and_a_key_and_shows_neither_secret() {
         assert_eq!(made(url, key).err(), Some(reason), "{url}");
         assert!(!format!("{reason} {reason:?}").contains("s3cret"));
     }
+    assert_eq!(check_url("http://lapi:8080/a"), Ok(()));
+    assert_eq!(check_url("http://lapi/v1"), Err(Unusable::Version));
     for reason in [Unusable::NotHttp, Unusable::Url, Unusable::Version] {
         assert!(reason.to_string().contains("http://host[:port][/path]"));
     }
+}
+
+#[test]
+fn two_clients_share_a_cursor_when_their_url_and_key_are_the_same() {
+    let made = |url: &str, key: &str| Client::new(url, key, MinPrefix::default()).unwrap();
+    let client = made("http://lapi:8080/a", KEY);
+    assert!(client.shares_cursor(&made("http://lapi:8080/a//", KEY)));
+    assert!(!client.shares_cursor(&made("http://lapi:8080/a", "another")));
+    assert!(!client.shares_cursor(&made("http://lapi:8080/b", KEY)));
 }

@@ -137,8 +137,17 @@ pub enum Unusable {
     Key,
 }
 
+/// Checks the URL of a LAPI, as [`Client::new`] does.
+///
+/// # Errors
+///
+/// Returns [`Unusable`] when no request can be made with `url`.
+pub fn check_url(url: &str) -> Result<(), Unusable> {
+    stream(url).map(|_| ())
+}
+
 /// The client of one LAPI. Its `Debug` hides the key.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Client {
     agent: Agent,
     /// The URL of the stream, up to its last parameter.
@@ -192,6 +201,13 @@ impl Client {
             min_prefix,
             max_bytes: limits.bytes,
         })
+    }
+
+    /// Whether both pull the same URL, but for its last slashes, with the same key: the LAPI then gives each change to one
+    /// of them alone (D254).
+    #[must_use]
+    pub fn shares_cursor(&self, other: &Self) -> bool {
+        self.stream == other.stream && self.key == other.key
     }
 
     pub(crate) fn pull(&self, kind: Kind) -> Pulled {

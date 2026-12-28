@@ -1,6 +1,5 @@
 //! The thread that keeps the bans of a LAPI up to date, and when it pulls (D232, D254).
 
-use std::convert::Infallible;
 use std::io;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -27,11 +26,12 @@ const EXPIRY: Duration = Duration::from_secs(1);
 /// What the thread tells its caller.
 #[derive(Debug)]
 pub enum Event<'puller> {
-    /// A pull begins. Its [`Event::Pulled`] or [`Event::Failed`] follows, unless the [`Puller`] is dropped.
+    /// A pull begins. Its [`Event::Pulled`] or [`Event::Failed`] follows, unless the [`Puller`] is dropped or follows
+    /// another client before the LAPI has answered.
     Pulling,
     /// The bans are not what the caller was last told, by a pull or because the time of some ran out. It comes before the
-    /// [`Event::Pulled`] of its pull, and never for a pull that changed nothing, but for the first that succeeds: the
-    /// caller may hold the bans of another puller, which an empty answer ends too.
+    /// [`Event::Pulled`] of its pull, and never for a pull that changed nothing, but for the first of a client that
+    /// succeeds, if none came since the client is followed.
     Changed {
         /// What came and went.
         changes: Changes,
@@ -79,46 +79,79 @@ pub struct Pull {
 #[derive(Debug)]
 #[must_use = "the thread ends when this is dropped"]
 pub struct Puller {
-    /// Its drop is what the thread waits for.
-    _alive: Sender<Infallible>,
+    orders: Sender<Order>,
 }
 
-/// Starts the thread: it pulls at once, then every `interval`, and calls `tell` with each [`Event`]. A panic of `tell` is
-/// caught, and the bans it was not told are told again.
-///
-/// The caller must refuse an `interval` of zero, with which the thread pulls without a pause.
+/// What the thread is to do from now on.
+struct Order {
+    pull: Box<dyn FnMut(Kind) -> Pulled + Send>,
+    interval: Duration,
+    tell: Box<dyn FnMut(Event<'_>) + Send>,
+}
+
+/// Starts the thread, which does nothing before [`Puller::follow`].
 ///
 /// # Errors
 ///
 /// Returns the error of the system when it gives no thread.
-pub fn start(
-    client: Client,
-    interval: Duration,
-    tell: impl FnMut(Event<'_>) + Send + 'static,
-) -> io::Result<Puller> {
-    spawn(move |kind| client.pull(kind), interval, tell)
-}
-
-fn spawn(
-    pull: impl FnMut(Kind) -> Pulled + Send + 'static,
-    interval: Duration,
-    tell: impl FnMut(Event<'_>) + Send + 'static,
-) -> io::Result<Puller> {
-    let (alive, dropped) = mpsc::channel();
+pub fn start() -> io::Result<Puller> {
+    let (orders, given) = mpsc::channel();
     thread::Builder::new()
         .name("foulwaf-lapi".to_owned())
-        .spawn(move || {
-            let mut state = State::new(pull, interval, tell, Instant::now());
-            loop {
-                let now = Instant::now();
-                match dropped.recv_timeout(state.next(now).saturating_duration_since(now)) {
-                    Ok(never) => match never {},
-                    Err(RecvTimeoutError::Disconnected) => return,
-                    Err(RecvTimeoutError::Timeout) => state.step(&Instant::now, &dropped),
-                }
-            }
-        })?;
-    Ok(Puller { _alive: alive })
+        .spawn(move || run(&given))?;
+    Ok(Puller { orders })
+}
+
+impl Puller {
+    /// Pulls with `client` at once, then every `interval`, and calls `tell` with each [`Event`]. A panic of `tell` is
+    /// caught, and the bans it was not told are told again.
+    ///
+    /// A thread that followed another client keeps its bans, each until its time, and the first answer of `client`
+    /// replaces them. A pull that runs ends first, within five minutes, and what it gives is dropped untold.
+    ///
+    /// The caller must refuse an `interval` of zero, with which the thread pulls without a pause.
+    pub fn follow(
+        &self,
+        client: Client,
+        interval: Duration,
+        tell: impl FnMut(Event<'_>) + Send + 'static,
+    ) {
+        self.order(Order {
+            pull: Box::new(move |kind| client.pull(kind)),
+            interval,
+            tell: Box::new(tell),
+        });
+    }
+
+    fn order(&self, order: Order) {
+        // It cannot fail: the thread ends with `self` alone.
+        let _ = self.orders.send(order);
+    }
+}
+
+fn run(orders: &Receiver<Order>) {
+    let Ok(first) = orders.recv() else { return };
+    let begin = |store,
+                 Order {
+                     pull,
+                     interval,
+                     tell,
+                 }| { State::new(store, pull, interval, tell, Instant::now()) };
+    let mut state = begin(Store::default(), first);
+    loop {
+        let now = Instant::now();
+        let next = state.next(now).saturating_duration_since(now);
+        let message = match orders.recv_timeout(next) {
+            Ok(order) => Ok(order),
+            Err(RecvTimeoutError::Disconnected) => Err(TryRecvError::Disconnected),
+            Err(RecvTimeoutError::Timeout) => state.step(&Instant::now, orders),
+        };
+        match message {
+            Ok(order) => state = begin(state.store, order),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => return,
+        }
+    }
 }
 
 /// `delay` after `now`; no clock reaches the end of `Instant`.
@@ -210,11 +243,12 @@ struct State<Fetch, Tell> {
 }
 
 impl<Fetch: FnMut(Kind) -> Pulled, Tell: FnMut(Event<'_>)> State<Fetch, Tell> {
-    fn new(pull: Fetch, interval: Duration, tell: Tell, now: Instant) -> Self {
+    /// Begins at `now`, with the bans of `store`, which another client may have given.
+    fn new(store: Store, pull: Fetch, interval: Duration, tell: Tell, now: Instant) -> Self {
         Self {
             pull,
             tell,
-            store: Store::default(),
+            store,
             schedule: Schedule::new(interval, now),
             told: false,
         }
@@ -228,22 +262,42 @@ impl<Fetch: FnMut(Kind) -> Pulled, Tell: FnMut(Event<'_>)> State<Fetch, Tell> {
             .map_or(due, |expiry| due.min(expiry.max(after(now, EXPIRY))))
     }
 
-    /// Pulls when a pull is due, or else ends the bans whose time has run out.
-    fn step(&mut self, clock: &dyn Fn() -> Instant, dropped: &Receiver<Infallible>) {
+    /// Pulls when a pull is due, or else ends the bans whose time has run out. Gives what `orders` had once the pull had
+    /// ended: unless it was empty, the answer is dropped.
+    fn step(
+        &mut self,
+        clock: &dyn Fn() -> Instant,
+        orders: &Receiver<Order>,
+    ) -> Result<Order, TryRecvError> {
         let started = clock();
         let kind = (started >= self.schedule.due).then(|| self.schedule.kind(started));
-        if kind.is_some() {
-            tell(&mut self.tell, Event::Pulling);
+        let Pulled { bytes, answer } = match kind {
+            Some(kind) => {
+                tell(&mut self.tell, Event::Pulling);
+                catch_unwind(AssertUnwindSafe(|| (self.pull)(kind))).unwrap_or(Pulled {
+                    bytes: 0,
+                    answer: Err(Failure::Panic),
+                })
+            }
+            None => Pulled {
+                bytes: 0,
+                answer: Ok(Answer::default()),
+            },
+        };
+        // Before the store takes the answer: the caller is not told of it, and would keep bans that the store no longer
+        // has to end.
+        let message = orders.try_recv();
+        if !matches!(message, Err(TryRecvError::Empty)) {
+            return message;
         }
-        let mut bytes = 0;
-        let done = catch_unwind(AssertUnwindSafe(|| self.work(kind, &mut bytes, clock)))
-            .unwrap_or_else(|_| {
-                self.told = false;
-                Err(Failure::Panic)
-            });
-        if matches!(dropped.try_recv(), Err(TryRecvError::Disconnected)) {
-            return;
-        }
+        let done = answer.and_then(|answer| {
+            catch_unwind(AssertUnwindSafe(|| self.apply(kind, answer, clock))).unwrap_or_else(
+                |_| {
+                    self.told = false;
+                    Err(Failure::Panic)
+                },
+            )
+        });
         let now = clock();
         let pull = kind.map(|kind| Pull {
             kind,
@@ -280,21 +334,16 @@ impl<Fetch: FnMut(Kind) -> Pulled, Tell: FnMut(Event<'_>)> State<Fetch, Tell> {
                 );
             }
         }
+        message
     }
 
-    /// The part of a step that may panic: makes the pull of `kind` and applies its answer, or ends bans when there is none.
-    fn work(
+    /// Applies the answer to the pull of `kind`, or ends bans when there is none.
+    fn apply(
         &mut self,
         kind: Option<Kind>,
-        bytes: &mut u64,
+        mut answer: Answer,
         clock: &dyn Fn() -> Instant,
     ) -> Result<(Ignored, Changes), Failure> {
-        let mut answer = Answer::default();
-        if let Some(kind) = kind {
-            let pulled = (self.pull)(kind);
-            *bytes = pulled.bytes;
-            answer = pulled.answer?;
-        }
         let ignored = mem::take(&mut answer.ignored);
         // A panic of the store drops it, half changed as it is. An empty one is left, which has nothing to end or to tell
         // before the next startup pull fills it.
