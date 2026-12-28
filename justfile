@@ -6,16 +6,15 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # The `rust-version` of Cargo.toml, which `just msrv` checks with (D39).
 msrv := `grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2`
 
-# The pinned stable of rust-toolchain.toml, and the tag of the `rust:<channel>-alpine` image `just musl` runs in.
+# The pinned stable of rust-toolchain.toml.
 channel := `grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2`
 
-# The digest of `rust:<channel>-alpine` (images are pinned by digest, `.github/AGENTS.md`). Bump it with
-# rust-toolchain.toml: `docker buildx imagetools inspect rust:<channel>-alpine`.
-alpine_digest := "sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b"
+# The `rust` images of `just musl` and `just gungraun` (D112), pinned by digest (`.github/AGENTS.md`). Renovate moves
+# them in the pull request that moves the channel (`renovate.json5`): with another Rust in the image, rustup would
+# download the channel's in the container, so both recipes refuse it.
+alpine_image := "1.100.1-alpine@sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b"
 
-# The digest of `rust:<channel>-slim-trixie`, which `just gungraun` runs in (D112). Bumped with the line above:
-# `docker buildx imagetools inspect rust:<channel>-slim-trixie`.
-trixie_digest := "sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819"
+trixie_image := "1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819"
 
 # The one pinned nightly (D72): cargo-fuzz and cargo-careful, which need `-Z` flags. Stable is pinned in
 # rust-toolchain.toml. Speculaire's pin at 397c06bd.
@@ -211,8 +210,9 @@ musl target mode="test":
         -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_TARGET="{{ target }}" -e RUSTUP_TOOLCHAIN="{{ channel }}" \
         -e SOURCE_DATE_EPOCH=0 -e MODE="{{ mode }}" -e CARGO_AUDITABLE="{{ cargo_auditable }}" \
         -e CARGO_ABOUT="{{ cargo_about }}" \
-        "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
+        "rust:{{ alpine_image }}" \
         sh -euc '
+            [ "$RUST_VERSION" = "$RUSTUP_TOOLCHAIN" ] || { echo "musl: alpine_image has Rust $RUST_VERSION, not $RUSTUP_TOOLCHAIN" >&2; exit 1; }
             apk add --quiet --no-cache mold file binutils git
             # The runner uid owns the workspace and git runs as root here: without this, every
             # `git` call in the container (the CRS pin test) fails with "detected dubious ownership". From `/`: in a
@@ -479,7 +479,7 @@ _gungraun tree build *args:
     shift 2
     runner="$(grep -A1 '^name = "gungraun-runner"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"
     valgrind="$(grep -m1 'VALGRIND_VERSION:' .github/workflows/deep.yml | cut -d'"' -f2)"
-    docker build --quiet --tag foulwaf-gungraun --build-arg RUST="{{ channel }}-slim-trixie@{{ trixie_digest }}" \
+    docker build --quiet --tag foulwaf-gungraun --build-arg RUST="{{ trixie_image }}" \
         --build-arg VALGRIND="$valgrind" --build-arg RUNNER="$runner" - >/dev/null <<'EOF'
     ARG RUST VALGRIND
     FROM ghcr.io/spnngl/images/valgrind:${VALGRIND} AS valgrind
@@ -496,7 +496,7 @@ _gungraun tree build *args:
     docker run --rm --security-opt seccomp=unconfined -v "$(cd "{{ tree }}" && pwd):/src:ro" -w /src -v "$(pwd)/target/gungraun/results:/results" \
         -v foulwaf-registry:/usr/local/cargo/registry -v "foulwaf-gungraun-{{ arch() }}-{{ build }}:/target" \
         -e CARGO_TARGET_DIR=/target -e RUSTUP_TOOLCHAIN="{{ channel }}" -e GUNGRAUN_HOME=/results \
-        foulwaf-gungraun bash -euc 'for bench in $0; do IFS=: read -r package name file <<<"$bench"; [[ -f $file ]] || continue; cargo bench --locked -p "$package" --bench "$name" -- "${@}"; done' "$benches" "$@"
+        foulwaf-gungraun bash -euc '[[ $RUST_VERSION == "$RUSTUP_TOOLCHAIN" ]] || { echo "gungraun: trixie_image has Rust $RUST_VERSION, not $RUSTUP_TOOLCHAIN" >&2; exit 1; }; for bench in $0; do IFS=: read -r package name file <<<"$bench"; [[ -f $file ]] || continue; cargo bench --locked -p "$package" --bench "$name" -- "${@}"; done' "$benches" "$@"
 
 # Mutation testing (D72) in a worktree of HEAD at target/mutants/tree, so that the checkout stays free to edit; results
 # in target/mutants/mutants.out. Arguments go to cargo-mutants: just mutants -f crates/engine/src/transform/mod.rs

@@ -215,7 +215,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** the `foulsystem` organisation has one member and the `main` ruleset requires neither an approval nor a code owner's review (D76), so the file enforced nothing. It only made GitHub request the maintainer's review on every pull request someone else opens, Renovate's included. An outside contributor's pull request still notifies the maintainer, who administers and watches the repository.
 - **Revisit when:** a second maintainer, and with it a ruleset that requires a code owner's review.
 
-## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138, D201, D209, D221)
+## D94: CI on the reusable workflows of `foulsystem/.github` (amends D27, D72, D74, D76; amended by D138, D201, D209, D221, D255)
 
 - **Decision:**
   - The shared workflows come from `foulsystem/.github` at `@main`, no longer from `spnngl/.github` (D27's stage 1). `commit-check.yml`, `lint-workflows.yml`, `betterleaks.yml` and `renovate-config.yml` call the reusable workflow of their name; the first, second and fourth were `commit.yml`, `lint.yml` and `renovate.yml`. `.github/zizmor.yml` lets `foulsystem/*` through at a branch ref.
@@ -465,3 +465,14 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** `cargo about` is one more tool to build and to bump by hand. A new version of a crate with a `clarify` may need its checksum updated, and a Rust release with another musl its text.
 - **Measured (2026-12-28, aarch64, Docker Desktop):** `THIRD-PARTY-LICENSES.txt` is 320,358 bytes and `COPYRIGHT-library.html` 1,512,515. The archive goes from 4,189,418 to 4,246,100 bytes; the image grows by the files' 1.85 MB, uncompressed. `just musl-build` takes 8 s instead of 2.4 with nothing to compile, and about 90 s more on empty caches (4 jobs), most of it building `cargo about`.
 - **Revisit when:** the toolchain or cargo writes these texts itself, or the image's size matters: the HTML is most of what they add.
+
+## D255: Renovate moves the toolchain and the justfile's `rust` images together (amends D94)
+
+- **Decision:**
+  - The justfile names its two `rust` images by tag and digest, `alpine_image` (`just musl`) and `trixie_image` (`just gungraun`), and a regex manager of `renovate.json5` reads them.
+  - Renovate moves them and the channel of `rust-toolchain.toml` in one pull request, group `rust`, which `minimumGroupSize: 3` holds back until each of the three has an update. An image rebuilt under the same tag gives none: its digest alone would count as one of the three.
+  - Both recipes stop at once, naming the two versions, when the image's Rust is not the channel's.
+- **Because:** the images were pinned by digest alone, out of Renovate's sight, so its pull request for Rust 1.101.0 (#115) moved the channel and left the images at 1.100.1. rustup in the container then tried to download the channel's toolchain, and the runner's egress policy blocked `static.rust-lang.org`. That host stays out of `allowed-endpoints`: the pinned image is what builds the release. Docker Hub gets the images days after a Rust release (1.101.0 came out on 2026-12-24 and had none on 2026-12-28), so a pull request for the channel alone cannot pass.
+- **Cost:** a new stable waits for its images. `minimumGroupSize` counts updates and does not compare versions: when the images are a release behind the channel's update, the pull request opens and the recipes refuse it. `rust-version` in `Cargo.toml` (D39) is still moved by hand.
+- **Measured (2026-12-28, Renovate 45.57.0, `--platform=local --dry-run=lookup`):** at 1.100.1, one update in the group, the channel's. With the three set to 1.99.1, three in one branch: the channel to 1.101.0, and each image to 1.100.1 with its digest.
+- **Revisit when:** Renovate can hold a group until its versions agree, or the recipes no longer run in the `rust` images.
