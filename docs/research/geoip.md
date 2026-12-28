@@ -1,12 +1,12 @@
 # Research: GeoIP from MaxMind DB files
 
-Status: decided in D234. Nothing is built: `crates/geoip` holds only the test databases.
+Status: decided in D234. Increments 1 to 3 are built (D247).
 
 Sources: the MaxMind DB specification and test data of `maxmind/MaxMind-DB` at `45a9156` (2026-12-25; cited as `spec:<line>` for `MaxMind-DB-spec.md`); the `maxminddb` crate at v0.34.1 (`cf5ba9e`, cited as `maxminddb:<path>:<line>`); cs-haproxy-spoa-bouncer at v0.4.1 (`f3a79a1`, cited as `v0.4.1:<path>:<line>`); coraza-spoa at `381ab07`; Coraza v3.9.0; HAProxy v3.2.0; `maxmind/geoipupdate` at `9d0009b` (v8.0.0+230); foulwaf at `168192c3`; the web pages named in [Where the files come from](#where-the-files-come-from), read on 2026-12-27; and the GeoLite2 files of 2026-12-25 (Country 3,417,708 bytes, ASN 9,097,526, City 50,345,157), downloaded for the measurements only. Every measurement is from 2026-12-27 on one machine (Apple M5, 10 cores, 24 GB, macOS 27.3.1; Docker 29.10.2, whose Linux VM runs kernel 7.0.14 on aarch64 with 10 CPUs and 8,124,452 kB), with throwaway programs that are not in the tree. Numbers marked *(inferred)* were not measured. [Read and not run](#read-and-not-run) lists what was only read.
 
 The question: what does it take for the agent to look the client address up in the operator's `.mmdb` files, and put the country and the AS in the audit record, in variables for HAProxy and in route conditions?
 
-Short answer: a lookup in GeoLite2 Country and ASN costs 0.2 to 0.3 µs and the two files 12 MB of resident memory; City alone is 50 MB, and D234 does not read it. The `maxminddb` crate reads the files, refuses or bounds every hostile file of the oracle, and adds 1.9 % to the binary on aarch64 and 2.1 % on x86_64, with two crates. A reader of our own for D234's five fields is about 400 lines *(inferred)*, and is what the user chose.
+Short answer: a lookup in GeoLite2 Country and ASN costs 0.2 to 0.3 µs and the two files 12 MB of resident memory; City alone is 50 MB, and D234 does not read it. The `maxminddb` crate reads the files, refuses or bounds every hostile file of the oracle, and adds 1.9 % to the binary on aarch64 and 2.1 % on x86_64, with two crates. A reader of our own for D234's five fields was estimated at 400 lines, takes 530 (D247), and is what the user chose.
 
 ## What others do with a location
 
@@ -111,7 +111,7 @@ The times of the hostile records are with a destination that takes any value (`s
 
 ### A reader of our own
 
-What D234's five fields need of the format, with the lines each part would take, tests apart *(inferred, nothing was written)*:
+What D234's five fields need of the format, with the lines each part would take, tests apart, as estimated before it was written:
 
 | Part | What it does | Lines |
 | --- | --- | ---: |
@@ -121,7 +121,7 @@ What D234's five fields need of the format, with the lines each part would take,
 | Records | a country record (three maps, one string wanted in each) and an AS record (an integer and a string) | 60 |
 | Errors and interface | a typed error, `Database::open`, two lookups | 50 |
 
-About 400 lines, with no dependency and no `unsafe`. A City record's fields would have taken it to about 500: doubles, an array of subdivisions and a name three maps down.
+About 400 lines, with no dependency and no `unsafe`; it took 530 (D247). A City record's fields would have taken it to about 500: doubles, an array of subdivisions and a name three maps down.
 
 - **Decoded:** maps, strings, pointers, and unsigned integers of 16, 32 and 64 bits (the metadata's counts and its epoch, the AS number).
 - **Stepped over:** every other type (doubles, floats, bytes, signed and 128-bit integers, booleans, arrays), and the maps, strings and integers nothing asks for. A scalar is stepped over by its length, checked against the end of the section; a pointer by its own one to four bytes, without being followed.
@@ -352,7 +352,7 @@ Why the writer and not another thread: the pool's queue is where requests wait, 
 
 ## The oracle (D28)
 
-`maxmind/MaxMind-DB` holds 52 `.mmdb` files in `test-data/`, 51 in `bad-data/` and the JSON they are generated from in `source-data/`, under Apache-2.0 or MIT, copyright MaxMind, Inc. The repository vendors a subset, unchanged, in [`crates/geoip/tests/fixtures/`](../../crates/geoip/tests/fixtures/README.md), where the tests of `foulwaf-geoip` will read it: 681,706 bytes.
+`maxmind/MaxMind-DB` holds 52 `.mmdb` files in `test-data/`, 51 in `bad-data/` and the JSON they are generated from in `source-data/`, under Apache-2.0 or MIT, copyright MaxMind, Inc. The repository vendors a subset, unchanged, in [`crates/geoip/tests/fixtures/`](../../crates/geoip/tests/fixtures/README.md), where the tests of `foulwaf-geoip` read it: 681,706 bytes.
 
 | Directory | Kept | Bytes | What it is for |
 |---|---:|---:|---|
@@ -368,7 +368,7 @@ The source JSON is the oracle for the fields: for each of its networks (244 in C
 
 After routes (D77) and the `file` source of lists (D81) exist, and before the CrowdSec client (D41). Each step names the tests it makes pass (D28).
 
-1. **The tree.** `foulwaf-geoip`: `Database::open(bytes)`, the metadata, and one lookup that returns the offset of a record. Tests: the tree files of `test-data/` (three record sizes, IPv4, IPv6 and mixed) give the networks their names state; `GeoIP2-City-Test-Invalid-Node-Count.mmdb`, `MaxMind-DB-test-metadata-payload-limit.mmdb` and the files of `bad-data/` that upstream says must not open are refused with a typed error; no file of `bad-data/` panics.
+1. **The tree.** `foulwaf-geoip`: `Database::open(bytes)`, the metadata, and one lookup that returns the offset of a record. Tests: the tree files of `test-data/` (three record sizes, IPv4, IPv6 and mixed) give the networks their names state; `GeoIP2-City-Test-Invalid-Node-Count.mmdb` and the files of `bad-data/` that upstream says must not open are refused with a typed error; `MaxMind-DB-test-metadata-payload-limit.mmdb` opens without a copy of its strings; no file of `bad-data/` panics.
 2. **The records.** The lookups of a country and of an AS, the step over every other value, the budget. Tests: every network of the two source JSON files gives its fields; a record with a missing key gives that field absent (the two networks with no country, the 202 with no organisation); the records of `MaxMind-DB-test-decoder.mmdb` give no field and no error; each hostile record of `test-data/` gives an error or no field, within the budget; an IPv4-mapped IPv6 address gives the IPv4 record (as D81 stores it); an IPv6 address in `MaxMind-DB-test-ipv4-24.mmdb` gives no record.
 3. **The fuzz targets** (D22): a file and an address, with seeds from `bad-data/` and `test-data/`, in `just fuzz-smoke`; and a second one that gives the same input to the `maxminddb` crate and fails when both answer and the fields differ.
 4. **The config and the load.** `geo:` in the config, the type check, the metrics of a load, `--check`. Tests: a missing file and a text file fail the load; `GeoLite2-ASN-Test.mmdb` under `country`, `GeoLite2-Country-Test.mmdb` under `asn` and `GeoLite2-City-Test.mmdb` under either fail it with an error that names the key, the path and the type; `--check` exits 1 on each.
@@ -386,4 +386,4 @@ After routes (D77) and the `file` source of lists (D81) exist, and before the Cr
 - DB-IP's country and ASN files and IPinfo's sample were opened and their first records read; DB-IP's City Lite is known from its documentation only, and IPinfo's full file was not downloaded (it needs an account).
 - The Kubernetes options are a design: none was deployed, and the state of image volumes comes from a search.
 - x86_64 was measured for the binary size only, under emulation; memory and times are aarch64, in a Linux VM on a laptop, not on a server.
-- The reader of our own is not written: its 400 lines and 10 to 20 KB are estimates, and every time and memory figure here was measured with the crate.
+- The 10 to 20 KB of our own reader are an estimate, since no binary links it yet, and every time and memory figure here was measured with the crate; D247 has the reader's own times on the test databases.

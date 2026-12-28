@@ -1,6 +1,6 @@
 # MaxMind DB test databases
 
-The oracle the GeoIP reader's tests are written against (D28, D234): databases in the MaxMind DB format whose contents are known, and files a reader must refuse or survive. `docs/research/geoip.md` reads them. No crate reads them yet: `crates/geoip` holds only these files until the reader is built (D234).
+The oracle of the GeoIP reader's tests, `src/tests.rs`, and the seeds of its fuzz targets (D28, D234, D247): databases in the MaxMind DB format whose contents are known, and files a reader must refuse or survive. `docs/research/geoip.md` describes them.
 
 Copied unchanged from [`maxmind/MaxMind-DB`](https://github.com/maxmind/MaxMind-DB) at `45a91564fdae1158c50be0570e85338c52a7a9e2` (2026-12-25), Copyright (c) 2013 - 2026 by MaxMind, Inc., licensed under the Apache License, Version 2.0 (`LICENSE-APACHE`) or the MIT License (`LICENSE-MIT`), both copied beside this file. `.gitattributes` keeps every byte (`-text`). `test-data/README.md` and `bad-data/README.md` are upstream's own descriptions; they also name files that are not kept here.
 
@@ -36,9 +36,9 @@ Upstream writes each test database from a JSON file (`cmd/write-test-data`): a l
 | `MaxMind-DB-test-mixed-24.mmdb`, `-28`, `-32` | an IPv4 address looked up in an IPv6 tree, from the node 96 zero bits down; the same record for `::a.b.c.d`, `::ffff:a.b.c.d` and `2002:aabb:ccdd::` where upstream aliases them |
 | `MaxMind-DB-no-ipv4-search-tree.mmdb` | an IPv6 tree with no IPv4 part: an IPv4 address ends on a record before 96 bits are read, and the record is a string, not a map |
 | `MaxMind-DB-string-value-entries.mmdb` | records that are strings where a map is expected: the file opens, and a lookup of a country or an AS is an error |
-| `MaxMind-DB-test-decoder.mmdb` | every data type and every size encoding (lengths of 29, 285 and 65,821 and more; the integer widths, zero-length integers, doubles, floats, booleans, bytes, nested maps and arrays): the reader decodes strings, unsigned integers, maps and pointers, and steps over each of the others by its length |
+| `MaxMind-DB-test-decoder.mmdb` | every data type (the integer widths, zero-length integers, doubles, floats, booleans, bytes, nested maps and arrays), every size under 29 (`src/tests.rs` makes the longer ones): the reader decodes strings, unsigned integers, maps and pointers, and steps over each of the others by its length |
 | `MaxMind-DB-test-nested.mmdb` | maps and arrays nested several levels deep |
-| `MaxMind-DB-test-pointer-decoder.mmdb` | the four pointer sizes, in keys and in values |
+| `MaxMind-DB-test-pointer-decoder.mmdb` | pointers in keys and in values, all of the shortest of the four sizes: `src/tests.rs` makes the others |
 | `MaxMind-DB-test-metadata-pointers.mmdb` | pointers inside the metadata, which count from the start of the metadata |
 
 ## `test-data/`: databases a reader must refuse or bound
