@@ -770,7 +770,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D81, D240 and D235, built in part and with the readings above; D81 also for the default `min_prefix` of IPv6. D32, for the metrics and for what a request with no evaluation records. D83, for the warning. D239, whose `client_list` is no longer an unknown key.
 - **Revisit when:** a list changes so often that compiling the programs again for it shows, which the `http` source will need solved (D81 swaps a list alone); or a trace must show why a request was not evaluated.
 
-## D243: Lists from URLs: what is built, and what D81 left open (amends D81, D235, D242)
+## D243: Lists from URLs: what is built, and what D81 left open (amends D81, D235, D242; amended by D244)
 
 - **Decision:** the `http` source of D81 is built, behind the cargo feature `lists-http`, which is in neither the default features nor the released binary. The user settled on 2026-12-28 the retries, what an empty download is, the trust and the absence of authentication; the rest is ours.
   - **Shape:** `http: <url>` stands where `file: <path>` does, with `format` and `field` as for a file, and three keys of its own:

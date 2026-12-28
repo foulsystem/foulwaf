@@ -102,8 +102,7 @@ audit_redact_args: [pass, pwd, secret, token, apikey, api_key]
 # reload:
 #   check_interval: 30s
 #
-# An `http` source is an `https://` URL, downloaded at the start and then every `interval`, without a reload. It needs an
-# agent built with the cargo feature `lists-http`, which the released binary is not: `--check` says so (D243).
+# An `http` source is an `https://` URL, downloaded at the start and then every `interval`, without a reload (D243).
 #
 #   interval    1h by default, from 1m to 168h. A failed download is tried again sooner, and the last good copy stays; one
 #               that gives no address, or has neither a `Content-Length` nor chunks, is a failed one.

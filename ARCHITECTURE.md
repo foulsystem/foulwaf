@@ -6,7 +6,7 @@ foulwaf runs the OWASP Core Rule Set (CRS) v4 behind a proxy. It has three layer
 2. **Runtime.** What every out-of-process integration shares: loading, the evaluation pool, the audit log, the verdict summary (D29).
 3. **Integrations.** One thin binary per proxy that translates its wire contract. The first and main one is an HAProxy SPOE agent that returns the verdict as HAProxy variables (D14–D18).
 
-**Built today:** the engine, parser included (`crates/engine`: parser, compiler, state, transformations, operators, evaluator and the urlencoded, JSON, XML and multipart body processors); the runtime (`crates/runtime`: configuration, routes, lists from files and, with the feature `lists-http`, from URLs, with the `allow` and `deny` that read them, reload, evaluation pool, audit log, metrics); the SPOE agent (`apps/spoa`); the oracles and the conformance runner (M0 closed at D60, M1 at D67; M2 under way, [`docs/roadmap.md`](docs/roadmap.md)).
+**Built today:** the engine, parser included (`crates/engine`: parser, compiler, state, transformations, operators, evaluator and the urlencoded, JSON, XML and multipart body processors); the runtime (`crates/runtime`: configuration, routes, lists from files and URLs, with the `allow` and `deny` that read them, reload, evaluation pool, audit log, metrics); the SPOE agent (`apps/spoa`); the oracles and the conformance runner (M0 closed at D60, M1 at D67; M2 under way, [`docs/roadmap.md`](docs/roadmap.md)).
 
 **Planned, not built:** everything in [Planned](#planned), below; the words of the vocabulary that name only these are marked *Planned*. The rest of this document describes what is built. The decisions behind both are in [`docs/decisions/`](docs/decisions/README.md).
 

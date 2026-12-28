@@ -739,7 +739,7 @@ fn the_secret_of_a_list_s_url_is_in_no_output_of_the_agent() {
     }
 }
 
-/// The released binary (D243).
+/// D243.
 #[cfg(not(feature = "lists-http"))]
 #[test]
 fn a_build_without_http_lists_refuses_them() {

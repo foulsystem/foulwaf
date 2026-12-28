@@ -47,9 +47,9 @@ fmt-check:
     cargo fmt --all --check
     cargo fmt --manifest-path fuzz/Cargo.toml --check
 
-# Lint the workspace, as it is released and with every feature (D243), and the fuzz crate; every warning fails (D39).
+# Lint the workspace, with and without its features (D244), and the fuzz crate; every warning fails (D39).
 clippy:
-    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --workspace --no-default-features --all-targets --locked -- -D warnings
     cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
     cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
 
@@ -62,7 +62,7 @@ lint:
     json="$(mktemp)"
     trap 'rm -f "$json"' EXIT
     status=0
-    for scope in --workspace --all-features --manifest-path=fuzz/Cargo.toml; do
+    for scope in --no-default-features --all-features --manifest-path=fuzz/Cargo.toml; do
         cargo clippy "$scope" --all-targets --locked --quiet --keep-going --message-format=json \
             -- --cap-lints warn >> "$json" || status=$?
     done
@@ -90,10 +90,11 @@ shear:
     cargo shear --locked --deny-warnings
     cargo shear --locked --deny-warnings fuzz
 
-# Run the tests of the workspace with every feature, under cargo-nextest (D75, settings in .config/nextest.toml); `just
-# musl` runs those of the build that is released (D243). The workspace has no doctest, which nextest does not run.
+# Run the tests of the workspace with every feature, then those of the agent and the runtime without (D244), under
+# cargo-nextest (D75, settings in .config/nextest.toml). The workspace has no doctest, which nextest does not run.
 test:
     cargo nextest run --workspace --all-features --locked
+    cargo nextest run -p foulwaf-runtime -p foulwaf-spoa --no-default-features --locked
 
 # Ported from speculaire `justfile` at 397c06bd (D24). The `coverage` job of `ci.yml` (rust-ci.yml, D94) runs `just cov
 # --cobertura --output-path <file>`. Under 90 % of lines, the ruleset's minimum, it fails (D74).
