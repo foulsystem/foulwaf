@@ -1,0 +1,29 @@
+# cargo-about: the licence texts of the crates in the released binary, which `just musl` generates with about.hbs (D246).
+# The recipe puts the `allow` list of deny.toml before this file, as `accepted`: the licences are listed there alone.
+# A checksum that no longer matches fails the build: compare the new text, then update it.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# foulwaf's own crates, whose licence is LICENSE.
+private = { ignore = true }
+
+# The crate ships no licence file: this one is its repository's, at the commit it was published from (REFERENCES.md).
+# The path is the one in the container of `just musl`: cargo-about reads a relative one in the crate.
+[barbacane-libinjection.clarify]
+license = "BSD-3-Clause"
+[[barbacane-libinjection.clarify.files]]
+path = "/src/third_party/libinjectionrs/LICENSE"
+checksum = "cee0c155806c10f22c027169bebdb10d1f788c4cf260bece3ac0bbf38925589e"
+
+# Its Unicode tables have their own licence, which the `license` of its manifest leaves out.
+[regex-syntax]
+accepted = ["Unicode-DFS-2016"]
+[regex-syntax.clarify]
+license = "Apache-2.0 AND Unicode-DFS-2016"
+[[regex-syntax.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+[[regex-syntax.clarify.files]]
+path = "src/unicode_tables/LICENSE-UNICODE"
+license = "Unicode-DFS-2016"
+checksum = "74db5baf44a41b1000312c673544b3374e4198af5605c7f9080a402cec42cfa3"

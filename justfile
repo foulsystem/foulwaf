@@ -28,6 +28,8 @@ rapx_rev := "8d9d0a2f0389f48891b9e8bd3321a70a932e2e90"
 
 # cargo-auditable, which `just musl` builds with (D138), bumped by hand: the shared Renovate preset reads no justfile.
 cargo_auditable := "0.7.8"
+# cargo-about, which `just musl` writes the licence texts with (D246), bumped by hand for the same reason.
+cargo_about := "0.9.3"
 
 # List recipes.
 default:
@@ -188,7 +190,8 @@ musl-build target: (musl target "build")
 # under /target/tools. `mode` `build` skips the tests and the lint of foulwaf-spoa, for `just e2e` and
 # `just musl-build`. The `profiling` profile
 # builds it with its line tables, which go to foulwaf-spoa.debug, the debug info the release publishes beside the
-# stripped binary, both with the same GNU build ID (D195).
+# stripped binary, both with the same GNU build ID (D195). Beside them go the licence texts that the release and the
+# image ship (D246).
 # Build the binary into target/musl/<target>/foulwaf-spoa: just musl aarch64-unknown-linux-musl
 musl target mode="test":
     #!/usr/bin/env bash
@@ -206,6 +209,7 @@ musl target mode="test":
         -v foulwaf-registry:/usr/local/cargo/registry -v "foulwaf-musl-{{ arch() }}:/target" \
         -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_TARGET="{{ target }}" -e RUSTUP_TOOLCHAIN="{{ channel }}" \
         -e SOURCE_DATE_EPOCH=0 -e MODE="{{ mode }}" -e CARGO_AUDITABLE="{{ cargo_auditable }}" \
+        -e CARGO_ABOUT="{{ cargo_about }}" \
         "rust:{{ channel }}-alpine@{{ alpine_digest }}" \
         sh -euc '
             apk add --quiet --no-cache mold file binutils git
@@ -242,6 +246,33 @@ musl target mode="test":
                 fail "a build path is in the binary"
             fi
             "$bin" --version
+            # The licence texts (D246): the crates, then what is no crate, then the standard library.
+            cargo install --locked --quiet --features cli --root /target/tools "cargo-about@$CARGO_ABOUT"
+            { sed -n "s/^allow = /accepted = /p" deny.toml; cat apps/spoa/about.toml; } > /tmp/about.toml
+            # cargo-about reads the metadata of every platform: the build downloads the crates of its own alone.
+            cargo fetch --locked --quiet
+            texts=/out/THIRD-PARTY-LICENSES.txt
+            /target/tools/bin/cargo-about generate --offline --locked --fail --target "$CARGO_BUILD_TARGET" \
+                --config /tmp/about.toml --manifest-path apps/spoa/Cargo.toml --output-file "$texts" \
+                apps/spoa/about.hbs 2> /tmp/about.log || { cat /tmp/about.log >&2; fail "cargo-about failed"; }
+            # A `clarify` that no longer matches its file is only a warning.
+            [ ! -s /tmp/about.log ] || { cat /tmp/about.log >&2; fail "cargo-about warned"; }
+            self_contained="$(rustc --print sysroot)/lib/rustlib/$CARGO_BUILD_TARGET/lib/self-contained"
+            strings "$self_contained/libc.a" | grep -qx "1\.2\.5" || fail "Rust links another musl than third_party/musl, 1.2.5"
+            for text in musl/COPYRIGHT go/LICENSE gjson/LICENSE; do
+                [ -s "third_party/$text" ] || fail "third_party/$text is missing or empty"
+                printf "\n%080d\n%s\n\n" 0 "$text" | tr 0 =
+                cat "third_party/$text"
+            done >> "$texts"
+            # The template of a licence whose text cargo-about did not find. The appendix of Apache-2.0 has its own.
+            if grep -nE "<(year|owner|copyright holders?)>|\[yyyy\]" "$texts" |
+                grep -vE "^[0-9]+: *Copyright \[yyyy\] \[name of copyright owner\]$"; then
+                fail "a licence text has an unfilled placeholder"
+            fi
+            cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" LICENSE NOTICE /out/
+            for file in THIRD-PARTY-LICENSES.txt COPYRIGHT-library.html LICENSE NOTICE; do
+                [ -s "/out/$file" ] || fail "$file is missing or empty"
+            done
         '
 
 # The HTTP check (D109): go-ftw sends CRS's request-side regression tests through HAProxy 3.2 to the agent and reads

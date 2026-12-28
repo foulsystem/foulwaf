@@ -2,7 +2,7 @@
 
 Repository conventions, Rust conventions, and how the work is done.
 
-## D24: Rust, Apache-2.0, ported code credited
+## D24: Rust, Apache-2.0, ported code credited (amended by D246)
 
 - **Decision:** Rust edition 2024, a pinned stable toolchain in `rust-toolchain.toml`, Apache-2.0. Code ported from another project (Coraza's transformations and body processors first) starts with a comment naming the upstream file and tag; the first port from a project adds its copyright to `NOTICE`.
 - **Because:** CRS, Coraza and ModSecurity are Apache-2.0; `barbacane-libinjection` is BSD-3, used as a dependency.
@@ -278,7 +278,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** the flavor's `default.supp` is made for Debian trixie's glibc, and the runner's is newer: an error inside `ld.so` or libc would need a `--suppressions` file.
 - **Revisit when:** such errors appear (run the job in a `debian:trixie-slim` container instead), or the tests run musl binaries (D49), which take the `-musl` flavor.
 
-## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94; amended by D195, D209, D244)
+## D138: A `v` tag releases the musl binaries and a `scratch` image through the shared workflows (amends D27, D49, D94; amended by D195, D209, D244, D246)
 
 - **Decision:** `.github/workflows/release.yml` is D27's stage 5, two calls to `foulsystem/.github` at `@main` (D94):
   - **Trigger:** a pushed `v<version>` tag. The organisation's rulesets (`foulsystem/meta` `rulesets.tf`) let only the maintainer create one and nobody move or delete it. A pull request that changes the workflow, the Containerfile, the justfile or the Cargo files runs both calls without publishing. The first release is `v0.1.0`, the `version` of `[workspace.package]`.
@@ -436,7 +436,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** longer signatures. The recipe leaves out clippy's help and suggested fix, which `just clippy` shows, and needs `jq`. `fuzz/Cargo.toml`, a workspace of its own, copies the lint table, so a lint is added in both files.
 - **Revisit when:** cargo or clippy prints one line per diagnostic with the lint's name (`--message-format=short` leaves the name out).
 
-## D244: The released binary downloads lists (amends D138, D243)
+## D244: The released binary downloads lists (amends D138, D243; amended by D246)
 
 - **Decision:** the user chose it on 2026-12-28, with the size in view, and accepted `ring`, no proxy, and that a secret in the path of a URL shows in logs and metrics.
   - `lists-http` is a default feature of `foulwaf-spoa`, so `just musl` builds, tests and releases it with no option of its own: on x86_64 for a pull request, on both targets on `main` (D209), and in the image of `just e2e`.
@@ -448,3 +448,20 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Measured (2026-12-28, aarch64, Docker Desktop):** `just musl aarch64-unknown-linux-musl` passes and gives a binary of 9,556,456 bytes. In the image, it downloads `https://www.spamhaus.org/drop/drop_v4.json` with the built-in roots: 1,768 ranges.
 - **Amends:** D138, whose agent opened no TLS connection: it opens one for each `http` source. D243, for the default features and the release.
 - **Revisit when:** a deployment asks for the smaller binary, which would be a second artifact, or nobody builds without the feature, which could then go.
+
+## D246: The archives and the image hold the licence texts of what is in the binary (amends D24, D138, D244)
+
+- **Decision:** the user chose to ship the texts. `just musl` writes them beside the binary, in `target/musl/<target>/`, and fails if one is missing or empty; `release-rust.yml`'s `extra-files` input puts them in the archive and in the artifact the image is built from, which has them in `/usr/share/licenses/foulwaf-spoa/`.
+  - **`THIRD-PARTY-LICENSES.txt`:** the crates' texts, by `cargo about` for the target, without build and dev dependencies; then those of `third_party/` for what is no crate: musl, and the Go standard library, golang.org/x/net (the same text) and gjson, whose code is ported.
+  - **`COPYRIGHT-library.html`:** the Rust standard library's, as the toolchain ships it.
+  - **`LICENSE` and `NOTICE`:** copied there for the image, whose context is `target/musl`.
+  - The accepted licences are the `allow` line of `deny.toml`, which the recipe puts before `apps/spoa/about.toml`.
+  - A crate without its text, or whose manifest leaves a licence out, gets a `clarify` in `about.toml`, with a checksum: `barbacane-libinjection`, whose text is its repository's, vendored in `third_party/libinjectionrs/`, and `regex-syntax`, for its Unicode tables.
+  - The build fails on a warning of `cargo about`, on a template's unfilled placeholder, and when Rust's musl is not the version whose text is vendored.
+  - Code ported from a project under another licence than Apache-2.0 adds that licence's text to `third_party/` and to the recipe, besides D24's `NOTICE`.
+- **Because:** MIT, BSD, ISC and CDLA-Permissive-2.0 ask to pass their text on with a binary. Generated by the build, the texts follow each dependency update, where a committed copy would be stale after the first.
+  - No NOTICE file is owed (Apache-2.0, section 4(d)): no crate of the graph ships one, nor do Coraza, coraza-spoa and the CRS.
+  - GCC's `crtbeginS.o` and `crtendS.o`, LLVM's libunwind and compiler-rt's port are linked in, and libgcc is not. The GCC Runtime Library Exception and the LLVM exception ask for no text with a compiled program.
+- **Cost:** `cargo about` is one more tool to build and to bump by hand. A new version of a crate with a `clarify` may need its checksum updated, and a Rust release with another musl its text.
+- **Measured (2026-12-28, aarch64, Docker Desktop):** `THIRD-PARTY-LICENSES.txt` is 320,358 bytes and `COPYRIGHT-library.html` 1,512,515. The archive goes from 4,189,418 to 4,246,100 bytes; the image grows by the files' 1.85 MB, uncompressed. `just musl-build` takes 8 s instead of 2.4 with nothing to compile, and about 90 s more on empty caches (4 jobs), most of it building `cargo about`.
+- **Revisit when:** the toolchain or cargo writes these texts itself, or the image's size matters: the HTML is most of what they add.
