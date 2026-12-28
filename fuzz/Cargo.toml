@@ -55,7 +55,7 @@ foulwaf-geoip = { path = "../crates/geoip" }
 foulwaf-runtime = { path = "../crates/runtime" }
 # Without `lists-http`: no target downloads, so none needs `ring` (D244).
 foulwaf-spoa = { path = "../apps/spoa", default-features = false }
-spop = "=0.14.0"
+spop = "=0.15.0"
 # The oracle of `geoip_compare` (D247), pinned: another release may refuse other files.
 maxminddb = "=0.34.1"
 serde = { version = "1.0.230", features = ["derive"] }

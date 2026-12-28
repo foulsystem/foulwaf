@@ -1622,9 +1622,9 @@ dependencies = [
 
 [[package]]
 name = "spop"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cef436c68751d5cf05312dc7face742b202813a121b521ade5776504428700e"
+checksum = "4d8bb3730c17c7983eae7c71ad1f4b37d97abc6121501638f36812e12431e46f"
 dependencies = [
  "bytes",
  "nom 8.0.0",

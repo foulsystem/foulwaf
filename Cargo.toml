@@ -36,7 +36,7 @@ regex = "1.13.2"
 # version `regex` itself pulls.
 regex-syntax = "0.8.12"
 # The SPOE agent's SPOP framing (D17). Pinned: 0.x, audited at this release (D98).
-spop = "=0.14.0"
+spop = "=0.15.0"
 # `apps/spoa` wraps `spop`'s `SpopCodec`, a `tokio_util` codec over `BytesMut` (D98).
 bytes = "1.12.2"
 tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
