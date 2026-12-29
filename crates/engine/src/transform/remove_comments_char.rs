@@ -21,7 +21,13 @@ const REMOVED: [&[u8]; 6] = [b"/*", b"*/", b"<!--", b"-->", b"--", b"#"];
 pub(super) fn remove_comments_char(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
     let mut i = 0;
-    while let Some(rest) = input.get(i..).filter(|rest| !rest.is_empty()) {
+    // Each search starts at the first byte of one of `REMOVED`: most bytes start none (D265).
+    while let Some(offset) = input.get(i..).and_then(|rest| {
+        rest.iter()
+            .position(|byte| matches!(byte, b'/' | b'*' | b'<' | b'-' | b'#'))
+    }) {
+        i = i.saturating_add(offset);
+        let rest = input.get(i..).unwrap_or_default();
         if let Some(removed) = REMOVED.iter().find(|removed| rest.starts_with(removed)) {
             let end = i.saturating_add(removed.len());
             rewrite.replace(i, end, b"");

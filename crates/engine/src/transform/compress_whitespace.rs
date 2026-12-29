@@ -11,7 +11,7 @@
 //! starts no valid UTF-8 sequence (`:55-68`). Other bytes, invalid ones included, are copied as they are.
 
 use super::Transformed;
-use super::go::{Rewriter, Rune, Runes};
+use super::go::{Rewriter, Runes};
 
 /// A bare `0xA0` byte (`compress_whitespace.go:68`); `removeWhitespace` drops it too.
 pub(super) const RAW_NBSP: u8 = 0xA0;
@@ -19,27 +19,21 @@ pub(super) const RAW_NBSP: u8 = 0xA0;
 /// Coraza's `compressWhitespace`: the flag is set when a run was shortened or its first byte was not a space
 /// (`:36-44`). Both change the bytes, and nothing else does, so it is set exactly when the output differs.
 pub(super) fn compress_whitespace(input: &[u8]) -> Transformed<'_> {
-    let is_space =
-        |rune: &Rune| is_latin_space(rune.ch) || input.get(rune.at).copied() == Some(RAW_NBSP);
     let mut runes = Runes::new(input);
-    // The first whitespace (:13-18); the bytes before it are the output's start.
-    let Some(first) = runes.find(&is_space) else {
-        return Transformed::unchanged(input);
-    };
     let mut rewrite = Rewriter::new(input);
-    let mut in_whitespace = false;
-    for rune in std::iter::once(first).chain(runes) {
-        if !is_space(&rune) {
-            in_whitespace = false;
-        } else if in_whitespace {
+    // Where the last whitespace ends: one that starts there is in the same run.
+    let mut run_end = None;
+    while let Some(rune) = runes.next_not_graphic() {
+        if !is_latin_space(rune.ch) && input.get(rune.at).copied() != Some(RAW_NBSP) {
+            continue;
+        }
+        if run_end == Some(rune.at) {
             // The rest of a run is dropped (:36-38).
             rewrite.replace(rune.at, rune.end(), b"");
-        } else {
-            in_whitespace = true;
-            if rune.ch != ' ' {
-                rewrite.replace(rune.at, rune.end(), b" ");
-            }
+        } else if rune.ch != ' ' {
+            rewrite.replace(rune.at, rune.end(), b" ");
         }
+        run_end = Some(rune.end());
     }
     let changed = rewrite.edited();
     Transformed {

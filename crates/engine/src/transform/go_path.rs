@@ -62,6 +62,18 @@ impl LazyBuf<'_> {
         self.w = self.w.saturating_add(1);
     }
 
+    /// [`Self::append`] of each byte of `element`, at once while the output is still the input's own bytes (D265).
+    fn append_all(&mut self, element: &[u8]) {
+        let end = self.w.saturating_add(element.len());
+        if self.buf.is_none() && self.s.get(self.w..end) == Some(element) {
+            self.w = end;
+            return;
+        }
+        for &byte in element {
+            self.append(byte);
+        }
+    }
+
     /// `string` (:46-51).
     fn into_cleaned(self) -> Cleaned {
         match self.buf {
@@ -123,9 +135,7 @@ pub(super) fn clean(path: &[u8]) -> Cleaned {
                 if (rooted && out.w != 1) || (!rooted && out.w != 0) {
                     out.append(b'/');
                 }
-                for &byte in element {
-                    out.append(byte);
-                }
+                out.append_all(element);
             }
         }
     }
@@ -180,6 +190,8 @@ mod tests {
             ("abc/def/../../../ghi/jkl/../../../mno", "../../mno"),
             ("/../abc", "/abc"),
             ("a/../b:/../../c", "../c"),
+            // The last element is where it was in the path, but the output has left the path since.
+            ("a/xy/../zw/../xy", "a/xy"),
         ] {
             assert_eq!(run(path), cleaned.as_bytes(), "{path:?}");
         }
