@@ -87,12 +87,22 @@ struct CostlyWord {
 /// where the whole word had an even one, or the reverse, gets one more, so libinjection is in the same quoting state
 /// after it.
 pub(crate) fn cut_costly_words(value: &[u8]) -> Cow<'_, [u8]> {
+    let is_delimiter = |byte: &&u8| matches!(byte, b'.' | b'`');
+    // The words are no longer than the value and share its delimiters, so their cost in all is at most this one, as if
+    // the value were one word (D265).
+    let bound = value
+        .iter()
+        .filter(is_delimiter)
+        .count()
+        .saturating_mul(value.len());
+    if bound <= MAX_VALUE_COST {
+        return Cow::Borrowed(value);
+    }
     let mut costly = Vec::new();
     let mut total: usize = 0;
     let mut start: usize = 0;
     for word in value.split(|&byte| ends_word(byte)) {
         let end = start.saturating_add(word.len());
-        let is_delimiter = |byte: &&u8| matches!(byte, b'.' | b'`');
         let cost = word
             .iter()
             .filter(is_delimiter)
@@ -233,6 +243,11 @@ mod tests {
             *cut_costly_words(over.as_bytes()),
             *".".repeat(64).as_bytes()
         );
+        let backquotes = "`".repeat(1025);
+        assert!(matches!(
+            cut_costly_words(backquotes.as_bytes()),
+            Cow::Owned(_)
+        ));
     }
 
     /// A word that costs 4,096 exactly is not past the word budget (`detect_sqli.go:95`: `>`), so it is never cut, even
