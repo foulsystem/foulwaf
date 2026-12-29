@@ -237,14 +237,11 @@ impl Lowering<'_> {
         site: &Site,
     ) -> Result<Matcher, CompileError> {
         Ok(match operator {
-            Operator::Rx(pattern) => Matcher::Rx {
-                rx: {
-                    let rx = self.tables.regexes.intern_rx(pattern, site)?;
-                    if negated { rx.negated() } else { rx }
-                },
-                // The prefilter seam of D46: no literal is extracted yet.
-                required_literal: None,
-            },
+            Operator::Rx(pattern) => {
+                let (rx, needs) = self.tables.regexes.intern_rx(pattern, site)?;
+                let rx = if negated { rx.negated() } else { rx };
+                Matcher::Rx { rx, needs }
+            }
             Operator::Eq(operand) => self.numeric(NumericOperator::Eq, operand),
             Operator::Ge(operand) => self.numeric(NumericOperator::Ge, operand),
             Operator::Gt(operand) => self.numeric(NumericOperator::Gt, operand),

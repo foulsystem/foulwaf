@@ -84,7 +84,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `git.musl-libc.org/git/musl` | v1.2.5 | the C library Rust links on musl: `COPYRIGHT`, vendored in `third_party/musl/` (D246) |
 | crate `spop` | 0.15.0 | SPOP framing for the agent (D17, D98); `src/parser.rs:89-139`, `src/frame.rs:220-230` and `src/codec.rs:159` (`DecodeError::status`) for what `apps/spoa/src/codec.rs` checks before it (D259) |
 | crate `tokio-util` | 0.7.20 | the codec traits `apps/spoa` implements; `src/codec/decoder.rs:144-151`, the default `decode_eof` that `apps/spoa/src/codec.rs` replaces (D98) |
-| crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching, the syntax tree of the regex that reads characters (D148) and the prefilter's literal extraction (D8, D10) |
+| crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching, the syntax tree of the regex that reads characters (D148) and the prefilter's sets of bytes (D8, D10, D265) |
 | crate `aho-corasick` | 1.1.5 | `@pm` / `@pmFromFile`: ASCII-case-insensitive leftmost-longest search (D12, D61); Coraza's twin is `petar-dambovaliev/aho-corasick` |
 | crate `regex-automata` | 0.4.19 | the lazy-DFA cache limit (D45) |
 | crate `serde-saphyr` | 3.2.0 | the YAML config (D44) and the conformance runner's test files, skip list and Coraza overrides (D21, D52) |

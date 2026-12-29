@@ -267,7 +267,7 @@ fn a_value_that_is_not_utf8_is_read_as_coraza_reads_it() {
     let mut wrong = Vec::new();
     for (pattern, value, negated, want) in table::ROWS {
         let mut regexes = Regexes::default();
-        let rx = regexes.intern_rx(pattern, &site).expect("a pattern");
+        let (rx, _) = regexes.intern_rx(pattern, &site).expect("a pattern");
         let rx = if *negated { rx.negated() } else { rx };
         let mut captures = Captures::default();
         let found = rx.matches(

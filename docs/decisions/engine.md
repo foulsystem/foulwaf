@@ -73,7 +73,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** compile-time work is free per request. The parser stays a thin front end, so a future CRSLang input is a second front end, not a rewrite.
 - **Revisit when:** CRSLang's target language is accepted upstream (today only its ADR-0008 and ADR-0009 are).
 
-## D10: A plain interpreter, with a transformation cache and a regex prefilter (amended by D46, D55, D56, D58, D85, D87)
+## D10: A plain interpreter, with a transformation cache and a regex prefilter (amended by D46, D55, D56, D58, D85, D87, D265)
 
 - **Decision:**
   - an interpreter over the flat program; no JIT and no `RegexSet` merging (rules differ in targets, transformations and side effects);
@@ -468,7 +468,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Measured:** the parity tests of `crates/engine/tests/transform_parity.rs` that D118 parked for these transformations pass again, `chains_match_coraza` and `foulwaf-oracle-client`'s `lowercase_parity_end_to_end` with them; `base64Decode` and `utf8toUnicode` gain pathologies (16 544 and 12 448 values). The two score tests stay parked for the other areas: unexplained differences from Coraza go from 45 to 45 of 5 334 regression requests and from 359 to 314 of 6 969 matrix requests (45 overlong UTF-8 mutations now differ only by the deferred `@validateUtf8Encoding`, which the skip list explains).
 - **Revisit when:** Coraza changes a transformation again (the oracle's next bump), or a change conflicts with CRS's own tests.
 
-## D115: Three optimisations wait for M3's profile
+## D115: Three optimisations wait for M3's profile (amended by D265)
 
 - **Decision:** none of these is built before `bench/` (D33) gives the first profile; that profile's decision weighs each against what it measured (D51):
   - **Fold the constant paranoia gates.** CRS gates each paranoia block with `SecRule TX:DETECTION_PARANOIA_LEVEL "@lt N" ... skipAfter:END-...`; the setup snapshot (D54) knows the level, so a gate above it always jumps: at PL1, those of PL2 to PL4. `pre_evaluate` keeps every rule that jumps (`crates/engine/src/compile/setup.rs:82-84`), so a deployment at PL1 carries the ops of PL2 to PL4. Deleting the gate and the block it skips changes no verdict.
@@ -1331,3 +1331,33 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Amends:** D150, whose copy per match is one per distinct key or value; D236, whose unshared keys were copied per match.
 - **Tests (D28):** `eval::tests::the_keys_and_values_logged_rules_matched_are_held_once` (four rules on a JSON array, two with `t:lowercase`; before, up to 7 buffers held one name).
 - **Revisit when:** the lookups take more than a tenth of a request that is not made for them, or the transform cache's share of the peak matters.
+
+## D265: The regex prefilter tests the bytes a value holds, and a transformation skips the bytes it does not look for (amends D10, D115)
+
+- **Decision:**
+  - **The prefilter of `@rx`.** The compiler reads from the syntax tree of each `@rx` sets of bytes of which every match holds at least one each (`compile/needs.rs`): `(?i)\bsleep\s*\(` needs a `(`, an `s` or `S`, and so on; an alternation needs one byte of the union of one set of each branch. The first `@rx` that inspects a value reads which bytes it holds (`operator/present.rs`), kept for the transaction under the key of D203's copies. A value that lacks a set has no match, and the regex does not run; `!` and the captures are those of any miss. A value with no key (the steps of `multiMatch`, a value the cache does not know) goes to the regex.
+  - **Why no match is lost.** The sets come from the byte regex. The copy of D203 and the characters of D148 have the ASCII bytes of the value and no other, and all bytes from 0x80 count as one (with 0x7F, so that a set is a `u128`), so a value, its copy and its characters have the same set.
+  - **The transformations.** Those that look for one byte (`\`, `&`, `%`, `+`, `/`, NUL) or for a non-ASCII one ask `contains` or `is_ascii` first, which read several bytes at a time. `compressWhitespace`, `removeWhitespace` and `removeCommentsChar` go from one byte that may matter to the next, and `path.Clean` compares an element at once while its output is still the input.
+  - **`@detectSQLi`.** `cut_costly_words` does not split a value whose delimiters times its length are within the limit: no word of it can cost more.
+- **Amends:** D10, whose prefilter was to test literals and a length; D115, whose literal set this replaces, with `required_literal`. `SecRxPreFilter` stays ignored (D46).
+- **Because:** the profile of a form of 66 KB at paranoia level 1 has 33 % of its instructions in the transformations, 16 % in literal scans, 15 % in the regex automata and 9 % in libinjection. Its cost grows in proportion to the bytes and to the arguments, so only the work per byte could go: most rules look for bytes that ordinary text does not have, and each looked by itself.
+- **Measured** (the cases of `just gungraun`, aarch64 Linux, against the commit that added `prose_pl1`; each column adds a change to the one before it):
+
+  | case | transformations, one byte | transformations, runs | `@detectSQLi` | `@rx` |
+  | --- | ---: | ---: | ---: | ---: |
+  | `clean_pl1` | -2.39 % | -2.54 % | -2.71 % | -4.57 % |
+  | `attack_pl1` | -2.86 % | -3.41 % | -3.77 % | -8.23 % |
+  | `form_pl1` | -19.58 % | -28.04 % | -30.3 % | -42.35 % |
+  | `form_utf8_pl1` | -1.42 % | -3.09 % | -5.54 % | -17.16 % |
+  | `prose_pl1` | -15.51 % | -22.13 % | -24.08 % | -28.73 % |
+  | `json_pl1` | -6.23 % | -10.23 % | -11.27 % | -30.95 % |
+  | `compile.pl1` | 0 % | +0.01 % | 0 % | +1.82 % |
+
+  The last column allocates more, for the sets it keeps: +2.0 KB on `clean_pl1` (+14 %), +18 % on `attack_pl1`, +1.5 % to +9 % on the bodies, at most 11 blocks. `through_runtime`, whose rule set has one `@rx`, moves by -0.25 % to +0.81 %.
+
+  Wall time of the engine at paranoia level 1, release, Apple M5, median of four interleaved runs of 2 s, each within 8 % of its lowest: a small GET 54 to 48 µs, a form of 5.2 KB 1.10 to 0.67 ms, a form of 66 KB and 560 fields 12.9 to 7.7 ms, a JSON body of 105 KB 16.4 to 8.4 ms, a form of 60 attacks 0.94 to 0.75 ms, one value of 60,000 bytes 6.0 to 1.5 ms. But for the attacks, these bodies are words without punctuation, which suit the prefilter best. Ordinary text gains less: in cycles on the same machine, forms and JSON bodies of 50 to 80 KB of sentences, URLs or records 24 % to 26 %, HTML fragments 16 %, and one text of 60 KB 5 %.
+- **Rejected:**
+  - **The same test for `@pm`** (a byte of each phrase): -2.4 % on the form of 66 KB and -3.7 % on the JSON body, +0.14 % on a small GET. The long lists of CRS (930120, 932160, 934110) need one of `.`, `-`, `/` and `_`, which these two bodies lack and a sentence has.
+  - **Only the rarest set of each pattern, or the whole tree of alternatives.** On the sentences of CRS's documentation, the first spares 45 % of the time of `@rx`, the sets 50 % and the tree 58 %: the tree is one more evaluator on the request path for the difference.
+- **Tests (D28):** `compile::tests::needs` compares the sets with the regexes, on random patterns and values, non-UTF-8 included, and on CRS's patterns at paranoia level 4 with the values of its tests; `operator::tests::a_value_that_lacks_a_needed_byte_does_not_reach_the_regex`. The verdicts of CRS's regression requests and of the bodies above, at paranoia levels 1 and 4, are the same bytes before and after.
+- **Revisit when:** a profile of ordinary text has the regexes first again, or CRS's `@rx` stop needing a byte that text lacks.

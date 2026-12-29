@@ -16,6 +16,7 @@ use crate::seclang::{Severity, Variable};
 
 mod body_guard;
 mod fold;
+mod needs;
 mod reject_first;
 
 /// A resolver over a directory: source names are paths relative to it, and `expand` joins them to the including

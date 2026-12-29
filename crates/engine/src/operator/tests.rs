@@ -16,6 +16,7 @@ use crate::compile::ir::{
 };
 use crate::compile::regexes::{Flavor, build};
 use crate::seclang::Template;
+use crate::transform::ValueId;
 
 fn tables(templates: Vec<Template>, patterns: &[&str]) -> TableParts {
     TableParts {
@@ -249,7 +250,7 @@ fn an_id_the_tables_lack_matches_nothing() {
                 bytes: RegexId(3),
                 reading: Reading::Bytes,
             },
-            required_literal: None
+            needs: Arc::default(),
         },
         b"",
         &tables,
@@ -263,7 +264,7 @@ fn rx() -> Matcher {
             bytes: RegexId(0),
             reading: Reading::Bytes,
         },
-        required_literal: None,
+        needs: Arc::default(),
     }
 }
 
@@ -445,6 +446,48 @@ fn a_negated_rx_that_matches_still_captures() {
     );
     let got: Vec<&[u8]> = captures.iter().collect();
     assert_eq!(got, [&b"b"[..], b"b"]);
+}
+
+/// D265: a value that lacks a needed byte does not reach the regex, which here would match it, and `!` turns that miss
+/// as any other. Each key has its own bytes; a value with no key always reaches the regex.
+#[test]
+fn a_value_that_lacks_a_needed_byte_does_not_reach_the_regex() {
+    let tables = tables(vec![], &[""]);
+    let none = Stub::default();
+    let env = Env {
+        tables: &tables,
+        macros: &none,
+    };
+    let key = |value| {
+        Some(FoldKey {
+            chain: None,
+            value: ValueId(value),
+        })
+    };
+    for negated in [false, true] {
+        let Matcher::Rx { rx, .. } = rx() else {
+            panic!("an @rx");
+        };
+        let needs = Arc::new([ByteSet::of(b"a"), ByteSet::of(b"bc")]);
+        let link = link(Matcher::Rx { rx, needs }, negated, true);
+        let mut scratch = Scratch::default();
+        let mut bound = link.bind(&env, &mut scratch);
+        for (value, key, found) in [
+            (&b"xb"[..], key(1), false),
+            (b"ac", key(2), true),
+            (b"xa", key(3), false),
+            (b"xb", key(1), false),
+            (b"xb", None, true),
+        ] {
+            let mut captures = Captures::default();
+            assert_eq!(
+                bound.matches(value, key, &mut captures),
+                found != negated,
+                "{value:?}"
+            );
+            assert_eq!(captures.is_empty(), !found, "{value:?}");
+        }
+    }
 }
 
 #[test]

@@ -28,6 +28,7 @@ mod ip;
 pub mod libinjection;
 mod number;
 mod pm;
+mod present;
 mod rx;
 mod text;
 
@@ -38,6 +39,8 @@ pub(crate) use fold::{FoldKey, Folds};
 pub(crate) use ip::IpList;
 pub(crate) use number::{atoi, relative_change};
 pub(crate) use pm::PhraseSet;
+pub(crate) use present::ByteSet;
+use present::Present;
 
 use crate::compile::TableParts;
 use crate::compile::ir::{Link, Matcher};
@@ -60,6 +63,8 @@ pub(crate) struct Scratch {
     operand: Vec<u8>,
     /// The folded copies of the values `@rx` reads as characters (D203).
     folds: Folds,
+    /// The bytes of the values `@rx` reads (D265).
+    present: Present,
 }
 
 impl Matcher {
@@ -81,7 +86,7 @@ impl Matcher {
         scratch: &mut Scratch,
         captures: Option<&mut Captures>,
     ) -> bool {
-        let Scratch { operand, folds } = scratch;
+        let Scratch { operand, folds, .. } = scratch;
         let operand = self.operand(env, operand);
         self.run(value, None, env.tables, operand, folds, captures)
     }
@@ -110,7 +115,7 @@ impl Matcher {
         }
     }
 
-    /// `fold` names `value` for the fold cache: `None` when nothing identifies it.
+    /// `fold` names `value` for what is kept of it, as in [`Self::matches`]: `None` when nothing identifies it.
     fn run(
         &self,
         value: &[u8],
@@ -164,6 +169,7 @@ pub(crate) struct Bound<'link> {
     tables: &'link TableParts,
     operand: Option<&'link [u8]>,
     folds: &'link mut Folds,
+    present: &'link mut Present,
 }
 
 impl Link {
@@ -174,17 +180,35 @@ impl Link {
         env: &'link Env<'_>,
         scratch: &'link mut Scratch,
     ) -> Bound<'link> {
-        let Scratch { operand, folds } = scratch;
+        let Scratch {
+            operand,
+            folds,
+            present,
+        } = scratch;
         Bound {
             link: self,
             tables: env.tables,
             operand: self.matcher.operand(env, operand),
             folds,
+            present,
         }
     }
 }
 
 impl Bound<'_> {
+    /// Whether `value`, which `key` names, lacks a byte that every match of the link's `@rx` holds (D265). A value with no
+    /// key is left to the regex.
+    fn lacks_a_need(&mut self, value: &[u8], key: Option<FoldKey>) -> bool {
+        let (Matcher::Rx { needs, .. }, Some(key)) = (&self.link.matcher, key) else {
+            return false;
+        };
+        if needs.is_empty() {
+            return false;
+        }
+        let present = self.present.of(key, value);
+        !needs.iter().all(|need| need.meets(present))
+    }
+
     /// Whether the link's operator matches one inspected value, `!` applied.
     ///
     /// `ModSecurity` runs the operator once per value, and a negated operator matches the values the operator does not
@@ -195,8 +219,8 @@ impl Bound<'_> {
     /// `!` then turns the answer into `false`: Coraza captures inside the operator, before negating, and the
     /// evaluator writes those groups too (D140).
     ///
-    /// `fold` names `value` for the fold cache of an `@rx` that reads characters (D203); `None` when nothing
-    /// identifies it: a value computed for the selection, a candidate of `multiMatch`.
+    /// `fold` names `value` for what the `@rx` keep of it, its folded copy (D203) and the bytes it holds (D265); `None`
+    /// when nothing identifies it: a value computed for the selection, a candidate of `multiMatch`.
     pub(crate) fn matches(
         &mut self,
         value: &[u8],
@@ -204,10 +228,12 @@ impl Bound<'_> {
         captures: &mut Captures,
     ) -> bool {
         let captures = self.link.capture.then_some(captures);
-        self.link
-            .matcher
-            .run(value, fold, self.tables, self.operand, self.folds, captures)
-            != self.link.negated
+        let found = !self.lacks_a_need(value, fold)
+            && self
+                .link
+                .matcher
+                .run(value, fold, self.tables, self.operand, self.folds, captures);
+        found != self.link.negated
     }
 }
 
