@@ -58,7 +58,7 @@
       "minimum": 1
     },
     "queue_size": {
-      "description": "How many requests can wait for a worker.",
+      "description": "How many requests of each size can wait for a worker: up to 2 KB, 8 KB, 32 KB, and larger.",
       "type": "integer",
       "minimum": 1,
       "default": 1024

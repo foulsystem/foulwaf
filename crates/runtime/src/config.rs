@@ -449,7 +449,7 @@ pub struct Config {
     pub geo: Geo,
     /// `workers`: the evaluation threads; default the available parallelism.
     pub workers: NonZeroUsize,
-    /// `queue_size`: the slots of the evaluation queue and of the audit channel (D40); default 1024.
+    /// `queue_size`: the slots of each lane of the evaluation queue (D266) and of the audit channel (D40); default 1024.
     pub queue_size: NonZeroUsize,
     /// `max_in_flight`: the requests an integration holds in flight on one connection (D103); default 20. The runtime
     /// does not read it: the app does, as `bind`.

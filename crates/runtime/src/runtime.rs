@@ -25,6 +25,7 @@ use crate::config::{AuditTarget, Config, ConfigFile};
 #[cfg(feature = "lists-http")]
 use crate::fetch;
 use crate::geo::{Client, Databases, Location};
+use crate::lanes::Lane;
 use crate::loader::{self, ContentHash, LoadError, Loaded, Refusal, Warning};
 use crate::pool::{self, Evaluator, Pool, Selected, Submitted};
 use crate::profile::{Profiles, RuleCosts};
@@ -462,8 +463,8 @@ impl Runtime {
     /// once an application is found and its blocks are read (D234, D250).
     ///
     /// The reply carries an error at once, without queueing, when the application is unknown and there is no default, or
-    /// when the queue is full; later, when the job expired in the queue, its evaluation panicked or failed, or it
-    /// passed the application's `evaluation_timeout` with `on_timeout: error` (D85).
+    /// when the lane for its size is full (D266); later, when the job expired in the queue, its evaluation panicked or
+    /// failed, or it passed the application's `evaluation_timeout` with `on_timeout: error` (D85).
     #[must_use]
     pub fn submit(&self, request: Request) -> Submitted {
         let active = self.state.active.load();
@@ -648,7 +649,8 @@ impl Gauges {
     pub fn publish(&self) {
         let sizes = Sizes {
             workers: self.state.startup.config().workers.get(),
-            queue_capacity: self.state.startup.config().queue_size.get(),
+            queue_capacity: (self.state.startup.config().queue_size.get())
+                .saturating_mul(Lane::ALL.len()),
         };
         let active = self.state.active.load();
         telemetry::publish(sizes, &self.state.counters, &active.loaded, &active.geo);

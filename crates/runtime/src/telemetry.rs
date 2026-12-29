@@ -25,6 +25,7 @@ use crate::access::{By, Match};
 #[cfg(feature = "crowdsec")]
 use crate::bans::Lapi;
 use crate::geo::{Databases, Value};
+use crate::lanes::Lane;
 use crate::list::{AddressSet, Filled};
 use crate::loader::{Loaded, Warning};
 use crate::request::{Evaluation, Failure, Summary};
@@ -39,7 +40,7 @@ pub const ANOMALY_SCORE_BUCKETS: [f64; 9] = [0.0, 3.0, 5.0, 7.0, 10.0, 15.0, 25.
 pub struct Stats {
     /// Requests submitted.
     pub requests: u64,
-    /// Requests rejected because the queue was full.
+    /// Requests rejected because their lane of the queue was full.
     pub queue_rejected: u64,
     /// Jobs dropped unevaluated after `queue_timeout`.
     pub expired: u64,
@@ -505,6 +506,13 @@ pub(crate) fn geo_reloaded(database: &'static str, loaded: bool) {
     counter!("foulwaf_geo_reload_total", "database" => database, "result" => result).increment(1);
 }
 
+/// A request of `lane` that the queue refused or dropped, as `failure` says: [`Failure::QueueFull`] or
+/// [`Failure::Expired`] (D266).
+pub(crate) fn queue_error(lane: Lane, failure: &Failure) {
+    counter!("foulwaf_queue_errors_total", "lane" => lane.label(), "kind" => failure.kind())
+        .increment(1);
+}
+
 /// The sizes the pool started with: they need a restart to change.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sizes {
@@ -829,7 +837,7 @@ pub(crate) fn describe() {
     describe_gauge!("foulwaf_workers_busy", "Evaluation threads handling a job.");
     describe_gauge!(
         "foulwaf_queue_capacity",
-        "Jobs the queue holds before it rejects a request."
+        "Jobs the queue holds, all its lanes together: each holds a quarter."
     );
     describe_gauge!(
         "foulwaf_queue_depth",
@@ -837,7 +845,11 @@ pub(crate) fn describe() {
     );
     describe_counter!(
         "foulwaf_queue_rejected_total",
-        "Requests rejected because the queue was full."
+        "Requests rejected because their lane of the queue was full."
+    );
+    describe_counter!(
+        "foulwaf_queue_errors_total",
+        "Requests the queue did not hand to an evaluation thread, by lane (2k, 8k, 32k or larger: the bytes of the URI, headers and body) and kind (queue_full or expired)."
     );
     describe_counter!(
         "foulwaf_reload_total",

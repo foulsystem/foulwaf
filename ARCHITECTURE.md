@@ -45,6 +45,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 | *capture* | *Planned.* A record with the request's headers and body, written apart from the audit log (D80, D89). |
 | *replay* | *Planned.* Evaluating captures in process against a config, compared with their recorded verdict or another config (`foulwaf replay`, D80, D88, D90). |
 | *list* | A named set of addresses and ranges, filled from `file`, `http` and `crowdsec` sources, that an application's `allow` and `deny`, and routes, match the client against (D81, D240, D242, D243, D256). |
+| *lane* | One of the four parts of the evaluation queue, each for a size of request; a metric label too (D266). |
 | *integration* | A binary in `apps/` that connects one proxy to the runtime by translating that proxy's *wire contract* (D29). |
 | *wire contract* | An integration's message format and names; for the SPOE agent, coraza-spoa's (D15). |
 | *request* | The runtime's normalised input, `Request`: application name, id, connection, request line, headers, body and, for a truncated body, the size the client sent. Every integration decodes into it. |
@@ -65,7 +66,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
   │  filter spoe (coraza-req)    │                │  encode ← verdict summary           │
   │  deny if txn.coraza.action…  │ ◄─── ACK ───── │─────────────────────────────────────│
   │  log anomaly_score, rule_ids │   set-var ×N   │ foulwaf-runtime (D29)               │
-  └──────────────────────────────┘                │  bounded queue → N eval threads     │
+  └──────────────────────────────┘                │  queue of 4 lanes → N eval threads  │
                                                   │    └ foulwaf-engine (Arc<Program>)  │
                                                   │  audit writer thread → JSON lines   │
                                                   └─────────────────────────────────────┘
@@ -89,7 +90,7 @@ These words have one meaning everywhere: in code, docs, logs and commits.
 ### Request through the SPOE agent
 
 1. HAProxy buffers the body (`option http-buffer-request`) and sends one `coraza-req` NOTIFY with the client address, method, `url` (the path and query in origin form, D108, D110), version, headers (`req.hdrs_bin`, D15), the body as buffered, and its lengths (D18).
-2. The agent decodes the arguments into a request and submits it to the runtime, which picks the application: the first route that matches, else the `app` argument, else `default_application`, and answers with `error` set if there is neither (D30). A client that an entry of the application's `allow` holds passes, and one that its `deny` holds is denied, before the queue; `log_only` records the match and goes on (D240). The client is looked up in the GeoIP databases the config names at the first `country` or `asn` condition reached, of a route or of a block, or else after the blocks (D250). A full queue, or a job older than `queue_timeout`, is answered with `error` set (D29, D40); HAProxy's rule on `txn.coraza.error` rejects it (D37).
+2. The agent decodes the arguments into a request and submits it to the runtime, which picks the application: the first route that matches, else the `app` argument, else `default_application`, and answers with `error` set if there is neither (D30). A client that an entry of the application's `allow` holds passes, and one that its `deny` holds is denied, before the queue; `log_only` records the match and goes on (D240). The client is looked up in the GeoIP databases the config names at the first `country` or `asn` condition reached, of a route or of a block, or else after the blocks (D250). It waits in the lane of the queue for its size, and a free worker takes the next job from the lane served least so far (D266). A full lane, or a job older than `queue_timeout`, is answered with `error` set (D29, D40); HAProxy's rule on `txn.coraza.error` rejects it (D37).
 3. A runtime thread creates a transaction on the shared program and runs phase 1, then phase 2 if there is no interruption, and stops at its application's `evaluation_timeout`, answered by `on_timeout` (D85). A truncated body is inspected as far as it goes and sets `INBOUND_DATA_ERROR` (D35).
 4. The agent ACKs with at least one `set-var`, even on pass (D15), and adds where the client is, unless a list denied it (D249). The runtime thread sends the audit line to the writer thread at the application's audit level (D79).
 5. HAProxy logs `txn.coraza.anomaly_score` and `txn.coraza.rule_ids`. One rule per status denies on `txn.coraza.action`, which only an enforcing application sets (403 by default, 400 for the request rules of `coraza.conf-recommended`, 413, 500, D38, D108), and a rule denies with 504 when `txn.coraza.rules_hit` is unset, which is when the agent errors, times out, is unreachable or ignores the message (`option set-on-error error`, `timeout processing 500ms`, D37, D206).

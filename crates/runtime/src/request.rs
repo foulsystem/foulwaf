@@ -45,6 +45,15 @@ pub struct Request {
     pub body_truncated: Option<u64>,
 }
 
+impl Request {
+    /// The bytes it takes to evaluate, about: a body is not the only part that can be long (D266).
+    pub(crate) fn bytes(&self) -> usize {
+        let headers = self.headers.iter();
+        let headers: usize = headers.map(|(name, value)| name.len() + value.len()).sum();
+        self.uri.len() + headers + self.body.len()
+    }
+}
+
 /// The enforced interruption, for the integration to answer with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Denial {
@@ -93,7 +102,7 @@ fn is_attack_rule(id: u32) -> bool {
 /// Why a request got no verdict. The integration answers with `error` set (D37, D40); the agent keeps running.
 #[derive(Debug, thiserror::Error)]
 pub enum Failure {
-    /// The evaluation queue was full: the request is rejected at once.
+    /// The lane of the evaluation queue for requests of its size was full (D266): the request is rejected at once.
     #[error("the evaluation queue is full")]
     QueueFull,
     /// The job waited in the queue longer than `queue_timeout` and was dropped unevaluated.

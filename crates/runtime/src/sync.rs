@@ -7,11 +7,11 @@
 //! 397c06bd (D24).
 
 #[cfg(not(all(test, shuttle)))]
-pub(crate) use std::sync::{Mutex, mpsc};
+pub(crate) use std::sync::{Condvar, Mutex, MutexGuard, mpsc};
 #[cfg(not(all(test, shuttle)))]
 pub(crate) use std::thread;
 
 #[cfg(all(test, shuttle))]
-pub(crate) use shuttle::sync::{Mutex, mpsc};
+pub(crate) use shuttle::sync::{Condvar, Mutex, MutexGuard, mpsc};
 #[cfg(all(test, shuttle))]
 pub(crate) use shuttle::thread;

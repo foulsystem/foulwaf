@@ -66,9 +66,12 @@ metrics:
 # request at a time, and a body costs milliseconds (14 KB of JSON or 2,000 arguments: about 8 to 10 ms under
 # `coraza.conf-recommended` and CRS at paranoia level 1, 15 to 20 ms at level 4). A burst of `n` such requests on `w`
 # workers makes the last one wait about `(n - w) * evaluation time / w` before a worker takes it: 16 JSON bodies at
-# once on 2 workers wait about 60 ms, past a `queue_timeout` of 50ms. A job older than `queue_timeout` is not
-# evaluated: it is answered with `error`, which the reference HAProxy config denies with 504 (counted by
-# `foulwaf_errors_total{kind="expired"}`). Raise `queue_timeout` to the longest wait a burst should survive, with
+# once on 2 workers wait about 60 ms, past a `queue_timeout` of 50ms. Count the requests of about one size: requests
+# wait in four lanes, up to 2 KB, 8 KB, 32 KB and larger, and a burst in one lane leaves the others their share of the
+# workers (D266). But every request can wait for the evaluations already running: keep `queue_timeout` above
+# `evaluation_timeout` where `timeout processing` has room for their sum, which at paranoia level 4 it may not. A job
+# older than `queue_timeout` is not evaluated: it is answered with `error`, which the reference HAProxy config denies
+# with 504 (counted by `foulwaf_errors_total{kind="expired"}`, and by lane in `foulwaf_queue_errors_total`). Raise `queue_timeout` to the longest wait a burst should survive, with
 # `timeout processing` above it, and raise `workers` only as far as the CPUs: more workers than CPUs stretch every
 # evaluation and bring the evaluation timeouts back (D206).
 queue_timeout: 200ms

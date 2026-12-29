@@ -14,6 +14,7 @@ use super::*;
 use crate::config::{ConfigError, LogLevel};
 use crate::pool::Reply;
 use crate::request::Evaluation;
+use crate::testmetrics::Recorded;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -116,6 +117,88 @@ fn a_full_queue_answers_at_once() {
     release.send(()).unwrap();
     assert!(running.recv_timeout(WAIT).unwrap().is_ok());
     assert!(queued.recv_timeout(WAIT).unwrap().is_ok());
+}
+
+/// A request whose headers are `bytes` long, less its URI and their name.
+fn sized(id: &str, bytes: usize) -> Request {
+    let mut request = request(id);
+    let name = b"cookie".to_vec();
+    let value = vec![b'a'; bytes - request.uri.len() - name.len()];
+    request.headers.push((name, value));
+    request
+}
+
+/// D266: behind a worker that is busy, a small request goes before the large ones that came first.
+#[test]
+fn a_small_request_does_not_wait_for_the_large_ones_queued_before_it() {
+    let (evaluator, started, release) = Fake::evaluator();
+    let runtime = start(config_file("workers: 1\n", ""), &evaluator);
+    let mut replies = vec![runtime.submit(sized("hold", 40_000)).reply];
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), "hold");
+    for index in 0..10 {
+        let large = sized(&format!("large-{index}"), 40_000);
+        replies.push(runtime.submit(large).reply);
+    }
+    replies.push(runtime.submit(request("small")).reply);
+    release.send(()).unwrap();
+    for reply in replies {
+        assert!(reply.recv_timeout(WAIT).unwrap().is_ok());
+    }
+    let order: Vec<_> = started.try_iter().collect();
+    let large = (0..10).map(|index| format!("large-{index}"));
+    let expected: Vec<_> = std::iter::once("small".to_owned()).chain(large).collect();
+    assert_eq!(order, expected);
+}
+
+/// D266: a lane that is full refuses the requests of its size, counted under its name, and no other.
+#[test]
+fn a_full_lane_refuses_the_requests_of_its_size_only() {
+    let (evaluator, started, release) = Fake::evaluator();
+    let runtime = start(config_file("workers: 1\nqueue_size: 1\n", ""), &evaluator);
+    let mut replies = vec![runtime.submit(request("hold")).reply];
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), "hold");
+    let recorded = Recorded::default();
+    metrics::with_local_recorder(&recorded, || {
+        for (bytes, lane) in [
+            (2_048, "2k"),
+            (8_192, "8k"),
+            (32_768, "32k"),
+            (32_769, "larger"),
+        ] {
+            replies.push(runtime.submit(sized("queued", bytes)).reply);
+            let refused = runtime.submit(sized("refused", bytes)).reply;
+            assert!(matches!(refused.try_recv(), Ok(Err(Failure::QueueFull))));
+            let series = format!("foulwaf_queue_errors_total{{lane={lane},kind=queue_full}}");
+            assert_eq!(recorded.get(&series), Some(1.0), "{series}");
+        }
+    });
+    release.send(()).unwrap();
+    for reply in replies {
+        assert!(reply.recv_timeout(WAIT).unwrap().is_ok());
+    }
+    metrics::with_local_recorder(&recorded, || runtime.gauges().publish());
+    assert_eq!(recorded.get("foulwaf_queue_depth{}"), Some(0.0));
+}
+
+/// D37: a panic outside the guard of the evaluation, here in the waker of the integration, does not end the only worker.
+#[test]
+fn a_waker_that_panics_leaves_the_worker_serving() {
+    struct Panics;
+    impl std::task::Wake for Panics {
+        fn wake(self: Arc<Self>) {
+            panic!("a panic the test asked for");
+        }
+    }
+    let (evaluator, started, release) = Fake::evaluator();
+    let runtime = start(config_file("workers: 1\n", ""), &evaluator);
+    let mut awaited = std::pin::pin!(runtime.submit(request("hold")).reply.into_future());
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), "hold");
+    let waker = Arc::new(Panics).into();
+    let mut context = std::task::Context::from_waker(&waker);
+    assert!(awaited.as_mut().poll(&mut context).is_pending());
+    release.send(()).unwrap();
+    let after = runtime.submit(request("after")).reply;
+    assert!(after.recv_timeout(WAIT).unwrap().is_ok());
 }
 
 #[test]
