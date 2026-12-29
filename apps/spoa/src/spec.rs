@@ -943,9 +943,8 @@ mod tests {
     // What follows is where `spop` 0.15.0 differs from the specification, or goes beyond it: findings (D98, D259). Each
     // test pins the behaviour the agent works around, so a `spop` release that changes it shows here.
 
-    /// FINDING: `spop` turns a STRING that is not UTF-8 into text with U+FFFD, so the original bytes are lost
-    /// (`SPOE.txt:654` says only "bytes"). The agent reads the headers from BINARY (`req.hdrs_bin`) or, for the
-    /// string form, needs the raw bytes: upstream change pending (D98).
+    /// FINDING: `spop` turns a STRING that is not UTF-8 into text with U+FFFD (`SPOE.txt:654` says only "bytes"), and
+    /// gives the original bytes beside it, which the agent reads (D259).
     #[test]
     fn spop_replaces_invalid_utf8_in_string_arguments() {
         let bytes = notify(
@@ -961,6 +960,7 @@ mod tests {
             panic!("not one message");
         };
         assert_eq!(message.get("s"), Some(TypedDataRef::String("a\u{fffd}b")));
+        assert_eq!(message.get_bytes_at(0), Some(&b"a\xffb"[..]));
     }
 
     /// FINDING: `spop` refuses a bad type or bad flags once the whole frame is in, and not at the header that holds them

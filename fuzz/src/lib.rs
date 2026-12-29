@@ -578,8 +578,8 @@ pub fn ip_match(data: &[u8]) {
 /// default is 1 MiB (`spop 0.15.0:src/lib.rs:66`): a longer frame is refused, and no ACK follows.
 ///
 /// The seeds (`seeds/spoa_notify/`) are whole frames: the NOTIFYs of the `notify_*` tests of `apps/spoa/src/notify.rs`
-/// (every argument, each type a port comes as, NULL, a lossy STRING, the wrong types, several messages) and a
-/// HAPROXY-HELLO, which is not one.
+/// (every argument, each type a port comes as, NULL, a STRING that is not UTF-8, the wrong types, several messages) and
+/// a HAPROXY-HELLO, which is not one.
 ///
 /// # Panics
 ///
