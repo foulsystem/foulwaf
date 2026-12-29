@@ -81,7 +81,7 @@ Notes with file:line citations into upstream code, taken at the versions below. 
 | `corazawaf/libinjection-go` | v0.3.7 | the Go port Coraza calls for `@detectSQLi` and `@detectXSS`, which the oracle runs beside C (D62): `xss_helpers.go:95-127` (`isBlackAttr`, differs from C), `sqli.go:913-927`, `xss.go:128-139`; Coraza's own operators are `internal/operators/detect_sqli.go` and `detect_xss.go` |
 | crate `barbacane-libinjection` | 0.1.4 | the libinjection port we use (D11); its licence is in its repository alone, `barbacane-dev/libinjectionrs` at `6e5761f`, vendored in `third_party/libinjectionrs/` (D246) |
 | `git.musl-libc.org/git/musl` | v1.2.5 | the C library Rust links on musl: `COPYRIGHT`, vendored in `third_party/musl/` (D246) |
-| crate `spop` | 0.14.0 | SPOP framing for the agent (D17, D98); `src/parser.rs:66-93`, `:135-136`, `src/frame.rs:206-214` and nbari/spop#18 (`DecodeError::status`) for the statuses of `apps/spoa/src/codec.rs` |
+| crate `spop` | 0.15.0 | SPOP framing for the agent (D17, D98); `src/parser.rs:89-139`, `src/frame.rs:220-230` and `src/codec.rs:159` (`DecodeError::status`) for what `apps/spoa/src/codec.rs` checks before it (D259) |
 | crate `tokio-util` | 0.7.20 | the codec traits `apps/spoa` implements; `src/codec/decoder.rs:144-151`, the default `decode_eof` that `apps/spoa/src/codec.rs` replaces (D98) |
 | crate `regex` / `regex-syntax` | 1.13.2 / 0.8.12 | byte-mode matching, the syntax tree of the regex that reads characters (D148) and the prefilter's literal extraction (D8, D10) |
 | crate `aho-corasick` | 1.1.5 | `@pm` / `@pmFromFile`: ASCII-case-insensitive leftmost-longest search (D12, D61); Coraza's twin is `petar-dambovaliev/aho-corasick` |

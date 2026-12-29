@@ -76,7 +76,7 @@ impl From<&Failure> for ErrorCode {
 }
 
 /// The negotiated `max-frame-size`, at least [`MIN_FRAME_SIZE`], the smallest the protocol permits a peer to announce
-/// (`spop 0.14.0:src/lib.rs:75-79`, `SPOE.txt`'s 256 bytes). A smaller one cannot hold the variables an ACK always
+/// (`spop 0.15.0:src/lib.rs:75-79`, `SPOE.txt`'s 256 bytes). A smaller one cannot hold the variables an ACK always
 /// carries, and `spop` refuses to encode a frame over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FrameSize(u32);

@@ -410,15 +410,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Box<dyn SpopFrame> {
     frame
 }
 
-/// The oracle check (D28): what the encoders build, `spop` 0.14.0 decodes to the same values. Only the decoding
+/// The oracle check (D28): what the encoders build, `spop` 0.15.0 decodes to the same values. Only the decoding
 /// side of `spop` is used, as the agent does for frames from HAProxy (D17).
 mod tests {
     use std::collections::HashMap;
 
     use spop::frames::FrameCapabilities;
     use spop::{
-        FramePayload, FrameType, TypedData, TypedDataRef, Version, decode_varint,
-        encode_varint_into,
+        DecodeError, FramePayload, FrameType, StatusCode, TypedData, TypedDataRef, Version,
+        decode_varint, encode_varint_into,
     };
 
     use super::*;
@@ -940,7 +940,7 @@ mod tests {
         }
     }
 
-    // What follows is where `spop` 0.14.0 differs from the specification, or goes beyond it: findings (D98). Each
+    // What follows is where `spop` 0.15.0 differs from the specification, or goes beyond it: findings (D98, D259). Each
     // test pins the behaviour the agent works around, so a `spop` release that changes it shows here.
 
     /// FINDING: `spop` turns a STRING that is not UTF-8 into text with U+FFFD, so the original bytes are lost
@@ -963,7 +963,35 @@ mod tests {
         assert_eq!(message.get("s"), Some(TypedDataRef::String("a\u{fffd}b")));
     }
 
-    /// FINDING: `spop` refuses a frame with the ABORT flag (`parser.rs:91-93`); the specification defines it as
+    /// FINDING: `spop` refuses a bad type or bad flags once the whole frame is in, and not at the header that holds them
+    /// (`parser.rs:106-139`): `codec.rs` reads the header first (D259).
+    #[test]
+    fn spop_refuses_a_bad_header_only_when_the_frame_is_whole() {
+        for (kind, flags) in [
+            (0, FIN),
+            (ACK, FIN),
+            (NOTIFY, 0),
+            (NOTIFY, FIN | 2),
+            (NOTIFY, FIN | 4),
+        ] {
+            let bytes = frame(kind, flags, 1, 1, &[0; 100]);
+            let mut cut = BytesMut::from(&bytes[..bytes.len() - 1]);
+            let waits = SpopCodec::default().decode(&mut cut).expect("no refusal");
+            assert!(waits.is_none(), "type {kind}, flags {flags}");
+            decode_error(&bytes);
+        }
+    }
+
+    /// FINDING: a frame too short for its header has status 4 from `spop`, where HAProxy gives 9
+    /// (`v3.2.0:src/mux_spop.c:1082`, `:2132`), as `codec.rs` does (D98).
+    #[test]
+    fn spop_gives_a_frame_too_short_for_its_header_status_4() {
+        let error = decode_error(&[0, 0, 0, 1, NOTIFY]);
+        let refusal = error.downcast::<DecodeError>().expect("a refusal");
+        assert_eq!(refusal.status(), StatusCode::Invalid);
+    }
+
+    /// FINDING: `spop` refuses a frame with the ABORT flag (`parser.rs:133-139`); the specification defines it as
     /// "the processing of the current frame must be cancelled" (`SPOE.txt:723-724`). HAProxy v3.2.0 defines the
     /// flag (`include/haproxy/spoe-t.h:50`) and uses it nowhere, so it never sends it.
     #[test]
@@ -979,7 +1007,7 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 
-    /// FINDING: a KV-LIST with a repeated key is refused by `spop` for HELLO (`parser.rs:208-209`); the
+    /// FINDING: a KV-LIST with a repeated key is refused by `spop` for HELLO (`parser.rs:256-258`); the
     /// specification is silent on it. HAProxy sends each key once.
     #[test]
     fn spop_refuses_a_hello_with_a_repeated_key() {

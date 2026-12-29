@@ -575,7 +575,7 @@ pub fn ip_match(data: &[u8]) {
 /// the frame gives is the request's: the agent names the span and the ACK of a request with it (`connection::handle`).
 ///
 /// The frame is read through the codec with a limit of 16380, HAProxy's default `max-frame-size`, where `spop`'s own
-/// default is 1 MiB (`spop 0.14.0:src/lib.rs:66`): a longer frame is refused, and no ACK follows.
+/// default is 1 MiB (`spop 0.15.0:src/lib.rs:66`): a longer frame is refused, and no ACK follows.
 ///
 /// The seeds (`seeds/spoa_notify/`) are whole frames: the NOTIFYs of the `notify_*` tests of `apps/spoa/src/notify.rs`
 /// (every argument, each type a port comes as, NULL, a lossy STRING, the wrong types, several messages) and a
