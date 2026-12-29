@@ -5,9 +5,9 @@
 //! The engine's instruction counts and allocations (D112), under gungraun: `just gungraun`.
 //!
 //! - `compile`: CRS's compile, the profile of the regression tests (D21) blocking at paranoia level 1 or 4.
-//! - `evaluate`: a clean request and an attack, both requests of CRS's regression tests, and three requests of a body
-//!   built here (a JSON body, an urlencoded form, an urlencoded form of non-ASCII text), through every phase of a
-//!   transaction of that compile, as the conformance runner sends them.
+//! - `evaluate`: a clean request and an attack, both requests of CRS's regression tests, and four requests of a body
+//!   built here (a JSON body, an urlencoded form, one of non-ASCII text, one of sentences with punctuation), through
+//!   every phase of a transaction of that compile, as the conformance runner sends them.
 //! - `evaluate_profiled`: the clean request and the attack, with a rule profile to fill (D190), which costs what
 //!   `evaluate` does not.
 //!
@@ -119,6 +119,17 @@ const FORM_UTF8: Fixture = Fixture {
     matches: Matches::Exactly(&[]),
 };
 
+/// An urlencoded form of 40 arguments of 4 sentences, 11 KB. The words of the other bodies have no punctuation, which
+/// most `@rx` need a byte of, so they never reach the regexes that ordinary text does (D265). The profile's length limit
+/// makes 920390 match.
+const PROSE: Fixture = Fixture {
+    origin: Origin::Body {
+        content_type: "application/x-www-form-urlencoded",
+        build: prose_body,
+    },
+    matches: Matches::Exactly(&[920_390, 949_110, 980_170]),
+};
+
 /// The words of the bodies' text.
 const WORDS: [&str; 16] = [
     "plain", "garden", "wooden", "table", "with", "four", "sturdy", "legs", "and", "a", "smooth",
@@ -176,6 +187,28 @@ fn form_utf8_body() -> String {
                 ""
             };
             format!("champ{n}=réservation été à Orléans {n} — 日本語{tail}")
+        })
+        .collect();
+    fields.join("&")
+}
+
+/// `field_1` to `field_40`: 4 sentences each.
+fn prose_body() -> String {
+    const SENTENCES: [&str; 7] = [
+        "The table arrived on Monday, two days early, and the box was intact.",
+        "We live on the third floor (no lift), but the driver carried it up.",
+        "Is the oak finish safe for hot plates? The leaflet does not say.",
+        "My sister's kitchen has the same one, in white - it still looks new!",
+        "Assembly took 40 minutes: eight screws, four legs and a spare key.",
+        "The care guide is at https://example.com/care/oak-table.html.",
+        "For parts, write to support@example.com; they answered in a day.",
+    ];
+    let fields: Vec<String> = (1..=40)
+        .map(|n| {
+            let text: Vec<&str> = (0..4)
+                .map(|k| SENTENCES[(n + k * 3) % SENTENCES.len()])
+                .collect();
+            format!("field_{n}={}", text.join(" "))
         })
         .collect();
     fields.join("&")
@@ -302,6 +335,7 @@ fn case(paranoia: Paranoia, fixture: &Fixture) -> &'static Case {
 #[bench::json_pl1(Paranoia::Pl1, &JSON)]
 #[bench::form_pl1(Paranoia::Pl1, &FORM)]
 #[bench::form_utf8_pl1(Paranoia::Pl1, &FORM_UTF8)]
+#[bench::prose_pl1(Paranoia::Pl1, &PROSE)]
 fn evaluate(case: &'static Case) -> Result<Verdict, Failure> {
     black_box(check::evaluate(
         black_box(&case.program),
