@@ -1,0 +1,15 @@
+len(results["s01-parse"]["foulsystem/foulwaf-logs"]) == 2
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Success == true
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["log_type"] == "foulwaf"
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["service"] == "http"
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["source_ip"] == "192.0.2.11"
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["http_verb"] == "GET"
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["target_uri"] == "/index.html"
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["http_status"] == ""
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["rule_ids"] == ""
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["application"] == "all"
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.Meta["target_fqdn"] == ""
+results["s01-parse"]["foulsystem/foulwaf-logs"][0].Evt.StrTime == "2026-12-29T09:10:22.110Z"
+results["s01-parse"]["foulsystem/foulwaf-logs"][1].Success == false
+len(results["s02-enrich"]["crowdsecurity/dateparse-enrich"]) == 1
+results["s02-enrich"]["crowdsecurity/dateparse-enrich"][0].Evt.Enriched["MarshaledTime"] == "2026-12-29T09:10:22.11Z"

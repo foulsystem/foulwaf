@@ -9,6 +9,8 @@
 #                                         is active (`crates/crowdsec/tests/lapi.rs`).
 #   e2e/crowdsec.sh http <tag>@<digest>   `just crowdsec-e2e`: requests through HAProxy to the agent, while the LAPI
 #                                         changes, stops and comes back, and while a reload turns to another.
+#   e2e/crowdsec.sh loop <tag>@<digest>   `just crowdsec-e2e` too: CrowdSec reads the agent's audit log, bans who attacks
+#                                         repeatedly, and the ban ends although its denials are logged (D258).
 #
 # Needs docker, curl and jq. The containers, the network and the files are of this run alone and removed at its end; after
 # a failure, the logs stay in target/foulwaf-lapi-<pid>.
@@ -109,7 +111,7 @@ reload() {
 }
 
 echo "$LAPI_KEY" > "$OUT/agent/key"
-configure lapi 1s
+configure "$([[ $mode == loop ]] && echo detector || echo lapi)" 1s
 # The reference config (D108), with the client's address from `x-forwarded-for`, as its comment says for a proxy in front.
 cp apps/spoa/haproxy/*.cfg "$OUT/haproxy/"
 sed 's/^    #\(http-request set-src \)/    \1/' apps/spoa/haproxy/haproxy.cfg > "$OUT/haproxy/haproxy.cfg"
@@ -117,19 +119,54 @@ grep -q '^    http-request set-src ' "$OUT/haproxy/haproxy.cfg" || fail "no set-
 echo 0.0.0.0/0 > "$OUT/haproxy/trusted-networks.lst"
 
 unbanned=192.0.2.1 kept=192.0.2.2 brief=192.0.2.3 late=192.0.2.4 second=192.0.2.5
-up lapi lapi-two
-ban lapi-two "$second" 4h
-"${compose[@]}" --progress quiet stop lapi-two
+if [[ $mode == loop ]]; then
+    : > "$OUT/agent/audit.log"
+    # Without its blackhole, which would hide for a minute that the denials of a banned client count, and without its
+    # condition on the rule that denied: the parser alone must keep those denials out.
+    sed '/^blackhole:/d; /interrupted_by ?? 0) > 0/d' crowdsec/scenarios/foulsystem/foulwaf-repeated-denials.yaml > "$OUT/scenario.yaml"
+    up detector
+else
+    up lapi lapi-two
+    ban lapi-two "$second" 4h
+    "${compose[@]}" --progress quiet stop lapi-two
+fi
 "${compose[@]}" --progress quiet up --build --detach agent haproxy
 url="http://$("${compose[@]}" port haproxy 8080)"
 metrics="http://$("${compose[@]}" port agent 9001)/metrics"
 synced='foulwaf_crowdsec_synced{list="bans"}'
 failed() { echo "foulwaf_list_fetch_total{list=\"bans\",source=\"http://$1:8080\",result=\"transport\"}"; }
 
-echo "-- a ban and its end by hand"
 attack='/?q=1%20union%20select%202'
 await 60 "a benign request passes" gets 200 "$unbanned"
 await 30 "the agent has the bans of the LAPI" is "$synced" 1
+
+if [[ $mode == loop ]]; then
+    attacker=192.0.2.10 marker=192.0.2.11
+    # attacks <count> <client>
+    attacks() { for _ in $(seq "$1"); do gets 403 "$2" "$attack" || fail "an attack of $2 is not denied"; done; }
+    # Each ban is an alert, a renewed one too.
+    alerted_once() {
+        local alerts
+        alerts=$("${compose[@]}" exec -T detector cscli alerts list --ip "$1" --output json | jq -c '[.[]?.scenario]')
+        [[ $alerts == '["foulsystem/foulwaf-repeated-denials"]' ]] || fail "the alerts on $1: $alerts"
+    }
+    attacks 5 "$unbanned"
+    attacks 6 "$attacker"
+    await 15 "a client whose attacks repeat is banned" gets 403 "$attacker"
+    alerted_once "$attacker"
+    gets 200 "$unbanned" || fail "five denied requests banned a client"
+    attacks 20 "$attacker"
+    await 5 "its denials name the list" audited "[.request.client.address, .access.action] == [\"$attacker\", \"deny\"]"
+    # CrowdSec has read those lines when it bans for the ones after them.
+    attacks 6 "$marker"
+    await 15 "another client is banned after it" gets 403 "$marker"
+    alerted_once "$attacker"
+    await 40 "the ban ends" gets 200 "$attacker"
+    echo "crowdsec: all checks passed in $SECONDS s"
+    exit
+fi
+
+echo "-- a ban and its end by hand"
 gets 403 "$unbanned" "$attack" || fail "the attack of an unbanned client is not denied"
 await 10 "an attack is denied by a rule" audited '.verdict.interrupted_by == 20001 and .access == null'
 ban lapi "$unbanned" 4h

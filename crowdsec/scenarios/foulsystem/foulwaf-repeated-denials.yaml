@@ -1,0 +1,27 @@
+type: leaky
+name: foulsystem/foulwaf-repeated-denials
+description: "Detect repeated requests that the rules of the foulwaf WAF denied"
+# `interrupted_by` is the rule that denied; it is 0 for the body limit and absent for a timeout. A body that was cut
+# (`body_truncated`) can be denied for its size alone, as a large upload is: it counts only when the score of the Core
+# Rule Set denied it, or a client would add a large body to its attacks to hide them.
+filter: >-
+  evt.Meta.log_type == 'foulwaf' &&
+  evt.Unmarshaled.foulwaf.verdict.action == 'deny' &&
+  (evt.Unmarshaled.foulwaf.verdict.interrupted_by ?? 0) > 0 &&
+  (evt.Unmarshaled.foulwaf.request.body_truncated == nil ||
+   evt.Unmarshaled.foulwaf.verdict.interrupted_by == 949110 ||
+   evt.Unmarshaled.foulwaf.verdict.interrupted_by == 949111)
+groupby: evt.Meta.source_ip
+capacity: 5
+leakspeed: 30s
+blackhole: 1m
+labels:
+  remediation: true
+  classification:
+    - attack.T1595
+    - attack.T1190
+  behavior: "http:exploit"
+  label: "foulwaf Repeated Denials"
+  spoofable: 0
+  confidence: 2
+  service: http

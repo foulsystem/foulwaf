@@ -1,0 +1,5 @@
+len(results) == 3
+count(results,"198.51.100.10"in(.Overflow.GetSources())) == 1
+count(results,"198.51.100.16"in(.Overflow.GetSources())) == 1
+count(results,"2001:db8::20"in(.Overflow.GetSources())) == 1
+count(results,.Overflow.Alert.Remediation&&.Overflow.Alert.GetEventsCount()in[6]&&.Overflow.Alert.GetScenario()in["foulsystem/foulwaf-repeated-denials"]) == 3

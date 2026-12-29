@@ -3,7 +3,7 @@
 
 x-lapi: &lapi
   image: crowdsecurity/crowdsec:${LAPI_VERSION:?}
-  environment:
+  environment: &environment
     # The local API alone: no Central API, no log to read, no hub.
     DISABLE_ONLINE_API: "true"
     DISABLE_AGENT: "true"
@@ -23,11 +23,31 @@ x-lapi: &lapi
 configs:
   docker-logs: {content: "name: crowdsecurity/docker-logs"}
   cri-logs: {content: "name: crowdsecurity/cri-logs"}
+  acquisition: {content: "{filenames: [/foulwaf/audit.log], labels: {type: foulwaf}}"}
+  # A ban short enough to see its end.
+  profile:
+    content: |
+      name: loop
+      filters: [Alert.Remediation == true]
+      decisions: [{type: ban, duration: 30s}]
+      on_success: break
 
 services:
   lapi: *lapi
   # The LAPI that a reload turns to.
   lapi-two: *lapi
+  # The LAPI with CrowdSec's log processor, which reads the agent's audit log with the items of `crowdsec/` (D258), put
+  # where `crowdsec/README.md` says. This release has the two parsers above.
+  detector:
+    <<: *lapi
+    environment: {<<: *environment, DISABLE_AGENT: "false"}
+    volumes:
+      - ${OUT:?}/agent/audit.log:/foulwaf/audit.log:ro
+      - ../crowdsec/parsers/s01-parse/foulsystem/foulwaf-logs.yaml:/etc/crowdsec/parsers/s01-parse/foulwaf-logs.yaml:ro
+      - ${OUT:?}/scenario.yaml:/etc/crowdsec/scenarios/foulwaf-repeated-denials.yaml:ro
+    configs:
+      - {source: acquisition, target: /etc/crowdsec/acquis.d/foulwaf.yaml}
+      - {source: profile, target: /etc/crowdsec/profiles.yaml}
 
   # The release image (D138) of the binary of `just musl <arch>-unknown-linux-musl build`, as in `compose.yaml`.
   agent:

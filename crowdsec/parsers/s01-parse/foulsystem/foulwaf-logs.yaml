@@ -1,0 +1,44 @@
+onsuccess: next_stage
+name: foulsystem/foulwaf-logs
+description: "Parse the audit log of foulwaf, a WAF agent for HAProxy"
+# The line is decoded once, into evt.Unmarshaled.foulwaf. Skipped: the agent's own logs, a record of another version, one
+# without a client (0.0.0.0), and one that a list, a country or an AS number decided (`access`). A banned client writes
+# those: a scenario that saw them would renew the ban for ever.
+filter: >-
+  evt.Parsed.program startsWith 'foulwaf' &&
+  evt.Parsed.message startsWith '{' &&
+  UnmarshalJSON(evt.Parsed.message, evt.Unmarshaled, 'foulwaf') in ['', nil] &&
+  evt.Unmarshaled.foulwaf.v == 1 &&
+  evt.Unmarshaled.foulwaf.access == nil &&
+  (evt.Unmarshaled.foulwaf.request?.client?.address ?? '') not in ['', '0.0.0.0']
+statics:
+  - target: evt.StrTime
+    expression: evt.Unmarshaled.foulwaf.ts
+  - meta: log_type
+    value: foulwaf
+  - meta: service
+    value: http
+  # An IPv4 client of an IPv6 socket is ::ffff:192.0.2.1 in the record.
+  - meta: source_ip
+    expression: trimPrefix(evt.Unmarshaled.foulwaf.request.client.address, '::ffff:')
+  # Bytes that are not UTF-8 are {"base64": "..."} in the record.
+  - meta: http_verb
+    expression: |
+      let method = evt.Unmarshaled.foulwaf.request.method;
+      type(method) == 'string' ? method : B64Decode(method.base64)
+  # Not `http_path`: scenarios of the hub ban on it at the first request, even one that was only detected.
+  - meta: target_uri
+    expression: |
+      let uri = evt.Unmarshaled.foulwaf.request.uri;
+      type(uri) == 'string' ? uri : B64Decode(uri.base64)
+  - meta: http_status
+    expression: "evt.Unmarshaled.foulwaf.verdict.status != nil ? string(int(evt.Unmarshaled.foulwaf.verdict.status)) : nil"
+  - meta: rule_ids
+    expression: join(map(evt.Unmarshaled.foulwaf.verdict.rules ?? [], string(int(#.id))), ',')
+  - meta: application
+    expression: evt.Unmarshaled.foulwaf.application
+  # Only a verbose record has the headers.
+  - meta: target_fqdn
+    expression: |
+      let host = find(evt.Unmarshaled.foulwaf.request.headers ?? [], type(#[0]) == 'string' && lower(#[0]) == 'host');
+      host != nil && type(host[1]) == 'string' ? host[1] : nil

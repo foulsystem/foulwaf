@@ -617,6 +617,27 @@ fn the_records_of_a_list_hold_to_the_schema() {
     }
 }
 
+/// D258: the records that the hub tests of `crowdsec/` give the CrowdSec parser hold to the schema, so a change of the
+/// record that the parser cannot read fails here.
+#[test]
+fn the_records_of_the_crowdsec_hub_tests_hold_to_the_schema() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crowdsec/.tests");
+    for name in ["foulwaf-logs", "foulwaf-repeated-denials"] {
+        let log = std::fs::read_to_string(tests.join(name).join(format!("{name}.log")))
+            .expect("the log is read");
+        // The other lines are the ones the parser skips: not JSON, another version, or no record.
+        let records: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|line: &serde_json::Value| line["v"] == 1 && line["verdict"].is_object())
+            .collect();
+        assert!(!records.is_empty(), "{name}");
+        for record in records {
+            assert_eq!(schema::errors(&record), Vec::<String>::new(), "{record}");
+        }
+    }
+}
+
 /// D234, D240, D250: the records of a located client hold to the schema, at each level, and say which list, country or AS
 /// number answered.
 #[test]
