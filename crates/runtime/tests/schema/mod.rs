@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A check of a JSON value against the audit record's JSON Schema, `crates/runtime/schema/audit-record-v1.json`.
+//! A check of a JSON value against a JSON Schema of `crates/runtime/schema/`: the audit record's, or the config's (D263).
 //!
-//! It knows the keywords of JSON Schema 2020-12 the schema uses, as the specification defines them
+//! It knows the keywords of JSON Schema 2020-12 these use, as the specification defines them
 //! (<https://json-schema.org/draft/2020-12/json-schema-validation>), and refuses a schema that uses any other: a
 //! keyword it would skip cannot pass a line it should fail.
 
@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 pub(crate) const RECORD: &str = include_str!("../../schema/audit-record-v1.json");
 
 /// The keywords this check knows.
-const KNOWN: [&str; 20] = [
+const KNOWN: [&str; 26] = [
     "$schema",
     "$id",
     "$defs",
@@ -42,12 +42,24 @@ const KNOWN: [&str; 20] = [
     "items",
     "minItems",
     "maxItems",
+    "minLength",
+    "minProperties",
+    "maxProperties",
     "oneOf",
+    "anyOf",
+    // These two say something to a reader and nothing of a value.
+    "default",
+    "deprecated",
 ];
 
 /// The places where `value` breaks the record's schema; empty when it holds to it.
 pub(crate) fn errors(value: &Value) -> Vec<String> {
-    let schema: Value = serde_json::from_str(RECORD).expect("the schema is JSON");
+    errors_in(RECORD, value)
+}
+
+/// The places where `value` breaks `schema`.
+pub(crate) fn errors_in(schema: &str, value: &Value) -> Vec<String> {
+    let schema: Value = serde_json::from_str(schema).expect("the schema is JSON");
     let mut errors = Vec::new();
     check(&schema, &schema, value, "$", &mut errors);
     errors
@@ -55,7 +67,9 @@ pub(crate) fn errors(value: &Value) -> Vec<String> {
 
 fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec<String>) {
     let Some(schema) = schema.as_object() else {
-        errors.push(format!("{at}: the schema is not an object"));
+        // `false`, which refuses every value.
+        assert_eq!(schema, &Value::Bool(false), "{at}: no schema");
+        errors.push(format!("{at}: refused, got {value}"));
         return;
     };
     for keyword in schema.keys() {
@@ -86,6 +100,7 @@ fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec
             "string" => value.is_string(),
             "integer" => value.is_i64() || value.is_u64(),
             "boolean" => value.is_boolean(),
+            "number" => value.is_number(),
             other => {
                 fail(format!("the check does not know the type {other}"));
                 return;
@@ -97,18 +112,24 @@ fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec
         }
     }
     check_scalar(schema, value, &mut fail);
+    let holding = |choices: &[Value]| {
+        let holds = |choice: &&Value| {
+            let mut inner = Vec::new();
+            check(root, choice, value, at, &mut inner);
+            inner.is_empty()
+        };
+        choices.iter().filter(holds).count()
+    };
     if let Some(Value::Array(choices)) = schema.get("oneOf") {
-        let holding = choices
-            .iter()
-            .filter(|choice| {
-                let mut inner = Vec::new();
-                check(root, choice, value, at, &mut inner);
-                inner.is_empty()
-            })
-            .count();
+        let holding = holding(choices);
         if holding != 1 {
             fail(format!("holds to {holding} of the oneOf choices, not one"));
         }
+    }
+    if let Some(Value::Array(choices)) = schema.get("anyOf")
+        && holding(choices) == 0
+    {
+        fail("holds to none of the anyOf choices".to_owned());
     }
     if let Some(object) = value.as_object() {
         check_object(root, schema, object, at, errors);
@@ -166,6 +187,13 @@ fn check_scalar(schema: &Map<String, Value>, value: &Value, fail: &mut impl FnMu
         }
     }
     if let Some(text) = value.as_str() {
+        if schema
+            .get("minLength")
+            .and_then(Value::as_u64)
+            .is_some_and(|minimum| (text.chars().count() as u64) < minimum)
+        {
+            fail("shorter than minLength".to_owned());
+        }
         if let Some(pattern) = schema.get("pattern").and_then(Value::as_str)
             && !Regex::new(pattern)
                 .expect("the pattern compiles")
@@ -203,6 +231,13 @@ fn check_object(
         if !object.contains_key(name) {
             errors.push(format!("{at}: {name} is missing"));
         }
+    }
+    let count = object.len() as u64;
+    let bound = |keyword: &str| schema.get(keyword).and_then(Value::as_u64);
+    if bound("minProperties").is_some_and(|minimum| count < minimum)
+        || bound("maxProperties").is_some_and(|maximum| count > maximum)
+    {
+        errors.push(format!("{at}: {count} properties"));
     }
     for (name, value) in object {
         let place = format!("{at}.{name}");

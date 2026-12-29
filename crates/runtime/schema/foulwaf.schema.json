@@ -1,0 +1,471 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/foulsystem/foulwaf/blob/main/crates/runtime/schema/foulwaf.schema.json",
+  "title": "foulwaf config",
+  "description": "The config file of foulwaf-spoa, for editors and CI. `foulwaf-spoa --check --config <file>` checks more: names that refer to each other, ranges of durations, regexes, directives and files. An application file holds to `#/$defs/application`.",
+  "type": "object",
+  "required": ["bind"],
+  "additionalProperties": false,
+  "properties": {
+    "bind": {
+      "description": "Where the agent listens for HAProxy: an IP address and port, or `unix:///path`.",
+      "type": "string",
+      "pattern": "^(unix:///|(tcp://)?([0-9.]+|\\[[^\\]]+\\]):[0-9]+$)"
+    },
+    "log_level": {
+      "description": "The level of the agent's own logs. `fatal` and `panic` are `error`.",
+      "enum": ["trace", "debug", "info", "warn", "warning", "error", "fatal", "panic"],
+      "default": "info"
+    },
+    "log_filter": {
+      "description": "Directives of tracing-subscriber's `EnvFilter`, separated by commas, in place of `log_level`. `off` keeps no log.",
+      "type": "string",
+      "minLength": 1
+    },
+    "log_format": {
+      "description": "The format of the agent's own logs.",
+      "enum": ["console", "json"],
+      "default": "console"
+    },
+    "log_file": { "$ref": "#/$defs/ignored" },
+    "default_application": {
+      "description": "The application of a request that no route chooses and that names none of `applications`.",
+      "type": "string"
+    },
+    "applications": {
+      "description": "The applications, each with its rules: written here, or in a file of its own.",
+      "type": "array",
+      "items": {
+        "oneOf": [{ "$ref": "#/$defs/application" }, { "$ref": "#/$defs/application_file" }]
+      }
+    },
+    "lists": {
+      "description": "Named sets of addresses, for `allow`, `deny` and the `client_list` of a route.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/list" }
+    },
+    "allow": { "$ref": "#/$defs/allow" },
+    "deny": { "$ref": "#/$defs/deny" },
+    "routes": {
+      "description": "The first route whose `match` holds chooses the application of a request.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/route" }
+    },
+    "geo": { "$ref": "#/$defs/geo" },
+    "workers": {
+      "description": "The threads that evaluate requests. By default, one for each CPU the agent may use.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "queue_size": {
+      "description": "How many requests can wait for a worker.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 1024
+    },
+    "max_in_flight": {
+      "description": "How many requests a connection can have in the agent at once.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 20
+    },
+    "max_connections": {
+      "description": "How many connections the agent holds.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 512
+    },
+    "handshake_timeout": {
+      "description": "How long a connection has to send its HELLO, from 100ms to 60s; 2s by default.",
+      "$ref": "#/$defs/duration"
+    },
+    "idle_timeout": {
+      "description": "How long a connection may stay without a frame, from 1s to 24h; 2m by default.",
+      "$ref": "#/$defs/duration"
+    },
+    "queue_timeout": {
+      "description": "How long a request may wait for a worker; 200ms by default.",
+      "$ref": "#/$defs/duration"
+    },
+    "evaluation_timeout": { "$ref": "#/$defs/evaluation_timeout" },
+    "on_timeout": { "$ref": "#/$defs/on_timeout" },
+    "audit": { "$ref": "#/$defs/audit" },
+    "audit_slow_threshold": { "$ref": "#/$defs/audit_slow_threshold" },
+    "audit_log": {
+      "description": "Where the audit log goes: `/dev/stdout`, `/dev/stderr` or a file.",
+      "type": "string",
+      "minLength": 1
+    },
+    "audit_redact": {
+      "description": "The headers whose values the audit log hides, in any case. It replaces the default list.",
+      "$ref": "#/$defs/names",
+      "default": ["authorization", "proxy-authorization", "cookie", "set-cookie"]
+    },
+    "audit_redact_args": {
+      "description": "What the names of the arguments whose values the audit log hides contain, in any case. It replaces the default list.",
+      "$ref": "#/$defs/names",
+      "default": ["pass", "pwd", "secret", "token", "apikey", "api_key"]
+    },
+    "metrics": { "$ref": "#/$defs/metrics" },
+    "reload": {
+      "description": "When the agent reloads without a SIGHUP.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "check_interval": {
+          "description": "How often the files of the config are read for a change. Unset, never.",
+          "$ref": "#/$defs/duration"
+        }
+      }
+    },
+    "tracing": { "$ref": "#/$defs/tracing" }
+  },
+  "$defs": {
+    "ignored": {
+      "description": "A key of coraza-spoa that means nothing here: the agent warns of it.",
+      "deprecated": true
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^0*[1-9][0-9]*(ms|s|m|h)$"
+    },
+    "path": { "type": "string", "minLength": 1 },
+    "names": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "evaluation_timeout": {
+      "description": "How long the rules may take on a request; 50ms by default.",
+      "$ref": "#/$defs/duration"
+    },
+    "on_timeout": {
+      "description": "The answer to a request whose rules took too long.",
+      "enum": ["error", "pass", "deny"],
+      "default": "error"
+    },
+    "audit": {
+      "description": "What the audit log records: `relevant` the requests a rule matched, were denied or timed out; `all` every request; `verbose` every request with its headers and the values matched. Unset, it follows `SecRuleEngine`.",
+      "enum": ["relevant", "all", "verbose"]
+    },
+    "audit_slow_threshold": {
+      "description": "A request whose evaluation takes at least this long is recorded at `relevant` too.",
+      "$ref": "#/$defs/duration"
+    },
+    "application": {
+      "description": "An application and its rules. What it does not set is that of the top level.",
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "description": "The name HAProxy or a route chooses it by. Unique.", "type": "string", "minLength": 1 },
+        "directives": { "description": "The rules, in SecLang.", "type": "string" },
+        "evaluation_timeout": { "$ref": "#/$defs/evaluation_timeout" },
+        "on_timeout": { "$ref": "#/$defs/on_timeout" },
+        "audit": { "$ref": "#/$defs/audit" },
+        "audit_slow_threshold": { "$ref": "#/$defs/audit_slow_threshold" },
+        "allow": { "$ref": "#/$defs/allow" },
+        "deny": { "$ref": "#/$defs/deny" },
+        "response_check": { "$ref": "#/$defs/ignored" },
+        "transaction_ttl_ms": { "$ref": "#/$defs/ignored" },
+        "log_level": { "$ref": "#/$defs/ignored" },
+        "log_file": { "$ref": "#/$defs/ignored" },
+        "log_format": { "$ref": "#/$defs/ignored" }
+      }
+    },
+    "application_file": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "description": "A file that holds one application, relative to the directory of this one.",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "list": {
+      "type": "object",
+      "required": ["name", "sources"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "description": "The name of the list. Unique.", "type": "string", "minLength": 1 },
+        "sources": {
+          "description": "Where its addresses come from. At most one source is `crowdsec`.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/file_source" },
+              { "$ref": "#/$defs/http_source" },
+              { "$ref": "#/$defs/crowdsec_source" }
+            ]
+          }
+        },
+        "min_prefix": {
+          "description": "The shortest prefixes taken: a broader range is left out.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ipv4": { "type": "integer", "minimum": 0, "maximum": 32, "default": 8 },
+            "ipv6": { "type": "integer", "minimum": 0, "maximum": 128, "default": 29 }
+          }
+        }
+      }
+    },
+    "format": {
+      "description": "`text`: an address or a range a line. `jsonl`: a JSON object a line, the address at the key `field`.",
+      "enum": ["text", "jsonl"],
+      "default": "text"
+    },
+    "field": { "description": "The key that holds the address, for `format: jsonl`.", "type": "string" },
+    "format_and_field": {
+      "oneOf": [
+        { "properties": { "format": { "const": "text" }, "field": false } },
+        { "properties": { "format": { "const": "jsonl" } }, "required": ["format", "field"] }
+      ]
+    },
+    "file_source": {
+      "$ref": "#/$defs/format_and_field",
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "description": "A file, relative to the directory of the config.", "$ref": "#/$defs/path" },
+        "format": { "$ref": "#/$defs/format" },
+        "field": { "$ref": "#/$defs/field" }
+      }
+    },
+    "http_source": {
+      "$ref": "#/$defs/format_and_field",
+      "type": "object",
+      "required": ["http"],
+      "additionalProperties": false,
+      "properties": {
+        "http": {
+          "description": "The `https://` URL to download, without a user or a fragment.",
+          "type": "string",
+          "pattern": "^https://[^/?#@\\s]+([/?][^#\\s]*)?$"
+        },
+        "interval": { "description": "How often it is downloaded, from 1m to 168h; 1h by default.", "$ref": "#/$defs/duration" },
+        "max_bytes": { "description": "The largest download taken; 32 MiB by default.", "type": "integer", "minimum": 1 },
+        "ca_file": { "description": "A PEM file of the only certificates trusted, in place of the public roots.", "$ref": "#/$defs/path" },
+        "format": { "$ref": "#/$defs/format" },
+        "field": { "$ref": "#/$defs/field" }
+      }
+    },
+    "crowdsec_source": {
+      "type": "object",
+      "required": ["crowdsec", "api_key_file"],
+      "additionalProperties": false,
+      "properties": {
+        "crowdsec": {
+          "description": "The `http://` URL of a CrowdSec LAPI, without `/v1`.",
+          "type": "string",
+          "pattern": "^[Hh][Tt][Tt][Pp]://[^/?#@\\s]+"
+        },
+        "api_key_file": { "description": "A file that holds the API key and nothing else. Give each agent a key of its own.", "$ref": "#/$defs/path" },
+        "interval": { "description": "How often the changes are pulled, from 1s to 1h; 10s by default.", "$ref": "#/$defs/duration" },
+        "full_interval": { "description": "How often the whole list is pulled, from 1m to 24h and no shorter than `interval`; 1h by default.", "$ref": "#/$defs/duration" }
+      }
+    },
+    "list_names": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      ]
+    },
+    "country_code": {
+      "description": "A code of two letters, or `unknown` for an address without a country.",
+      "type": "string",
+      "pattern": "^([A-Za-z]{2}|unknown)$"
+    },
+    "countries": {
+      "oneOf": [
+        { "$ref": "#/$defs/country_code" },
+        { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/country_code" } }
+      ]
+    },
+    "country": {
+      "description": "The country of the client, by the database of `geo.country`.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "in": { "$ref": "#/$defs/countries" },
+        "not_in": { "$ref": "#/$defs/countries" }
+      },
+      "oneOf": [{ "required": ["in"] }, { "required": ["not_in"] }]
+    },
+    "as_number": {
+      "description": "An AS number, without `AS` or quotes, or `unknown` for an address without one.",
+      "oneOf": [{ "type": "integer", "minimum": 0, "maximum": 4294967295 }, { "const": "unknown" }]
+    },
+    "as_numbers": {
+      "oneOf": [
+        { "$ref": "#/$defs/as_number" },
+        { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/as_number" } }
+      ]
+    },
+    "asn": {
+      "description": "The AS number of the client, by the database of `geo.asn`.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "in": { "$ref": "#/$defs/as_numbers" },
+        "not_in": { "$ref": "#/$defs/as_numbers" }
+      },
+      "oneOf": [{ "required": ["in"] }, { "required": ["not_in"] }]
+    },
+    "allow": {
+      "description": "The clients let through without the rules. One entry that holds is enough; `{}` matches none. In an application, it replaces that of the top level whole.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lists": { "$ref": "#/$defs/list_names" },
+        "country": { "$ref": "#/$defs/country" },
+        "asn": { "$ref": "#/$defs/asn" }
+      }
+    },
+    "deny": {
+      "description": "The clients denied without the rules, after `allow`. One entry that holds is enough; `{}` matches none. In an application, it replaces that of the top level whole.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lists": { "$ref": "#/$defs/list_names" },
+        "country": { "$ref": "#/$defs/country" },
+        "asn": { "$ref": "#/$defs/asn" },
+        "log_only": { "description": "Record the match and go on to the rules.", "type": "boolean", "default": false }
+      },
+      "anyOf": [
+        { "properties": { "log_only": false } },
+        { "required": ["lists"] },
+        { "required": ["country"] },
+        { "required": ["asn"] }
+      ]
+    },
+    "route": {
+      "type": "object",
+      "required": ["name", "application", "match"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "description": "The name of the route. Unique.", "type": "string", "minLength": 1 },
+        "application": { "description": "The application it chooses.", "type": "string" },
+        "match": { "$ref": "#/$defs/match" }
+      }
+    },
+    "match": {
+      "description": "The conditions, all of which must hold; in a list, one item is enough. `{}` holds for every request, and only the last route may have it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": { "oneOf": [{ "$ref": "#/$defs/host" }, { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/host" } }] },
+        "path": { "oneOf": [{ "$ref": "#/$defs/path_test" }, { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/path_test" } }] },
+        "query": { "oneOf": [{ "$ref": "#/$defs/query" }, { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/query" } }] },
+        "method": { "$ref": "#/$defs/texts" },
+        "proto": { "$ref": "#/$defs/texts" },
+        "header": { "oneOf": [{ "$ref": "#/$defs/header" }, { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/header" } }] },
+        "client": { "description": "Addresses or ranges of the client.", "$ref": "#/$defs/texts" },
+        "server": { "description": "Addresses or ranges the client connected to.", "$ref": "#/$defs/texts" },
+        "server_port": { "oneOf": [{ "$ref": "#/$defs/port" }, { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/port" } }] },
+        "client_list": { "description": "Names of `lists`, one of which holds the client.", "$ref": "#/$defs/list_names" },
+        "country": { "$ref": "#/$defs/country" },
+        "asn": { "$ref": "#/$defs/asn" }
+      }
+    },
+    "texts": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+      ]
+    },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "regex": { "description": "A regex of Rust's `regex` crate, which matches anywhere unless it is anchored.", "type": "string" },
+    "host": {
+      "description": "A test on the host, in lower case and without its port.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "exact": { "type": "string", "pattern": "^[a-z0-9._:\\[\\]-]+$" },
+        "suffix": { "description": "`example.com` holds for it and its subdomains.", "type": "string", "pattern": "^[a-z0-9_:\\[\\]-][a-z0-9._:\\[\\]-]*$" },
+        "regex": { "$ref": "#/$defs/regex" }
+      }
+    },
+    "path_test": {
+      "description": "A test on the path, as sent and without the query.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "exact": { "type": "string", "pattern": "^[^?]+$" },
+        "prefix": { "type": "string", "pattern": "^[^?]+$" },
+        "regex": { "$ref": "#/$defs/regex" }
+      }
+    },
+    "query": {
+      "description": "A test on the query, as sent and without its `?`.",
+      "type": "object",
+      "required": ["regex"],
+      "additionalProperties": false,
+      "properties": { "regex": { "$ref": "#/$defs/regex" } }
+    },
+    "header": {
+      "description": "A test on the headers of a name, compared in any case.",
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "present": { "const": true },
+        "exact": { "type": "string" },
+        "regex": { "$ref": "#/$defs/regex" }
+      },
+      "oneOf": [{ "required": ["present"] }, { "required": ["exact"] }, { "required": ["regex"] }]
+    },
+    "geo": {
+      "description": "MaxMind DB files that say where a client is, relative to the directory of the config.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "country": { "description": "A Country database.", "$ref": "#/$defs/path" },
+        "asn": { "description": "An ASN database.", "$ref": "#/$defs/path" },
+        "check_interval": { "description": "How often the files are checked for a change; 1m by default.", "$ref": "#/$defs/duration" }
+      }
+    },
+    "metrics": {
+      "description": "The HTTP server of `/metrics`, `/healthz` and `/readyz`. Unset, there is none.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bind": { "description": "An IP address and port.", "type": "string", "pattern": "^([0-9.]+|\\[[^\\]]+\\]):[0-9]+$" },
+        "rule_profile": {
+          "description": "What each rule costs. It needs `bind`.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "endpoint": { "description": "Serve `/debug/rules`.", "type": "boolean", "default": false },
+            "prometheus": { "description": "Add two counters a rule to `/metrics`.", "type": "boolean", "default": false }
+          }
+        }
+      }
+    },
+    "tracing": {
+      "description": "The export of spans over OTLP/HTTP. Unset, there is none.",
+      "type": "object",
+      "required": ["otlp_endpoint"],
+      "additionalProperties": false,
+      "properties": {
+        "otlp_endpoint": {
+          "description": "An `http://` URL. Without a path, `/v1/traces` is added.",
+          "type": "string",
+          "pattern": "^http://[^/@\\s]+(/\\S*)?$"
+        },
+        "sample_ratio": { "description": "The share of the requests exported whatever their time and outcome.", "type": "number", "minimum": 0, "maximum": 1, "default": 0.01 },
+        "slow": { "description": "A request that takes at least this long is exported; 25ms by default.", "$ref": "#/$defs/duration" }
+      }
+    }
+  }
+}

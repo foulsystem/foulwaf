@@ -38,6 +38,8 @@ jobs:
       debug-info: true
       # The licence texts, beside the binary too, for the archive and the image (D246).
       extra-files: LICENSE NOTICE THIRD-PARTY-LICENSES.txt COPYRIGHT-library.html
+      # The JSON Schema of the config, for editors and CI (D263).
+      repository-files: crates/runtime/schema/foulwaf.schema.json
       publish: ${{ github.event_name == 'push' }}
       # Set, it blocks the builds' egress to release-rust.yml's own endpoints and these: Alpine's packages, which the
       # musl build adds, and Docker Hub, the fallback of the mirrors of the build's Rust image, with its S3 blob host

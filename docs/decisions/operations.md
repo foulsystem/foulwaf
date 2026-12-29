@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171, D190, D223, D234)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171, D190, D223, D234, D263)
 
 - **Decision:** the agent reads one YAML file, given by `--config`, and the application files it names (D107). It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -1141,3 +1141,17 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** the costs D254 gives for its hour come once each `full_interval`: at `1m`, a million bans are 190 MB a minute from the LAPI to each agent. At `24h`, an address the LAPI freed without a word can stay banned for a day.
 - **Tests (D28):** `foulwaf-crowdsec`, `puller::tests::the_time_between_two_startup_pulls_is_the_caller_s`; `foulwaf-runtime`, `list::tests::a_crowdsec_source_is_a_url_a_key_file_and_an_interval` (the default and the bounds), `an_interval_of_a_crowdsec_source_out_of_its_bounds_is_refused` and `a_key_of_another_source_is_refused`, `runtime::bans::a_reload_that_changes_the_source_keeps_the_bans_until_the_first_answer`; the seed `lists.yaml` of the fuzz target `runtime_config` (D22).
 - **Revisit when:** a version of the LAPI needs a client of its own; a deployment needs a whole pull more often than each minute.
+
+## D263: The config has a JSON Schema, written by hand and released with each version (amends D30)
+
+- **Decision (the user's, 2026-12-29):** `crates/runtime/schema/foulwaf.schema.json`, JSON Schema 2020-12, describes the config file, for editors and CI. It is written by hand, and each release after v0.7.0 has it as a file of its own.
+  - **What it holds:** each key with its type, its form, what it means, and its default where it is not one that the agent computes. An unknown key is refused, as the loader refuses it. The keys of coraza-spoa that the agent ignores are `deprecated`.
+  - **What it leaves to `--check`:** what JSON Schema cannot say, or not without a rule hard to read: names that refer to each other or must be unique, the ranges of durations, two keys that depend on each other, regexes, addresses, directives and files.
+  - **Stricter than the loader in two ways:** a key with no value (`workers:`) and a number where a text is meant (`name: 1`) load, and the schema refuses both, which are most often mistakes.
+  - **An application file** (D107) holds to `#/$defs/application`.
+- **Because:**
+  - **By hand:** a generator is a dependency, and it sees the raw types only. The forms that the code checks after them, such as a duration or one test for each `host`, would still be written by hand. The audit record's schema is written by hand too (D151).
+  - **Released:** an editor can point at the version that runs. Releases are immutable, so the release workflow attaches it (`repository-files` of foulsystem/.github's `release-rust.yml`).
+- **Cost:** a change of the config changes the schema too. A key or a choice added to one alone fails a test. A new check of a value does not, unless its author adds the value to the tests: the schema then takes what the loader refuses, and `--check` still finds it.
+- **Tests (D28):** `crates/runtime/tests/config_schema/mod.rs`, with the validator of D151: `the_schema_has_the_names_of_the_loader` compares each object and each choice with the names in the loader's own errors; `the_schema_takes_the_configs_that_load` runs the example, the `e2e` configs and the seeds of `runtime_config`; `both_take_each_form_of_a_value` and `both_refuse_a_bad_value`.
+- **Revisit when:** the schema and the loader are found to disagree more than once; SchemaStore should list it, so that editors find it by the file's name.
