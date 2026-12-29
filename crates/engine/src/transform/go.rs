@@ -50,6 +50,17 @@ impl<'input> Runes<'input> {
     }
 }
 
+impl Runes<'_> {
+    /// The next rune that is not a visible ASCII character. Those before it are skipped without being decoded: no
+    /// whitespace is one of them (D265).
+    pub(super) fn next_not_graphic(&mut self) -> Option<Rune> {
+        let rest = self.bytes.get(self.at..)?;
+        let skipped = rest.iter().position(|byte| !byte.is_ascii_graphic())?;
+        self.at = self.at.saturating_add(skipped);
+        self.next()
+    }
+}
+
 impl Iterator for Runes<'_> {
     type Item = Rune;
 

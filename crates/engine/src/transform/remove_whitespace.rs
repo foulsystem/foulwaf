@@ -16,7 +16,8 @@ use super::go::{Rewriter, Runes};
 /// Coraza's `removeWhitespace`: the flag is set when a whitespace character was found (`:15-19`).
 pub(super) fn remove_whitespace(input: &[u8]) -> Transformed<'_> {
     let mut rewrite = Rewriter::new(input);
-    for rune in Runes::new(input) {
+    let mut runes = Runes::new(input);
+    while let Some(rune) = runes.next_not_graphic() {
         // `unicode.IsSpace` (go1.26.1 `unicode/graphic.go:128`) is Unicode's `White_Space`, as `char::is_whitespace`.
         if rune.ch.is_whitespace() || input.get(rune.at).copied() == Some(RAW_NBSP) {
             rewrite.replace(rune.at, rune.end(), b"");
