@@ -12,12 +12,12 @@
 
 use super::go::Rewriter;
 use super::octal::{is_octal, octal_low_byte};
-use super::{Transformed, hex_nibble};
+use super::{Transformed, find_byte, hex_nibble};
 
 /// Coraza's `escapeSeqDecode` (`escape_seq_decode.go:13-21`): the flag is set when a backslash that has a byte after
 /// it was handled (`:68`, `:78`, `:97`, `:106`); a backslash that ends the input stays and leaves it unset.
 pub(super) fn escape_seq_decode(input: &[u8]) -> Transformed<'_> {
-    let Some(pos) = input.iter().position(|&byte| byte == b'\\') else {
+    let Some(pos) = find_byte(input, b'\\') else {
         return Transformed::unchanged(input);
     };
     let mut rewrite = Rewriter::new(input);

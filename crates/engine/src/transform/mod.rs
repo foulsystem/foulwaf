@@ -282,6 +282,15 @@ pub(crate) fn apply_chain<'input>(
     value
 }
 
+/// Where `byte` first is in `input`. `contains` reads several bytes at a time and `position` one, and most values do not
+/// hold the byte a step looks for (D265).
+fn find_byte(input: &[u8], byte: u8) -> Option<usize> {
+    input
+        .contains(&byte)
+        .then(|| input.iter().position(|&found| found == byte))
+        .flatten()
+}
+
 /// The value of a hex digit.
 fn hex_nibble(byte: u8) -> Option<u8> {
     char::from(byte)

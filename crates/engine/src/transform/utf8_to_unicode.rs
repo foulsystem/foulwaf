@@ -17,6 +17,9 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Coraza's `utf8ToUnicode` (`utf8_to_unicode.go:24-75`): the flag is set when a character was escaped.
 pub(super) fn utf8_to_unicode(input: &[u8]) -> Transformed<'_> {
+    if input.is_ascii() {
+        return Transformed::unchanged(input);
+    }
     let mut rewrite = Rewriter::new(input);
     let mut escape = Vec::new();
     // The end of the last overlong form: the continuation bytes before it are part of it (:71).

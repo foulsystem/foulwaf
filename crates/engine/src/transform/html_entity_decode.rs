@@ -12,9 +12,9 @@
 //! This is the text decoder (`attribute` false): a name may lack its `;` and a longest prefix that is an entity
 //! without `;` decodes (`&ampfoo` is `&foo`), and the characters of the Windows-1252 range are remapped.
 
-use super::Transformed;
 use super::go::Rewriter;
 use super::html_entities::{ENTITY, ENTITY2, LONGEST_ENTITY_WITHOUT_SEMICOLON};
+use super::{Transformed, find_byte};
 
 /// What a character reference decodes to, and how many input bytes it takes.
 struct Reference {
@@ -34,16 +34,13 @@ const REPLACEMENT_TABLE: [char; 32] = [
 /// Coraza's `htmlEntityDecode`: the flag is set when the value changed (`html_entity_decode.go:12-14`), a reference
 /// that decodes to as many bytes as it took, `&#0` for `U+FFFD`, included.
 pub(super) fn html_entity_decode(input: &[u8]) -> Transformed<'_> {
-    let Some(first_amp) = input.iter().position(|&byte| byte == b'&') else {
+    let Some(first_amp) = find_byte(input, b'&') else {
         return Transformed::unchanged(input);
     };
     let mut rewrite = Rewriter::new(input);
     let mut src = first_amp;
     // `unescape` (`:172-221`), which copies a byte that is not an `&` as it is.
-    while let Some(offset) = input
-        .get(src..)
-        .and_then(|rest| rest.iter().position(|&byte| byte == b'&'))
-    {
+    while let Some(offset) = input.get(src..).and_then(|rest| find_byte(rest, b'&')) {
         src = src.saturating_add(offset);
         let Some(reference) = input.get(src..).and_then(unescape_entity) else {
             // Not an entity: the `&` stays (:195-199).

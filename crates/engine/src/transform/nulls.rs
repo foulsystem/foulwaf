@@ -22,6 +22,9 @@ pub(super) fn replace_nulls(input: &[u8]) -> Transformed<'_> {
 
 /// `strings.ReplaceAll(data, "\x00", with)`. Both flags are set exactly when a NUL was there.
 fn replace_nulls_with<'input>(input: &'input [u8], with: &[u8]) -> Transformed<'input> {
+    if !input.contains(&0) {
+        return Transformed::unchanged(input);
+    }
     let mut rewrite = Rewriter::new(input);
     for (at, _) in input.iter().enumerate().filter(|&(_, &byte)| byte == 0) {
         rewrite.replace(at, at.saturating_add(1), with);

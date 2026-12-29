@@ -10,12 +10,12 @@
 //! between escapes are copied once, and not at all when the input holds no backslash.
 
 use super::go::Rewriter;
-use super::{Transformed, hex_nibble};
+use super::{Transformed, find_byte, hex_nibble};
 
 /// Coraza's `cssDecode` (`css_decode.go:13-20`): the flag is set whenever the input holds a backslash, whether or not
 /// an escape follows it (the Go `TODO` at `:15-16`).
 pub(super) fn css_decode(input: &[u8]) -> Transformed<'_> {
-    let Some(pos) = input.iter().position(|&byte| byte == b'\\') else {
+    let Some(pos) = find_byte(input, b'\\') else {
         return Transformed::unchanged(input);
     };
     let mut rewrite = Rewriter::new(input);

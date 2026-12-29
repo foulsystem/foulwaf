@@ -14,13 +14,13 @@ use std::num::NonZeroUsize;
 
 use super::go::Rewriter;
 use super::octal::{is_octal, octal_low_byte};
-use super::{Transformed, hex_nibble};
+use super::{Transformed, find_byte, hex_nibble};
 use crate::step::{FOUR, ONE, SIX, TWO};
 
 /// Coraza's `jsDecode` (`js_decode.go:13-21`): the flag is set when an escape decoded (`:46-150`). A backslash with
 /// nothing after it stays (`:152-158`) and leaves the flag unset.
 pub(super) fn js_decode(input: &[u8]) -> Transformed<'_> {
-    let Some(pos) = input.iter().position(|&byte| byte == b'\\') else {
+    let Some(pos) = find_byte(input, b'\\') else {
         return Transformed::unchanged(input);
     };
     let mut rewrite = Rewriter::new(input);

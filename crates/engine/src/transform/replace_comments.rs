@@ -16,6 +16,9 @@ use super::go::Rewriter;
 /// closed becomes one space up to the end (`:41-44`). The flag is set when a `/*` opens a comment (`:22`), closed or
 /// not; a stray `*/` outside a comment is text.
 pub(super) fn replace_comments(input: &[u8]) -> Transformed<'_> {
+    if !input.contains(&b'/') {
+        return Transformed::unchanged(input);
+    }
     let mut rewrite = Rewriter::new(input);
     // The positions of the pairs of bytes, which each search consumes up to its hit: a comment is never read twice.
     let mut pairs = input.windows(2).enumerate();
