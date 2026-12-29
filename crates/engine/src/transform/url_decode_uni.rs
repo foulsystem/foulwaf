@@ -15,13 +15,14 @@ use std::num::NonZeroUsize;
 
 use super::best_fit::BEST_FIT_ASCII;
 use super::go::Rewriter;
-use super::{Transformed, hex_nibble};
+use super::{Transformed, find_byte, hex_nibble};
 use crate::step::{ONE, SIX, THREE, TWO};
 
 /// Coraza's `urlDecodeUni` (`url_decode_uni.go:10-21`): the flag is set when an escape decoded or a `+` became a
 /// space (`:48-51`). An invalid or truncated `%` sequence "decodes to itself" and leaves it unset.
 pub(super) fn url_decode_uni(input: &[u8]) -> Transformed<'_> {
-    let Some(pos) = input.iter().position(|&byte| byte == b'%' || byte == b'+') else {
+    let (percent_at, plus_at) = (find_byte(input, b'%'), find_byte(input, b'+'));
+    let Some(pos) = percent_at.into_iter().chain(plus_at).min() else {
         return Transformed::unchanged(input);
     };
     let mut rewrite = Rewriter::new(input);
@@ -113,6 +114,9 @@ mod tests {
     fn decodes_percent_plus_and_unicode_escapes() {
         assert_eq!(run(b"a%41+b%u0042"), (b"aA bB".to_vec(), true));
         assert_eq!(run(b"%U0043"), (b"C".to_vec(), true));
+        // The first of the two decides where the decoding starts; either may be absent.
+        assert_eq!(run(b"a+b"), (b"a b".to_vec(), true));
+        assert_eq!(run(b"a+b%41"), (b"a bA".to_vec(), true));
     }
 
     #[test]
