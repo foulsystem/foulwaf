@@ -23,7 +23,7 @@ mod stream;
 
 pub use client::{Client, Failure, Kind, Unusable, check_url};
 pub use duration::go_duration;
-pub use puller::{Event, Pull, Puller, start};
+pub use puller::{Event, Pace, Pull, Puller, start};
 pub use store::{Changes, Full, Store};
 pub use stream::{Answer, Error, Ignored};
 

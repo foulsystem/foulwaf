@@ -475,7 +475,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Amends:** D101, whose verdict and failure gain the variables. D234, built in part, with the choices above. D248, which had no variables.
 - **Revisit when:** the audit writer finishes the record of a list deny (D234): `submit` then has no location to leave out. Or a database is found with a control character in an organisation.
 
-## D254: The client of the LAPI's stream, the thread that pulls, and a whole pull every hour (amends D41, D232, D235, D253; amended by D256)
+## D254: The client of the LAPI's stream, the thread that pulls, and a whole pull every hour (amends D41, D232, D235, D253; amended by D256, D261)
 
 - **Decision:** `foulwaf-crowdsec` has `Client`, which pulls `GET /v1/decisions/stream` once, and `start`, which gives a thread that owns the client and the `Store` and tells its caller of each `Event`. The config keys, the cargo feature, the metrics, the logs and the `crowdsec` source of a list are not built.
   - **A whole pull every hour (the user's):** a `startup=true` pull is due an hour after the end of the last one that succeeded, whatever the interval. Deltas go on in between. One that fails follows D232's delays like any other pull, and the hour counts again from the one that succeeds.

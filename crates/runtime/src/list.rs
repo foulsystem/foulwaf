@@ -188,7 +188,7 @@ enum SourceFault {
         "`max_bytes` and `ca_file` are for `http`, and `interval` is for `http` and `crowdsec`"
     )]
     KeyOfHttp,
-    #[error("`api_key_file` is for `crowdsec`")]
+    #[error("`api_key_file` and `full_interval` are for `crowdsec`")]
     KeyOfCrowdsec,
     #[error("`format` and `field` are for `file` and `http`")]
     FormatOfCrowdsec,
@@ -573,6 +573,7 @@ struct RawSource {
     crowdsec: Option<String>,
     api_key_file: Option<String>,
     interval: Option<Interval>,
+    full_interval: Option<Interval>,
     max_bytes: Option<NonZeroU64>,
     ca_file: Option<String>,
     format: Option<RawFormat>,
@@ -625,12 +626,13 @@ impl TryFrom<RawSource> for Source {
 
     fn try_from(raw: RawSource) -> Result<Self, SourceFault> {
         let of_http = raw.max_bytes.is_some() || raw.ca_file.is_some();
+        let of_crowdsec = raw.api_key_file.is_some() || raw.full_interval.is_some();
         let origin = match (raw.file, raw.http, raw.crowdsec) {
             (Some(file), None, None) if file.is_empty() => return Err(SourceFault::EmptyFile),
             (Some(_), None, None) if of_http || raw.interval.is_some() => {
                 return Err(SourceFault::KeyOfHttp);
             }
-            (Some(_), None, None) | (None, Some(_), None) if raw.api_key_file.is_some() => {
+            (Some(_), None, None) | (None, Some(_), None) if of_crowdsec => {
                 return Err(SourceFault::KeyOfCrowdsec);
             }
             (Some(file), None, None) => Origin::File(file),
@@ -642,7 +644,8 @@ impl TryFrom<RawSource> for Source {
                 #[cfg(feature = "crowdsec")]
                 {
                     let interval = raw.interval.map(|interval| interval.0);
-                    Origin::Crowdsec(bans::Source::new(url, raw.api_key_file, interval)?)
+                    let full = raw.full_interval.map(|interval| interval.0);
+                    Origin::Crowdsec(bans::Source::new(url, raw.api_key_file, interval, full)?)
                 }
                 #[cfg(not(feature = "crowdsec"))]
                 {

@@ -14,7 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use foulwaf_address::{Addresses, MinPrefix};
-use foulwaf_crowdsec::{Changes, Client, Event, Kind, Pull, Puller, Store, Unusable, check_url};
+use foulwaf_crowdsec::{
+    Changes, Client, Event, Kind, Pace, Pull, Puller, Store, Unusable, check_url,
+};
 use metrics::SharedString;
 use tracing::Span;
 
@@ -32,6 +34,13 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
 /// The bounds of `interval` (D256).
 const INTERVAL_RANGE: RangeInclusive<Duration> = Duration::from_secs(1)..=Duration::from_hours(1);
 
+/// The default `full_interval` (D254).
+const DEFAULT_FULL_INTERVAL: Duration = Duration::from_hours(1);
+
+/// The bounds of `full_interval` (D261).
+const FULL_INTERVAL_RANGE: RangeInclusive<Duration> =
+    Duration::from_mins(1)..=Duration::from_hours(24);
+
 /// The values kept of each label that a LAPI chooses (D235).
 const MAX_VALUES: usize = 32;
 
@@ -42,7 +51,7 @@ pub(crate) struct Source {
     pub(crate) url: Arc<str>,
     /// The file of the API key; relative as `file` is.
     api_key_file: String,
-    interval: Duration,
+    pace: Pace,
 }
 
 /// Why the source is refused. None quotes a value.
@@ -54,6 +63,10 @@ pub(crate) enum Fault {
     NoKeyFile,
     #[error("`interval` of `crowdsec` is not between 1s and 1h")]
     Interval,
+    #[error("`full_interval` is not between 1m and 24h")]
+    FullInterval,
+    #[error("`full_interval` is shorter than `interval`")]
+    FullUnderInterval,
 }
 
 impl Source {
@@ -61,18 +74,29 @@ impl Source {
         url: String,
         api_key_file: Option<String>,
         interval: Option<Duration>,
+        full_interval: Option<Duration>,
     ) -> Result<Self, Fault> {
         check_url(&url)?;
         let interval = interval.unwrap_or(DEFAULT_INTERVAL);
         if !INTERVAL_RANGE.contains(&interval) {
             return Err(Fault::Interval);
         }
+        let full_interval = full_interval.unwrap_or(DEFAULT_FULL_INTERVAL);
+        if !FULL_INTERVAL_RANGE.contains(&full_interval) {
+            return Err(Fault::FullInterval);
+        }
+        if full_interval < interval {
+            return Err(Fault::FullUnderInterval);
+        }
         Ok(Self {
             url: url.into(),
             api_key_file: api_key_file
                 .filter(|file| !file.is_empty())
                 .ok_or(Fault::NoKeyFile)?,
-            interval,
+            pace: Pace {
+                interval,
+                full_interval,
+            },
         })
     }
 
@@ -112,7 +136,7 @@ impl Lapi {
     /// Whether the thread that follows `self` has nothing to change for `other`.
     fn is_same(&self, other: &Self) -> bool {
         self.source.url == other.source.url
-            && self.source.interval == other.source.interval
+            && self.source.pace == other.source.pace
             && self.min_prefix == other.min_prefix
             && self.client.shares_cursor(&other.client)
     }
@@ -401,7 +425,7 @@ impl Pullers {
             lapi.bans.synced.store(false, Ordering::Relaxed);
             if let Some(thread) = threads.get(&list.name) {
                 let mut listener = Listener::new(&list.name, lapi, &self.labels);
-                thread.follow(lapi.client.clone(), lapi.source.interval, move |event| {
+                thread.follow(lapi.client.clone(), lapi.source.pace, move |event| {
                     listener.hear(event);
                 });
             }
