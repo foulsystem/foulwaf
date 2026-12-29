@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Lists: named sets of addresses and ranges, each the union of its sources (D81, D242).
 //!
 //! A [`List`] is what the config says; a load reads its files into an [`AddressSet`], which a request searches without

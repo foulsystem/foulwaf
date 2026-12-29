@@ -24,4 +24,4 @@ The benchmarks count instructions (`just gungraun`, D112; in CI on `main`, and o
 - For a load against a running agent, build it the same way, `RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p foulwaf-spoa`, and run `samply record target/profiling/foulwaf-spoa --config <file>` or `perf record --call-graph fp` while sending the requests.
 - A release binary is stripped; its debug info is `foulwaf-spoa.debug` beside it in `just musl`'s output, with the same GNU build ID (`readelf -n`). Placed at `/usr/lib/debug/.build-id/<first two hex digits>/<the rest>.debug`, or served by a debuginfod server, it gives gdb, perf and eBPF profilers the symbols and lines of a production profile.
 
-By contributing, you agree that your contribution is licensed under [Apache-2.0](LICENSE), the project's license.
+By contributing, you agree that your contribution is licensed under [MPL-2.0](LICENSE), the project's license. A new source file starts with its notice, which `just licence-headers` checks (D262).

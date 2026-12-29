@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `removeCommentsChar`: the characters that open or close a comment.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/remove_comments_char.go:8-46`; see `NOTICE`

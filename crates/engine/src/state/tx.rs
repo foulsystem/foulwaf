@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The `TX` collection: a transaction's scratch variables.
 //!
 //! D7, D57: a key maps to bytes, as in Coraza, where every `TX` value is a string. A number is the bytes of its

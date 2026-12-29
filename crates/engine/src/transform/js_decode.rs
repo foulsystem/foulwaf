@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `jsDecode`: JavaScript escapes.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/js_decode.go:13-197`; see `NOTICE` (D24).

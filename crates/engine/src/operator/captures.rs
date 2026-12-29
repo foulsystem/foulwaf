@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The captures of `@rx`, `@pm` and `@detectSQLi`: the groups of a match, or the `SQLi` fingerprint.
 
 use super::libinjection::Fingerprint;

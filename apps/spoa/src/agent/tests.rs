@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The accept loop over real loopback sockets, and the drain. The runtime is a stand-in that completes each reply
 //! when the test says so, and nothing waits on a clock: the budgets are zero or long, never in between (D28).
 

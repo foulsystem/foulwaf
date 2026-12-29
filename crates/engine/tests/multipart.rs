@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Multipart request bodies through the public API (D128): one probe per advisory of Coraza v3.9.0 the multipart
 //! processor closes, each as `coraza v3.9.0:internal/bodyprocessors/multipart.go` answers it. A probe either reaches
 //! the field its payload hides in, or trips rule 200003, 200007 or 200016 of `coraza.conf-recommended`.

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The payloads of the CRS regression suite, and its requests.
 //!
 //! A payload is a value a regression test puts in a request: an argument of the query or of a urlencoded body, a

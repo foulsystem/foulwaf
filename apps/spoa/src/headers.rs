@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The headers argument of `coraza-req` (D15): HAProxy's `req.hdrs_bin` or `req.hdrs`, decoded into the runtime's
 //! `Request::headers`.
 //!

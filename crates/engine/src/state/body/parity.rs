@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The body intake and the `urlencoded`, `json`, `xml` and `multipart` processors against Coraza's, through the
 //! oracle (D22, D28; plan M0.11 task 6, M1 items 3 and 4, M2 item 1).
 //!

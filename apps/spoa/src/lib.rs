@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The HAProxy SPOA integration: translates the coraza-spoa wire contract (D15) into runtime calls.
 //!
 //! It holds no runtime logic (D29). The binary (`main.rs`) is thin; the decoders of what a client sends live in this

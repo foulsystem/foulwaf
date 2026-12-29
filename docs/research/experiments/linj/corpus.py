@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Builds corpus.hex: CRS regression payloads plus libinjection's test corpora.
 # Usage: python3 corpus.py <coreruleset checkout> <libinjection checkout>  (needs pyyaml)
 import glob, os, re, sys, urllib.parse, yaml

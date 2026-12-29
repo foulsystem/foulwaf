@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Test frames, written from HAProxy v3.2.0's `doc/SPOE.txt` § 3 and `doc/configuration.txt`, with its source where the
 //! text is silent.
 //!

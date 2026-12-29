@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The folded copy of a value, which the byte regex of an `@rx` reads as Go's regex reads characters (D203).
 //!
 //! Go reads a value as runes: a UTF-8 character is one, and each byte of an invalid sequence is U+FFFD. Every class of

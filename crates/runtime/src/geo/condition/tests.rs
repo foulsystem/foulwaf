@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The two conditions, in each place that takes them, and what a config may write in them (D28, D234, D250). Where the
 //! clients are is what the sources of the test databases say.
 

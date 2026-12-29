@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The `crowdsec` source: what it makes of the events of its thread; and a LAPI in this process, for the tests of a
 //! running agent (D28).
 

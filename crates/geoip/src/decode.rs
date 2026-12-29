@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The values of a data section (`MaxMind-DB-spec.md` § Output Data Section); the metadata is one too.
 //!
 //! A position is the rest of the section from there, so that no read computes an offset.

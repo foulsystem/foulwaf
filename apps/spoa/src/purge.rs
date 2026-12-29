@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! mimalloc's purge delay (D202): the agent hands freed memory back to the kernel at once, where mimalloc waits 1000 ms.
 //!
 //! mimalloc reads `MIMALLOC_PURGE_DELAY` before `main` and `libmimalloc-sys` has no build-time default for it, so the

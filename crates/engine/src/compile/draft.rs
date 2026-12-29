@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The first compiler pass: directives in, rules out. It folds each chain into one draft, hands every rule the
 //! `SecDefaultAction` of its phase, and applies each exclusion directive to the rules before it, as it reads it (D9,
 //! D54).

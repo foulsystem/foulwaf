@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `/debug/rules` (D190): the rules of an application that took the most time since its program was loaded, as the
 //! runtime's rule profile counts them, as JSON. `GET /debug/rules?application=<name>&top=<count>`.
 

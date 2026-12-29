@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The rule set the tests run against: `coraza.conf-recommended`, CRS's `crs-setup.conf.example` and its `rules/*.conf`,
 //! at the thresholds CRS's own test setup uses, and `BLOCKING_PARANOIA: 4` (D21). The benchmarks also compile it at
 //! paranoia level 1 (D112).

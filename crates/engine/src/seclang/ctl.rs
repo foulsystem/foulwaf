@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `ctl:` actions: only the exclusion surface of D2.
 //!
 //! The `name=value[;COLLECTION:key]` syntax follows `coraza v3.9.0:internal/actions/ctl.go:411-439` (`parseCtl`;

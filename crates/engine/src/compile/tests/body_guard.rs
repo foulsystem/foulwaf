@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! D227: a program warns when its body guard (D224) cannot work. The guard is a rule of phase 2 that reads
 //! `INBOUND_DATA_ERROR`, and it works only under `SecRequestBodyAccess On`.
 

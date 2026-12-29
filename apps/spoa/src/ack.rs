@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The ACK of a NOTIFY: the verdict, a failure or a bad message as `set-var` actions of scope `txn`, with the names
 //! and types coraza-spoa sets, so HAProxy's configs read `txn.coraza.<name>` (D15, D101).
 //!

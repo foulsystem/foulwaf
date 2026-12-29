@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The string operators, byte-wise.
 //!
 //! Each follows its Go twin at `coraza v3.9.0:internal/operators/` (behaviour only, D24); `data` is the expanded

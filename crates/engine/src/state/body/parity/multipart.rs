@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The `multipart` processor against Coraza's (D68, plan M2 item 1): the corpora of this processor.
 //!
 //! Documents of every shape the reader has a branch for, each cut at every byte and written in two chunks at every

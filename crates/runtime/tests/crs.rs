@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The runtime over the real CRS: concurrent evaluation, the audit lines, a reload that changes a verdict, and the
 //! audit lines of the HTTP check's config as go-ftw reads them (D109), and the records each audit level writes.
 

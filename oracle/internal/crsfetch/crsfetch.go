@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Package crsfetch finds or downloads a CRS release for the oracle's tests.
 // It is imported by tests only.
 package crsfetch

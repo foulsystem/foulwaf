@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What the audit record shows of an argument `audit_redact_args` hides (D151, D219), over the CRS at paranoia level 4
 //! and `audit: verbose`. Each case sends a `password` whose value holds a marker, and the test fails on each field
 //! of the record the marker is still read in.

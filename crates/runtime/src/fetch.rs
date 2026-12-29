@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Downloads the `http` sources of the lists (D81, D243): one thread, one download at a time, the longest due first.
 //!
 //! No output of this module holds a URL beyond its label, nor the text of an error of `ureq`, which quotes URLs.

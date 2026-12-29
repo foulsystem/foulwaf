@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The Prometheus exposition of what the exporter does not record: the rule metrics (D190), in the text and the
 //! protobuf expositions alike (D191).
 //!

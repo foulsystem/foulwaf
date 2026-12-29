@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The built binary, end to end (D28, D106): `--check`'s exit status, and an agent that serves HAProxy's frames,
 //! the three endpoints, a SIGHUP that changes a verdict, a SIGTERM that drains and a second one that does not wait.
 //!

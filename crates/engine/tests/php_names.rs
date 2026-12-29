@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! PHP-name aliases of argument names through the public API (D124): the stages of Coraza's
 //! `coraza v3.9.0:testing/engine/php_arg_names.go`, and the probes of GHSA-wfgm-rqhm-7g2r.
 

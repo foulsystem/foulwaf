@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `@detectSQLi` and `@detectXSS` against C libinjection v4.0.3 and against Coraza's operators, through the oracle
 //! (D11, D22, D28).
 //!

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What a request that a list answers gets, what it leaves behind, and what a reload does to both (D240, D242).
 
 use std::cell::Cell;

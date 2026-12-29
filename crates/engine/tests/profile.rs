@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The rule profile through the public API (D190): what a profiled transaction counts and charges, and that an
 //! unprofiled one leaves a profile as it was.
 

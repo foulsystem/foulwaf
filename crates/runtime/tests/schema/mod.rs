@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! A check of a JSON value against the audit record's JSON Schema, `crates/runtime/schema/audit-record-v1.json`.
 //!
 //! It knows the keywords of JSON Schema 2020-12 the schema uses, as the specification defines them

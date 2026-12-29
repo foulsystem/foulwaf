@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The cost of each rule (D190): a [`RuleProfile`] the caller owns and lends to the transactions it opens, which add
 //! to it the time and the evaluations of every op they run.
 //!

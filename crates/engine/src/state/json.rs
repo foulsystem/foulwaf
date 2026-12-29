@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The `json` body processor: a request body flattened into `ARGS_POST` entries (D43, D127).
 //!
 //! It is a port of `readJSON` and `readItems` of Coraza (`coraza v3.9.0:internal/bodyprocessors/json.go:140-485`)

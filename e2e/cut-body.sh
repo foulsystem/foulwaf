@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # The body guard's check (D224): requests whose body HAProxy cuts, in each shape HAProxy takes a body in, and requests
 # it does not cut, sent through the reference HAProxy config to three agents: one in detect mode, one that enforces and
 # one that enforces with the guard opted out. Run by `just e2e`, after go-ftw, with the URLs of the three HAProxys and

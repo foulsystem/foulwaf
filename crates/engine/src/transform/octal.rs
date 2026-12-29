@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The octal digits that `jsDecode` and `escapeSeqDecode` read.
 //!
 //! Go reads them with `strconv.ParseUint(digits, 8, 8)` (`js_decode.go:119`) and `strconv.ParseUint(digits, 8, 16)`

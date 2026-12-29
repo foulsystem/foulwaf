@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The lengths of a step of a scanning loop. None is zero, so a loop that adds one to its position always moves
 //! forward, and no mutant of the function that returns it can stall the loop (D39).
 

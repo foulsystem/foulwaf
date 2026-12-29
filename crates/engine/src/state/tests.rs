@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The collections end to end: what the fill methods store, and what a compiled target selects from it.
 //!
 //! The expectations that come from Coraza cite its tests or its source (`coraza v3.9.0:path`); the ones that come

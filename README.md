@@ -41,4 +41,4 @@ An existing clone gets the CRS submodule with `git submodule update --init`.
 
 ## License
 
-[Apache-2.0](LICENSE).
+[MPL-2.0](LICENSE). The parts ported from other projects stay under their own licences, which [`NOTICE`](NOTICE) names.

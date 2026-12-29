@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `@validateByteRange`: a table of the bytes a value may hold, built at load from `9,10,13,32-126`.
 //!
 //! The operand grammar and the evaluation follow `coraza v3.9.0:internal/operators/validate_byte_range.go:42-105`

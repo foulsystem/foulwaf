@@ -1,6 +1,10 @@
 foulwaf
 Copyright 2026 Lola Delannoy
 
+foulwaf is licensed under the Mozilla Public License, Version 2.0 (`LICENSE`). What it ports or copies from the projects
+below stays under the licence named with each, in the files that hold it too: the notice at the top of a file is for
+foulwaf's part of it. The text of the Apache License, Version 2.0, is in `third_party/coraza/LICENSE`.
+
 This product includes software ported from speculaire (https://github.com/spnngl/speculaire),
 Copyright 2026 Lola Delannoy, licensed under the Apache License, Version 2.0.
 

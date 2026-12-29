@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The name and the file name of a part, from its `Content-Disposition`.
 //!
 //! `FormName` is Go's `Part.FormName` (`go1.26.1 src/mime/multipart/multipart.go:74-86`); [`origin`] is Coraza's

@@ -20,7 +20,7 @@ COPY ${PREFIX}aarch64-unknown-linux-musl/LICENSE ${PREFIX}aarch64-unknown-linux-
     /usr/share/licenses/foulwaf-spoa/
 
 FROM bin-${TARGETARCH}
-LABEL org.opencontainers.image.licenses="Apache-2.0"
+LABEL org.opencontainers.image.licenses="MPL-2.0"
 USER 65534:65534
 HEALTHCHECK NONE
 ENTRYPOINT ["/usr/bin/foulwaf-spoa"]

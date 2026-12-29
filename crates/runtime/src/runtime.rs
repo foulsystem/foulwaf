@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The runtime proper: the active programs (D31) and databases (D252), the evaluation pool (D40), the audit writer (D13)
 //! and the poller that reloads them, behind one handle.
 

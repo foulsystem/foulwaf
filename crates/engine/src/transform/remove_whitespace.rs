@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `removeWhitespace`: every Unicode whitespace character and every raw `0xA0` byte is dropped.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/remove_whitespace.go:14-35`; see `NOTICE` (D24).

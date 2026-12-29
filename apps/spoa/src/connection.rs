@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! One HAProxy connection: the handshake, then the NOTIFYs, pipelined, each answered by its ACK (D17, D103).
 //!
 //! [`serve`] is the whole life of a connection, over any byte stream. Accepting sockets, `TCP_NODELAY` included, and

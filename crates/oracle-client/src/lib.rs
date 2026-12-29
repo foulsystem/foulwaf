@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Test support: a client of the Go oracle (`oracle/`) for the differential tests (D21, D22).
 //!
 //! The oracle wraps Coraza and the CRS behind a newline-delimited JSON protocol (`oracle/README.md`). This crate

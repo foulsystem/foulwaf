@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Compiles every CRS @rx pattern with regex::bytes and times one match pass.
 // Usage: cargo run --release [-- crs_rx.txt]; U=1 enables Unicode mode.
 use regex::bytes::RegexBuilder;

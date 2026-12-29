@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The instructions and allocations of one request through the runtime (D205), under gungraun: `just gungraun`.
 //!
 //! One request is submitted and answered, through the pool, the evaluation, the metrics and the audit line: a plain

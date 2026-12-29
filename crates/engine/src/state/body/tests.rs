@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Body intake and the `urlencoded` processor. Expectations cite Coraza (`coraza v3.9.0:path:line`) or D59.
 
 use std::num::NonZeroUsize;

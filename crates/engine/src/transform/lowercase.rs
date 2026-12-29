@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `lowercase`: the ASCII letters `A` to `Z` become `a` to `z`; every other byte stays as it is.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/lowercase.go:8-22`; see `NOTICE` (D24).

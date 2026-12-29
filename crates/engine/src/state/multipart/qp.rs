@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `quotedprintable.Reader` over a `strings.Reader`, read with `io.ReadAll`: what Coraza's `addField` adds beside a
 //! quoted-printable field (`coraza v3.9.0:internal/bodyprocessors/multipart.go:376-381`).
 //!

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! CRS sampling on the request's id (D228).
 //!
 //! Rule 901410 hashes `UNIQUE_ID` (`t:sha1,t:hexEncode`) and keeps the first two decimal digits of the hash as

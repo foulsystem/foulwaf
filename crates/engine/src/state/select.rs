@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Resolving a compiled target against the collections.
 //!
 //! A [`Target`] is what the compiler (D54) made of `ARGS|!ARGS:foo`, `&REQUEST_HEADERS:/^x-/`, `TX:score`: a variable,

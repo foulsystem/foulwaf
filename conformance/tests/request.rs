@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The runner's request building against go-ftw's behaviour (`go-ftw v2.8.0`), with the corpus's own cases.
 
 #![expect(

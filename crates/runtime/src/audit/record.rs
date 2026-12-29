@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The audit record (D89, D151): what the audit log holds of one transaction, one JSON object per line, in the shape
 //! of `crates/runtime/schema/audit-record-v1.json`.
 

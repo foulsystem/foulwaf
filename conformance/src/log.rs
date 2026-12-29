@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The error-log line Coraza writes for a matched rule, which the tests' `log` regexes are run on (D217).
 //!
 //! The engine writes no log (D13), so the runner renders the line from the [`MatchedRule`]: the text of

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The scanners Coraza puts between the body and the multipart reader. Each passes the bytes through and notes a
 //! shape of the body that other parsers read differently, for `MULTIPART_STRICT_ERROR`.
 //!

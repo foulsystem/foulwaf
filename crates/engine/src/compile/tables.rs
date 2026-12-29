@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The interning tables: one entry per distinct transformation chain, macro template and regex (D9, D10).
 //!
 //! Ops hold indexes into these tables, so a value that many rules share is stored once and compared as a number.

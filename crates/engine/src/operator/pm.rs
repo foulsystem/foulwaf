@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `@pm` and `@pmFromFile` on an Aho-Corasick automaton built at load (D61).
 //!
 //! Both operators are one matcher over a set of phrases: Coraza's `pm` struct is shared by `@pm`

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The evaluator, driven the way a caller drives it: SecLang text in, a request through the transaction, a verdict
 //! out. Each test names the behaviour it pins and the Coraza line it follows.
 

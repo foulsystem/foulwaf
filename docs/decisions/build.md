@@ -2,7 +2,7 @@
 
 Repository conventions, Rust conventions, and how the work is done.
 
-## D24: Rust, Apache-2.0, ported code credited (amended by D246)
+## D24: Rust, Apache-2.0, ported code credited (amended by D246, D262)
 
 - **Decision:** Rust edition 2024, a pinned stable toolchain in `rust-toolchain.toml`, Apache-2.0. Code ported from another project (Coraza's transformations and body processors first) starts with a comment naming the upstream file and tag; the first port from a project adds its copyright to `NOTICE`.
 - **Because:** CRS, Coraza and ModSecurity are Apache-2.0; `barbacane-libinjection` is BSD-3, used as a dependency.
@@ -449,7 +449,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Amends:** D138, whose agent opened no TLS connection: it opens one for each `http` source. D243, for the default features and the release.
 - **Revisit when:** a deployment asks for the smaller binary, which would be a second artifact, or nobody builds without the feature, which could then go.
 
-## D246: The archives and the image hold the licence texts of what is in the binary (amends D24, D138, D244)
+## D246: The archives and the image hold the licence texts of what is in the binary (amends D24, D138, D244; amended by D262)
 
 - **Decision:** the user chose to ship the texts. `just musl` writes them beside the binary, in `target/musl/<target>/`, and fails if one is missing or empty; `release-rust.yml`'s `extra-files` input puts them in the archive and in the artifact the image is built from, which has them in `/usr/share/licenses/foulwaf-spoa/`.
   - **`THIRD-PARTY-LICENSES.txt`:** the crates' texts, by `cargo about` for the target, without build and dev dependencies; then those of `third_party/` for what is no crate: musl, and the Go standard library, golang.org/x/net (the same text) and gjson, whose code is ported.
@@ -476,3 +476,15 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** a new stable waits for its images. `minimumGroupSize` counts updates and does not compare versions: when the images are a release behind the channel's update, the pull request opens and the recipes refuse it. `rust-version` in `Cargo.toml` (D39) is still moved by hand.
 - **Measured (2026-12-28, Renovate 45.57.0, `--platform=local --dry-run=lookup`):** at 1.100.1, one update in the group, the channel's. With the three set to 1.99.1, three in one branch: the channel to 1.101.0, and each image to 1.100.1 with its digest.
 - **Revisit when:** Renovate can hold a group until its versions agree, or the recipes no longer run in the `rust` images.
+
+## D262: foulwaf is under MPL-2.0, with its notice in each source file (amends D24, D246)
+
+- **Decision:** the user chose the Mozilla Public License, Version 2.0, on 2026-12-29, in place of Apache-2.0. The releases up to v0.6.0 stay under Apache-2.0.
+  - **The notice:** each source file of ours (Rust, Go, C, Python, shell, Nushell, jq) starts with the text of the licence's Exhibit A, after the `#!` line if it has one. `just licence-headers`, a part of `just check`, fails on one without it, and `tables.nu` writes it in the files it generates. A config, a workflow, a document or a test's data has none: `LICENSE` covers them.
+  - **Ported code** stays under its upstream's licence, which `NOTICE` names with its copyright; the notice of a file that holds some is for our part of it. `third_party/` and the vendored test data get no notice.
+  - **The text of Apache-2.0** was foulwaf's own `LICENSE`. For the code ported from Coraza and coraza-spoa it is now `third_party/coraza/LICENSE`, which `just musl` adds to `THIRD-PARTY-LICENSES.txt`, as D246 does for Go and gjson.
+  - **Exhibit B is not used,** so the code may be combined with code under the GPL family (section 3.3).
+  - `cargo deny` ignores the licence of our own crates, as `cargo about` does, so that MPL-2.0 does not become an accepted licence for a dependency.
+- **Because:** the user, who holds the copyright of all that is not ported, wants it. Who distributes a changed foulwaf must offer the source of the files they changed, and the rest of a work that holds foulwaf may be under other terms.
+- **Cost:** a new file needs the notice. A company that refuses any copyleft may refuse foulwaf. Code of foulwaf offered to a project under Apache-2.0, such as Coraza, must be offered under that licence by its author.
+- **Revisit when:** a project that wants to use foulwaf cannot because of the licence.

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Command oracle is the Coraza differential oracle of foulwaf (D22): a
 // test-only process that answers newline-delimited JSON requests on stdin
 // with Coraza's results on stdout. See README.md for the protocol.

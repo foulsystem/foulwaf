@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The `crowdsec` source of a list (D81, D256): the bans of a LAPI, which a thread for each such list keeps up to date.
 //!
 //! No error, log, metric or span holds the API key, nor the path of its file, which a key may have been put in the place

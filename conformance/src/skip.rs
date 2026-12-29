@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The skip list: tests the in-process runner cannot express, each with its reason (D34), and the tests it judges on
 //! CRS's expectation instead of Coraza's override (D116).
 //!

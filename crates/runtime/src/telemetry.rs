@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Metrics (D32): coraza-spoa's names and labels under the `foulwaf_` prefix, recorded through the `metrics` facade.
 //! Only an app installs an exporter. The counters of [`Stats`] are bumped beside them, so that a test or an
 //! in-process embedding reads them without one.

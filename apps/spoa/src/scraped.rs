@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! A scrape in the Prometheus protobuf exposition, decoded for the tests (D160, D191) into the messages of
 //! [`foulwaf_spoa::exposition`]. Test code, compiled into the binary's tests and `tests/e2e.rs` by path.
 

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Compiles every application of a config into a [`Program`] and hashes what the compile read (D30, D31).
 
 use std::cell::RefCell;

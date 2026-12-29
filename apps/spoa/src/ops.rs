@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The operations endpoint on `metrics.bind` (D84, D106): `/healthz`, `/readyz` and `/metrics`, over plain HTTP, and
 //! `/debug/rules` when the rule profile is on (D190).
 //!
