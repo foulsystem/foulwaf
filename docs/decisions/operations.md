@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D234, D235, D239, D242)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D234, D235, D239, D242, D264)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -1155,3 +1155,16 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a change of the config changes the schema too. A key or a choice added to one alone fails a test. A new check of a value does not, unless its author adds the value to the tests: the schema then takes what the loader refuses, and `--check` still finds it.
 - **Tests (D28):** `crates/runtime/tests/config_schema/mod.rs`, with the validator of D151: `the_schema_has_the_names_of_the_loader` compares each object and each choice with the names in the loader's own errors; `the_schema_takes_the_configs_that_load` runs the example, the `e2e` configs and the seeds of `runtime_config`; `both_take_each_form_of_a_value` and `both_refuse_a_bad_value`.
 - **Revisit when:** the schema and the loader are found to disagree more than once; SchemaStore should list it, so that editors find it by the file's name.
+
+## D264: A denial that `DetectionOnly` did not enforce is an outcome of its own, `would_deny` (amends D32)
+
+- **Decision (the user's, 2026-12-29):** `foulwaf_transactions_total` has `outcome="would_deny"` for a transaction that passes and whose verdict has `would_interrupt`, the interruption that the audit record writes as `verdict.would_deny`.
+  - **The same as the record:** one is counted for each record whose `action` is `pass` and that has a `would_deny`. A record can also have one beside another answer, a timeout under `on_timeout: error` (D85) or a rule that denied once `ctl:ruleEngine` turned the engine on: the answer is then the outcome, `error` or `deny`.
+  - **`suspicious` stays `false`** for it: the label says that the score is positive and that nothing would have denied, so it still finds what is under the threshold.
+  - **Unchanged:** `result` of `handle_spoe_duration_seconds`, which is `success` for it as in coraza-spoa, and every other metric.
+  - **Not a list's `log_only`:** `access_total{action="would_deny"}` (D240) counts that match, and the outcome of the request is what its program answers.
+- **Because:** an operator who tries the rules under `DetectionOnly` asks first what they would deny. Such a request was `outcome="allow"`, `suspicious="false"`, the same as a clean one, and only who knows CRS found most of them, in `rule_matches_total{rule_id="949110"}`, which misses the denials of any other rule.
+  - **An outcome, not a label:** only a request that passes can have it, and a panel by outcome shows it with no change.
+- **Cost:** in detect mode, `outcome="allow"` counts less than before: a query that means every request that passed sums `outcome=~"allow|would_deny"`. coraza-spoa has no such value and counts these as `allow` (`coraza-spoa 381ab07:internal/metrics.go:71-113`), so a comparison of the two needs that sum too.
+- **Tests (D28):** `crates/runtime/tests/metrics.rs`, `assert_would_deny`: through the runtime, two would-be denials, a suspicious request, a clean one, a denial and a timeout, their `result`, and the count of the audit records. `telemetry.rs`, `a_would_be_denial_is_an_outcome_of_its_own_and_not_suspicious` and `one_application_keeps_the_labels_of_its_answers_apart`.
+- **Revisit when:** the engine reports the disruptive action of an interruption (`docs/TODECIDE.md`).

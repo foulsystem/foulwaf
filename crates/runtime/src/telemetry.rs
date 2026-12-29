@@ -75,6 +75,8 @@ enum Answer {
     /// Allowed with a positive score the engine would not have denied (`suspicious`).
     Suspicious,
     Error,
+    /// Allowed because `DetectionOnly` does not enforce the denial: the audit record's `verdict.would_deny` (D264).
+    WouldDeny,
 }
 
 impl Answer {
@@ -85,6 +87,7 @@ impl Answer {
             Self::Allow => 1,
             Self::Suspicious => 2,
             Self::Error => 3,
+            Self::WouldDeny => 4,
         }
     }
 
@@ -99,6 +102,7 @@ impl Answer {
             Self::Deny => "deny",
             Self::Allow | Self::Suspicious => "allow",
             Self::Error => "error",
+            Self::WouldDeny => "would_deny",
         }
     }
 
@@ -106,7 +110,7 @@ impl Answer {
     const fn result(self) -> &'static str {
         match self {
             Self::Deny => "interrupted",
-            Self::Allow | Self::Suspicious => "success",
+            Self::Allow | Self::Suspicious | Self::WouldDeny => "success",
             Self::Error => "error",
         }
     }
@@ -132,9 +136,9 @@ pub(crate) struct Meters {
     /// By phase: request headers, request body, logging.
     phases: [OnceLock<Histogram>; 3],
     /// By [`Answer::index`].
-    handled: [OnceLock<Histogram>; 4],
+    handled: [OnceLock<Histogram>; 5],
     /// By mode (`DetectionOnly` or not), then by [`Answer::index`].
-    transactions: [[OnceLock<Counter>; 4]; 2],
+    transactions: [[OnceLock<Counter>; 5]; 2],
 }
 
 impl Meters {
@@ -689,11 +693,11 @@ pub(crate) fn unevaluated(meters: &Meters, summary: &Summary) {
 /// `internal/metrics.go:78-124`), and the engine time per phase.
 ///
 /// `outcome` is the `answer`: `deny` when it denies, `error` when it is an error (a timeout under `on_timeout:
-/// error`, D85) and `allow` otherwise. The engine's interruption carries no action, so `drop` and `redirect` do not
-/// exist here. `handle_spoe_duration_seconds` labels the same answer `interrupted`, `error` or `success`, as
-/// coraza-spoa does (`internal/agent.go:68`, `:125`, `:131`). `mode` is `detect_only` when the engine ended the transaction under `DetectionOnly`. `suspicious` is
-/// an allowed request with a positive score the engine would not have denied: the engine does not expose CRS's
-/// threshold.
+/// error`, D85), `would_deny` when `DetectionOnly` let pass what the rules deny (D264) and `allow` otherwise. The
+/// engine's interruption carries no action, so `drop` and `redirect` do not exist here. `handle_spoe_duration_seconds`
+/// labels the same answer `interrupted`, `error` or `success`, as coraza-spoa does (`internal/agent.go:68`, `:125`,
+/// `:131`). `mode` is `detect_only` when the engine ended the transaction under `DetectionOnly`. `suspicious` is an
+/// allowed request with a positive score the engine would not have denied: the engine does not expose CRS's threshold.
 pub(crate) fn transaction(
     meters: &Meters,
     evaluation: &Evaluation,
@@ -706,9 +710,8 @@ pub(crate) fn transaction(
         Ok(Summary {
             denial: Some(_), ..
         }) => Answer::Deny,
-        Ok(_) if verdict.blocking_anomaly_score > 0 && verdict.would_interrupt.is_none() => {
-            Answer::Suspicious
-        }
+        Ok(_) if verdict.would_interrupt.is_some() => Answer::WouldDeny,
+        Ok(_) if verdict.blocking_anomaly_score > 0 => Answer::Suspicious,
         Ok(_) => Answer::Allow,
         Err(_) => Answer::Error,
     };
@@ -773,7 +776,7 @@ pub(crate) fn describe() {
     );
     describe_counter!(
         "foulwaf_transactions_total",
-        "Finished transactions by evaluation outcome, mode, route and application; an outcome does not imply the proxy enforced it."
+        "Finished transactions by evaluation outcome, mode, route and application; would_deny is a denial that DetectionOnly did not enforce, and an outcome does not imply the proxy enforced it."
     );
     describe_counter!(
         "foulwaf_access_total",
@@ -1119,35 +1122,49 @@ mod tests {
         assert_eq!(busy(), 0);
     }
 
-    /// Suspicious is an allowed request with a score above 0 that the engine would not have denied.
+    /// Suspicious is an allowed request with a score above 0 that the engine would not have denied. D264: one that it
+    /// would have denied is a `would_deny` whatever its score, unless the answer is an error or a denial.
     #[test]
-    fn a_request_is_suspicious_when_allowed_with_a_score_and_no_denial() {
-        let main: Arc<str> = Arc::from("main");
-        let suspicious = |score: u32, would_interrupt: Option<Interruption>| {
+    fn a_would_be_denial_is_an_outcome_of_its_own_and_not_suspicious() {
+        let labels = |score: u32, would_interrupt, interruption, error: bool| {
             let verdict = Verdict {
                 blocking_anomaly_score: score,
                 would_interrupt,
+                interruption,
                 ..Verdict::default()
             };
-            let answer = Ok(Summary::of(&verdict));
+            let answer = if error {
+                Err(Failure::Timeout)
+            } else {
+                Ok(Summary::of(&verdict))
+            };
             let evaluation = Evaluation {
                 verdict,
                 ..Evaluation::default()
             };
-            let meters = Meters::new(Arc::clone(&main));
+            let meters = Meters::new(Arc::from("main"));
             transactions(|| transaction(&meters, &evaluation, &answer, Duration::ZERO))
-                .iter()
-                .map(|name| name.contains("suspicious=\"true\""))
-                .collect::<Vec<_>>()
         };
-        let would = Interruption {
+        let denial = Some(Interruption {
             rule_id: 949_110,
             status: 403,
             phase: Phase::RequestHeaders,
-        };
-        assert_eq!(suspicious(3, None), [true]);
-        assert_eq!(suspicious(0, None), [false]);
-        assert_eq!(suspicious(3, Some(would)), [false]);
+        });
+        for (score, would, denied, error, outcome, suspicious) in [
+            (3, None, None, false, "allow", true),
+            (0, None, None, false, "allow", false),
+            (3, denial, None, false, "would_deny", false),
+            (0, denial, None, false, "would_deny", false),
+            (3, denial, denial, false, "deny", false),
+            (3, denial, None, true, "error", false),
+        ] {
+            assert_eq!(
+                labels(score, would, denied, error),
+                [format!(
+                    "foulwaf_transactions_total{{application=\"main\",mode=\"enforce\",outcome=\"{outcome}\",route=\"\",suspicious=\"{suspicious}\"}}"
+                )]
+            );
+        }
     }
 
     /// The handles of an application carry the labels the macros gave each request: its name, the mode, the answer
@@ -1221,21 +1238,23 @@ mod tests {
         let meters = Meters::new(Arc::from("shop"));
         let mut cases = Vec::new();
         for rule_engine in [RuleEngine::On, RuleEngine::DetectionOnly] {
-            for (score, interruption, error) in [
-                (0, None, false),
-                (3, None, false),
-                (0, Some(denial), false),
-                (0, None, true),
+            for (score, interruption, would_interrupt, error) in [
+                (0, None, None, false),
+                (3, None, None, false),
+                (0, Some(denial), None, false),
+                (0, None, Some(denial), false),
+                (0, None, None, true),
             ] {
-                cases.push((rule_engine, score, interruption, error));
+                cases.push((rule_engine, score, interruption, would_interrupt, error));
             }
         }
         let recorded = registered("foulwaf_", || {
-            for (rule_engine, score, interruption, error) in cases {
+            for (rule_engine, score, interruption, would_interrupt, error) in cases {
                 let verdict = Verdict {
                     rule_engine,
                     blocking_anomaly_score: score,
                     interruption,
+                    would_interrupt,
                     ..Verdict::default()
                 };
                 let answer = if error {
@@ -1268,6 +1287,7 @@ mod tests {
                 ("allow", "true"),
                 ("deny", "false"),
                 ("error", "false"),
+                ("would_deny", "false"),
             ] {
                 transactions.push(format!(
                     "foulwaf_transactions_total{{application=\"shop\",mode=\"{mode}\",outcome=\"{outcome}\",route=\"\",suspicious=\"{suspicious}\"}}"

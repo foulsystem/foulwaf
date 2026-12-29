@@ -261,6 +261,117 @@ fn the_runtime_records_the_metrics_of_d32() {
             "{name} is recorded, not described"
         );
     }
+
+    assert_would_deny(&tally);
+}
+
+/// D264: a denial that `DetectionOnly` did not enforce is `outcome="would_deny"`, once for each audit record that passes
+/// with a `verdict.would_deny`, and a `success` of the latency. `trial` detects what `live` enforces, and `late` passes
+/// its deadline.
+fn assert_would_deny(tally: &Tally) {
+    let rules = r#"
+        SecRule ARGS:q "@streq odd" "id:1,phase:1,pass,setvar:tx.blocking_inbound_anomaly_score=3"
+        SecRule ARGS:q "@streq attack" "id:2,phase:1,deny,status:403,setvar:tx.blocking_inbound_anomaly_score=5"
+    "#;
+    let detecting = format!("SecRuleEngine DetectionOnly\n{rules}");
+    let enforcing = format!("SecRuleEngine On\n{rules}");
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("foulwaf.yaml");
+    let audit = dir.path().join("audit.jsonl");
+    let text = format!(
+        "bind: 127.0.0.1:9000\nqueue_timeout: 10m\nevaluation_timeout: 10m\naudit: all\naudit_log: {}\napplications:\n  - name: trial\n    directives: {detecting:?}\n  - name: live\n    directives: {enforcing:?}\n  - name: late\n    evaluation_timeout: 1ms\n    directives: {detecting:?}\n",
+        audit.display()
+    );
+    std::fs::write(&path, text).expect("the config is written");
+    let file = ConfigFile::read(&path).expect("the config is valid");
+    let runtime = Runtime::start(file).expect("the rules compile");
+    // To decode the million escapes takes longer than a millisecond.
+    let long = format!("/?pad={}", "%41".repeat(1 << 20));
+    for (application, target) in [
+        ("trial", "/?q=attack"),
+        ("trial", "/?q=attack"),
+        ("trial", "/?q=odd"),
+        ("trial", "/"),
+        ("live", "/?q=attack"),
+        ("late", &long),
+    ] {
+        let mut sent = request("w", target);
+        sent.application = Some(application.to_owned());
+        let answer = runtime
+            .submit(sent)
+            .reply
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a reply comes");
+        assert_eq!(answer.is_err(), application == "late", "{answer:?}");
+    }
+    // Dropping the runtime drains and flushes the audit channel.
+    drop(runtime);
+
+    let seen = tally.snapshot();
+    let of = |metric: &str| -> Vec<(&str, u64)> {
+        seen.iter()
+            .filter(|(name, _)| {
+                ["trial", "live", "late"].iter().any(|application| {
+                    name.starts_with(&format!("{metric}{{application=\"{application}\","))
+                })
+            })
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect()
+    };
+    assert_eq!(
+        of("foulwaf_transactions_total"),
+        [
+            (
+                r#"foulwaf_transactions_total{application="late",mode="detect_only",outcome="error",route="",suspicious="false"}"#,
+                1
+            ),
+            (
+                r#"foulwaf_transactions_total{application="live",mode="enforce",outcome="deny",route="",suspicious="false"}"#,
+                1
+            ),
+            (
+                r#"foulwaf_transactions_total{application="trial",mode="detect_only",outcome="allow",route="",suspicious="false"}"#,
+                1
+            ),
+            (
+                r#"foulwaf_transactions_total{application="trial",mode="detect_only",outcome="allow",route="",suspicious="true"}"#,
+                1
+            ),
+            (
+                r#"foulwaf_transactions_total{application="trial",mode="detect_only",outcome="would_deny",route="",suspicious="false"}"#,
+                2
+            ),
+        ]
+    );
+    assert_eq!(
+        of("foulwaf_handle_spoe_duration_seconds"),
+        [
+            (
+                r#"foulwaf_handle_spoe_duration_seconds{application="late",phase="request",result="error"}"#,
+                1
+            ),
+            (
+                r#"foulwaf_handle_spoe_duration_seconds{application="live",phase="request",result="interrupted"}"#,
+                1
+            ),
+            (
+                r#"foulwaf_handle_spoe_duration_seconds{application="trial",phase="request",result="success"}"#,
+                4
+            ),
+        ]
+    );
+
+    let text = std::fs::read_to_string(&audit).expect("the audit log is written");
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+        .collect();
+    assert_eq!(records.len(), 6, "{text}");
+    let passed_as_would_deny = records.iter().filter(|record| {
+        let verdict = &record["verdict"];
+        verdict["action"] == "pass" && verdict.get("would_deny").is_some()
+    });
+    assert_eq!(passed_as_would_deny.count(), 2, "{text}");
 }
 
 /// The changing reload also finds another database under `country` (D252).
