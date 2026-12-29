@@ -15,14 +15,15 @@ x-lapi: &lapi
     interval: 1s
     retries: 60
   ports: ["127.0.0.1::8080"]
-  # The entrypoint of v1.7.0 downloads these two parsers from the hub, even without the agent, unless they are local.
+  # The entrypoint downloads these two parsers from the hub, which CI blocks, unless they are local: v1.7.0 always, a later
+  # release only with the log processor, which refuses a parser that does nothing. These never match.
   configs:
-    - {source: docker-logs, target: /etc/crowdsec/parsers/s00-raw/docker-logs.yaml}
-    - {source: cri-logs, target: /etc/crowdsec/parsers/s00-raw/cri-logs.yaml}
+    - &docker-logs {source: docker-logs, target: /etc/crowdsec/parsers/s00-raw/docker-logs.yaml}
+    - &cri-logs {source: cri-logs, target: /etc/crowdsec/parsers/s00-raw/cri-logs.yaml}
 
 configs:
-  docker-logs: {content: "name: crowdsecurity/docker-logs"}
-  cri-logs: {content: "name: crowdsecurity/cri-logs"}
+  docker-logs: {content: "{name: crowdsecurity/docker-logs, filter: 'false', statics: [{meta: unused, value: unused}]}"}
+  cri-logs: {content: "{name: crowdsecurity/cri-logs, filter: 'false', statics: [{meta: unused, value: unused}]}"}
   acquisition: {content: "{filenames: [/foulwaf/audit.log], labels: {type: foulwaf}}"}
   # A ban short enough to see its end.
   profile:
@@ -37,7 +38,7 @@ services:
   # The LAPI that a reload turns to.
   lapi-two: *lapi
   # The LAPI with CrowdSec's log processor, which reads the agent's audit log with the items of `crowdsec/` (D258), put
-  # where `crowdsec/README.md` says. This release has the two parsers above.
+  # where `crowdsec/README.md` says.
   detector:
     <<: *lapi
     environment: {<<: *environment, DISABLE_AGENT: "false"}
@@ -46,6 +47,8 @@ services:
       - ../crowdsec/parsers/s01-parse/foulsystem/foulwaf-logs.yaml:/etc/crowdsec/parsers/s01-parse/foulwaf-logs.yaml:ro
       - ${OUT:?}/scenario.yaml:/etc/crowdsec/scenarios/foulwaf-repeated-denials.yaml:ro
     configs:
+      - *docker-logs
+      - *cri-logs
       - {source: acquisition, target: /etc/crowdsec/acquis.d/foulwaf.yaml}
       - {source: profile, target: /etc/crowdsec/profiles.yaml}
 
