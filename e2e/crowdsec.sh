@@ -150,6 +150,12 @@ if [[ $mode == loop ]]; then
         alerts=$("${compose[@]}" exec -T detector cscli alerts list --ip "$1" --output json | jq -c '[.[]?.scenario]')
         [[ $alerts == '["foulsystem/foulwaf-repeated-denials"]' ]] || fail "the alerts on $1: $alerts"
     }
+    # Its LAPI is healthy before it reads the log, which it does from the end: what is written until then is lost to it.
+    reads() {
+        gets 200 "$unbanned" &&
+            "${compose[@]}" exec -T detector wget -q -O - http://127.0.0.1:6060/metrics | grep '^cs_filesource_hits_total' > /dev/null
+    }
+    await 30 "CrowdSec reads the audit log" reads
     attacks 5 "$unbanned"
     attacks 6 "$attacker"
     await 15 "a client whose attacks repeat is banned" gets 403 "$attacker"
