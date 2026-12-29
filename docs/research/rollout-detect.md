@@ -121,7 +121,13 @@ The metrics follow coraza-spoa's (D84), whose `mode` is the SPOE message's `dete
 
 - **`mode`:** a request that fails before its transaction is counted gets `mode="enforce"`, even when the
   application runs under `DetectionOnly`.
-- **`suspicious`:** it means a positive score that is still under the threshold, as in coraza-spoa. A request that
-  would have been denied counts as `outcome="allow"`, `suspicious="false"`.
-- **Would-deny requests:** count them through CRS's blocking rule instead, with
-  `rule_matches_total{rule_id="949110"}`.
+- **`suspicious`:** it means a positive score that is still under the threshold, as in coraza-spoa.
+- **Would-be denials:** a request that the rules deny and `DetectionOnly` lets pass is `outcome="would_deny"` (D264).
+  Their share of the requests, by application:
+
+  ```promql
+  sum by (application) (rate(foulwaf_transactions_total{outcome="would_deny"}[1h]))
+    / sum by (application) (rate(foulwaf_transactions_total[1h]))
+  ```
+
+  An application with none yet has no result.
