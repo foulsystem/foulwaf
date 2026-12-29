@@ -1,15 +1,16 @@
 //! The frames HAProxy sends, read off a byte stream, and the AGENT-DISCONNECT status of each frame the agent refuses
 //! (D98).
 //!
-//! `spop`'s decoder reports every refusal as one `io::Error` string, where AGENT-DISCONNECT carries a status that
-//! says why (`SPOE.txt:1102-1126`). [`Codec`] reads each frame's header before it hands the frame to `spop`, and
-//! refuses it with a [`Refusal`] that knows its status. The mapping is that of nbari/spop#18's `DecodeError::status`,
-//! so this module can go once a release has it (D98).
+//! AGENT-DISCONNECT carries a status that says why (`SPOE.txt:1102-1126`). [`Codec`] reads each frame's header before
+//! it hands the frame to `spop`, and refuses it with a [`Refusal`] that knows its status.
 //!
 //! A frame is refused at its header, before its body is complete (HAProxy waits for the whole header,
 //! `v3.2.0:src/mux_spop.c:1061-1078`): an agent that waited would buffer up to the limit for a peer that has already
 //! broken the protocol. A stream that ends inside a frame is refused too. A refused frame stays in the buffer: the
 //! connection ends with it.
+//!
+//! `spop`'s own `DecodeError::status` does not replace this module: `spop` reads the type and the flags once the whole
+//! frame is in, and has another status, or none, for some refusals (D259).
 
 // A header is read from a byte slice the peer sent: nothing indexes, and nothing overflows (D10, D39).
 #![cfg_attr(
@@ -135,7 +136,8 @@ fn check(src: &[u8], limit: u32) -> Result<(), Refusal> {
     let Some((kind, rest)) = rest.split_first() else {
         return Ok(());
     };
-    // `spop` checks the type, then the flags (`spop 0.14.0:src/parser.rs:66-93`, `src/frame.rs:206-214`); so does this.
+    // The type, then the flags, as `spop` does (`spop 0.15.0:src/parser.rs:114-139`, `src/frame.rs:220-230`), but for
+    // the types an agent sends, which it refuses after the flags (D259).
     match FrameType::from_u8(*kind) {
         Err(_) => return Err(Refusal::UnknownType(*kind)),
         Ok(kind @ (FrameType::AgentHello | FrameType::AgentDisconnect | FrameType::Ack)) => {
@@ -366,9 +368,15 @@ mod tests {
     #[test]
     fn codec_refuses_the_frames_an_agent_sends_with_status_4() {
         for kind in [AGENT_HELLO, AGENT_DISCONNECT, ACK] {
-            let refusal = refused(LIMIT, &spec::frame(kind, FIN, 0, 0, &[]));
-            assert!(matches!(refusal, Refusal::FromAgent(_)), "type {kind}");
-            assert_eq!(status(&refusal), 4);
+            // Whatever the flags: no FIN and ABORT are 10 in a frame of HAProxy's.
+            for flags in [FIN, 0, FIN | 2] {
+                let refusal = refused(LIMIT, &spec::frame(kind, flags, 0, 0, &[]));
+                assert!(
+                    matches!(refusal, Refusal::FromAgent(_)),
+                    "type {kind}, flags {flags}"
+                );
+                assert_eq!(status(&refusal), 4);
+            }
         }
     }
 
