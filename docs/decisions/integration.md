@@ -9,7 +9,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** the body is limited to what fits in one HAProxy buffer (D35); the status code of a deny cannot come from a variable, so there is one `deny` rule per status.
 - **Revisit when:** large bodies must be fully inspected: then the reverse-proxy hop is the only HAProxy option.
 
-## D15: The agent speaks coraza-spoa's wire contract (amended by D99, D100, D101, D108)
+## D15: The agent speaks coraza-spoa's wire contract (amended by D99, D100, D101, D108, D259)
 
 - **Decision:**
   - message `coraza-req`, variable prefix `coraza`;
@@ -256,7 +256,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Cost:** a NOTIFY that is on the wire when a connection's AGENT-DISCONNECT leaves, or that HAProxy sends after the connection chose to disconnect, is lost: HAProxy fails that stream. On a busy connection the drain loses at most the NOTIFYs of one round trip, not those of the 20 slots. The drain's budget is not configurable. A stalled handshake, or a HAProxy that never closes after the goodbye, delays the exit to the budget; a socket lingers until HAProxy closes. A second signal drops the audit lines the runtime had not yet written. The ops server is HTTP over a plain socket only, bounded as above; its accept-error path has no test, since a test cannot make `accept` fail. The lock gains 12 crates, `atomic-waker`, `fnv`, `futures-channel`, `h2`, `http`, `http-body`, `http-body-util`, `httparse`, `hyper`, `hyper-util`, `try-lock` and `want`, and loses `tiny_http` and its two (`ascii`, `chunked_transfer`), 9 net, all to vet; `deny.toml` skips the second `windows-link`, which `loom` pulls in without ever building it.
 - **Revisit when:** a Unix socket is needed (D14), the endpoints need TLS or authentication, the drain budget needs a key, or requests lost at the drain are observed.
 
-## D108: The reference HAProxy config: one file pair, fail closed, one deny per status (amends D15, D18, D37, D42, D85, D100; amended by D110, D206, D224)
+## D108: The reference HAProxy config: one file pair, fail closed, one deny per status (amends D15, D18, D37, D42, D85, D100; amended by D110, D206, D224, D259)
 
 - **Decision:** `apps/spoa/haproxy/haproxy.cfg` and `spoe.cfg` are the reference config of HAProxy 3.2 and later (D16), and the e2e target of D23 starts from them. One config serves every application of an agent.
   - **Mode:** it is not in HAProxy. Whether a verdict is enforced is the application's `SecRuleEngine` (`On` or `DetectionOnly`, D30, D77): the agent answers `deny` only for an enforcing application, so the config always applies `txn.coraza.action`.
@@ -280,7 +280,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
   - **Idle connection:** the pooled SPOP connection was still open after 20 s idle and closed by HAProxy within 34 s (the 30 s `timeout server` of `defaults`); the next request opened another and was answered.
 - **Revisit when:** a deployment needs an application to survive an agent outage, `tune.bufsize` or `max-frame-size` changes (a cap is then due if the message can outgrow its frame), or HAProxy takes a status from a variable.
 
-## D110: The request target falls back to `*` and to the target as sent, where `pathq` has none (amends D108, D109)
+## D110: The request target falls back to `*` and to the target as sent, where `pathq` has none (amends D108, D109; amended by D259)
 
 - **Decision:** `haproxy.cfg` sets `txn.foulwaf.url` just before `send-spoe-group`, and `spoe.cfg` sends it as `url=var(txn.foulwaf.url),bytes(0)`. Three rules; the first that applies and has a sample sets it:
   - `set-var(txn.foulwaf.url) pathq`: the path and the query, in origin form whatever the protocol (D108).
@@ -508,17 +508,18 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Amends:** D41, whose client and thread are built, and whose `startup=true` pull is no longer made once. D232, whose "no full pull on a period" is replaced by the pull every hour; its delays, its `dedup=false` and its client without TLS stay. D235, whose `crowdsec_startup_pulls_total` also counts the pull of each hour, and whose `result` gains `panic`, as D243's. D253, which left open what to do about the bans the LAPI removes without a word.
 - **Revisit when:** the hourly pull weighs on a LAPI or its network; a list is found emptied by a startup answer that was cut short; an answer of a real LAPI meets a limit.
 
-## D259: What `spop` 0.15.0 replaces of D98's workarounds (amends D98, D99, D100)
+## D259: What `spop` 0.15.0 replaces of D98's workarounds (amends D15, D98, D99, D100, D108, D110)
 
 - **Decision:** `spop` stays pinned at `=0.15.0`, whose changes since 0.14.0 were read.
   - **A STRING is read as sent.** `method`, `url`, `path`, `query`, `version`, `body` and `headers` take the bytes of a STRING from `Message::get_bytes_at` (nbari/spop#17), UTF-8 or not, U+FFFD included, as they take those of a BINARY. `BadMessage::Lossy` is gone. Another type is an error, as before.
   - **`app` and `id` stay text,** with U+FFFD for what is not UTF-8. They are names: no rule inspects `app`, one that is not UTF-8 names no application and takes the default (D30), and `id` is text in the audit record, the logs and the ACK (D228 says what that changes in sampling).
+  - **`spoe.cfg` sends `url=var(txn.foulwaf.url)`,** without the `bytes(0)` that D15, D98, D108 and D110 give it to make it BINARY. It never did: `bytes` takes a string as it is and leaves its type (`v3.2.0:src/sample.c:1053`, `:2758`; the same table in v3.5.0), and SPOE encodes a string as STRING (`include/haproxy/spoe.h:140`). So what HAProxy sends does not change, and a URL that is not UTF-8 was refused until now with our own config too.
   - **`codec.rs` stays whole,** with D98's table. `DecodeError::status` (nbari/spop#18) does not do what it does:
     - **a bad header is refused late:** `spop` takes the whole body (`spop 0.15.0:src/parser.rs:106`) before it reads the type (`:114-118`), the flags (`:121-131`) and ABORT (`:133-139`). Only a length over the limit is refused at once. The agent would hold up to `max-frame-size` bytes for a peer that has already broken the protocol, and wait for them;
-    - **statuses differ:** a length under 7 is 4, or 10 with no FIN, and not 9; a HAPROXY-HELLO that lacks an item is 5, 6 or 7 and not 4 (`src/frames/haproxy_hello.rs:207`); a frame of an agent's type with no FIN is 10 and not 4;
+    - **statuses differ:** a length under 7 is 4, or 10 with no FIN or with ABORT, and not 9; a HAPROXY-HELLO that lacks an item is 5, 6 or 7 and not 4 (`src/frames/haproxy_hello.rs:207`); a frame of an agent's type with no FIN or with ABORT is 10 and not 4;
     - **a stream that ends inside a frame has no status:** it is still `tokio-util`'s `io::Error`.
 - **Because:** HAProxy sends the bytes of a string sample as they are (`v3.2.0:include/haproxy/spoe.h:136-145`), and coraza-spoa hands them to Coraza unchecked (`381ab07:internal/application.go:98-144`). The refusal was there only because the bytes were lost: with `req.hdrs`, one byte that is not UTF-8 in a header answered `error`, so that request was denied, or went by uninspected where the config lets an `error` pass. To evaluate the text with U+FFFD instead would hide the bytes from the rules. For the codec, what is left for `spop` to answer is `TooLarge`, one comparison of `codec.rs`. To take its status from `spop` costs a downcast of an `io::Error` and the log line that names the length and the limit. Rejected: `spop`'s 5 and 6 for a HELLO that lacks an item, which are HAProxy's for an AGENT-HELLO (D98, **Cost**): HAProxy sends every item (`v3.2.0:src/mux_spop.c:1390`), so no peer gains from the change.
 - **Measured** (2026-12-29, a throwaway program): of 8,949,164 NOTIFYs, the 8,243,833 that were not refused for U+FFFD read as the same request, or the same error, as before; to decode one and read it makes 39 allocations, as before, in no more time. 23,364,000 streams of valid, mutated and random frames, cut at random points, through `codec.rs` and `SpopCodec` 0.15.0 alone: the same frames and the same bytes consumed in every one, and the statuses different as said above. `spop` refused later in 2.1 million streams, with up to 819 bytes more in the buffer under a limit of 1,024.
 - **Tests (D28):** `notify::tests::notify_reads_a_string_as_sent_whether_utf8_or_not` and `notify_accepts_a_lossy_id_and_app`. `spec::tests::spop_refuses_a_bad_header_only_when_the_frame_is_whole` and `spop_gives_a_frame_too_short_for_its_header_status_4` pin what keeps `codec.rs`, so a release that changes it shows.
-- **Amends:** D98, which says that `codec.rs` can go when a release has #18, and whose refusal of U+FFFD is gone. D99, whose `req.hdrs` no longer carries that loss. D100, which makes a STRING that holds U+FFFD an error.
+- **Amends:** D98, which says that `codec.rs` can go when a release has #18, and whose refusal of U+FFFD is gone. D99, whose `req.hdrs` no longer carries that loss. D100, which makes a STRING that holds U+FFFD an error, and says that a `bytes(0)` of an empty input is an empty BINARY: it is an empty STRING. D15, D108 and D110, whose `url` has a `bytes(0)`.
 - **Revisit when:** `spop` refuses a frame at its header and types the end of a stream inside a frame.
