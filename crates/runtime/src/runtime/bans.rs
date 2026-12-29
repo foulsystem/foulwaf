@@ -166,7 +166,7 @@ fn a_lapi_that_is_down_keeps_the_bans_which_end_at_their_time() {
     }
 }
 
-/// A deny list must not open for a change of its LAPI, its key, its interval or its `min_prefix`.
+/// A deny list must not open for a change of its LAPI, its key, its intervals or its `min_prefix`.
 #[test]
 fn a_reload_that_changes_the_source_keeps_the_bans_until_the_first_answer() {
     for (change, empty) in [
@@ -174,6 +174,7 @@ fn a_reload_that_changes_the_source_keeps_the_bans_until_the_first_answer() {
         ("url", true),
         ("key", false),
         ("interval", false),
+        ("full_interval", false),
         ("min_prefix", false),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -197,6 +198,14 @@ fn a_reload_that_changes_the_source_keeps_the_bans_until_the_first_answer() {
             "interval" => write(
                 &path,
                 &text(1, "", &source(&first.url).replace("1h", "59m")),
+            ),
+            "full_interval" => write(
+                &path,
+                &text(
+                    1,
+                    "",
+                    &source(&first.url).replace("1h", "1h, full_interval: 2h"),
+                ),
             ),
             "min_prefix" => write(
                 &path,

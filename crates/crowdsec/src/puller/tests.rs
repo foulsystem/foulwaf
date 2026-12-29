@@ -69,6 +69,14 @@ fn line(event: &Event<'_>) -> String {
     }
 }
 
+/// A pull every `interval`, in milliseconds, and a startup one every hour.
+fn hourly(interval: u64) -> Pace {
+    Pace {
+        interval: Duration::from_millis(interval),
+        full_interval: Duration::from_hours(1),
+    }
+}
+
 /// What a thread that pulls every `interval` does until `end`, each line after its time; all times in milliseconds.
 /// `lapi` answers a pull, at the time of the clock it is given, which it may move; it panics for [`Failure::Panic`]. Each
 /// pull is told before it begins, and then as it was.
@@ -77,7 +85,8 @@ fn play(
     end: u64,
     lapi: impl FnMut(Kind, &Cell<u64>) -> Result<Answer, Failure>,
 ) -> Vec<String> {
-    follow(Store::default(), Instant::now(), 0, interval, end, lapi).0
+    let pace = hourly(interval);
+    follow(Store::default(), Instant::now(), 0, pace, end, lapi).0
 }
 
 /// As [`play`], for a thread that has the bans of `store` when it begins with this LAPI, `from` after `start`. Gives its
@@ -86,7 +95,7 @@ fn follow(
     store: Store,
     start: Instant,
     from: u64,
-    interval: u64,
+    pace: Pace,
     end: u64,
     mut lapi: impl FnMut(Kind, &Cell<u64>) -> Result<Answer, Failure>,
 ) -> (Vec<String>, Store) {
@@ -120,8 +129,7 @@ fn follow(
     };
     let clock = || start + Duration::from_millis(time.get());
     let (_alive, orders) = mpsc::channel();
-    let interval = Duration::from_millis(interval);
-    let mut state = State::new(store, pull, interval, tell, clock());
+    let mut state = State::new(store, pull, pace, tell, clock());
     for _ in 0..10_000 {
         let next = state.next(clock()).duration_since(start).as_millis();
         let next = u64::try_from(next).unwrap();
@@ -242,6 +250,26 @@ fn a_startup_pull_comes_an_hour_after_the_end_of_the_last() {
             [0, HOUR, 2 * HOUR].map(|time| (time, Kind::Startup))
         );
     }
+}
+
+#[test]
+fn the_time_between_two_startup_pulls_is_the_caller_s() {
+    let startups_of = |interval, full| {
+        let pace = Pace {
+            interval: Duration::from_millis(interval),
+            full_interval: Duration::from_millis(full),
+        };
+        let none = |_, _: &Cell<u64>| Ok(answer(&[], &[]));
+        let store = Store::default();
+        let (lines, _) = follow(store, Instant::now(), 0, pace, 3 * full, none);
+        (startups(&lines), pulls(&lines).len())
+    };
+    let minute = [0, MINUTE, 2 * MINUTE, 3 * MINUTE].to_vec();
+    assert_eq!(startups_of(10_000, MINUTE), (minute.clone(), 19));
+    // As long as the interval: no delta.
+    assert_eq!(startups_of(MINUTE, MINUTE), (minute, 4));
+    let day = [0, 24 * HOUR, 48 * HOUR, 72 * HOUR].to_vec();
+    assert_eq!(startups_of(HOUR, 24 * HOUR), (day, 73));
 }
 
 #[test]
@@ -453,14 +481,21 @@ fn the_bans_of_a_client_stay_until_the_first_answer_of_the_next_and_end_at_their
         (answer(&[(2, 2, HOUR)], &[]), ""),
     ] {
         let bans = [(1, 1, 30_000), (2, 2, HOUR)];
-        let (_, store) = follow(Store::default(), start, 0, 10_000, 15_000, |kind, _| {
-            Ok(match kind {
-                Kind::Startup => answer(&bans, &[]),
-                Kind::Delta => answer(&[], &[]),
-            })
-        });
+        let (_, store) = follow(
+            Store::default(),
+            start,
+            0,
+            hourly(10_000),
+            15_000,
+            |kind, _| {
+                Ok(match kind {
+                    Kind::Startup => answer(&bans, &[]),
+                    Kind::Delta => answer(&[], &[]),
+                })
+            },
+        );
         let mut first = Some(first);
-        let (lines, _) = follow(store, start, 17_000, 5000, 42_000, |_, time| {
+        let (lines, _) = follow(store, start, 17_000, hourly(5000), 42_000, |_, time| {
             if time.get() < 37_000 {
                 return Err(Failure::Status(403));
             }
@@ -504,7 +539,7 @@ fn the_bans_that_ended_before_a_pull_was_due_end_before_it_and_do_not_put_it_off
             bytes: 0,
             answer: Err(Failure::Status(500)),
         },
-        Duration::from_secs(10),
+        hourly(10_000),
         |event: Event<'_>| told.borrow_mut().push(line(&event)),
         start + Duration::from_secs(20),
     );
@@ -637,7 +672,7 @@ fn bans_the_caller_was_not_told_for_its_panic_are_told_again() {
                 Kind::Delta => answer(&[], &[]),
             }),
         },
-        Duration::from_secs(10),
+        hourly(10_000),
         |event: Event<'_>| {
             told.borrow_mut().push(line(&event));
             assert!(told.borrow().len() > 2, "a panic of the test");
@@ -670,7 +705,7 @@ fn order(
 ) -> Order {
     Order {
         pull: Box::new(pull),
-        interval: Duration::ZERO,
+        pace: hourly(0),
         tell: Box::new(tell),
     }
 }
@@ -692,7 +727,7 @@ fn the_thread_hands_over_the_bans_of_a_lapi_and_ends_when_it_is_dropped_while_it
     let client = Client::new(&url, "key", MinPrefix::default()).unwrap();
     let (tell, told) = mpsc::channel();
     let puller = start().unwrap();
-    puller.follow(client, Duration::from_hours(1), move |event| {
+    puller.follow(client, hourly(HOUR), move |event| {
         tell.send(match event {
             Event::Pulled {
                 pull,
@@ -869,8 +904,7 @@ mod properties {
             };
             let (_alive, orders) = mpsc::channel();
             let soonest = interval.min(10_000);
-            let interval = Duration::from_millis(interval);
-            let mut state = State::new(Store::default(), pull, interval, tell, start);
+            let mut state = State::new(Store::default(), pull, hourly(interval), tell, start);
 
             // The address and the end of each ban, by the answers that were applied.
             let mut bans = BTreeMap::<u64, (u8, u64)>::new();

@@ -477,7 +477,8 @@ What differs:
   transactions that take their ids in one order and commit in the other, on a
   database whose sequence allows it *(inferred from the code, not reproduced)*.
   No error tells the client of such a skip, so no pull is made for it: the
-  decision is missing until the next `startup=true` pull, within the hour (D254).
+  decision is missing until the next `startup=true` pull, within `full_interval`
+  (an hour by default; D254, D261).
 - **v1.8 resends everything once.** A row that never pulled on v1.8 has cursor 0
   (`v1.8.1:pkg/database/ent/schema/bouncer.go:36`), so the first delta after a
   LAPI is upgraded from v1.7 holds every active decision in `new`; so does a delta
@@ -603,7 +604,7 @@ bouncer's row as the stream does, by key and address.
 | `Content-Length` or chunked | chunked always from v1.7.8; before, by size or by flag | reads both framings on every answer |
 | `null` or `[]`, key order, spacing, `charset` | v1.7.0 to v1.7.7 against the rest | parses JSON by key; takes a `null`, absent or empty list as empty; ignores unknown keys; does not compare `Content-Type` |
 | a database error: 500, or 200 with a document cut short | 500 before v1.7.8 (without the flag); 200 after | takes any status but 200 as a failed pull and keeps its list; a 200 startup replaces the list whatever it holds, one cut short included (D232) |
-| the delta cursor: a time, or a decision id | v1.7.x, v1.8.x | sends no cursor and keeps none: the LAPI holds it. Applies `new` idempotently, by decision id. After a failed pull, pulls with `startup=true` (D232), which repairs a delta lost in flight; what a v1.7 delta skips without an error stays until the next `startup=true` pull, within the hour (D254) |
+| the delta cursor: a time, or a decision id | v1.7.x, v1.8.x | sends no cursor and keeps none: the LAPI holds it. Applies `new` idempotently, by decision id. After a failed pull, pulls with `startup=true` (D232), which repairs a delta lost in flight; what a v1.7 delta skips without an error stays until the next `startup=true` pull, within `full_interval` (D261) |
 | 503 with no body from the stream | v1.8.2 on, when the operator sets a limit | a failed pull like another: keeps its list and pulls again on D232's schedule |
 | 403 on the first requests of a new address | until v1.8.2 | makes the first request alone; takes a 403 as a failed pull like another and says so in the log |
 | the row's name on a third address | v1.7.0 | nothing |
@@ -663,7 +664,7 @@ For v1.8, and in three cases for v1.7 as well:
 
 The minimal subset: `GET /v1/decisions/stream` with `dedup=false`, with
 `startup=true` at the start, every hour and after a failed pull, without it every
-10 s (D232, D254); an API key, over `http`; keep `type == ban` on scopes `Ip` and
+10 s, both by default (D232, D254, D261); an API key, over `http`; keep `type == ban` on scopes `Ip` and
 `Range`; no usage metrics (D235). Live mode (`GET /v1/decisions?ip=` per
 request, `csb:live_bouncer.go:89-108`) is not worth it: it puts a LAPI round trip
 on the request path, and it moves the stream's cursor.
@@ -932,7 +933,7 @@ the decision of the feature that needs it (D41 and D81 name `ureq`), and `just v
   short by a database error on the chunked releases ([The cursor](#the-cursor),
   [The longest decision](#the-longest-decision), [The stream](#the-stream)). D232
   closes the second with `dedup=false`, leaves the first to the next
-  `startup=true` pull, within the hour (D254), and accepts the third: a startup
+  `startup=true` pull, within `full_interval` (D261), and accepts the third: a startup
   replaces the list whatever it holds.
 - **Restart and reload.** A restart re-pulls with `startup=true`, which is
   correct. A reload that changes the `crowdsec:` section restarts the puller with

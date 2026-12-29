@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use foulwaf_address::{Addresses, Cidr, Entries, MinPrefix};
-use foulwaf_crowdsec::{Client, Event, Kind, Puller, start};
+use foulwaf_crowdsec::{Client, Event, Kind, Pace, Puller, start};
 use serde_json::Value;
 
 /// How long a wait lasts before the test calls it a hang.
@@ -106,7 +106,11 @@ impl Follower {
         let (go, may_pull) = mpsc::channel();
         let (sender, answers) = mpsc::channel();
         let puller = start().expect("a thread");
-        puller.follow(client, Duration::from_secs(1), move |event| {
+        let pace = Pace {
+            interval: Duration::from_secs(1),
+            full_interval: Duration::from_hours(1),
+        };
+        puller.follow(client, pace, move |event| {
             // Both channels fail once the test has ended.
             let _ = match event {
                 Event::Pulling => return may_pull.recv().unwrap_or_default(),

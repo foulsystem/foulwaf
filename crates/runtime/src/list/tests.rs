@@ -342,11 +342,19 @@ fn a_key_of_another_source_is_refused() {
     for (source, said) in [
         (
             "file: a, api_key_file: k",
-            "`api_key_file` is for `crowdsec`",
+            "`api_key_file` and `full_interval` are for `crowdsec`",
         ),
         (
             "http: 'https://h/a', api_key_file: k",
-            "`api_key_file` is for `crowdsec`",
+            "`api_key_file` and `full_interval` are for `crowdsec`",
+        ),
+        (
+            "file: a, full_interval: 1h",
+            "`api_key_file` and `full_interval` are for `crowdsec`",
+        ),
+        (
+            "http: 'https://h/a', full_interval: 1h",
+            "`api_key_file` and `full_interval` are for `crowdsec`",
         ),
         (
             &format!("{lapi}, max_bytes: 1"),
@@ -396,39 +404,34 @@ fn a_crowdsec_source_is_refused_by_a_build_without_it() {
 #[cfg(feature = "crowdsec")]
 #[test]
 fn a_crowdsec_source_is_a_url_a_key_file_and_an_interval() {
-    let of = |interval: &str| {
-        let text = format!("{{crowdsec: 'http://lapi:8080/a', api_key_file: k{interval}}}");
+    let of = |intervals: &str| {
+        let text = format!("{{crowdsec: 'http://lapi:8080/a', api_key_file: k{intervals}}}");
         match source(&text).origin {
             Origin::Crowdsec(source) => source,
             other => panic!("{other:?}"),
         }
     };
-    let made = |seconds| {
-        let interval = Some(Duration::from_secs(seconds));
+    let made = |interval, full_interval| {
         bans::Source::new(
             "http://lapi:8080/a".to_owned(),
             Some("k".to_owned()),
-            interval,
+            Some(Duration::from_secs(interval)),
+            Some(Duration::from_secs(full_interval)),
         )
         .unwrap()
     };
-    assert_eq!(of(""), made(10));
-    assert_eq!(of(", interval: 1s"), made(1));
-    assert_eq!(of(", interval: 1h"), made(3600));
+    assert_eq!(of(""), made(10, 3600));
+    assert_eq!(of(", interval: 1s"), made(1, 3600));
+    assert_eq!(of(", interval: 1h"), made(3600, 3600));
+    assert_eq!(of(", full_interval: 1m"), made(10, 60));
+    assert_eq!(of(", full_interval: 24h"), made(10, 86_400));
+    assert_eq!(of(", interval: 1m, full_interval: 1m"), made(60, 60));
 
     for (source, said) in [
         ("crowdsec: 'http://lapi'", "needs `api_key_file`"),
         (
             "crowdsec: 'http://lapi', api_key_file: ''",
             "needs `api_key_file`",
-        ),
-        (
-            "crowdsec: 'http://lapi', api_key_file: k, interval: 999ms",
-            "between 1s and 1h",
-        ),
-        (
-            "crowdsec: 'http://lapi', api_key_file: k, interval: 3601s",
-            "between 1s and 1h",
         ),
         (
             "crowdsec: 'https://lapi/s3cret', api_key_file: k",
@@ -490,6 +493,41 @@ fn a_crowdsec_source_is_a_url_a_key_file_and_an_interval() {
         "  - name: l\n    sources: [{crowdsec: 'http://a', api_key_file: k}, {file: f}, {crowdsec: 'http://b', api_key_file: k}]\n",
     );
     assert!(two.contains(r#"list "l": two `crowdsec` sources"#), "{two}");
+}
+
+#[cfg(feature = "crowdsec")]
+#[test]
+fn an_interval_of_a_crowdsec_source_out_of_its_bounds_is_refused() {
+    for (intervals, said) in [
+        (
+            "interval: 999ms",
+            "`interval` of `crowdsec` is not between 1s and 1h",
+        ),
+        (
+            "interval: 3601s",
+            "`interval` of `crowdsec` is not between 1s and 1h",
+        ),
+        (
+            "full_interval: 59s",
+            "`full_interval` is not between 1m and 24h",
+        ),
+        (
+            "full_interval: 86401s",
+            "`full_interval` is not between 1m and 24h",
+        ),
+        (
+            "interval: 61s, full_interval: 1m",
+            "`full_interval` is shorter than `interval`",
+        ),
+    ] {
+        let error = refused(&format!(
+            "  - name: l\n    sources:\n      - {{crowdsec: 'http://lapi', api_key_file: k, {intervals}}}\n"
+        ));
+        assert!(
+            error.contains(said) && error.contains("line 5"),
+            "{intervals}: {error}"
+        );
+    }
 }
 
 /// The one source of a config, `source`.

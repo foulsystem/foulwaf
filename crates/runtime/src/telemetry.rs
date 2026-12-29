@@ -921,7 +921,7 @@ fn describe_lists() {
     );
     describe_counter!(
         "foulwaf_crowdsec_startup_pulls_total",
-        "Pulls of every ban of a LAPI, whatever their result: at the start, every hour, after a failure and after a reload that changed the source."
+        "Pulls of every ban of a LAPI, whatever their result: at the start, every `full_interval`, after a failure and after a reload that changed the source."
     );
     describe_counter!(
         "foulwaf_crowdsec_changes_total",

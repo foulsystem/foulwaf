@@ -88,7 +88,7 @@ pub(crate) fn body(new: &[(u64, &str, &str)], deleted: &[u64]) -> String {
 }
 
 fn lapi(url: &str) -> Lapi {
-    let source = Source::new(url.to_owned(), Some("key".to_owned()), None).unwrap();
+    let source = Source::new(url.to_owned(), Some("key".to_owned()), None, None).unwrap();
     let read = |_: &Path| Ok(b"s3cret".to_vec());
     source
         .load(MinPrefix::default(), Path::new("/"), &read)

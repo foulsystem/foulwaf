@@ -17,11 +17,17 @@ mod tests;
 const STARTUP: Duration = Duration::from_mins(1);
 const STARTUP_RETRY: Duration = Duration::from_secs(10);
 
-/// From a startup pull that succeeded to the next (D254).
-const FULL: Duration = Duration::from_hours(1);
-
 /// The least time from one look at the bans that are over to the next, as each reads every ban (D254).
 const EXPIRY: Duration = Duration::from_secs(1);
+
+/// How often the thread pulls. The caller must refuse a zero, with which it pulls without a pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    /// From the end of a pull that succeeded to the next.
+    pub interval: Duration,
+    /// From the end of a startup pull that succeeded to the next, whatever `interval` is (D254, D261).
+    pub full_interval: Duration,
+}
 
 /// What the thread tells its caller.
 #[derive(Debug)]
@@ -85,7 +91,7 @@ pub struct Puller {
 /// What the thread is to do from now on.
 struct Order {
     pull: Box<dyn FnMut(Kind) -> Pulled + Send>,
-    interval: Duration,
+    pace: Pace,
     tell: Box<dyn FnMut(Event<'_>) + Send>,
 }
 
@@ -103,22 +109,15 @@ pub fn start() -> io::Result<Puller> {
 }
 
 impl Puller {
-    /// Pulls with `client` at once, then every `interval`, and calls `tell` with each [`Event`]. A panic of `tell` is
-    /// caught, and the bans it was not told are told again.
+    /// Pulls with `client` at once, then at `pace`, and calls `tell` with each [`Event`]. A panic of `tell` is caught, and
+    /// the bans it was not told are told again.
     ///
     /// A thread that followed another client keeps its bans, each until its time, and the first answer of `client`
     /// replaces them. A pull that runs ends first, within five minutes, and what it gives is dropped untold.
-    ///
-    /// The caller must refuse an `interval` of zero, with which the thread pulls without a pause.
-    pub fn follow(
-        &self,
-        client: Client,
-        interval: Duration,
-        tell: impl FnMut(Event<'_>) + Send + 'static,
-    ) {
+    pub fn follow(&self, client: Client, pace: Pace, tell: impl FnMut(Event<'_>) + Send + 'static) {
         self.order(Order {
             pull: Box::new(move |kind| client.pull(kind)),
-            interval,
+            pace,
             tell: Box::new(tell),
         });
     }
@@ -131,12 +130,8 @@ impl Puller {
 
 fn run(orders: &Receiver<Order>) {
     let Ok(first) = orders.recv() else { return };
-    let begin = |store,
-                 Order {
-                     pull,
-                     interval,
-                     tell,
-                 }| { State::new(store, pull, interval, tell, Instant::now()) };
+    let begin =
+        |store, Order { pull, pace, tell }| State::new(store, pull, pace, tell, Instant::now());
     let mut state = begin(Store::default(), first);
     loop {
         let now = Instant::now();
@@ -162,7 +157,7 @@ fn after(now: Instant, delay: Duration) -> Instant {
 /// When the next pull is, and what it asks for.
 #[derive(Debug)]
 struct Schedule {
-    interval: Duration,
+    pace: Pace,
     stage: Stage,
     due: Instant,
     /// The failures in a row.
@@ -180,9 +175,9 @@ enum Stage {
 }
 
 impl Schedule {
-    fn new(interval: Duration, now: Instant) -> Self {
+    fn new(pace: Pace, now: Instant) -> Self {
         Self {
-            interval,
+            pace,
             stage: Stage::Starting(now),
             due: now,
             failures: 0,
@@ -200,11 +195,11 @@ impl Schedule {
     fn succeeded(&mut self, kind: Kind, now: Instant) -> u32 {
         let full = match (kind, self.stage) {
             (Kind::Delta, Stage::Following(full)) => full,
-            _ => after(now, FULL),
+            _ => after(now, self.pace.full_interval),
         };
         self.stage = Stage::Following(full);
         self.due = now
-            .checked_add(self.interval)
+            .checked_add(self.pace.interval)
             .map_or(full, |due| due.min(full));
         mem::take(&mut self.failures)
     }
@@ -221,7 +216,7 @@ impl Schedule {
                 };
                 self.stage = Stage::Failing(before.saturating_add(1));
                 match before {
-                    0 => self.interval.min(Duration::from_mins(5)),
+                    0 => self.pace.interval.min(Duration::from_mins(5)),
                     1 => Duration::from_mins(5),
                     2 => Duration::from_mins(10),
                     _ => Duration::from_mins(15),
@@ -245,12 +240,12 @@ struct State<Fetch, Tell> {
 
 impl<Fetch: FnMut(Kind) -> Pulled, Tell: FnMut(Event<'_>)> State<Fetch, Tell> {
     /// Begins at `now`, with the bans of `store`, which another client may have given.
-    fn new(store: Store, pull: Fetch, interval: Duration, tell: Tell, now: Instant) -> Self {
+    fn new(store: Store, pull: Fetch, pace: Pace, tell: Tell, now: Instant) -> Self {
         Self {
             pull,
             tell,
             store,
-            schedule: Schedule::new(interval, now),
+            schedule: Schedule::new(pace, now),
             told: false,
         }
     }
