@@ -157,7 +157,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Cost:** the job runs every test a second time, instrumented.
 - **Revisit when:** the upload fails, or coverage comes within 2 points of 90 %.
 
-## D75: cargo-nextest runs the tests; cargo-shear checks the dependencies (amends D27, D72, D74)
+## D75: cargo-nextest runs the tests; cargo-shear checks the dependencies (amends D27, D72, D74; amended by D266)
 
 - **Decision:**
   - cargo-nextest (0.9.154) runs the workspace's tests: `just test`, so `just check`; `just cov`, through `cargo llvm-cov nextest`; `just properties`; cargo-mutants (`test_tool = "nextest"` in `.cargo/mutants.toml`). `.config/nextest.toml` fails a test still running after 5 minutes (20 under `just properties`'s profile), and one whose child holds its stdout or stderr 500 ms after it ends. Ported from spnngl/speculaire's D72 at 397c06bd.

@@ -18,6 +18,7 @@ mod embedded;
 #[cfg(feature = "lists-http")]
 mod fetch;
 mod geo;
+mod lanes;
 mod list;
 mod loader;
 mod pool;

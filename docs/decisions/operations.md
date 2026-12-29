@@ -8,7 +8,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Because:** the user asked for JSON; the native format is a subsystem of its own. Writing a file is I/O, which the engine never does (D10).
 - **Revisit when:** a consumer needs another format.
 
-## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171, D190, D223, D234, D263)
+## D30: One YAML file, a superset of coraza-spoa's (amended by D40, D41, D77, D85, D87, D103, D107, D170, D171, D190, D223, D234, D263, D266)
 
 - **Decision:** the agent reads one YAML file, given by `--config`, and the application files it names (D107). It accepts coraza-spoa's keys with the same meaning:
   - `bind`, `log_level`, `log_format`;
@@ -39,7 +39,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** while a reload runs, memory briefly holds two sets of programs. A poll re-reads and hashes every file read from disk.
 - **Revisit when:** reloads must be faster than a full recompile, or memory headroom cannot fit two sets of programs.
 
-## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D234, D235, D239, D242, D264)
+## D32: Metrics through `metrics`, logs through `tracing` (amended by D40, D41, D85, D152, D160, D161, D162, D163, D170, D171, D190, D223, D234, D235, D239, D242, D264, D266)
 
 - **Decision:**
   - **Metrics:** `foulwaf-runtime` records through the `metrics` facade. Only the apps depend on an exporter, `metrics-exporter-prometheus`, served on `metrics.bind` (off when unset).
@@ -63,7 +63,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** MSRV 1.89, the highest of our dependencies (D39).
 - **Revisit when:** it goes unmaintained.
 
-## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170, D190, D213, D252)
+## D69: The runtime's pool, reload and reply (amends D29, D31, D40; amended by D77, D78, D85, D161, D170, D190, D213, D252, D266)
 
 - **Decision:** `foulwaf-runtime` is a library with one handle, `Runtime`; the apps own the process, the signals and the sockets.
   - **API:** `Runtime::start(ConfigFile)`, `submit(Request) -> oneshot::Receiver<Result<Summary, Failure>>`, `reload()`, `poll()`, `sha256()`, `stats()`. A `Request` is the engine's terms (method, target, headers, body, connection) plus the application name and the integration's id. A `Summary` is the denial (status, rule id), the attack-rule ids coraza-spoa exports (`internal/application.go:672-726`) and the blocking score. A `Failure` is what the integration answers with `error` set (D37): `QueueFull`, `Expired`, `Panicked`, `UnknownApplication`, `Engine`, `Stopped`.
@@ -317,7 +317,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a scrape that does not ask for protobuf has no latency. 26 crates to vet, most of them run only at build time to generate the exporter's protobuf types. The protobuf exposition is not human-readable.
 - **Revisit when:** the exporter renders native histograms in a text format (OpenMetrics 2.0), or a deployment's Prometheus cannot scrape protobuf.
 
-## D161: The runtime's gauges are set at each scrape, and a gauge no scrape sets is gone (amends D32, D69; amended by D227)
+## D161: The runtime's gauges are set at each scrape, and a gauge no scrape sets is gone (amends D32, D69; amended by D227, D266)
 
 - **Decision:**
   - **New metrics:** `foulwaf_build_info{version}` (1), `foulwaf_workers`, `foulwaf_queue_capacity`, `foulwaf_workers_busy` (the workers evaluating a job now), `foulwaf_rules{application}` (the operations of phases 1 and 2, `Program::request_ops`), `foulwaf_ruleset_warnings{application}` (the rules of phases 3 and 4 that never run, D4), all gauges; `foulwaf_queue_wait_seconds{application}` (a job's time in the queue, expired jobs included) and `foulwaf_ruleset_load_seconds` (reading and compiling the config at start and at each reload that finds a change, a failed one excepted), native histograms (D160).
@@ -1168,6 +1168,56 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** in detect mode, `outcome="allow"` counts less than before: a query that means every request that passed sums `outcome=~"allow|would_deny"`. coraza-spoa has no such value and counts these as `allow` (`coraza-spoa 381ab07:internal/metrics.go:71-113`), so a comparison of the two needs that sum too.
 - **Tests (D28):** `crates/runtime/tests/metrics.rs`, `assert_would_deny`: through the runtime, two would-be denials, a suspicious request, a clean one, a denial and a timeout, their `result`, and the count of the audit records. `telemetry.rs`, `a_would_be_denial_is_an_outcome_of_its_own_and_not_suspicious` and `one_application_keeps_the_labels_of_its_answers_apart`.
 - **Revisit when:** the engine reports the disruptive action of an interruption (`docs/TODECIDE.md`).
+
+## D266: The evaluation queue has four lanes by the size of the request, served by bytes (amends D29, D30, D32, D40, D69, D75, D161)
+
+- **Decision (the user's, 2026-12-29):** large requests do not crowd out small ones. In place of the pool's one `sync_channel`, `crates/runtime/src/lanes.rs` has a queue for each size of request.
+  - **Lanes:** the bytes of the URI, the headers and the body, up to 2 KB, 8 KB, 32 KB (2,048, 8,192 and 32,768 bytes), or larger. A lane is first in, first out.
+  - **The next job** comes from the lane served least so far, in bytes, 512 more for each request, weighted 1, 2, 4 and 8 from the smallest lane to the largest. Lanes that all have jobs waiting so share the bytes 8 : 4 : 2 : 1, and none is starved. A free worker takes a job of any lane: none is reserved.
+  - **No saved-up credit, no overflow:** each lane keeps only how far it is ahead of the lane served last. That is never more than the cost of one job, however long the agent runs. An idle lane falls to 0 and no lower as the others are served, and all are at 0 once no job waits: one large upload does not hold back the next, an hour later.
+  - **Expired jobs** (D40) go first and cost their lane nothing: they are answered, not evaluated. Only the first job of each lane is looked at, which is its oldest.
+  - **`queue_size`** is the slots of each lane, so up to four times as many requests wait as before; `foulwaf_queue_capacity` is their sum. The audit channel keeps `queue_size` slots.
+  - **`foulwaf_queue_errors_total{lane,kind}`**, `lane` being `2k`, `8k`, `32k` or `larger` and `kind` `queue_full` or `expired`: 8 series, beside `errors_total` and `queue_rejected_total`, which stay.
+  - **No config key** for the sizes or the shares.
+- **Because:** one queue in the order of arrival makes every request wait as long as the largest. 250 forms of 66 KB a second, 14 ms each, are enough to refuse half of the ordinary requests of 2 workers.
+  - **Bytes, not the body's alone:** 60 KB of cookies take 12 ms and a form of 66 KB 8 to 14 ms. Above 3 KB, a KB takes 120 to 260 µs in any part of the request. A file upload is the exception, 3 µs a KB: it waits with the large ones under a flood, and its content type, which the client chooses, cannot tell it apart.
+  - **One mutex and one condition variable:** nothing under the lock blocks, allocates or runs other code, and a poisoned lock is taken over with its jobs whole (D37, D40).
+- **Refused:**
+  - **A worker reserved for small requests:** the best latency for them, but in a prototype with 2 workers a fifth or more of the large ones failed at 70 a second, which both workers can serve.
+  - **The smallest lane first, or the shortest job first:** a flood of small requests starves the large ones without limit.
+  - **Refusing large requests early:** they lose their wait, and requests just under the threshold still crowd out the others.
+  - **A limit for each client in the agent:** it does nothing against many addresses, and HAProxy can count the requests of an address itself; not in this change.
+  - **More workers:** a flood twice as large does the same.
+- **Measured** (load generator on `Runtime::submit`: random arrivals, CRS at paranoia level 1, both timeouts 50 ms, macOS, 10 CPUs; `main` and this change run in turn).
+  - **Small requests beside a flood:** 1,000 GETs a second and 2 workers, `main` → this change, the median of 12 runs of 5 s at load averages of 5 to 65. The p99 is of the requests answered.
+
+    | flood, per second | GETs refused | their p99 | flood refused |
+    |---|---:|---:|---:|
+    | none | 0 → 0 % | 7 → 4 ms | |
+    | 70 forms of 66 KB | 0.8 → 0 % | 45 → 34 ms | 1 → 7 % |
+    | 120 | 22 → 0.1 % | 51 → 42 ms | 27 → 33 % |
+    | 250 | 57 → 0 % | 52 → 34 ms | 64 → 60 % |
+    | 500 | 74 → 0.2 % | 52 → 42 ms | 80 → 81 % |
+    | 2,500 attack forms of 4 KB | 42 → 0 % | 52 → 3 ms | 43 → 37 % |
+    | 7,000 attack forms of 1.6 KB | 46 → 48 % | 53 → 53 ms | 46 → 47 % |
+
+    The worst run beside large forms refused 13 % of the GETs, on a machine too busy to end the evaluations in time; the worst of `main` refused 91 %. At 70 forms a second, 24 more pairs of runs refused 5.5 → 6.0 % of the forms, with a median difference of 0: the 7 % is noise.
+  - **Many small requests and few large ones:** beside 30,000 GETs a second, 20 forms of 66 KB a second are refused 52 → 18 % of the time (5 runs).
+  - **Through HAProxy** 3.2: the reference config with `tune.bufsize 131072`, the musl agent with 2 workers and the default timeouts, in Docker, 5 runs of 10 s. Of 1,000 GETs a second beside 250 forms of 66 KB, 72 → 0 % are answered 504, and the median wait for an answer is 203 → 8 ms. Of the forms, 53 → 56 % are.
+  - **Normal traffic,** 5,000 GETs a second, 8 runs: none refused, p50 0.3 → 0.2 ms, p99 1.3 → 1.1 ms.
+- **Cost:** nothing measurable on normal traffic.
+  - **Saturated throughput:** over 60 pairs of runs for each of a GET and an attack form, on 2 and on 4 workers, the median change is +0.2 to +0.6 %, and its 95 % interval leaves out a loss of 1 %.
+  - **Instructions and allocations** (D267's count): 0.8 to 1.0 % fewer instructions, the same for the JSON body, and 3 blocks and 176 bytes fewer for two requests.
+  - **Large requests** lose, in a flood of them, the time that the small ones now get: the median pair of runs refused 2 to 9 points more of them, within the noise of most cases.
+  - **Memory:** up to four times `queue_size` requests wait, when requests of every size flood at once.
+  - **Hangs in the tests:** a queue that is not closed, or has no worker, makes its caller wait, where a channel gave an error. So a test of the runtime fails after 2 minutes and not after D75's 5: cargo-mutants gives up at 5 too, and such mutants timed out in place of being caught.
+  - **The lock:** a submit waits for it, on the integration's thread. With 4 submitters and 4 workers in a closed loop on an overloaded macOS machine, the median submit goes from 0.25 to 0.29 µs and the p99 from 2.0 to 2.4 µs, but the longest of a run from 0.08 to 1.5 ms, and 78 ms at worst; not measured on Linux.
+- **What it does not solve:**
+  - **A flood of small attack requests**, which shares the lane of ordinary ones: the last row of the table. Only a limit for each client tells them apart.
+  - **Large requests under a flood of large ones** fail as often as before, or a little more (Cost).
+  - **The wait for a running evaluation:** a small request waits for a worker to be free, at worst `evaluation_timeout`. With a `queue_timeout` no longer than that, slow bodies on every worker can still expire it.
+- **Tests (D28):** `lanes.rs` has the order, the boundaries, the limit, the shares, the idle lane, the expired job, the close and the poisoned lock, without the engine or the clock, and `lanes_keep_their_order_and_their_share` checks the first ones on random loads; its `schedules` and the pool's run under Shuttle (D72). `runtime/tests.rs`: `a_small_request_does_not_wait_for_the_large_ones_queued_before_it`, `a_full_lane_refuses_the_requests_of_its_size_only`, `a_waker_that_panics_leaves_the_worker_serving`. `pool.rs`: `an_expired_job_is_counted_under_its_lane`.
+- **Revisit when:** `foulwaf_queue_errors_total` shows a lane that refuses requests while the others are idle and a deployment needs other sizes or shares; uploads fail under a flood of forms; a flood of small requests is met in production, for a limit per client in HAProxy.
 
 ## D267: The runtime's benchmark counts the worker's thread, not the functions of `Worker` (amends D205, D216, D236, D238)
 

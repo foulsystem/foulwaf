@@ -661,7 +661,7 @@ fn assert_gauges(levels: &BTreeMap<String, f64>, sha256: &str, deferred: usize) 
         Some(1.0)
     );
     assert_eq!(level("foulwaf_workers{}"), Some(1.0));
-    assert_eq!(level("foulwaf_queue_capacity{}"), Some(8.0));
+    assert_eq!(level("foulwaf_queue_capacity{}"), Some(32.0));
     assert_eq!(level("foulwaf_queue_depth{}"), Some(0.0));
     assert_eq!(level("foulwaf_workers_busy{}"), Some(0.0));
     let main = "application=\"main\"";

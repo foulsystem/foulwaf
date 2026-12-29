@@ -2,16 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The evaluation pool (D40): N threads behind one bounded queue.
+//! The evaluation pool (D40): N threads behind one bounded queue, [`Lanes`].
 //!
-//! `std::sync::mpsc::sync_channel` is the queue: `try_send` is the immediate "queue full" answer, and the workers
-//! share the receiver behind a mutex that is held only while waiting for a job, never while evaluating. Dropping the
-//! pool closes the queue; the workers finish what is queued and exit.
+//! A full lane answers at once, and a free worker takes a job of any lane. Dropping the pool closes the queue; the
+//! workers finish what is queued and exit.
 
 use std::any::Any;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use foulwaf_engine::{Program, RuleProfile};
@@ -20,10 +19,9 @@ use crate::access::Match;
 use crate::audit::{self, AuditQueue, Redaction};
 use crate::config::{AuditLevel, OnTimeout};
 use crate::geo::Location;
+use crate::lanes::{Lanes, Refused, Taken};
 use crate::profile::Profiles;
 use crate::request::{self, Evaluation, Failure, Request, Summary};
-use crate::sync::Mutex;
-use crate::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use crate::sync::thread::{self, JoinHandle};
 use crate::telemetry::{self, Counters, Meters};
 
@@ -137,8 +135,6 @@ struct Job {
     /// The span current at submission, on the integration's thread: the worker enters it around the evaluation
     /// (D170).
     parent: tracing::Span,
-    arrived: Instant,
-    timeout: Duration,
     reply: oneshot::Sender<Result<Summary, Failure>>,
 }
 
@@ -151,7 +147,7 @@ pub(crate) fn replied(answer: Result<Summary, Failure>) -> Reply {
 }
 
 pub(crate) struct Pool {
-    sender: Option<SyncSender<Job>>,
+    lanes: Arc<Lanes<Job>>,
     workers: Vec<JoinHandle<()>>,
     /// For the requests answered without an evaluation.
     audit: Option<AuditQueue>,
@@ -175,30 +171,33 @@ impl Pool {
         counters: Arc<Counters>,
         profiles: &[Arc<Profiles>],
     ) -> io::Result<Self> {
-        let (sender, receiver) = mpsc::sync_channel(queue_size);
-        let receiver = Arc::new(Mutex::new(receiver));
-        let mut handles = Vec::with_capacity(workers);
+        // Before the threads: were one not to start, dropping the pool ends the others.
+        let mut pool = Self {
+            lanes: Arc::new(Lanes::new(queue_size)),
+            workers: Vec::with_capacity(workers),
+            audit: audit.cloned(),
+            counters,
+        };
         for index in 0..workers {
             let worker = Worker {
-                receiver: Arc::clone(&receiver),
+                lanes: Arc::clone(&pool.lanes),
                 evaluator: Arc::clone(evaluator),
                 audit: audit.cloned(),
-                counters: Arc::clone(&counters),
+                counters: Arc::clone(&pool.counters),
                 // Worker `index` keeps the profiles at `index`, when the rule profile is on (D190).
                 profiles: profiles.get(index).cloned(),
             };
-            handles.push(
+            pool.workers.push(
                 thread::Builder::new()
                     .name(format!("foulwaf-eval-{index}"))
-                    .spawn(move || worker.run())?,
+                    .spawn(move || {
+                        // `evaluate` guards the evaluation. A panic in the little left outside, as a metric or the
+                        // waker of a reply, costs that one job and not the thread: no one else might serve the queue.
+                        while catch_unwind(AssertUnwindSafe(|| worker.run())).is_err() {}
+                    })?,
             );
         }
-        Ok(Self {
-            sender: Some(sender),
-            workers: handles,
-            audit: audit.cloned(),
-            counters,
-        })
+        Ok(pool)
     }
 
     /// Answers `request` with `summary`, which its application's `allow` or `deny` decided, on the caller's thread and
@@ -239,29 +238,28 @@ impl Pool {
         )))
     }
 
-    /// Queues the request, or answers it at once when the queue is full.
+    /// Queues the request, or answers it at once when its lane is full.
     pub(crate) fn submit(&self, selected: Selected, request: Request, timeout: Duration) -> Reply {
         let meters = Arc::clone(&selected.meters);
-        let Some(sender) = &self.sender else {
-            return replied(Err(Failure::Stopped));
-        };
         let (reply, receiver) = oneshot::channel();
+        let bytes = request.bytes();
         let job = Job {
             selected,
             request,
             parent: tracing::Span::current(),
-            arrived: Instant::now(),
-            timeout,
             reply,
         };
         self.counters.queued();
-        match sender.try_send(job) {
+        match self.lanes.push(job, bytes, Instant::now(), timeout) {
             Ok(()) => receiver,
-            Err(error) => {
+            Err(refused) => {
                 self.counters.dequeued();
-                let failure = match error {
-                    TrySendError::Full(_) => Failure::QueueFull,
-                    TrySendError::Disconnected(_) => Failure::Stopped,
+                let failure = match refused {
+                    Refused::Full(lane) => {
+                        telemetry::queue_error(lane, &Failure::QueueFull);
+                        Failure::QueueFull
+                    }
+                    Refused::Closed => Failure::Stopped,
                 };
                 self.counters
                     .failed_transaction(&failure, &meters, Duration::ZERO);
@@ -273,17 +271,16 @@ impl Pool {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.sender = None;
+        self.lanes.close();
         for worker in self.workers.drain(..) {
-            // The whole job handler runs under `catch_unwind`; a panic in the little left outside it (the
-            // queue lock, a counter, the reply send) was reported by the panic hook, and joining stays sound.
+            // The thread catches every panic, which the panic hook reported.
             let _ = worker.join();
         }
     }
 }
 
 struct Worker {
-    receiver: Arc<Mutex<Receiver<Job>>>,
+    lanes: Arc<Lanes<Job>>,
     evaluator: Arc<Evaluator>,
     audit: Option<AuditQueue>,
     counters: Arc<Counters>,
@@ -294,31 +291,30 @@ impl Worker {
     /// Never inlined, for `benches/request.rs`, which counts the function that calls it.
     #[inline(never)]
     fn run(&self) {
-        loop {
-            let job = {
-                let receiver = self.receiver.lock().unwrap_or_else(PoisonError::into_inner);
-                receiver.recv()
-            };
-            let Ok(job) = job else { return };
+        while let Some(taken) = self.lanes.pop() {
             self.counters.dequeued();
             let _busy = self.counters.busy();
-            self.handle(job);
+            self.handle(taken);
         }
     }
 
-    fn handle(&self, job: Job) {
-        let Job {
-            selected,
-            request,
-            parent,
-            arrived,
-            timeout,
-            reply,
-        } = job;
-        let waited = arrived.elapsed();
+    fn handle(&self, taken: Taken<Job>) {
+        let Taken {
+            job:
+                Job {
+                    selected,
+                    request,
+                    parent,
+                    reply,
+                },
+            lane,
+            waited,
+            expired,
+        } = taken;
         telemetry::queue_wait(&selected.meters, waited);
-        let answer = if waited > timeout {
+        let answer = if expired {
             let failure = Failure::Expired;
+            telemetry::queue_error(lane, &failure);
             self.counters
                 .failed_transaction(&failure, &selected.meters, waited);
             Err(failure)
@@ -422,6 +418,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
 mod schedules {
     use std::io::Write;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::PoisonError;
 
     use foulwaf_engine::{Connection, Interruption, Phase, Resolver, Source, Verdict};
 
@@ -452,7 +449,7 @@ mod schedules {
         }
     }
 
-    fn request(id: String) -> Request {
+    fn request(id: String, body: usize) -> Request {
         let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
         Request {
             application: None,
@@ -466,12 +463,12 @@ mod schedules {
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: vec![b'a'; body],
             body_truncated: None,
         }
     }
 
-    /// Submitters racing two workers over a queue of two, every evaluation logged through an audit channel of two:
+    /// Submitters racing two workers over two lanes of two, every evaluation logged through an audit channel of two:
     /// each request gets exactly one answer, the counters account for every refusal and every dropped line, and
     /// dropping the pool and the writer ends every thread.
     #[test]
@@ -525,16 +522,14 @@ mod schedules {
                         let pool = Arc::clone(&pool);
                         let selected = selected.clone();
                         thread::spawn(move || {
-                            (0..2)
-                                .map(|index| {
-                                    let id = format!("{submitter}-{index}");
-                                    pool.submit(
-                                        selected.clone(),
-                                        request(id),
-                                        Duration::from_secs(3600),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
+                            [0, 40_000].map(|body| {
+                                let id = format!("{submitter}-{body}");
+                                pool.submit(
+                                    selected.clone(),
+                                    request(id, body),
+                                    Duration::from_secs(3600),
+                                )
+                            })
                         })
                     })
                     .collect();
@@ -565,7 +560,7 @@ mod schedules {
                 drop(writer);
                 let stats = counters.stats();
                 assert_eq!(answered + refused, 6);
-                assert!(answered >= 2, "the queue holds two jobs");
+                assert!(answered >= 4, "each lane holds two jobs");
                 assert_eq!(stats.queue_rejected, refused);
                 #[expect(clippy::naive_bytecount, reason = "a few short lines")]
                 let lines = kept
@@ -586,7 +581,80 @@ mod schedules {
 
 #[cfg(test)]
 mod tests {
+    use foulwaf_engine::{Connection, Resolver};
+
     use super::*;
+    use crate::lanes::Lane;
+    use crate::testmetrics::Recorded;
+
+    struct NoIncludes;
+
+    impl Resolver for NoIncludes {
+        fn resolve(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// A job that expired is answered without its evaluation and counted under its lane.
+    #[test]
+    fn an_expired_job_is_counted_under_its_lane() {
+        let worker = Worker {
+            lanes: Arc::new(Lanes::new(1)),
+            evaluator: Arc::new(
+                |_: &Program, _: &Request, _: Option<Instant>, _: Option<&mut RuleProfile>| {
+                    panic!("an expired job is not evaluated")
+                },
+            ),
+            audit: None,
+            counters: Arc::default(),
+            profiles: None,
+        };
+        let (reply, receiver) = oneshot::channel();
+        let localhost = std::net::Ipv4Addr::LOCALHOST.into();
+        let job = Job {
+            selected: Selected {
+                meters: Arc::new(Meters::new(Arc::from("main"))),
+                program: Arc::new(Program::compile(&[], &NoIncludes).expect("nothing compiles")),
+                sha256: Arc::from("h"),
+                evaluation_timeout: Duration::from_secs(3600),
+                on_timeout: OnTimeout::Error,
+                audit: None,
+                audit_slow_threshold: None,
+                redaction: Arc::default(),
+                access: None,
+                location: Location::default(),
+            },
+            request: Request {
+                application: None,
+                id: String::new(),
+                connection: Connection {
+                    client_addr: localhost,
+                },
+                client_port: 40_000,
+                server: (localhost, 80).into(),
+                method: Vec::new(),
+                uri: Vec::new(),
+                proto: Vec::new(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                body_truncated: None,
+            },
+            parent: tracing::Span::none(),
+            reply,
+        };
+        let recorded = Recorded::default();
+        metrics::with_local_recorder(&recorded, || {
+            worker.handle(Taken {
+                job,
+                lane: Lane::UpTo32K,
+                waited: Duration::from_secs(1),
+                expired: true,
+            });
+        });
+        assert!(matches!(receiver.try_recv(), Ok(Err(Failure::Expired))));
+        let series = "foulwaf_queue_errors_total{lane=32k,kind=expired}";
+        assert_eq!(recorded.get(series), Some(1.0));
+    }
 
     #[test]
     fn a_budget_past_the_end_of_time_is_no_deadline() {
@@ -604,7 +672,7 @@ mod tests {
 mod properties {
     use std::io::Write;
     use std::net::{IpAddr, Ipv4Addr};
-    use std::sync::Condvar;
+    use std::sync::{Condvar, PoisonError};
 
     use foulwaf_engine::{Connection, Interruption, Phase, Resolver, Source, Verdict};
     use proptest::prelude::*;
@@ -675,7 +743,10 @@ mod properties {
         }
     }
 
-    fn request(index: usize) -> Request {
+    /// A body that puts a request in each lane.
+    const BODIES: [usize; 4] = [0, 5_000, 20_000, 40_000];
+
+    fn request(index: usize, body: usize) -> Request {
         let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
         Request {
             application: None,
@@ -689,7 +760,7 @@ mod properties {
             uri: b"/".to_vec(),
             proto: b"HTTP/1.1".to_vec(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: vec![b'a'; body],
             body_truncated: None,
         }
     }
@@ -718,12 +789,13 @@ mod properties {
             queue_size in 1..8_usize,
             audit_size in 1..4_usize,
             submitters in 1..4_usize,
-            outcomes in prop::collection::vec(outcome(), 1..24),
+            load in prop::collection::vec((outcome(), 0..BODIES.len()), 1..24),
             on_timeout in on_timeout(),
         ) {
             let source = Source { name: "empty.conf", text: b"" };
             let program = Arc::new(Program::compile(&[source], &NoIncludes).expect("an empty program compiles"));
             let gate = Arc::new(Gate::default());
+            let (outcomes, lanes): (Vec<_>, Vec<_>) = load.into_iter().unzip();
             let outcomes = Arc::new(outcomes);
             let evaluator: Arc<Evaluator> = {
                 let (gate, outcomes) = (Arc::clone(&gate), Arc::clone(&outcomes));
@@ -774,11 +846,11 @@ mod properties {
             let replies: Vec<(usize, Reply)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..submitters)
                     .map(|submitter| {
-                        let (pool, selected, outcomes) = (&pool, &selected, &outcomes);
+                        let (pool, selected, lanes) = (&pool, &selected, &lanes);
                         scope.spawn(move || {
-                            (submitter..outcomes.len())
+                            (submitter..lanes.len())
                                 .step_by(submitters)
-                                .map(|index| (index, pool.submit(selected.clone(), request(index), Duration::from_secs(3600))))
+                                .map(|index| (index, pool.submit(selected.clone(), request(index, BODIES[lanes[index]]), Duration::from_secs(3600))))
                                 .collect::<Vec<_>>()
                         })
                     })
@@ -786,7 +858,8 @@ mod properties {
                 handles.into_iter().flat_map(|handle| handle.join().expect("a submitter ends")).collect()
             });
             gate.open();
-            let (mut accepted, mut refused, mut logged, mut panics, mut fails, mut timed_out, mut answered_by_timeout) = (0_usize, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+            let mut accepted = [0_usize; BODIES.len()];
+            let (mut refused, mut logged, mut panics, mut fails, mut timed_out, mut answered_by_timeout) = (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
             for (index, reply) in replies {
                 // A oneshot holds one answer at most; `recv` fails if the job was dropped unanswered.
                 let answer = reply.recv().expect("an answer");
@@ -794,7 +867,7 @@ mod properties {
                     refused += 1;
                     continue;
                 }
-                accepted += 1;
+                accepted[lanes[index]] += 1;
                 match (outcomes[index], answer) {
                     (Outcome::Pass, Ok(_)) => {}
                     (Outcome::Logged, Ok(_)) => logged += 1,
@@ -810,8 +883,13 @@ mod properties {
             }
             drop(pool);
             drop(trail);
-            prop_assert!(accepted >= outcomes.len().min(queue_size), "the queue holds {queue_size} jobs");
-            prop_assert!(accepted <= workers + queue_size, "{accepted} accepted by {workers} workers");
+            // What each lane holds of the requests sent to it, whatever the others hold.
+            let held = [0, 1, 2, 3].map(|lane| lanes.iter().filter(|of| **of == lane).count().min(queue_size));
+            for (accepted, held) in accepted.iter().zip(held) {
+                prop_assert!(*accepted >= held, "a lane holds {queue_size} jobs: {accepted:?}");
+            }
+            let (accepted, held): (usize, usize) = (accepted.iter().sum(), held.iter().sum());
+            prop_assert!(accepted <= workers + held, "{accepted} accepted by {workers} workers");
             let stats = counters.stats();
             prop_assert_eq!(stats.queue_rejected, refused);
             prop_assert_eq!(stats.panics, panics);

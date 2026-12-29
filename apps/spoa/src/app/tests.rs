@@ -440,7 +440,7 @@ fn a_scrape_keeps_every_gauge_still_published() {
         format!("foulwaf_build_info{{version=\"{version}\"}} 1"),
         "foulwaf_workers ".to_owned(),
         "foulwaf_workers_busy 0".to_owned(),
-        "foulwaf_queue_capacity 1024".to_owned(),
+        "foulwaf_queue_capacity 4096".to_owned(),
         "foulwaf_queue_depth 0".to_owned(),
         "foulwaf_rules{application=\"main\"} 1".to_owned(),
         "foulwaf_ruleset_warnings{application=\"main\"} 0".to_owned(),
