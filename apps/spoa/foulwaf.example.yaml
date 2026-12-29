@@ -1,6 +1,11 @@
 # An example config for foulwaf-spoa, with the subset the agent implements (D30).
 #   foulwaf-spoa --check --config apps/spoa/foulwaf.example.yaml
 #   foulwaf-spoa --config apps/spoa/foulwaf.example.yaml
+#
+# Each release after v0.7.0 has a JSON Schema of this file, `foulwaf.schema.json`, for editors and CI (D263). An editor
+# with yaml-language-server takes it from a first line like this one, with the version you run:
+#   # yaml-language-server: $schema=https://github.com/foulsystem/foulwaf/releases/download/<version>/foulwaf.schema.json
+# It finds a wrong key or value; `--check` finds more, such as a list that no `lists` entry names.
 
 # Where HAProxy connects: TCP, `host:port` (a Unix socket is refused at start, D14). SPOP has no authentication: bind the
 # interface HAProxy connects to; an unspecified address (`0.0.0.0`, `[::]`) logs a warning at start (D223).

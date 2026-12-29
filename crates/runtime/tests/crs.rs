@@ -11,6 +11,9 @@
 )]
 
 mod common;
+// The schema describes the released agent, which has both features: without one, the loader refuses its source.
+#[cfg(all(feature = "crowdsec", feature = "lists-http"))]
+mod config_schema;
 mod schema;
 
 use std::cell::Cell;
