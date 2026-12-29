@@ -11,7 +11,7 @@
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::Arc;
 
-use crate::operator::{ByteRange, IpList, PhraseSet};
+use crate::operator::{ByteRange, ByteSet, IpList, PhraseSet};
 use crate::seclang::{IdRange, RuleEngine, RuleId, RulePhase, Severity, Variable};
 
 /// Where a rule or one of its chain links was written, for errors and logs.
@@ -183,16 +183,11 @@ impl Rx {
 /// The operator of a link, with everything it needs at run time already resolved.
 #[derive(Debug)]
 pub(crate) enum Matcher {
-    /// `@rx`: the compiled pattern and the prefilter seam (D10).
+    /// `@rx`: the compiled pattern and its prefilter (D10).
     Rx {
         rx: Rx,
-        /// A literal every match must contain, for a prefilter to test before the regex runs (D46). Always `None`
-        /// until the prefilter lands; the seam exists so an op already knows its requirement.
-        #[expect(
-            dead_code,
-            reason = "D10's prefilter would read it; no profile has asked for one (D33)"
-        )]
-        required_literal: Option<Box<[u8]>>,
+        /// Sets of bytes of which every match holds at least one each: a value that lacks one is not read (D265).
+        needs: Arc<[ByteSet]>,
     },
     /// `@eq`, `@ge`, `@gt`, `@lt`: the value is compared with the expanded operand.
     Numeric {

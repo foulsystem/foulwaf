@@ -33,7 +33,7 @@ enum Entry {
     Stored(u32),
 }
 
-/// Hashes the two ids of a pair, here and in the fold cache (`operator/fold.rs`). The engine counts them up, so a
+/// Hashes the two ids of a pair, here and in `operator/fold.rs` and `operator/present.rs`. The engine counts them up, so a
 /// request cannot choose ones that collide, and the keyed hash of the standard library would protect nothing.
 #[derive(Debug, Default)]
 pub(crate) struct IdHasher(u64);

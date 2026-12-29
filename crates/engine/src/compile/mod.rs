@@ -21,6 +21,7 @@ mod draft;
 mod exclusions;
 pub(crate) mod ir;
 mod lower;
+mod needs;
 pub(crate) mod regexes;
 mod runes;
 mod setup;

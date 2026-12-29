@@ -164,7 +164,7 @@ mod tests {
             line: 1,
         };
         let mut regexes = Regexes::default();
-        let rx = regexes.intern_rx(pattern, &site).expect("a valid pattern");
+        let (rx, _) = regexes.intern_rx(pattern, &site).expect("a valid pattern");
         (regexes, if negated { rx.negated() } else { rx })
     }
 

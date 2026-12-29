@@ -16,12 +16,12 @@ use crate::operator::{Captures, FoldKey, Folds};
 use crate::transform::ValueId;
 
 /// The operand of an `@rx` as the compiler builds it, in `regexes`.
-fn intern(regexes: &mut Regexes, pattern: &str) -> Option<Rx> {
+pub(super) fn intern(regexes: &mut Regexes, pattern: &str) -> Option<Rx> {
     let site = Site {
         file: "t".into(),
         line: 1,
     };
-    regexes.intern_rx(pattern, &site).ok()
+    regexes.intern_rx(pattern, &site).ok().map(|(rx, _)| rx)
 }
 
 /// `rx` read as D203 did, whatever the pattern: a value is folded first, read on its copy and, when the reading
@@ -151,7 +151,7 @@ const PATTERNS: [(&str, FoldWhen); 40] = [
 ];
 
 /// Values of ASCII, valid multi-byte characters and invalid bytes, in the places a class and an anchor read.
-fn sample() -> Vec<Vec<u8>> {
+pub(super) fn sample() -> Vec<Vec<u8>> {
     let strings = [
         "",
         "a",
@@ -421,7 +421,7 @@ const ASSERTIONS: [&str; 7] = [r"\b", r"\B", "^", "$", "(?m:^)", "(?m:$)", "(?i)
 
 /// Patterns made of the classes CRS uses (`.`, `[^=]`, `\W`, `\S`), ASCII ones, assertions and flags, with each
 /// repetition, greedy and lazy, and with captures, groups and alternations.
-fn pattern() -> impl Strategy<Value = String> {
+pub(super) fn pattern() -> impl Strategy<Value = String> {
     let leaf = (
         prop::sample::select(&BASES[..]),
         prop::sample::select(&QUANTS[..]),
@@ -449,7 +449,7 @@ fn pattern() -> impl Strategy<Value = String> {
 }
 
 /// ASCII, valid multi-byte characters and invalid bytes.
-fn value() -> impl Strategy<Value = Vec<u8>> {
+pub(super) fn value() -> impl Strategy<Value = Vec<u8>> {
     let ascii: Vec<&'static [u8]> = vec![b"a", b"b", b" ", b"=", b"1", b"\n", b"x"];
     let characters: Vec<&'static [u8]> = vec![
         "é".as_bytes(),

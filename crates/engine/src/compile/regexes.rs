@@ -22,12 +22,16 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use regex::bytes::{Regex, RegexBuilder};
 use regex_syntax::ParserBuilder;
+use regex_syntax::hir::Hir;
 
 use super::ir::{Characters, FoldWhen, Reading, RegexId, Rx, Site};
+use super::needs::needs;
 use super::runes;
+use crate::operator::ByteSet;
 use crate::program::CompileError;
 use crate::transform::to_lower;
 
@@ -45,8 +49,8 @@ pub(crate) enum Flavor {
 pub(crate) struct Regexes {
     compiled: Vec<Regex>,
     index: HashMap<(String, Flavor), RegexId>,
-    /// The reading of each `@rx` operand, by its byte regex.
-    readings: HashMap<RegexId, Reading>,
+    /// The reading of each `@rx` operand and what its matches need (D265), by its byte regex.
+    operands: HashMap<RegexId, (Reading, Arc<[ByteSet]>)>,
 }
 
 impl Regexes {
@@ -76,24 +80,36 @@ impl Regexes {
         Ok(id)
     }
 
-    /// The `@rx` operand `pattern`: its byte regex and how it reads characters (D148, D203), compiled the first time.
-    /// A pattern that names a non-ASCII character gets the regex that reads them.
+    /// The `@rx` operand `pattern`: its byte regex, how it reads characters (D148, D203), and the sets of bytes its
+    /// matches need (D265), compiled the first time. A pattern that names a non-ASCII character gets the regex that
+    /// reads them.
     ///
     /// # Errors
     ///
     /// [`CompileError::Invalid`] at `site` when the `regex` crate rejects the pattern, or the regex that reads its
     /// characters, which only a pattern that names a non-ASCII character has.
-    pub(crate) fn intern_rx(&mut self, pattern: &str, site: &Site) -> Result<Rx, CompileError> {
+    pub(crate) fn intern_rx(
+        &mut self,
+        pattern: &str,
+        site: &Site,
+    ) -> Result<(Rx, Arc<[ByteSet]>), CompileError> {
         let bytes = self.intern(pattern, Flavor::Operator, site)?;
-        if let Some(&reading) = self.readings.get(&bytes) {
-            return Ok(Rx { bytes, reading });
+        if let Some((reading, needs)) = self.operands.get(&bytes) {
+            return Ok((
+                Rx {
+                    bytes,
+                    reading: *reading,
+                },
+                Arc::clone(needs),
+            ));
         }
         let invalid = |reason: String| CompileError::Invalid {
             reason,
             file: site.file.to_string(),
             line: site.line,
         };
-        let reading = match tree(pattern) {
+        let hir = parse(pattern);
+        let reading = match hir.as_ref().and_then(|hir| tree(pattern, hir)) {
             Some(tree) => {
                 let characters = if tree.names_a_character {
                     let twin = Regex::new(&tree.characters.to_string()).map_err(|error| {
@@ -120,8 +136,9 @@ impl Regexes {
             }
             None => Reading::Bytes,
         };
-        self.readings.insert(bytes, reading);
-        Ok(Rx { bytes, reading })
+        let needs: Arc<[ByteSet]> = hir.as_ref().map_or_else(Vec::new, needs).into();
+        self.operands.insert(bytes, (reading, Arc::clone(&needs)));
+        Ok((Rx { bytes, reading }, needs))
     }
 
     /// The compiled regex `id` names.
@@ -147,15 +164,16 @@ impl Regexes {
     /// How many `@rx` operands read characters, and how many of those retry on the bytes: the numbers of
     /// [`Stats`](super::Stats).
     pub(crate) fn characters(&self) -> (usize, usize) {
-        self.readings
-            .values()
-            .fold((0, 0), |(characters, retried), reading| match reading {
+        self.operands.values().fold(
+            (0, 0),
+            |(characters, retried), (reading, _)| match reading {
                 Reading::Bytes => (characters, retried),
                 Reading::Characters(_) => (characters.saturating_add(1), retried),
                 Reading::CharactersThenBytes(_) => {
                     (characters.saturating_add(1), retried.saturating_add(1))
                 }
-            })
+            },
+        )
     }
 
     /// The compiled regexes, `RegexId` indexing them.
@@ -184,13 +202,13 @@ pub(crate) fn build(pattern: &str, flavor: Flavor) -> Result<Regex, regex::Error
 /// such pattern, and what the differential test of D203 compares the folded byte regex with.
 #[cfg(test)]
 pub(crate) fn twin(pattern: &str) -> Option<Regex> {
-    Regex::new(&tree(pattern)?.characters.to_string()).ok()
+    Regex::new(&tree(pattern, &parse(pattern)?)?.characters.to_string()).ok()
 }
 
 /// What an `@rx` pattern that reads characters reads them with (D148).
 struct Tree {
     /// The syntax tree of the regex that reads characters.
-    characters: regex_syntax::hir::Hir,
+    characters: Hir,
     /// Whether the pattern counts characters, so Coraza retries it on the bytes.
     counts: bool,
     /// Whether the syntax tree, not the text, names a non-ASCII character or has a Unicode class: the pattern then
@@ -200,26 +218,29 @@ struct Tree {
 
 /// The tree of `pattern`'s regex that reads characters, or `None` when the byte regex reads them as Coraza does: the
 /// pattern names a byte of 0x80 or above, so Coraza reads bytes (`coraza v3.9.0:internal/operators/rx.go:149-154`),
-/// or no class of it takes a non-ASCII byte. A pattern the byte-mode parser rejects has none either: [`build`]
-/// rejects it too.
-fn tree(pattern: &str) -> Option<Tree> {
+/// or no class of it takes a non-ASCII byte.
+fn tree(pattern: &str, hir: &Hir) -> Option<Tree> {
     if runes::names_a_high_byte(pattern) {
         return None;
     }
-    // The byte regex's own syntax: what `build` gives `RegexBuilder` for an `@rx` operand.
-    let hir = ParserBuilder::new()
+    let analysis = runes::analyse(hir);
+    Some(Tree {
+        characters: runes::characters(hir)?,
+        counts: analysis.counts,
+        names_a_character: analysis.names_a_character,
+    })
+}
+
+/// The syntax tree of an `@rx` operand, in the byte regex's own syntax: what [`build`] gives `RegexBuilder` for it.
+/// `None` when the parser rejects the pattern: [`build`] rejects it too.
+fn parse(pattern: &str) -> Option<Hir> {
+    ParserBuilder::new()
         .unicode(false)
         .utf8(false)
         .dot_matches_new_line(true)
         .build()
         .parse(&rewrite_escapes(pattern, false))
-        .ok()?;
-    let analysis = runes::analyse(&hir);
-    Some(Tree {
-        characters: runes::characters(&hir)?,
-        counts: analysis.counts,
-        names_a_character: analysis.names_a_character,
-    })
+        .ok()
 }
 
 /// Whether a selector pattern ignores case: only when Go's `strings.ToLower` changes it ([`to_lower`]), as Coraza
