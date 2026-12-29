@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Running a test through the engine and comparing the outcome with its expectations (D21, D52).
 //!
 //! A test is independent of every other: [`run_test`] takes a shared [`Program`] and one test, so a later change can

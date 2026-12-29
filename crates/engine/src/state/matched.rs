@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `MATCHED_VARS`, `MATCHED_VAR` and `MATCHED_VAR_NAME`: what the links of a rule matched
 //! (`coraza v3.9.0:internal/corazawaf/transaction.go:627-659`, `matchVariable`), D57 as D120 and D129 amend it.
 

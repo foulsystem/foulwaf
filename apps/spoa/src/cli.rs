@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The command line (D83, D106): `--config <file>`, `--check`, `--version`, `--help`. Hand-rolled, as the whole
 //! surface is four flags; coraza-spoa's own are seven (`381ab07 main.go:43-49`), of which this binary takes
 //! `--config` alone (D106).

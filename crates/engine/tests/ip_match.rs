@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `@ipMatch` as a rule runs it, against what Coraza v3.9.0 says (D226, D22, D28).
 //!
 //! Every case below was read from the oracle (`Oracle::ip_match`: `SecRule ARGS_GET:x "[!]@ipMatch <argument>"`), and

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The transformations against Coraza's, through the oracle (D22, D28; plan M0.10 task 4, M1 item 1).
 //!
 //! Each test feeds one transformation three corpora and requires our bytes to be Coraza's:

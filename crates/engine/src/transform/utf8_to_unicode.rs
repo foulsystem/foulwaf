@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `utf8toUnicode`: every non-ASCII character, and every overlong form, as `%uHHHH`.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/utf8_to_unicode.go:24-113`; see `NOTICE` (D24).

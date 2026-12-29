@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The metrics of the SPOE layer (D162): the connections, the NOTIFYs in flight, the DISCONNECT frames, and the
 //! errors that end no connection. The gauges are counted in [`Load`] and set by [`Load::publish`] before each
 //! scrape, as every gauge is (D161); the counters are counted where they happen.

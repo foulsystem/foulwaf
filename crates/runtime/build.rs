@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Embeds the pinned CRS in the binary (D30, D70): `$OUT_DIR/embedded.rs` is a table of names and
 //! `include_bytes!` of the files of `third_party/`, which `src/embedded.rs` includes.
 //!

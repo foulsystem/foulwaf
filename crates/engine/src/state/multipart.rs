@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The `multipart` body processor: a `multipart/*` body read as Coraza reads it.
 //!
 //! This is `ProcessRequest` of `coraza v3.9.0:internal/bodyprocessors/multipart.go:27-351`, over a port of the

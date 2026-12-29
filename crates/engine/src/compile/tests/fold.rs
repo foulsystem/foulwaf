@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! D203: the byte regex on the folded copy of a value reads characters as the regex D148 built for it does.
 
 use std::collections::BTreeSet;

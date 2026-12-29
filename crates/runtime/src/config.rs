@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The YAML config (D30): a typed superset of coraza-spoa's, parsed at the boundary.
 //!
 //! The keys and their meaning follow `coraza-spoa v0.9.1+15:config.go:54-65`. `RawConfig` is the serde shape, with

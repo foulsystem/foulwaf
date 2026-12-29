@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The reader of MaxMind DB files: the country or the autonomous system of an address (D234, D247).
 //!
 //! The format is `MaxMind-DB-spec.md` of `maxmind/MaxMind-DB` at `45a91564`, whose sections the comments name. The file

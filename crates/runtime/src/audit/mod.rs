@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The audit log (D13, D31, D40): one JSON line per logged transaction, written by one thread behind a bounded channel.
 //!
 //! A line is built by the evaluation thread that ran the transaction, or by the thread that submitted it when an `allow`

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The engine's instruction counts and allocations (D112), under gungraun: `just gungraun`.
 //!
 //! - `compile`: CRS's compile, the profile of the regression tests (D21) blocking at paranoia level 1 or 4.

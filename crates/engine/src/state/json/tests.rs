@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The flattening against what Coraza gives, case by case. The oracle differential (`state/body/parity.rs`) covers
 //! the rest; these are the shapes `json_test.go` of Coraza and the walk of `gjson` make worth a name.
 

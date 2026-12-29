@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! CRS plugin loading and the config-time exclusions, over the real CRS rules (D54, D66).
 //!
 //! CRS loads a plugin's files around its rules (`third_party/coreruleset/INSTALL.md:103-106`):

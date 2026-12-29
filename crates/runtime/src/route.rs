@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Routes: the conditions on a request that choose its application (D77, D239).
 //!
 //! A route is parsed once, at load, into typed matchers: what a request meets holds no text to interpret and no name

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The accept loop and the drain (D106): one task per HAProxy connection, each served by [`connection::serve`].
 //!
 //! A failure of an accept or of a connection is logged and never stops the agent (D37, D40). On shutdown the agent

@@ -36,7 +36,7 @@ default:
 
 # Everything the `check` job of `ci.yml` runs. Advisories stay out: a new advisory must not fail an unrelated pull
 # request, so `advisories.yml` runs them on a schedule.
-check: fmt-check clippy shear test (conformance '--report' 'target/conformance-report.json') oracle fuzz-smoke (deny 'licenses' 'bans' 'sources') vet
+check: fmt-check licence-headers clippy shear test (conformance '--report' 'target/conformance-report.json') oracle fuzz-smoke (deny 'licenses' 'bans' 'sources') vet
 
 # Format the code.
 fmt:
@@ -47,6 +47,19 @@ fmt:
 fmt-check:
     cargo fmt --all --check
     cargo fmt --manifest-path fuzz/Cargo.toml --check
+
+# Fail on a source file without the notice of the MPL-2.0 at its top (D262); third_party/ is not ours.
+licence-headers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    while IFS= read -r -d '' file; do
+        if [[ "$(head -n 4 "$file")" != *'If a copy of the MPL was not distributed with this'* ]]; then
+            echo "$file: no licence notice: copy the one of another file"
+            status=1
+        fi
+    done < <(git ls-files -z -- '*.rs' '*.go' '*.c' '*.h' '*.py' '*.sh' '*.nu' '*.jq' .cargo/mold-cc ':!third_party')
+    exit "$status"
 
 # Lint the workspace, with and without its features (D244), and the fuzz crate; every warning fails (D39).
 clippy:
@@ -260,7 +273,7 @@ musl target mode="test":
             [ ! -s /tmp/about.log ] || { cat /tmp/about.log >&2; fail "cargo-about warned"; }
             self_contained="$(rustc --print sysroot)/lib/rustlib/$CARGO_BUILD_TARGET/lib/self-contained"
             strings "$self_contained/libc.a" | grep -qx "1\.2\.5" || fail "Rust links another musl than third_party/musl, 1.2.5"
-            for text in musl/COPYRIGHT go/LICENSE gjson/LICENSE; do
+            for text in musl/COPYRIGHT coraza/LICENSE go/LICENSE gjson/LICENSE; do
                 [ -s "third_party/$text" ] || fail "third_party/$text is missing or empty"
                 printf "\n%080d\n%s\n\n" 0 "$text" | tr 0 =
                 cat "third_party/$text"

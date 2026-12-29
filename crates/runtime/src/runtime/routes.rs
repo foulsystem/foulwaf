@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Which application a request reaches: its route, then its own name, then the default (D77, D239).
 //!
 //! The applications differ by the number of rules they hold, which the fake evaluator reports: `a` has one, `b` two,

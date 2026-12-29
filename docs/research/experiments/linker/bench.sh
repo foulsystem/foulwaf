@@ -1,4 +1,8 @@
 #!/bin/sh
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # D48's measurement: mold against lld on the musl target of the host, through `.cargo/mold-cc` with only `-fuse-ld`
 # changed. Runs in the `rust:<channel>-alpine` image of `just musl`, on a copy of the workspace (the mount is
 # read-only), one target directory per linker. Usage, from the workspace root:

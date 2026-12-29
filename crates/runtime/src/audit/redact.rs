@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What an audit record hides (D79, D89, D151): the values of the headers `audit_redact` names, each cookie of a
 //! `Cookie` it names, and the values of the arguments whose name holds one of `audit_redact_args`, wherever the
 //! record would show them: the URI, the headers, the matches, and the texts of a rule that matched one. A rule

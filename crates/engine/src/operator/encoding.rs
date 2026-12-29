@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `@validateUrlEncoding` and `@validateUtf8Encoding`: checks of a value's encoding, with no operand.
 //!
 //! Both follow Coraza (behaviour only, D24): `coraza v3.9.0:internal/operators/validate_url_encoding.go:47-77` and

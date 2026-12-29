@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The transformations, ported byte for byte from Coraza (D55).
 //!
 //! Each port is the Rust twin of one Go function of Coraza's `internal/transformations` at v3.9.0;

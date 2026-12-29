@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Addresses and ranges, as a route (D239), a list (D242) and a CrowdSec decision (D253) write them, and the merged set
 //! of them that a list is searched in.
 

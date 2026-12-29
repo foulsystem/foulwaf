@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Score parity with Coraza under the CRS, through the oracle's `score` op (D34 check 3, D22, D42; plan M1 item 10).
 //!
 //! Each request goes through the engine and through Coraza, both at paranoia level 4 with `SecRuleEngine On`, and

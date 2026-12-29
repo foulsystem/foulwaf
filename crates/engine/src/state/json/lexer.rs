@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The reading of `gjson` that Coraza's JSON processor does: `gjson.Parse`, ported with its quirks (D43).
 //!
 //! `gjson` is no validator. `Parse` looks at the first byte of what it is given and takes the token that byte starts,

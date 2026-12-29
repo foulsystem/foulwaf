@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The bans of recorded pulls, the order inside an answer, the end of a ban, and the store against a naive one (D28).
 
 use std::cell::Cell;

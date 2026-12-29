@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The compiler: parsed directives in, one flat list of operations per phase out (D9, D53, D54).
 //!
 //! Passes, in order, each in its own module:

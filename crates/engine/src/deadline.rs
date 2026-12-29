@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The evaluation deadline (D85): the clock is read before each operation and every [`STEPS`] steps of a body walk or
 //! of an operation over its values, and once the deadline has passed it stays passed.
 

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The `xml` body processor: the text and the attribute values of a request body (D43, D65, D126).
 //!
 //! It is a port of `readXMLCut` and `decodeXML` of Coraza (`coraza v3.9.0:internal/bodyprocessors/xml.go:56-458`)

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What the process and its async executor cost (D163), read at each scrape and set before it renders, as every gauge
 //! is (D161): Prometheus's `process_*` metrics, under the names `client_golang` gives them and coraza-spoa
 //! serves (`client_golang` `v1.25.0:prometheus/process_collector.go:71-101`), and the executor's stable Tokio metrics.

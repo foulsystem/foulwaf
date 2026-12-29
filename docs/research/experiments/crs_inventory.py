@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Counts the SecLang features used by CRS rules and extracts the @rx patterns.
 # Usage: python3 crs_inventory.py <coreruleset checkout>; writes crs_rx.txt.
 import re, glob, collections, shlex, sys

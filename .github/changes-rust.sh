@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # `rust=true` if this run needs the jobs that only Rust code can break, `rust=false` if not (D209), for GITHUB_OUTPUT.
 # Always true but on a pull request, whose checkout is the merge commit and its parents: the first is the base.
 # A path no pattern names counts as Rust.

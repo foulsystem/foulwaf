@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The XSS differences of Coraza's libinjection-go v0.3.7 from C libinjection v4.0.3 that D62 accepts, as predicates
 //! on the input. Shared by `libinjection.rs` (the seam against the oracle) and `score/` (the score against
 //! Coraza), so that the two skip the same inputs and no others.

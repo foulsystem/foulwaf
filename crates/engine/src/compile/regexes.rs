@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The regex table: every pattern of the program compiled once, eagerly, in byte mode (D8, D122).
 //!
 //! `@rx` patterns compile as `(?s)` over bytes with Unicode off, as Coraza does (`coraza v3.9.0:internal/operators/rx.go:137-147`

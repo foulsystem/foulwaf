@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! D42's placement matrix: where a value rides in a request.
 //!
 //! Every placement writes the value as a client would: the escaping a place needs and no more. A value the place

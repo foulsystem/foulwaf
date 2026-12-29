@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Action lists: `id:942100,phase:2,t:none,setvar:'tx.score=+5',chain`.
 //!
 //! The list is split as `coraza v3.9.0:internal/seclang/rule_parser.go:736-825` does in `splitActions` (behaviour

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The operations a [`Program`](crate::Program) holds: what the compiler produces and the evaluator reads (D9).
 //!
 //! Everything here is plain owned data: a program is immutable and shared (D10), so nothing is lazy and nothing is

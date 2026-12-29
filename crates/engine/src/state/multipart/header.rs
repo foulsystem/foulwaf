@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The header of a part: `readMIMEHeader` of Go's `net/textproto`, as `mime/multipart` calls it.
 //!
 //! Ported from `go1.26.1 src/net/textproto/reader.go` (`readLineSlice` `:60-81`, `readContinuedLineSlice`

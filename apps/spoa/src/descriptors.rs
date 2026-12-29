@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The open files `max_connections` takes, against the limit of the process (D223).
 //!
 //! Each SPOP connection is a file descriptor. Past the limit, `accept` fails with `EMFILE` on both ports and the

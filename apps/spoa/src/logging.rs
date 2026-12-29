@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The agent's own logs (D32): `tracing-subscriber` on stderr, as text or JSON per `log_format`, the JSON flat
 //! (`level`, `message` and the fields side by side, as zerolog writes them). stderr, because `audit_log: /dev/stdout` is a stream of its own (D13).
 //!

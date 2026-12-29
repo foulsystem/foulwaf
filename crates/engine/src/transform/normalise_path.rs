@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `normalizePath`: `path.Clean` that keeps a trailing slash.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/normalise_path.go:11-31`, on the port of

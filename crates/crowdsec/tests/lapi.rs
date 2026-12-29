@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What the thread holds against what a real LAPI says is active, after each step of a script of `cscli` (D28, D257).
 //! `just crowdsec-diff` starts the LAPI and gives its URL, the API key and its container in the environment.
 

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Package protocol defines the oracle's wire format: one JSON object per
 // line on stdin (request) and stdout (response). The authoritative
 // description is oracle/README.md; this package is its Go form.

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The pass baseline: no test that passes may stop passing (D34, D52).
 //!
 //! `conformance/baseline.json` holds the passes in total, per test file, and the sorted ids of the tests that pass. A

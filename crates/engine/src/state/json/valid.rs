@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The two checks Coraza runs over the whole body after the walk: the nesting count and `gjson.Valid` (`coraza
 //! v3.9.0:internal/bodyprocessors/json.go:183-228`).
 

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Go's `path.Clean`, which `normalisePath` calls.
 //!
 //! Ported from Go 1.26.1 `src/path/path.go:16-138` (`lazybuf` and `Clean`); see `NOTICE` (D24). The Go source is

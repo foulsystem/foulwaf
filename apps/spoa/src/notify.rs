@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The NOTIFY of HAProxy's SPOE, as the runtime's `Request` (D15, D100).
 //!
 //! The message `coraza-req` and its arguments are coraza-spoa's, ported from v0.9.1+15, `381ab07:internal/agent.go`

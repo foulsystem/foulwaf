@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The OpenTelemetry export of the requests' spans (D171), on when `tracing` is set.
 //!
 //! The spans of a request, `notify` and its children, are recorded whatever the sampling, and the decision falls at

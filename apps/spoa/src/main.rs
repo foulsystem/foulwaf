@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The binary of the HAProxy SPOA integration; the contract's code is in the library (D29).
 //!
 //! Exit status: 0 on success or a closed stdout, 1 when a check or a run fails, 2 on a usage error (D83, D106).

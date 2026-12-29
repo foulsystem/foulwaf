@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The buffered reader of Go's `bufio` over a body in memory, as `mime/multipart` uses it.
 //!
 //! The multipart reader's answers depend on the window, not only on the bytes: a line longer than the window is

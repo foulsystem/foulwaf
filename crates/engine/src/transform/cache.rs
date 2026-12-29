@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The per-transaction cache of transformed values (D10).
 //!
 //! The CRS applies the same `t:` chain to the same value in many rules; the cache keeps the first result so that

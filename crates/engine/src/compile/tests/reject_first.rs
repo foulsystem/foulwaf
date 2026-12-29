@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! D210: an `@rx` that counts no characters runs the byte regex on the value, and folds it only when that matches. The
 //! verdict and the groups are those of always folding it.
 

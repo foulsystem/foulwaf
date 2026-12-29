@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `compressWhitespace`: each run of whitespace becomes one space.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/compress_whitespace.go:12-82`; see `NOTICE`

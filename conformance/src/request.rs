@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! From a stage's `input` to the request go-ftw would put on the wire.
 //!
 //! This is the runner's own build-up of an HTTP request, kept apart from the engine's request model on purpose:

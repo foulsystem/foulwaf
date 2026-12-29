@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The connection against HAProxy's frames, built by the spec's encoders and read by its readers (D28), over an
 //! in-memory stream. A stand-in for the runtime completes each reply when the test says so: nothing waits on a clock.
 

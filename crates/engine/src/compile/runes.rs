@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Which `@rx` patterns read characters, and the regex that reads them (D148).
 //!
 //! Go compiles an `@rx` pattern in Unicode mode and reads a value's characters, so `.` or `[^=]` takes one whole

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! What crosses the runtime's boundary: the request an integration submits, the summary it gets back, and the
 //! failures that answer a request with `error` set (D29, D40).
 

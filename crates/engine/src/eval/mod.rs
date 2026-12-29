@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The evaluator: runs one phase of a [`Compiled`] program against a transaction's [`State`] (D58).
 //!
 //! It is the one place that knows both a rule and the state; everything it calls is a seam built earlier: targets are

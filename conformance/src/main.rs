@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The conformance runner: runs the CRS regression tests through the engine in process and applies the skip list and
 //! CRS's Coraza overrides (D21, D52).
 //!

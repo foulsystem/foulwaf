@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Package clibinjection is C libinjection v4.0.3 (third_party/libinjection), the reference the Rust port
 // `barbacane-libinjection` is checked against (D11, D22). It is built into the oracle only, with cgo.
 package clibinjection

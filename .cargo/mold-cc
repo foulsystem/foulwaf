@@ -1,4 +1,8 @@
 #!/bin/sh
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Ported from speculaire `.cargo/lld-cc` at 397c06bd (D24), linking with mold instead of lld (D48).
 # `cc` linking with Alpine's mold, in the container of `just musl`, the only place the musl targets build (D49):
 # `apk add mold`; `cc` fails with "cannot find 'ld.mold'" without it.

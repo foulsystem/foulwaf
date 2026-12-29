@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The SecLang front end: source bytes to an AST (D50).
 //!
 //! The parser is total and does one thing: it reads the CRS profile of SecLang (D2) into the types below and

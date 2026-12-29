@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Directives: `SecRule`, `SecAction`, `SecMarker`, the exclusion directives and the engine knobs of D5.
 //!
 //! The rule line is cut as `coraza v3.9.0:internal/seclang/rule_parser.go:586-624` does (`parseActionOperator`:

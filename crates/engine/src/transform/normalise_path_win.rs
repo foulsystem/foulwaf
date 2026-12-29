@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `normalizePathWin`: `normalizePath` after backslashes become slashes, then the Windows reading of the path.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/normalise_path_win.go:10-198`; see `NOTICE` (D24). Windows

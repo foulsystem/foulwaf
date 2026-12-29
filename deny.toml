@@ -9,6 +9,8 @@ unmaintained = "all"
 yanked = "deny"
 
 [licenses]
+# foulwaf's own crates, whose licence is LICENSE: MPL-2.0 is not accepted from a dependency for that (D262).
+private = { ignore = true }
 # Each entry beyond Apache-2.0 and MIT names the dependency that needs it, as speculaire's list does.
 # BSD-3-Clause: `barbacane-libinjection`, the `@detectSQLi` and `@detectXSS` port (D11, D24).
 # CDLA-Permissive-2.0: `webpki-roots`, Mozilla's root certificates, for the `http` source of lists (D243).

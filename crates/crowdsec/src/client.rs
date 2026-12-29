@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The pulls of the LAPI's stream (D232, D254): one GET, whose body is read as it comes.
 //!
 //! No output of this module holds the API key, a byte of the body, or the text of an error of `ureq`, which quotes URLs.

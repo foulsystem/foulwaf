@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The endpoint's routes, and the server behind them over loopback sockets. A wait is a poll up to `WAIT`, which only
 //! a hang reaches: nothing here synchronises on a sleep, and the bounds a test sets are far under what it waits for.
 

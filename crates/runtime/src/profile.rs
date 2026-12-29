@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The rule profiles of the evaluation threads (D190): each thread adds the cost of every rule it evaluates to a
 //! [`RuleProfile`] of its own, one per application and program, and [`RuleCosts`] sums them when it is read.
 //!

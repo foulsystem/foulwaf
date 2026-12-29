@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Coraza's own readings of a parameter list, beside Go's `mime.ParseMediaType` ([`super::media`]): the raw text of a
 //! parameter as `findParam` gives it, and the shapes of a `Content-Type` other parsers read differently.
 //!

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # The tests against a real CrowdSec LAPI in Docker (D257), on one release of it:
 #
 #   e2e/crowdsec.sh diff <tag>@<digest>   `just crowdsec-diff`: what `foulwaf-crowdsec` holds against what the LAPI says

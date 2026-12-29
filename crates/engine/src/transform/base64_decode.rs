@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `base64Decode`: decodes the whole value over the standard alphabet, skipping every other byte.
 //!
 //! Ported from Coraza v3.9.0 `internal/transformations/base64decode.go:10-115`, the `url == false` half of

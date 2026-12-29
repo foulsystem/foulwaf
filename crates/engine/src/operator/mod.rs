@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The operators of the CRS profile, evaluated on transformed bytes (D56).
 //!
 //! The closed set of operators is [`Matcher`], which the compiler builds (D2); this module gives it [`Matcher::evaluate`]

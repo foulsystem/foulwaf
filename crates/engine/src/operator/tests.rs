@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! `Matcher::evaluate` and `Link::bind` on hand-built tables. The operators have their own tests, each
 //! beside its code.
 

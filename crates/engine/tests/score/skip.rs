@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The score skip list (D34 check 3, D67): the differences from Coraza that are known and accepted, each with its cause.
 //!
 //! A difference is a [`Gap`]: the rules one side logged and the other did not. It is explained when

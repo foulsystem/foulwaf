@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Arbitrary bytes as an answer of the LAPI's decision stream must never panic, and leave the same bans in every store.
 
 #![no_main]
