@@ -291,6 +291,8 @@ struct Worker {
 }
 
 impl Worker {
+    /// Never inlined, for `benches/request.rs`, which counts the function that calls it.
+    #[inline(never)]
     fn run(&self) {
         loop {
             let job = {
