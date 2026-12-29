@@ -226,6 +226,7 @@ fn valid() -> Value {
         "application": "main",
         "access": {"action": "would_deny", "list": "office"},
         "reasons": ["relevant", "slow", "access"],
+        "cut": true,
         "request": {
             "client": {
                 "address": "192.0.2.1",
@@ -237,13 +238,15 @@ fn valid() -> Value {
             "uri": {"base64": "Lz9xPf8i"},
             "proto": "HTTP/1.1",
             "headers": [["Host", "a"]],
+            "headers_omitted": 1,
             "body_len": 0,
         },
         "verdict": {
             "action": "pass",
             "blocking_score": 0,
             "detection_score": 0,
-            "rules": [{"id": 1, "severity": "CRITICAL", "msg": "", "data": "", "tags": [], "matches": [{"variable": "ARGS:a", "value": "b"}]}],
+            "rules": [{"id": 1, "severity": "CRITICAL", "msg": "", "data": "", "tags": [], "matches": [{"variable": "ARGS:a", "value": "b"}], "matches_omitted": 1}],
+            "rules_omitted": 1,
         },
         "queue_us": 0,
         "eval_us": 0,
@@ -294,6 +297,17 @@ fn the_check_fails_what_breaks_the_schema() {
         ("/access/list", serde_json::json!(1)),
         ("/access", serde_json::json!({"list": "office"})),
         ("/phases_us/logging", serde_json::json!(-1)),
+        ("/cut", serde_json::json!(false)),
+        ("/request/headers_omitted", serde_json::json!(0)),
+        ("/verdict/rules_omitted", serde_json::json!(0)),
+        ("/verdict/rules/0/matches_omitted", serde_json::json!(0)),
+        (
+            "/verdict/rules/0/matches",
+            serde_json::json!(vec![
+                serde_json::json!({"variable": "ARGS:a", "value": "b"});
+                17
+            ]),
+        ),
     ] {
         let mut record = valid.clone();
         *record.pointer_mut(pointer).expect("the place exists") = broken;

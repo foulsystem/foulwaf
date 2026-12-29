@@ -1211,14 +1211,15 @@ static AUDITED: OnceLock<Audited> = OnceLock::new();
 
 /// Arbitrary bytes as the parts of a request the audit record redacts (D79, D151): the target, a `Cookie`, an
 /// `Authorization` and a form body, split at NULs, after a `password` in the query and a `pwd` in the body whose value
-/// is [`MARKER`]. The record is built on a worker that answers a panic with `Failure::Panicked` (D37), so the target
-/// asks for the answer, then reads the line the worker wrote.
+/// is [`MARKER`]. The first byte of a fifth part says how many times each is repeated, so that a small input makes a
+/// record too long for a line (D260). The record is built on a worker that answers a panic with `Failure::Panicked`
+/// (D37), so the target asks for the answer, then reads the line the worker wrote.
 ///
 /// # Panics
 ///
-/// When the worker answers `Failure::Panicked`, when the record of an answered request is missing or holds the
-/// marker (a hidden argument's value shown, at any level of the record), which are the findings, or when its fixed
-/// config does not load.
+/// When the worker answers `Failure::Panicked`, when the record of an answered request is missing, is not one line of at
+/// most 16,384 bytes (D260), says only that it did not fit or holds the marker (a hidden argument's value shown, at any
+/// level of the record), which are the findings, or when its fixed config does not load.
 pub fn audit_record(data: &[u8]) {
     let audited = AUDITED.get_or_init(|| {
         let file = ConfigFile::from_bytes(
@@ -1234,16 +1235,23 @@ pub fn audit_record(data: &[u8]) {
             lines: Mutex::new(receiver),
         }
     });
+    let mut parts = data.split(|byte| *byte == 0);
+    let times = parts.clone().nth(4).and_then(<[u8]>::first);
+    let times = times.map_or(1, |byte| usize::from(*byte));
+    let mut next = || parts.next().unwrap_or_default().repeat(times);
+    let parts = [next(), next(), next(), next()];
     // The marker is the target's: an input that holds it could make a record legitimately show it.
-    if data.windows(MARKER.len()).any(|window| window == MARKER) {
+    if parts
+        .iter()
+        .any(|part| part.windows(MARKER.len()).any(|window| window == MARKER))
+    {
         return;
     }
+    let [target, cookie, authorization, form] = parts;
     let Ok(lines) = audited.lines.lock() else {
         return;
     };
     while lines.try_recv().is_ok() {}
-    let mut parts = data.split(|byte| *byte == 0);
-    let mut next = || parts.next().unwrap_or_default().to_vec();
     let with_marker = |prefix: &[u8], fuzzed: Vec<u8>| [prefix, MARKER, b"&", &fuzzed].concat();
     let request = Request {
         application: None,
@@ -1252,17 +1260,17 @@ pub fn audit_record(data: &[u8]) {
         client_port: 1,
         server: (Ipv4Addr::LOCALHOST, 80).into(),
         method: b"POST".to_vec(),
-        uri: with_marker(b"/a?password=", next()),
+        uri: with_marker(b"/a?password=", target),
         proto: b"HTTP/1.1".to_vec(),
         headers: vec![
-            (b"Cookie".to_vec(), next()),
-            (b"Authorization".to_vec(), next()),
+            (b"Cookie".to_vec(), cookie),
+            (b"Authorization".to_vec(), authorization),
             (
                 b"Content-Type".to_vec(),
                 b"application/x-www-form-urlencoded".to_vec(),
             ),
         ],
-        body: with_marker(b"pwd=", next()),
+        body: with_marker(b"pwd=", form),
         body_truncated: None,
     };
     let answer = audited.runtime.submit(request).reply.recv();
@@ -1274,6 +1282,17 @@ pub fn audit_record(data: &[u8]) {
         let line = lines.recv_timeout(Duration::from_secs(10));
         assert!(line.is_ok(), "an answered request wrote no record");
         let line = line.unwrap_or_default();
+        assert!(line.len() <= 16_384, "a line of {} bytes", line.len());
+        assert!(
+            line.starts_with(br#"{"v":1,"ts":"#),
+            "a record that did not fit once cut: {}",
+            String::from_utf8_lossy(&line)
+        );
+        assert_eq!(
+            line.iter().position(|byte| *byte == b'\n'),
+            line.len().checked_sub(1),
+            "a record is one line"
+        );
         assert!(
             !line.windows(MARKER.len()).any(|window| window == MARKER),
             "the record shows a hidden argument's value: {}",

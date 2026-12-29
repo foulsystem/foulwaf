@@ -59,7 +59,7 @@ To apply the bans in foulwaf itself, give a `deny` list a [`crowdsec` source](ht
 
 - **Behind another proxy, restore the client's address in HAProxy** (`http-request set-src`). foulwaf logs the address HAProxy gives it: without this, the attacks of all clients are those of the proxy, and the proxy is banned.
 - **Restore it from a trusted proxy only.** A client that can choose its address can have another one banned.
-- **On Kubernetes, a line over 16 KB is not read from the container's log file**, which the acquisition above reads: containerd splits it and CrowdSec does not join the parts. An attack that matches many rules, or has a long URL, can write one: it is denied but does not count. CrowdSec v1.8.0 and later can read the log through the Kubernetes API, where the line is whole:
+- **On Kubernetes, a line that the container runtime splits is not read from the container's log file**, which the acquisition above reads: CrowdSec does not join the parts, and the denial does not count. containerd splits a line over 16 KiB, which only foulwaf v0.6.0 and before write. CRI-O can split one over 8 KiB, which an attack that matches many rules, or has a long URL, can reach. CrowdSec v1.8.0 and later can read the log through the Kubernetes API, where the line is whole:
 
   ```yaml
   source: kubernetes
@@ -69,4 +69,4 @@ To apply the bans in foulwaf itself, give a `deny` list a [`crowdsec` source](ht
     type: foulwaf
   ```
 
-- **With `source: docker` on CrowdSec v1.7, keep `audit` under `verbose`.** A line over 64 KB, which `verbose` can write, stops the reading for about ten seconds, and the attacks of that time do not count. v1.8.3 skips that line alone.
+- **With `source: docker` on CrowdSec v1.7 and foulwaf v0.6.0 or before, keep `audit` under `verbose`.** After a line over 64 KiB, which `verbose` could write, v1.7.0 reads nothing more of that container, and v1.7.8 misses the lines of a few seconds. v1.8.3 skips that line alone.

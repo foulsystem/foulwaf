@@ -6,8 +6,12 @@
 //! of `crates/runtime/schema/audit-record-v1.json`.
 
 use std::borrow::Cow;
+use std::cmp;
 use std::fmt;
+use std::io::{self, Write};
+use std::mem;
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use foulwaf_engine::{Interruption, MatchedRule, MatchedValue, RuleEngine, Severity, Verdict};
@@ -31,6 +35,15 @@ const NAME_LIMIT: usize = 280;
 /// Where the organisation of an AS is cut (D248).
 const ORGANISATION_LIMIT: usize = 280;
 const MATCH_LIMIT: usize = 1024;
+/// The matches of a rule that are written, the first ones (D260).
+const MATCHES: usize = 16;
+
+/// The longest line, its newline included: containerd splits a longer line of a container's log (D260).
+const LINE_LIMIT: usize = 16 * 1024;
+/// What the URI at least, and the tags of a rule at most, take of a record too long for a line. There, these limits and
+/// those above count the bytes as written, so that what always stays takes less than half of the line (D260).
+const URI_LIMIT: usize = 2048;
+const TAGS_LIMIT: usize = 1024;
 
 /// The room a line starts with: a line of a simple request fits, a longer one grows the buffer once or twice, where
 /// `serde_json::to_vec` starts at 128 bytes and grows it three times for a line of that size.
@@ -102,7 +115,7 @@ pub(crate) fn record(
     let redaction = origin.redaction;
     let seen = Seen::of(&verdict.matched_rules);
     let denial = answer.as_ref().ok().and_then(|summary| summary.denial);
-    let record = Record {
+    let mut record = Record {
         v: VERSION,
         ts: Rfc3339(now),
         sha256: origin.sha256,
@@ -117,6 +130,7 @@ pub(crate) fn record(
             .into_iter()
             .filter_map(|(holds, reason)| holds.then_some(reason))
             .collect(),
+        cut: false,
         request: RequestPart {
             client: ClientPart {
                 address: request.connection.client_addr,
@@ -139,6 +153,7 @@ pub(crate) fn record(
                     })
                     .collect()
             }),
+            headers_omitted: None,
             body_len: u64::try_from(request.body.len()).unwrap_or(u64::MAX),
             body_truncated: request.body_truncated,
         },
@@ -161,6 +176,7 @@ pub(crate) fn record(
                 .iter()
                 .map(|rule| RulePart::of(rule, redaction, verbose))
                 .collect(),
+            rules_omitted: None,
         },
         queue_us: micros(waited),
         eval_us: micros(evaluation.total()),
@@ -170,18 +186,67 @@ pub(crate) fn record(
             logging: micros(evaluation.logging),
         },
     };
-    let mut bytes = Vec::with_capacity(LINE);
-    if let Err(error) = serde_json::to_writer(&mut bytes, &record) {
-        // Every field is a string, a number or a list or map of them: serialisation cannot fail. Keep the line
-        // parseable if that ever changes.
-        bytes.clear();
-        bytes.extend_from_slice(
+    let mut bytes = line(&record)
+        .or_else(|_| {
+            record.cut();
+            line(&record)
+        })
+        // Every field is a string, a number or a list or map of them, and a cut record fits: serialisation cannot
+        // fail. Keep the line parseable if that ever changes.
+        .unwrap_or_else(|error| {
             format!(r#"{{"v":{VERSION},"error":"audit record not serialised: {error}"}}"#)
-                .as_bytes(),
-        );
-    }
+                .into_bytes()
+        });
     bytes.push(b'\n');
     Some(bytes)
+}
+
+/// `record` as JSON, or an error when that and a newline are longer than `LINE_LIMIT`.
+fn line(record: &Record<'_>) -> serde_json::Result<Vec<u8>> {
+    let mut line = Vec::with_capacity(LINE);
+    serde_json::to_writer(&mut line, record)?;
+    if line.len() >= LINE_LIMIT {
+        return Err(serde::ser::Error::custom(
+            "the record is longer than a line",
+        ));
+    }
+    Ok(line)
+}
+
+/// The bytes left for what is written: a writer that keeps nothing, and fails instead of taking more.
+struct Room(usize);
+
+impl Write for Room {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(io::ErrorKind::FileTooLarge)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Room {
+    /// How many of `parts` fit in the room, from the first to the one that does not, each with a comma; it takes their
+    /// room.
+    fn fit<Part: Serialize>(&mut self, parts: impl IntoIterator<Item = Part>) -> usize {
+        parts
+            .into_iter()
+            .take_while(|part| {
+                let before = self.0;
+                let fits =
+                    serde_json::to_writer(&mut *self, part).is_ok() && self.write_all(b",").is_ok();
+                if !fits {
+                    self.0 = before;
+                }
+                fits
+            })
+            .count()
+    }
 }
 
 #[derive(Serialize)]
@@ -201,11 +266,134 @@ struct Record<'transaction> {
     /// `would_deny`, D240); none when only the level wrote it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reasons: Vec<&'static str>,
+    /// The whole record was too long for a line: its texts are cut shorter, and its lists may be (D260).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
     request: RequestPart<'transaction>,
     verdict: VerdictPart<'transaction>,
     queue_us: u64,
     eval_us: u64,
     phases_us: Phases,
+}
+
+impl Record<'_> {
+    /// Cuts a record that is too long for a line, so that it fits (D260). The texts are cut first, each at its own
+    /// limit, so that none takes the room of the rules. Then the room goes to the rules without their matches, to the
+    /// headers, to the matches and to the rest of the URI, in this order, and what is left out of a list is counted. The
+    /// rule that denied, or would have, comes first, then the more severe ones, then those that matched first: a request
+    /// chooses which rules it matches, not how severe they are. Every text is already hidden where redaction hides it.
+    fn cut(&mut self) {
+        self.cut = true;
+        self.id = start(self.id, NAME_LIMIT);
+        self.application = start(self.application, NAME_LIMIT);
+        self.route = self.route.map(|route| start(route, NAME_LIMIT));
+        if let Some(AccessPart {
+            by: ByPart::List(list),
+            ..
+        }) = &mut self.access
+        {
+            *list = start(list, NAME_LIMIT);
+        }
+        self.request.method.cut_written(NAME_LIMIT);
+        self.request.proto.cut_written(NAME_LIMIT);
+        if let Some(GeoPart {
+            as_org: Some(organisation),
+            ..
+        }) = &mut self.request.client.geo
+        {
+            organisation.cut_written(ORGANISATION_LIMIT);
+        }
+
+        // Each list is measured empty and with the highest count it can end with, and the URI apart.
+        let uri = mem::replace(&mut self.request.uri, Bytes(Cow::Borrowed(b"")));
+        let headers = self.request.headers.as_mut().map(mem::take);
+        self.request.headers_omitted = headers
+            .as_ref()
+            .and_then(|all| NonZeroUsize::new(all.len()));
+        let mut rules: Vec<_> = mem::take(&mut self.verdict.rules)
+            .into_iter()
+            .enumerate()
+            .map(|(place, mut rule)| {
+                rule.msg.cut_written(MSG_LIMIT);
+                rule.data.cut_written(MSG_LIMIT);
+                rule.tags = &rule.tags[..Room(TAGS_LIMIT).fit(rule.tags)];
+                let matches = rule.matches.as_mut().map_or_default(mem::take);
+                let omitted = rule.matches_omitted.map_or(0, NonZeroUsize::get);
+                rule.matches_omitted = NonZeroUsize::new(omitted + matches.len());
+                (place, rule, matches)
+            })
+            .collect();
+        let matched = rules.len();
+        self.verdict.rules_omitted = NonZeroUsize::new(matched);
+        let mut room = Room(LINE_LIMIT - 1);
+        room.fit([&*self]);
+        let without_uri = room.0;
+        self.request.uri = uri.start(URI_LIMIT);
+        room.fit([&self.request.uri]);
+        let uri_takes = without_uri - room.0;
+
+        let denied_by = self.verdict.interrupted_by.or(self
+            .verdict
+            .would_deny
+            .as_ref()
+            .map(|deny| deny.rule_id));
+        rules.sort_by_key(|(_, rule, _)| {
+            (
+                Some(rule.id) != denied_by,
+                rule.severity.is_none(),
+                rule.severity,
+            )
+        });
+        rules.truncate(room.fit(rules.iter().map(|(_, rule, _)| rule)));
+        self.verdict.rules_omitted = NonZeroUsize::new(matched - rules.len());
+
+        if let Some(mut headers) = headers {
+            for [name, value] in &mut headers {
+                name.cut_written(NAME_LIMIT);
+                value.cut_written(MATCH_LIMIT);
+            }
+            let fits = room.fit(&headers);
+            self.request.headers_omitted = NonZeroUsize::new(headers.len() - fits);
+            headers.truncate(fits);
+            self.request.headers = Some(headers);
+        }
+
+        for (_, rule, matches) in &mut rules {
+            let Some(total) = rule.matches_omitted else {
+                continue;
+            };
+            for found in &mut *matches {
+                found.variable.cut_written(NAME_LIMIT);
+                found.value.cut_written(MATCH_LIMIT);
+            }
+            matches.truncate(room.fit(&*matches));
+            rule.matches_omitted = NonZeroUsize::new(total.get() - matches.len());
+            rule.matches = Some(mem::take(matches));
+        }
+        rules.sort_by_key(|(place, _, _)| *place);
+        self.verdict.rules = rules.into_iter().map(|(_, rule, _)| rule).collect();
+
+        // The comma is counted with the URI, and what is around it changes when the longer one is not UTF-8.
+        let longer = uri.start((uri_takes + room.0).saturating_sub(r#"{"base64":""},"#.len()));
+        let short = mem::replace(&mut self.request.uri, Bytes(Cow::Borrowed(b"")));
+        self.request.uri = cmp::max_by_key(short, longer, |uri| uri.0.len());
+    }
+}
+
+/// The longest start of `text` that takes at most `limit` bytes as `serde_json` writes it, without the quotes.
+fn start(text: &str, limit: usize) -> &str {
+    let mut room = limit;
+    let end = text.char_indices().find(|(_, char)| {
+        let written = match char {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
+            '\0'..='\x1f' => 6,
+            _ => char.len_utf8(),
+        };
+        let left = room.checked_sub(written);
+        room = left.unwrap_or(room);
+        left.is_none()
+    });
+    end.map_or(text, |(end, _)| &text[..end])
 }
 
 #[derive(Serialize)]
@@ -252,6 +440,8 @@ struct RequestPart<'transaction> {
     proto: Bytes<'transaction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     headers: Option<Vec<[Bytes<'transaction>; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    headers_omitted: Option<NonZeroUsize>,
     body_len: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     body_truncated: Option<u64>,
@@ -329,6 +519,8 @@ struct VerdictPart<'transaction> {
     blocking_score: u32,
     detection_score: u32,
     rules: Vec<RulePart<'transaction>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rules_omitted: Option<NonZeroUsize>,
 }
 
 #[derive(Serialize)]
@@ -351,18 +543,21 @@ impl From<Interruption> for WouldDeny {
 struct RulePart<'rule> {
     id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    severity: Option<&'static str>,
+    severity: Option<SeverityName>,
     msg: Bytes<'rule>,
     data: Bytes<'rule>,
     tags: &'rule [Box<str>],
     #[serde(skip_serializing_if = "Option::is_none")]
     matches: Option<Vec<MatchPart<'rule>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches_omitted: Option<NonZeroUsize>,
 }
 
 impl<'rule> RulePart<'rule> {
-    /// The rule as `verbose` writes it when `verbose`, else without its matches. A rule that matched a value
-    /// redaction hides has its `data`, its `msg` unless that is literal text, and the values of its matches that
-    /// are not an argument's hidden (D151, D219); `msg` and `data` are cut at `MSG_LIMIT`, a value at `MATCH_LIMIT` (D219).
+    /// The rule as `verbose` writes it when `verbose`, with its first `MATCHES` matches (D260), else without any. A rule
+    /// that matched a value redaction hides, whether that match is written or not, has its `data`, its `msg` unless that
+    /// is literal text, and the values of its matches that are not an argument's hidden (D151, D219); `msg` and `data`
+    /// are cut at `MSG_LIMIT`, a value at `MATCH_LIMIT` (D219).
     fn of(rule: &'rule MatchedRule, redaction: &Redaction, verbose: bool) -> Self {
         let hidden = redaction.hides_rule(rule);
         // A literal `msg` holds no request data: it is the rule's text, kept as it is.
@@ -373,19 +568,22 @@ impl<'rule> RulePart<'rule> {
         };
         Self {
             id: rule.id,
-            severity: rule.severity.map(severity_name),
+            severity: rule.severity.map(SeverityName),
             msg: Bytes::bounded(msg, MSG_LIMIT),
             data: Bytes::bounded(redaction.rule_text(hidden, &rule.log_data), MSG_LIMIT),
             tags: &rule.tags,
             matches: verbose.then(|| {
                 rule.matches
                     .iter()
+                    .take(MATCHES)
                     .map(|found| MatchPart {
                         variable: variable_name(found),
                         value: Bytes::bounded(redaction.match_value(found, hidden), MATCH_LIMIT),
                     })
                     .collect()
             }),
+            matches_omitted: NonZeroUsize::new(rule.matches.len().saturating_sub(MATCHES))
+                .filter(|_| verbose),
         }
     }
 }
@@ -414,20 +612,47 @@ impl<'bytes> Bytes<'bytes> {
     /// At most `limit` bytes of `bytes`, cut back to the start of the character the limit splits, so that a text that
     /// was a JSON string stays one; bytes that are not UTF-8 are cut at the limit (D219).
     pub(super) fn bounded(bytes: Cow<'bytes, [u8]>, limit: usize) -> Self {
-        if bytes.len() <= limit {
-            return Self(bytes);
+        let mut bounded = Self(bytes);
+        bounded.cut(limit);
+        bounded
+    }
+
+    /// Cuts the bytes as [`bounded`](Self::bounded) does.
+    fn cut(&mut self, limit: usize) {
+        if self.0.len() <= limit {
+            return;
         }
-        let end = match std::str::from_utf8(&bytes[..limit]) {
+        let end = match std::str::from_utf8(&self.0[..limit]) {
             Err(error) if error.error_len().is_none() => error.valid_up_to(),
             _ => limit,
         };
-        Self(match bytes {
-            Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[..end]),
-            Cow::Owned(mut bytes) => {
-                bytes.truncate(end);
-                Cow::Owned(bytes)
-            }
-        })
+        match &mut self.0 {
+            Cow::Borrowed(bytes) => *bytes = &bytes[..end],
+            Cow::Owned(bytes) => bytes.truncate(end),
+        }
+    }
+}
+
+impl Bytes<'_> {
+    /// Cuts the bytes to those that take at most `limit` as written, without the quotes, or the object of base64, around
+    /// them (D260). Base64 writes three bytes as four.
+    fn cut_written(&mut self, limit: usize) {
+        self.cut(limit);
+        if std::str::from_utf8(&self.0).is_err() {
+            self.cut(limit / 4 * 3);
+        }
+        // The start of bytes that are not UTF-8 may be.
+        if let Ok(text) = std::str::from_utf8(&self.0) {
+            let end = start(text, limit).len();
+            self.cut(end);
+        }
+    }
+
+    /// A copy of the bytes, cut as [`cut_written`](Self::cut_written) does.
+    fn start(&self, limit: usize) -> Bytes<'static> {
+        let mut start = Bytes::bounded(Cow::Borrowed(&*self.0), limit);
+        start.cut_written(limit);
+        Bytes(Cow::Owned(start.0.into_owned()))
     }
 }
 
@@ -480,16 +705,21 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// The severity as the record spells it: upper case. The metric label is lower case, as coraza-spoa's (D32).
-fn severity_name(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Emergency => "EMERGENCY",
-        Severity::Alert => "ALERT",
-        Severity::Critical => "CRITICAL",
-        Severity::Error => "ERROR",
-        Severity::Warning => "WARNING",
-        Severity::Notice => "NOTICE",
-        Severity::Info => "INFO",
-        Severity::Debug => "DEBUG",
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SeverityName(Severity);
+
+impl Serialize for SeverityName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self.0 {
+            Severity::Emergency => "EMERGENCY",
+            Severity::Alert => "ALERT",
+            Severity::Critical => "CRITICAL",
+            Severity::Error => "ERROR",
+            Severity::Warning => "WARNING",
+            Severity::Notice => "NOTICE",
+            Severity::Info => "INFO",
+            Severity::Debug => "DEBUG",
+        })
     }
 }
 
