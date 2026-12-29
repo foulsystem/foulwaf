@@ -1,0 +1,9 @@
+parsers:
+  - crowdsecurity/syslog-logs
+  - ./parsers/s01-parse/foulsystem/foulwaf-logs.yaml
+  - crowdsecurity/dateparse-enrich
+scenarios: []
+postoverflows: []
+log_file: foulwaf-logs.log
+log_type: foulwaf
+ignore_parsers: false

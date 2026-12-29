@@ -1061,6 +1061,27 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D41, whose `crowdsec:` key is a source of a list (D81), and whose puller is not restarted by a reload but goes on with another client. D81, whose list started its fetchers again when its sources changed. D232, whose delays after a failed pull of the LAPI begin with one `interval`. D235, whose metrics of a CrowdSec source are built. D242, which refused `crowdsec`. D253 and D254, which had no caller. D254, whose `start` gives a thread that does nothing before `follow`, and which had a reload drop the old puller.
 - **Revisit when:** a deployment cannot give the key as a file; the five minutes of a pull that runs matter at a reload; the bans of two LAPIs are wanted in one list.
 
+## D258: CrowdSec bans from the audit log: a parser, a scenario and a collection in the hub's tree (amends D25, D257)
+
+- **Decision:** `crowdsec/` holds three items for CrowdSec's hub, under the author `foulsystem`, in the hub's own tree with its tests, so that a pull request to the hub is a copy: the parser `foulwaf-logs`, the scenario `foulwaf-repeated-denials` and the collection `foulwaf`. `crowdsec/README.md` installs them until the hub has them; the collection's page has the acquisition and the limits. The agent and the audit record do not change.
+  - **The parser** takes a record of `v: 1` with a client address, from a file, `docker`, Kubernetes or syslog, and skips every other line.
+  - **No feedback loop:** it drops a record that has `access`, whatever its action. The LAPI's bans come back through a `deny` list (D256), and each denial of a banned client writes such a record.
+  - **The scenario** counts, for each source address, the records with `verdict.action: deny` whose `interrupted_by` is a rule: a leaky bucket of capacity 5 that leaks one every 30 s, so the sixth denial in a row bans. It does not count `would_deny`, an `error`, a timeout even under `on_timeout: deny`, `interrupted_by: 0` (D92), nor a rule that matched under the threshold. A record with `body_truncated` counts only when the score of CRS denied (949110, 949111): the body guard of D224 denies a large upload by a rule, and a client chooses the size of its body.
+  - **Checks:** `just crowdsec-hub` runs the hub tests in each release of `crowdsec.yml`, over the hub at the commit REFERENCES.md pins. `the_records_of_the_crowdsec_hub_tests_hold_to_the_schema`, in `crates/runtime/tests/crs.rs`, fails when the schema leaves the lines those tests read, which the agent wrote; those of 198.51.100.12 and 198.51.100.16 were edited. `just crowdsec-e2e` also runs the whole loop, to the end of a ban whose denials were logged.
+- **Because:**
+  - Dropping `access` in the parser, rather than giving it a `log_type` of its own, protects from every scenario: a scenario need not read `log_type`.
+  - The user decided, on 2026-12-29, that the first denial does not ban and that a `would_deny` does not count; the numbers are ours. One denial by CRS can be a false positive, and a person who meets one tries again two or three times; a scanner sends six attacks in seconds. A client denied once every 30 s or slower is never banned.
+  - **`target_uri`, not `http_path`,** is the meta of the URL, as in the parser of CrowdSec's own WAF: scenarios of `crowdsecurity/http-cve` ban on an `http_path` alone, at the first request, one that foulwaf only detected included.
+  - A detect-only deployment must not start to ban when it installs a collection. A timeout or a size limit says nothing of the client's intent.
+  - A line cannot be forged from the request: the record is one JSON object whose strings are escaped, and the parser reads fields of the decoded object, never text. The recorded lines include a URI and a header that imitate a record.
+- **Cost:**
+  - The address is the one HAProxy sends: behind another proxy that does not have its client's address restored, the proxy is banned (D77).
+  - containerd splits a line at 16 KB and CrowdSec does not join the parts it reads from the file: on Kubernetes a denial by many rules, or with a long URI, does not count (554 bytes of request wrote 17,074 of record at `relevant`). Its `docker` and, from v1.8.0, `kubernetes` sources give the line whole.
+  - An attack with a cut body does not count when the body guard comes before CRS, or when a rule other than the score's denied it.
+  - Clients behind one address share a bucket: more than two denials a minute between them, kept up, bans them all.
+  - A cold `just crowdsec-hub` fetches the hub from GitHub, and a change of `v` needs a new parser.
+- **Revisit when:** the hub takes the items, which then have two homes; an operator reports a ban for a false positive, or a scanner that stays under the bucket; the record's `v` changes.
+
 ## D261: The time between two whole pulls of a LAPI is a key of the source, and no version of the LAPI is (amends D254, D256)
 
 - **Decision (the user's, 2026-12-29):** the `crowdsec` source takes `full_interval`, the time from a `startup=true` pull that succeeded to the next, which D254 fixed at an hour.

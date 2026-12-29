@@ -1,0 +1,13 @@
+name: foulsystem/foulwaf
+description: "foulwaf, a WAF agent for HAProxy: audit log parser, and a ban for repeated denials"
+author: foulsystem
+parsers:
+  - foulsystem/foulwaf-logs
+  - crowdsecurity/dateparse-enrich
+scenarios:
+  - foulsystem/foulwaf-repeated-denials
+tags:
+  - security_engine
+  - linux
+  - haproxy
+  - waf

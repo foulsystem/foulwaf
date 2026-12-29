@@ -346,12 +346,21 @@ crowdsec-diff version="v":
     images="$(grep -oE '"{{ version }}[^"]*@sha256:[0-9a-f]{64}"' .github/workflows/crowdsec.yml | tr -d '"')"
     for image in $images; do e2e/crowdsec.sh diff "$image"; done
 
-# The bans of a real LAPI through HAProxy and the agent's musl build, at the newest of the same releases (D257).
+# The hub tests of the CrowdSec parser and scenario of `crowdsec/`, at the same releases (D258): just crowdsec-hub v1.8
+crowdsec-hub version="v":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    images="$(grep -oE '"{{ version }}[^"]*@sha256:[0-9a-f]{64}"' .github/workflows/crowdsec.yml | tr -d '"')"
+    e2e/crowdsec-hub.sh $images
+
+# The bans of a real LAPI through HAProxy and the agent's musl build (D257), then the bans that CrowdSec makes from the
+# agent's audit log (D258), at the newest of the same releases.
 crowdsec-e2e version="v": (musl arch() + "-unknown-linux-musl" "build")
     #!/usr/bin/env bash
     set -euo pipefail
     images="$(grep -oE '"{{ version }}[^"]*@sha256:[0-9a-f]{64}"' .github/workflows/crowdsec.yml | tr -d '"')"
     e2e/crowdsec.sh http "$(tail -n1 <<< "$images")"
+    e2e/crowdsec.sh loop "$(tail -n1 <<< "$images")"
 
 # Build, vet and test the Go oracle (D22). Without Go it says so and succeeds locally, so `just check` still runs; with
 # the `CI` environment variable set, a missing Go fails: CI never skips the oracle.

@@ -1,0 +1,22 @@
+parsers:
+  - crowdsecurity/syslog-logs
+  - ./parsers/s01-parse/foulsystem/foulwaf-logs.yaml
+  - crowdsecurity/dateparse-enrich
+  - crowdsecurity/http-logs
+scenarios:
+  - ./scenarios/foulsystem/foulwaf-repeated-denials.yaml
+  - crowdsecurity/http-crawl-non_statics
+  - crowdsecurity/http-probing
+  - crowdsecurity/http-generic-bf
+  - crowdsecurity/http-open-proxy
+  - crowdsecurity/http-wordpress-scan
+  - crowdsecurity/http-generic-test
+  - crowdsecurity/http-sap-interface-probing
+  - ltsich/http-w00tw00t
+  - crowdsecurity/CVE-2022-35914
+  - crowdsecurity/modsecurity
+  - barnoux/crs-anomaly-score
+postoverflows: []
+log_file: foulwaf-repeated-denials.log
+log_type: foulwaf
+ignore_parsers: true

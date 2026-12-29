@@ -1,0 +1,11 @@
+parsers:
+  - crowdsecurity/docker-logs
+  - ./parsers/s01-parse/foulsystem/foulwaf-logs.yaml
+  - crowdsecurity/dateparse-enrich
+scenarios: []
+postoverflows: []
+log_file: foulwaf-logs-docker.log
+log_type: docker
+labels:
+  program: foulwaf
+ignore_parsers: false

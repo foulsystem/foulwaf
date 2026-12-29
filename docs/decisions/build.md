@@ -8,7 +8,7 @@ Repository conventions, Rust conventions, and how the work is done.
 - **Because:** CRS, Coraza and ModSecurity are Apache-2.0; `barbacane-libinjection` is BSD-3, used as a dependency.
 - **Revisit when:** a dependency's licence conflicts.
 
-## D25: Workspace layout (amended by D80, D90)
+## D25: Workspace layout (amended by D80, D90, D258)
 
 - **Decision:** libraries in `crates/<name>` as package `foulwaf-<name>`; binaries in `apps/<name>`, one per integration, holding its wire contract and its `main` and nothing else (D29). Planned:
 

@@ -1,17 +1,20 @@
 name: crowdsec
 
-# The CrowdSec source against a real LAPI in Docker (D257): `just crowdsec-diff` on the four releases below, then
-# `just crowdsec-e2e` on the newest. Every night, and on a pull request that changes the source or these tests: on
-# x86_64 for a pull request, on both architectures otherwise (D209). Informational: outside `required`. On a failure,
-# the logs of the containers are uploaded.
+# The CrowdSec source against a real LAPI in Docker (D257), and the hub items of `crowdsec/` (D258): `just crowdsec-hub`
+# and `just crowdsec-diff` on the four releases below, then `just crowdsec-e2e` on the newest. Every night, and on a pull
+# request that changes the source, the items, the audit record's schema or these tests: on x86_64 for a pull request, on
+# both architectures otherwise (D209). Informational: outside `required`. On a failure, the logs of the containers are
+# uploaded.
 on:
   schedule:
     - cron: "45 4 * * *"
   pull_request:
-    # The source, what it is built from, and what runs here.
+    # The source, what it is built from, the hub items, what they read, and what runs here.
     paths:
       - "crates/address/**"
       - "crates/crowdsec/**"
+      - "crowdsec/**"
+      - crates/runtime/schema/audit-record-v1.json
       - crates/runtime/src/bans.rs
       - Cargo.lock
       - rust-toolchain.toml
@@ -74,6 +77,7 @@ jobs:
           # renovate: datasource=crate depName=just
           just-version: "1.60.0"
       - run: just toolchains
+      - run: just crowdsec-hub
       - run: just crowdsec-diff
       - run: just crowdsec-e2e
       - if: failure()
