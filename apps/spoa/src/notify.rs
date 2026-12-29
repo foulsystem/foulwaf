@@ -61,13 +61,6 @@ pub enum BadMessage {
         /// The types it is read from.
         expected: &'static str,
     },
-    /// A STRING argument holds U+FFFD: `spop` replaces the bytes that are not UTF-8 with it, so the bytes the client
-    /// sent are lost (D98).
-    #[error("`{argument}` is a STRING that is not valid UTF-8, or holds U+FFFD")]
-    Lossy {
-        /// The argument's name.
-        argument: &'static str,
-    },
     /// An integer argument is outside the range of what it names: a port over 65535, a negative length.
     #[error("`{argument}` is out of range")]
     OutOfRange {
@@ -98,8 +91,8 @@ pub fn request(messages: &[Message], ids: Ids) -> Result<Option<Request>, BadMes
         return Ok(None);
     };
     let mut parts = Parts::default();
-    for (name, value) in message.args() {
-        parts.take(name, value)?;
+    for (index, (name, value)) in message.args().enumerate() {
+        parts.take(name, value, message.get_bytes_at(index))?;
     }
     parts.into_request(ids).map(Some)
 }
@@ -152,12 +145,18 @@ struct Parts<'frame> {
 }
 
 impl<'frame> Parts<'frame> {
-    /// Reads one argument. A NULL is the same as an argument that is not sent, whichever it is (HAProxy sends NULL
-    /// when a fetch has no sample, `v3.2.0:include/haproxy/spoe.h:103-105`); an argument that comes again replaces the
-    /// first, a NULL one included, which resets it to not sent: coraza-spoa's loop overwrites with nil (`381ab07:
-    /// internal/application.go:108`, haproxy-go `v0.1.1:pkg/encoding/kvscanner.go:181`, `:194`). An unknown argument,
-    /// `exportRuleIDs` and `detect-only` included, is ignored whatever its type.
-    fn take(&mut self, name: &str, value: TypedDataRef<'frame>) -> Result<(), BadMessage> {
+    /// Reads one argument: its `value`, and the bytes `sent` for it when it is a STRING or a BINARY. A NULL is the same
+    /// as an argument that is not sent, whichever it is (HAProxy sends NULL when a fetch has no sample,
+    /// `v3.2.0:include/haproxy/spoe.h:103-105`); an argument that comes again replaces the first, a NULL one included,
+    /// which resets it to not sent: coraza-spoa's loop overwrites with nil (`381ab07:internal/application.go:108`,
+    /// haproxy-go `v0.1.1:pkg/encoding/kvscanner.go:181`, `:194`). An unknown argument, `exportRuleIDs` and
+    /// `detect-only` included, is ignored whatever its type.
+    fn take(
+        &mut self,
+        name: &str,
+        value: TypedDataRef<'frame>,
+        sent: Option<&'frame [u8]>,
+    ) -> Result<(), BadMessage> {
         let value = match value {
             TypedDataRef::Null => None,
             value => Some(value),
@@ -170,19 +169,21 @@ impl<'frame> Parts<'frame> {
             "dst-ip" => self.dst_ip = value.map(|value| address("dst-ip", value)).transpose()?,
             "src-port" => self.src_port = value.map(|value| port("src-port", value)).transpose()?,
             "dst-port" => self.dst_port = value.map(|value| port("dst-port", value)).transpose()?,
-            "method" => self.method = value.map(|value| bytes("method", value)).transpose()?,
-            "url" => self.url = value.map(|value| bytes("url", value)).transpose()?,
-            "path" => self.path = value.map(|value| bytes("path", value)).transpose()?,
-            "query" => self.query = value.map(|value| bytes("query", value)).transpose()?,
-            "version" => self.version = value.map(|value| bytes("version", value)).transpose()?,
-            "body" => self.body = value.map(|value| bytes("body", value)).transpose()?,
+            "method" => self.method = value.map(|_| bytes("method", sent)).transpose()?,
+            "url" => self.url = value.map(|_| bytes("url", sent)).transpose()?,
+            "path" => self.path = value.map(|_| bytes("path", sent)).transpose()?,
+            "query" => self.query = value.map(|_| bytes("query", sent)).transpose()?,
+            "version" => self.version = value.map(|_| bytes("version", sent)).transpose()?,
+            "body" => self.body = value.map(|_| bytes("body", sent)).transpose()?,
             "body-len" => {
                 self.body_len = value.map(|value| length("body-len", value)).transpose()?;
             }
             "body-size" => {
                 self.body_size = value.map(|value| length("body-size", value)).transpose()?;
             }
-            "headers" => self.headers = value.map(header_list).transpose()?,
+            "headers" => {
+                self.headers = value.map(|value| header_list(value, sent)).transpose()?;
+            }
             _ => {}
         }
         Ok(())
@@ -217,10 +218,9 @@ impl<'frame> Parts<'frame> {
 }
 
 /// The `headers` argument: `req.hdrs_bin` when BINARY, `req.hdrs` otherwise (D99).
-fn header_list(value: TypedDataRef<'_>) -> Result<Headers, BadMessage> {
-    let binary = matches!(value, TypedDataRef::Binary(_));
-    let input = bytes("headers", value)?;
-    Ok(if binary {
+fn header_list(value: TypedDataRef<'_>, sent: Option<&[u8]>) -> Result<Headers, BadMessage> {
+    let input = bytes("headers", sent)?;
+    Ok(if matches!(value, TypedDataRef::Binary(_)) {
         headers::decode_binary(input)?
     } else {
         headers::decode_text(input)?
@@ -258,8 +258,8 @@ fn truncated(held: usize, body_len: Option<u64>, body_size: Option<u64>) -> Opti
     (held < len || len < size).then_some(len.max(size).max(held))
 }
 
-/// A STRING that is not inspected: an application name and a request id are names, and one with U+FFFD in it is still
-/// the name it is.
+/// A STRING that is a name, an application's or a request's, and not inspected: text, in which `spop` puts U+FFFD for
+/// what is not UTF-8 (D259).
 fn string<'frame>(
     argument: &'static str,
     value: TypedDataRef<'frame>,
@@ -273,24 +273,15 @@ fn string<'frame>(
     }
 }
 
-/// Bytes from a STRING or a BINARY. A STRING with U+FFFD is refused: `spop` 0.14.0 makes it from bytes that were not
-/// UTF-8 (D98), and the same text with the bytes `EF BF BD` is refused with it, which no HTTP value a config sends
-/// as STRING holds in practice.
+/// The bytes of a STRING or a BINARY as HAProxy sent them, UTF-8 or not (D259); any other type has none.
 fn bytes<'frame>(
     argument: &'static str,
-    value: TypedDataRef<'frame>,
+    sent: Option<&'frame [u8]>,
 ) -> Result<&'frame [u8], BadMessage> {
-    match value {
-        TypedDataRef::String(text) if text.contains(char::REPLACEMENT_CHARACTER) => {
-            Err(BadMessage::Lossy { argument })
-        }
-        TypedDataRef::String(text) => Ok(text.as_bytes()),
-        TypedDataRef::Binary(bytes) => Ok(bytes),
-        _ => Err(BadMessage::WrongType {
-            argument,
-            expected: "a STRING or a BINARY",
-        }),
-    }
+    sent.ok_or(BadMessage::WrongType {
+        argument,
+        expected: "a STRING or a BINARY",
+    })
 }
 
 fn address(argument: &'static str, value: TypedDataRef<'_>) -> Result<IpAddr, BadMessage> {
@@ -799,26 +790,33 @@ mod tests {
         }
     }
 
-    /// D98: `spop` replaces a STRING that is not UTF-8 with U+FFFD, losing the bytes; the argument is refused. A
-    /// BINARY with the same bytes is read whole.
+    /// D259: the engine reads the bytes HAProxy sent, not the text `spop` makes of them: U+FFFD in place of bytes that
+    /// are not UTF-8 would hide them from the rules. A U+FFFD the client sent is three bytes like any other.
     #[test]
-    fn notify_refuses_a_string_with_u_fffd() {
-        let lossy: &[u8] = "a\u{fffd}b".as_bytes();
-        for argument in [
-            "method", "url", "path", "query", "version", "body", "headers",
-        ] {
-            let error = read(&[(argument, Data::String(lossy))]).unwrap_err();
-            assert!(
-                matches!(error, BadMessage::Lossy { argument: named } if named == argument),
-                "{argument}: {error:?}"
+    fn notify_reads_a_string_as_sent_whether_utf8_or_not() {
+        for sent in [&b"a\xff\xc3(b"[..], "a\u{fffd}b".as_bytes()] {
+            let headers = [b"X-A:", sent, b"\r\nB: c\r\n\r\n"].concat();
+            let request = ok(&[
+                ("method", Data::String(sent)),
+                ("path", Data::String(sent)),
+                ("query", Data::String(sent)),
+                ("version", Data::String(sent)),
+                ("body", Data::String(sent)),
+                ("headers", Data::String(&headers)),
+            ]);
+            assert_eq!(request.method, sent);
+            assert_eq!(request.uri, [sent, b"?", sent].concat());
+            assert_eq!(request.proto, [b"HTTP/", sent].concat());
+            assert_eq!(request.body, sent);
+            assert_eq!(
+                request.headers,
+                [
+                    (b"X-A".to_vec(), sent.to_vec()),
+                    (b"B".to_vec(), b"c".to_vec())
+                ]
             );
-            let invalid = read(&[(argument, Data::String(b"a\xffb"))]).unwrap_err();
-            assert!(
-                matches!(invalid, BadMessage::Lossy { .. }),
-                "{argument}: {invalid:?}"
-            );
+            assert_eq!(ok(&[("url", Data::String(sent))]).uri, sent);
         }
-        assert_eq!(ok(&[("body", Data::Binary(lossy))]).body, lossy);
     }
 
     /// A name is read as the lossy text it came as: an application it does not find takes the default (D30), a
