@@ -69,6 +69,7 @@ metrics:
 queue_timeout: 200ms
 
 # The audit log: one JSON record per line (D89, D151), in the shape of `crates/runtime/schema/audit-record-v1.json`.
+# A line is at most 16 KiB: a longer record is cut and says so, and a rule has its first 16 matches (D260).
 audit_log: /dev/stdout
 # `relevant` (a rule matched, the request was or would have been denied, or its deadline passed), `all` (every
 # request) or `verbose` (`all`, with the headers and the values each rule matched). Unset, it is `all` under

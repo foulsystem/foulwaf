@@ -61,8 +61,9 @@ pub(crate) enum RulePhase {
     Logging,
 }
 
-/// `severity`, from `emergency` (0) to `debug` (7). Public because a [`MatchedRule`](crate::MatchedRule) carries it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `severity`, from `emergency` (0) to `debug` (7), the order it compares in. Public because a
+/// [`MatchedRule`](crate::MatchedRule) carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     /// `emergency`, 0.
     Emergency,

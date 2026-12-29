@@ -134,7 +134,7 @@ How an integration binary is configured, reloaded, observed and audited. All of 
 - **Cost:** each shadow application adds one evaluation per mirrored request. Shadow threads share the CPU with the enforcing ones: without priorities, a saturated host slows enforcing evaluations, which `shadow_sample` and `shadow_workers` bound. Twice the threads by default. The `Arc` holds each mirrored request until its last evaluation ends.
 - **Revisit when:** a profile shows shadow threads delaying enforcing ones (give them `SCHED_IDLE`, through a decision on the syscall, since `unsafe` is denied), or an operator needs an online disagreement count rather than joining audit lines.
 
-## D79: Audit levels (amends D71; amended by D89, D151, D152, D240)
+## D79: Audit levels (amends D71; amended by D89, D151, D152, D240, D260)
 
 - **Decision:** what the audit writer (D71) logs is an `audit` level, set at the top level of the config and overridden per application:
   - `relevant`: D71's rule, a line when a rule matched or the transaction was or would have been interrupted;
@@ -216,7 +216,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Revisit when:** a profile shows the clock reads, or a stuck worker is seen: then a watchdog metric of workers busy past their deadline.
 
 
-## D89: One record for the audit log and captures (amends D71, D79, D80; amended by D92, D151)
+## D89: One record for the audit log and captures (amends D71, D79, D80; amended by D92, D151, D260)
 
 - **Decision:** an audit line (D71) and a capture (D80) are the same JSON object, a record, which D88 reads as a test case.
   - **Shape:** `v` (1), `ts`, `sha256`, `id`, `route`, `application`, `shadow_of` (D78), then:
@@ -263,7 +263,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** the check and the read are two system calls, so a file swapped between them is read as it then is. Closing that window needs an open that does not block, with `O_NONBLOCK`, a constant of `libc`, which the runtime does not depend on.
 - **Revisit when:** a deployment needs to read a config through a pipe or a process substitution.
 
-## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219, D234, D236, D240)
+## D151: The audit record, version 1: D79's levels and D89's record built, argument redaction, a published schema (amends D71, D79, D89, D142; amended by D152, D205, D219, D234, D236, D240, D260)
 
 - **Decision:** the audit log writes D89's record at D79's levels, with these choices where the two leave one open or cannot be built yet.
   - **Record:** `v` (1), `ts`, `sha256`, `id`, `application`, `request` (`client` and `server`, each `address` and `port`; `method`, `uri`, `proto`; `headers` at `verbose`, a list of `[name, value]` in order; `body_len`; `body_truncated`), `verdict` (`action`, `status`, `interrupted_by`, `would_deny`, `blocking_score`, `detection_score`, `timeout`, `rules`, each `id`, `severity`, `msg`, `data`, `tags` and, at `verbose`, `matches`), `queue_us`, `eval_us`. A field with nothing to say is left out, never `null`.
@@ -488,7 +488,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - **Remaining failures:** on a busy host an evaluation past 300 ms still answers 2005, and a wait past the queue timeout 2002.
 - **Revisit when:** a deployment at level 4 shows 2002 or 2005 at these values, or HAProxy's `timeout processing` is made per application.
 
-## D219: The audit record hides the rest of a hidden argument and cuts its texts: a rule that matched one writes no `data` and no `msg` that has a macro, a value ends at `&` in the URI, `msg` and `data` end at 280 bytes (amends D150, D151, D205; amended by D237, D248)
+## D219: The audit record hides the rest of a hidden argument and cuts its texts: a rule that matched one writes no `data` and no `msg` that has a macro, a value ends at `&` in the URI, `msg` and `data` end at 280 bytes (amends D150, D151, D205; amended by D237, D248, D260)
 
 - **Decision:** `crates/runtime/src/audit/redact.rs` and `record.rs`.
   - **A rule that matched a hidden value writes `[redacted]` as its `data`, and as its `msg` unless that is literal text** (when they are not empty). `MatchedRule.msg_is_literal`, a public field the engine sets in `pick_message` (`crates/engine/src/eval/mod.rs`), is true when the template of the rule's `msg` holds no macro: the text is then the rule's own and holds no byte of the request. It is false when the template has a macro, when the rule has no message, and for a `MatchedRule` a caller builds without thinking of it: the side that hides. A chain's message is its starter's template, so a chain keeps a literal one whatever its links read. A match is hidden when it is the value of `ARGS`, `ARGS_GET` or `ARGS_POST` whose key holds a part of `audit_redact_args` (D151), or when `MATCHED_VARS` read it (its key is `ARGS:name`, the collection in any case). D151's `mask`, which hid the matched value wherever it stood in `msg` and `data`, is gone with the secrets that fed it: a rule copies into `logdata` what it captured (`%{TX.0}`, a run of special characters, `%{MATCHED_VAR}` after a transformation), and none of that is the matched value. A rule that matched no hidden value shows `msg` and `data` as before, minus the hidden arguments they hold as `name=value`.
@@ -650,7 +650,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Out of scope:** location fields (GeoIP); an endpoint that answers whether an address is in a list, and from which source.
 - **Revisit when:** `cscli metrics` is wanted for foulwaf; an operator needs to ask why one address is denied without reading the audit log; a list's labels grow past what Prometheus should hold.
 
-## D237: The audit record cuts the name of a match at 280 bytes (amends D219, D236)
+## D237: The audit record cuts the name of a match at 280 bytes (amends D219, D236; amended by D260)
 
 - **Decision:** `variable_name` (`crates/runtime/src/audit/record.rs`) cuts `VARIABLE:key` at `NAME_LIMIT`, 280 bytes with the `VARIABLE:`, by `Bytes::bounded`, as D219 cuts a text: back to the start of a character. It copies of the key only what the cut can keep. Redaction reads the match and not the cut name, so a part of `audit_redact_args` past the cut still hides the value. A name that fits is written as before, and nothing marks one that was cut, as nothing marks D219's texts.
 - **Because:** D219 cut each text a rule writes but not the name. A key may be as long as the body and is written once per match, so at `verbose` a body of 121,748 B wrote a record of 199 MB (D236). A name of 280 bytes still says where the rule matched.
@@ -867,7 +867,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D234, whose reader is built, with the choices above.
 - **Revisit when:** a real database fails at the budget, or gives a code that is not two letters; or a field is wanted that needs another type.
 
-## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249, D250, D251, D252)
+## D248: GeoIP in the config and in the audit record: what is built, and what D234 left open (amends D219, D234, D247; amended by D249, D250, D251, D252, D260)
 
 - **Decision:** increments 4 and 5 of [`docs/research/geoip.md`](../research/geoip.md#increments) are built: `geo:` with `country` and `asn`, the load, its metrics, and `request.client.geo`. The reply's variables, the `country` and `asn` conditions, the record finished by the audit writer and the reload of a changed file are not. `check_interval` stays an unknown key that fails the load.
   - **Config:** a relative path is relative to the directory of the config file, as a list's `file` is (D242). `geo: {}` is no database, as an absent `geo:` is. `geo:` without a value, and a path that is empty or has no value, fail the load, as an `allow` with no value does (D242).
@@ -1061,7 +1061,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D41, whose `crowdsec:` key is a source of a list (D81), and whose puller is not restarted by a reload but goes on with another client. D81, whose list started its fetchers again when its sources changed. D232, whose delays after a failed pull of the LAPI begin with one `interval`. D235, whose metrics of a CrowdSec source are built. D242, which refused `crowdsec`. D253 and D254, which had no caller. D254, whose `start` gives a thread that does nothing before `follow`, and which had a reload drop the old puller.
 - **Revisit when:** a deployment cannot give the key as a file; the five minutes of a pull that runs matter at a reload; the bans of two LAPIs are wanted in one list.
 
-## D258: CrowdSec bans from the audit log: a parser, a scenario and a collection in the hub's tree (amends D25, D257)
+## D258: CrowdSec bans from the audit log: a parser, a scenario and a collection in the hub's tree (amends D25, D257; amended by D260)
 
 - **Decision:** `crowdsec/` holds three items for CrowdSec's hub, under the author `foulsystem`, in the hub's own tree with its tests, so that a pull request to the hub is a copy: the parser `foulwaf-logs`, the scenario `foulwaf-repeated-denials` and the collection `foulwaf`. `crowdsec/README.md` installs them until the hub has them; the collection's page has the acquisition and the limits. The agent and the audit record do not change.
   - **The parser** takes a record of `v: 1` with a client address, from a file, `docker`, Kubernetes or syslog, and skips every other line.
@@ -1081,6 +1081,52 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
   - Clients behind one address share a bucket: more than two denials a minute between them, kept up, bans them all.
   - A cold `just crowdsec-hub` fetches the hub from GitHub, and a change of `v` needs a new parser.
 - **Revisit when:** the hub takes the items, which then have two homes; an operator reports a ban for a false positive, or a scanner that stays under the bucket; the record's `v` changes.
+
+## D260: An audit record is a line of at most 16 KiB: 16 matches a rule, then what matters least goes, and is counted (amends D79, D89, D151, D219, D237, D248, D258)
+
+- **Decision:** `crates/runtime/src/audit/record.rs`. The limits are constants, not configuration.
+  - **A rule has its first 16 matches** at `verbose`; `matches_omitted` counts the others, which are never copied. Redaction still reads all of them: a hidden argument past the 16th hides the texts of its rule (D219).
+  - **A line is at most 16,384 bytes, its newline included**, at every level, for a request that was not evaluated too. A record that fits is written as before, byte for byte. One that does not is cut, says so with `cut: true`, and is written again:
+    1. Every text is cut at a limit of bytes **as written**, where a control character takes six and base64 four for three: 280 for `id`, the names of the application, the route and the list, `method`, `proto`, `as_org`, the `msg` and the `data` of a rule, and the name of a header or a match; 1,024 for the value of a header or a match. A rule keeps its first tags, up to 1,024 bytes. `uri` has 2,048 for certain, or 1,536 when those are not all UTF-8.
+    2. The room that is left goes to the rules without their matches, then to the headers, the matches and the rest of `uri`. Each part is measured as it is written, and the first that does not fit ends its list. `rules_omitted`, `headers_omitted` and `matches_omitted` count what is left out.
+  - **The order of the rules** for that room: the one that denied or would have, then by severity, the most severe first and those without one last, then as they matched. The rules written keep the order in which they matched.
+  - **What always stays fits by its limits**, not by an estimate of the request:
+
+    | part | bytes as written, at most |
+    | --- | --- |
+    | `id`, application, route, list, `method`, `proto`, `as_org`: 7 × 280 | 1,960 |
+    | `uri` | 2,048 |
+    | the rule that denied: `msg` and `data`, 2 × 280, and tags | 1,584 |
+    | `sha256`, the time, addresses, numbers, codes, keys and quotes | less than 1,100 |
+
+    That is less than 6,700 bytes, so more than half of a line is left for the other rules, whatever the request, the configuration and the rule set hold.
+  - **Hidden, then cut:** the cut reads texts redaction has already been through (D219). The counts are of rules, headers and matches, never of bytes of a value.
+  - `v` stays 1: the new fields are optional, and absent from a complete record (D151).
+- **Because:** the request decided the length of its line, so an attacker could fill the logs, and hide: a reader that does not get a denial as one line does not count it.
+  - **16 KiB for Kubernetes.** The user first chose 64 KiB, for CrowdSec's reader of Docker logs, then 16 KiB, both on 2026-12-29. containerd splits a longer line (`max_container_log_line_size`, 16,384 by default: `v2.3.5:internal/cri/config/config_unix.go:102`, `v2.3.5:internal/cri/io/logger.go:181`), and CrowdSec does not join the parts: with its chart 0.24.3 on `kind`, such denials made no ban. containerd counts without the newline: in v2.3.4, a line of 16,385 bytes with it is one `F` record, one of 16,386 is split. Docker's `json-file` driver splits from 16,385, which matters to who reads its files.
+  - **CRI-O can split a shorter line:** its conmon reads 8,192 bytes at a time and writes a read that has no newline as a part (`91719a2:src/config.h:6`, `src/ctr_stdio.c:126`, `src/ctr_logging.c:501`; read, not run).
+  - **Docker:** of a container's log, CrowdSec v1.7.0 stops at a line over 65,536 bytes and reads nothing after it, and v1.8.3 drops that line with a warning (run on 2026-12-29).
+  - **Severity first**, since a request chooses which rules it matches, not how severe they are: many cheap matches cannot push out a critical one, and headers come after every rule.
+  - **A cut text rather than a dropped one** (D219): the start of a URI or of a name still says what it was.
+  - **The whole line is written, then measured.** A writer that stops at the limit costs a normal attack 6% more instructions through the runtime; the whole line of a hostile request costs what it cost before.
+- **Amends:** D79 and D89, whose `verbose` had every header and matched value; D151, whose record gains `cut`, `rules_omitted`, `headers_omitted` and `matches_omitted`; D219, whose **Unbounded** part is bounded; D219, D237 and D248, whose limits count bytes as written in a record that is too long; D258, whose record of 17,074 bytes is now one line for containerd.
+- **Cost:**
+  - A rule that matched more than 16 values does not say which the others were, even in a record that would have fit.
+  - A cut record no longer holds the whole request: it is no test case, and D88's reader, not built yet, must refuse one. Two long ids that start alike read the same.
+  - A cut record of many control characters can end well under 16 KiB: its texts are cut before anything is left out, and only `uri` is given what remains.
+  - A record too long for a line is serialised about twice.
+- **Tests (D28):** in `audit::record::tests`, `a_line_of_16_kib_is_whole_and_a_longer_one_is_cut`, `a_cut_line_is_filled_and_never_too_long`, `a_uri_made_longer_fits_when_it_becomes_base64`, `a_text_is_cut_to_what_it_takes_as_written`, `a_rule_has_its_first_16_matches_and_the_count_of_the_others`, `a_match_that_is_left_out_still_hides_the_texts_of_its_rule`, `the_rule_that_denied_and_the_most_severe_ones_stay`, `the_matches_go_first`, `headers_are_cut_then_left_out_and_counted`, `a_cut_shows_nothing_of_a_hidden_value`, `what_always_stays_fits_whatever_its_parts_are` and `a_record_without_an_evaluation_is_under_the_same_bound`; in `crates/runtime/tests/crs.rs`, `a_hostile_request_has_a_line_of_16_kib_at_most` and `whatever_a_request_is_its_line_is_bounded_and_says_what_always_stays`. The fuzz target `audit_record` asserts the bound (D22).
+- **Measured** (2026-12-29, aarch64, CRS v4.32.0, `DetectionOnly`, through the runtime). The bytes of a line, before and after:
+
+  | request | paranoia level | `relevant` | `verbose` |
+  | --- | --- | --- | --- |
+  | a form of 12 KB of `%01` | 4 | 23,996 → 8,718 | 128,586 → 15,751 |
+  | a multipart body of 122 KB | 1 | 2,414 → 2,412 | 1,094,274 → 14,030 |
+  | a URI of 120,000 control characters | 4 | 739,787 → 16,349 | 819,083 → 16,177 |
+  | 100 arguments with attacks, a long URI and 60 long headers | 4 | 84,493 → 16,366 | 7,967,000 → 16,366 |
+
+  Of the 5,522 requests of CRS's regression tests, none is cut at paranoia level 1, at any level: the longest lines are about 7,100 bytes at `relevant` and `all`, 15,100 at `verbose`. At paranoia level 4, `relevant` and `all` cut one, which loses the last bytes of its `data` texts, and `verbose` cuts 47: matches of 46, rules of 3, none of them critical, and headers of 1. Every other line has the same bytes as before but for the times. In the benchmark `request` of the runtime (D112), allocations do not change in any row, and instructions change by −0.2% to +0.35%.
+- **Revisit when:** CRI-O is a supported platform, or an investigation needs what a cut record left out.
 
 ## D261: The time between two whole pulls of a LAPI is a key of the source, and no version of the LAPI is (amends D254, D256)
 

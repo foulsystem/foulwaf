@@ -13,14 +13,19 @@
 mod common;
 mod schema;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{config_text, crs_directives, request, write_config};
 use foulwaf_runtime::{ConfigFile, Failure, Runtime, Summary};
+use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 
 /// A `Write` that appends to a buffer the test can read after the runtime is dropped.
 #[derive(Clone, Debug, Default)]
@@ -913,4 +918,203 @@ fn what_a_second_audit_found_of_a_hidden_password_stays_hidden() {
         logged_rule_ids(&records[1]).contains(&942_200),
         "{records:?}"
     );
+}
+
+/// An audit sink that sends each line to the test.
+struct Lines(Sender<Vec<u8>>);
+
+impl Write for Lines {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // A test that failed no longer reads.
+        let _ = self.0.send(buf.to_vec());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The record of `line`, which D260 bounds and the schema describes.
+fn bounded_record(line: &[u8]) -> serde_json::Value {
+    assert!(line.len() <= 16_384, "{} bytes", line.len());
+    let newline = line.iter().position(|byte| *byte == b'\n');
+    assert_eq!(newline, Some(line.len() - 1), "one line");
+    let record: serde_json::Value = serde_json::from_slice(line).expect("one JSON line");
+    assert_eq!(schema::errors(&record), Vec::<String>::new(), "{record}");
+    if record.get("cut").is_none() {
+        assert_eq!(record["verdict"].get("rules_omitted"), None);
+        assert_eq!(record["request"].get("headers_omitted"), None);
+    }
+    record
+}
+
+/// D260: the two requests whose lines were the longest, 192,388 and 1,097,542 bytes, at each level: a form of control
+/// characters under paranoia level 4, and a multipart body whose part of a long name has 1,600 headers, each of which
+/// two rules match. The rule that would have denied and the critical ones are written.
+#[test]
+fn a_hostile_request_has_a_line_of_16_kib_at_most() {
+    let form = [
+        b"q=1%27%20OR%20%271%27%3D%271".as_slice(),
+        &b"%01".repeat(4000),
+    ]
+    .concat();
+    let multipart = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"{}\"\r\n{}\r\n1' OR '1'='1\r\n--b--\r\n",
+        "n".repeat(62_000),
+        "Content-Transfer-Encoding: 7bit a:\r\n".repeat(1600)
+    );
+    let post = |content_type: &str, body: Vec<u8>| {
+        let mut post = request("7-1-10", "/comment");
+        post.method = b"POST".to_vec();
+        let header = |name: &str, value: &str| (name.as_bytes().to_vec(), value.into());
+        post.headers.extend([
+            header("Content-Type", content_type),
+            header("Content-Length", &body.len().to_string()),
+        ]);
+        post.body = body;
+        post
+    };
+    for level in ["relevant", "all", "verbose"] {
+        for (paranoia, content_type, body, critical, long) in [
+            (
+                4,
+                "application/x-www-form-urlencoded",
+                form.clone(),
+                [942_100, 949_110],
+                true,
+            ),
+            (
+                1,
+                "multipart/form-data; boundary=b",
+                multipart.clone().into_bytes(),
+                [922_120, 922_130],
+                false,
+            ),
+        ] {
+            let directives = format!(
+                "Include @coraza.conf-recommended\n\
+                 Include @crs-setup.conf.example\n\
+                 SecRuleEngine DetectionOnly\n\
+                 SecAction \"id:900000,phase:1,pass,t:none,nolog,\
+                 setvar:tx.blocking_paranoia_level={paranoia},\
+                 setvar:tx.detection_paranoia_level={paranoia}\"\n\
+                 Include @owasp_crs/*.conf\n"
+            );
+            let text = config_text(&format!("audit: {level}\n"), &directives);
+            let file =
+                ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
+                    .expect("the config is valid");
+            let (sender, lines) = std::sync::mpsc::channel();
+            let runtime = Runtime::start_with_audit_sink(file, Box::new(Lines(sender)))
+                .expect("the CRS compiles");
+            runtime
+                .submit(post(content_type, body))
+                .reply
+                .recv_timeout(WAIT)
+                .expect("a reply comes")
+                .expect("the request is evaluated");
+            let line = lines.recv_timeout(WAIT).expect("a line is written");
+            let record = bounded_record(&line);
+            assert_eq!(record.get("cut").is_some(), long, "{level}");
+            let rules = record["verdict"]["rules"].as_array().expect("a list");
+            let holds = |id: &serde_json::Value| rules.iter().any(|rule| rule["id"] == *id);
+            let would_deny = &record["verdict"]["would_deny"]["rule_id"];
+            assert!(holds(would_deny), "{would_deny}: {record}");
+            for id in critical {
+                assert!(holds(&id.into()), "{id}: {record}");
+            }
+        }
+    }
+}
+
+/// Bytes a client can send: short of any kind, or one kind repeated.
+fn hostile(longest: usize) -> impl Strategy<Value = Vec<u8>> {
+    let unit = prop::sample::select(vec![&b"a"[..], b"\x01", b"\"", b"\xff", "é".as_bytes()]);
+    prop_oneof![
+        prop::collection::vec(any::<u8>(), 0..60),
+        (unit, 0..longest).prop_map(|(unit, times)| unit.repeat(times)),
+    ]
+}
+
+/// D260: whatever the request is, at each level, its line is at most 16,384 bytes, holds to the schema, counts what it
+/// leaves out and has what always stays, the rule that denied among it: the last of 60 that match, the only one
+/// without a severity.
+#[test]
+fn whatever_a_request_is_its_line_is_bounded_and_says_what_always_stays() {
+    let mut directives = "SecRuleEngine On\nSecRequestBodyAccess On\n".to_owned();
+    for (n, severity) in (1..60).zip(["NOTICE", "CRITICAL", "WARNING"].into_iter().cycle()) {
+        let tag = format!("tag-{n}-").repeat(n * 4);
+        writeln!(
+            directives,
+            "SecRule REQUEST_URI|REQUEST_HEADERS|ARGS \"@rx .\" \"id:{},phase:2,pass,log,\
+             severity:{severity},tag:'{tag}',msg:'%{{MATCHED_VAR}}',logdata:'%{{MATCHED_VAR}}'\"",
+            942_000 + n
+        )
+        .expect("a string takes a write");
+    }
+    directives.push_str(
+        "SecRule REQUEST_METHOD \"@rx ^\" \"id:942060,phase:2,deny,status:403,log,msg:'denied'\"\n",
+    );
+    for level in ["relevant", "all", "verbose"] {
+        let text = config_text(&format!("audit: {level}\n"), &directives);
+        let file = ConfigFile::from_bytes("/nonexistent/foulwaf.yaml".into(), text.into_bytes())
+            .expect("the config is valid");
+        let (sender, lines) = std::sync::mpsc::channel();
+        let runtime =
+            Runtime::start_with_audit_sink(file, Box::new(Lines(sender))).expect("it compiles");
+        let cut = Cell::new(0);
+        let cases = (
+            "[a\u{1}\"é]{0,600}",
+            hostile(600),
+            hostile(70_000),
+            hostile(600),
+            prop::collection::vec((hostile(400), hostile(3000)), 0..60),
+            prop::collection::vec(hostile(2000), 0..40),
+        );
+        let config = ProptestConfig {
+            cases: 48,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        TestRunner::new(config)
+            .run(&cases, |(id, method, uri, proto, headers, arguments)| {
+                let mut sent = request(&id, "");
+                sent.uri = [b"/", uri.as_slice()].concat();
+                sent.method = method;
+                sent.proto = proto;
+                sent.headers.extend(headers);
+                sent.headers.push((
+                    b"Content-Type".to_vec(),
+                    b"application/x-www-form-urlencoded".to_vec(),
+                ));
+                sent.body = arguments.join(&b"&q="[..]);
+                let summary = runtime
+                    .submit(sent)
+                    .reply
+                    .recv_timeout(WAIT)
+                    .expect("a reply comes")
+                    .expect("the request is evaluated");
+                let line = lines.recv_timeout(WAIT).expect("a line is written");
+                let record = bounded_record(&line);
+                cut.set(cut.get() + u32::from(record.get("cut").is_some()));
+                let written = record["id"].as_str().expect("the id is a string");
+                prop_assert!(id.starts_with(written) && (written == id || written.len() >= 46));
+                prop_assert_eq!(&record["application"], "main");
+                prop_assert_eq!(&record["request"]["client"]["address"], "127.0.0.1");
+                prop_assert_eq!(&record["reasons"], &serde_json::json!(["relevant"]));
+                prop_assert_eq!(&record["verdict"]["action"], "deny");
+                prop_assert_eq!(&record["verdict"]["interrupted_by"], 942_060);
+                let rules = record["verdict"]["rules"].as_array().expect("a list");
+                prop_assert_eq!(
+                    rules.last().map(|rule| &rule["msg"]),
+                    Some(&"denied".into())
+                );
+                let omitted = record["verdict"]["rules_omitted"].as_u64().unwrap_or(0);
+                prop_assert_eq!(rules.len() as u64 + omitted, summary.rule_ids.len() as u64);
+                Ok(())
+            })
+            .expect("the bound holds");
+        assert!(cut.get() > 10, "{level}: {} lines cut", cut.get());
+    }
 }

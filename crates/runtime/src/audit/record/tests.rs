@@ -5,6 +5,7 @@
 use std::net::Ipv4Addr;
 
 use foulwaf_engine::{Connection, Phase};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::*;
@@ -76,30 +77,40 @@ fn json_with(
     evaluation: &Evaluation,
     answer: &Result<Summary, Failure>,
 ) -> Option<Value> {
-    let origin = Origin {
-        sha256: "h",
-        application: "app",
-        route: None,
-        access: None,
-        location: &Location::default(),
-        level,
-        slow_threshold: None,
-        redaction,
-    };
     let bytes = record(
         at(0, 0),
-        &origin,
+        &Origin {
+            level,
+            ..origin(redaction, &Location::default())
+        },
         request,
         evaluation,
         answer,
         Duration::ZERO,
     )?;
-    // One line: its only newline ends it.
+    Some(parse(&bytes))
+}
+
+fn origin<'config>(redaction: &'config Redaction, location: &'config Location) -> Origin<'config> {
+    Origin {
+        sha256: "h",
+        application: "app",
+        route: None,
+        access: None,
+        location,
+        level: None,
+        slow_threshold: None,
+        redaction,
+    }
+}
+
+/// The JSON of one line: its only newline ends it.
+fn parse(line: &[u8]) -> Value {
     assert_eq!(
-        bytes.iter().position(|byte| *byte == b'\n'),
-        Some(bytes.len() - 1)
+        line.iter().position(|byte| *byte == b'\n'),
+        Some(line.len() - 1)
     );
-    Some(serde_json::from_slice(&bytes).unwrap())
+    serde_json::from_slice(line).unwrap()
 }
 
 fn default_redaction() -> Redaction {
@@ -957,4 +968,457 @@ fn a_long_organisation_is_cut_and_stays_a_string() {
     assert_eq!(geo(&format!("{fits}b")), json!({"as_org": fits}));
     let split = format!("{}é", "a".repeat(279));
     assert_eq!(geo(&split), json!({"as_org": "a".repeat(279)}));
+}
+
+/// The length and the JSON of the line `evaluation` is written as.
+fn line_of(
+    origin: &Origin<'_>,
+    request: &Request,
+    evaluation: &Evaluation,
+    answer: &Result<Summary, Failure>,
+) -> (usize, Value) {
+    let bytes = record(
+        at(0, 0),
+        origin,
+        request,
+        evaluation,
+        answer,
+        Duration::ZERO,
+    )
+    .unwrap();
+    (bytes.len(), parse(&bytes))
+}
+
+/// [`line_of`] at `level`, under the default redaction.
+fn line_at(level: AuditLevel, request: &Request, evaluation: &Evaluation) -> (usize, Value) {
+    line_of(
+        &Origin {
+            level: Some(level),
+            ..origin(&default_redaction(), &Location::default())
+        },
+        request,
+        evaluation,
+        &Ok(Summary::of(&evaluation.verdict)),
+    )
+}
+
+fn found(name: &[u8], value: &[u8]) -> MatchedValue {
+    MatchedValue {
+        variable: "ARGS",
+        key: Some(name.into()),
+        value: value.into(),
+    }
+}
+
+/// D260: the first 16 matches of a rule are written, and the others counted, however short the line is.
+#[test]
+fn a_rule_has_its_first_16_matches_and_the_count_of_the_others() {
+    let rule_of = |matches: usize, level| {
+        let matches = (0..matches)
+            .map(|n| found(n.to_string().as_bytes(), b"v"))
+            .collect();
+        let evaluation = verdict(RuleEngine::On, vec![rule(1, matches)]);
+        let (_, record) = line_at(level, &request(), &evaluation);
+        assert_eq!(record.get("cut"), None);
+        record["verdict"]["rules"][0].clone()
+    };
+    let sixteen = rule_of(16, AuditLevel::Verbose);
+    assert_eq!(sixteen["matches"].as_array().unwrap().len(), 16);
+    assert_eq!(sixteen["matches"][15]["variable"], "ARGS:15");
+    assert_eq!(sixteen.get("matches_omitted"), None);
+    let seventeen = rule_of(17, AuditLevel::Verbose);
+    assert_eq!(seventeen["matches"], sixteen["matches"]);
+    assert_eq!(seventeen["matches_omitted"], 1);
+    let relevant = rule_of(17, AuditLevel::Relevant);
+    assert_eq!(relevant.get("matches"), None);
+    assert_eq!(relevant.get("matches_omitted"), None);
+}
+
+/// D151, D260: a hidden argument among the matches that are left out hides the texts of its rule all the same.
+#[test]
+fn a_match_that_is_left_out_still_hides_the_texts_of_its_rule() {
+    let mut matches = vec![found(b"q", b"shown"); 16];
+    matches.push(found(b"password", b"s3cr3t"));
+    let hiding = MatchedRule {
+        log_data: b"found s3cr3t".to_vec(),
+        ..rule(1, matches)
+    };
+    let evaluation = verdict(RuleEngine::On, vec![hiding]);
+    let (_, record) = line_at(AuditLevel::Verbose, &request(), &evaluation);
+    let rule = &record["verdict"]["rules"][0];
+    assert_eq!(rule["data"], "[redacted]");
+    assert_eq!(rule["matches_omitted"], 1);
+}
+
+/// D260: a line of 16,384 bytes with its newline is written whole; a byte more, and its long texts are cut, the URI by
+/// no more than it takes, and nothing else when that is enough.
+#[test]
+fn a_line_of_16_kib_is_whole_and_a_longer_one_is_cut() {
+    let evaluation = verdict(RuleEngine::On, vec![rule(1, vec![found(b"q", b"v"); 17])]);
+    let line = |uri: usize| {
+        let mut long = request();
+        long.uri = vec![b'a'; uri];
+        line_at(AuditLevel::Verbose, &long, &evaluation)
+    };
+    let (empty, _) = line(0);
+    let fits = 16_384 - empty;
+    let (length, whole) = line(fits);
+    assert_eq!(length, 16_384);
+    assert_eq!(whole.get("cut"), None);
+    assert_eq!(whole["request"]["uri"], "a".repeat(fits));
+    let (length, cut) = line(fits + 1);
+    assert_eq!(cut["cut"], true);
+    assert!((16_320..=16_384).contains(&length), "{length}");
+    let uri = length - empty - r#""cut":true,"#.len();
+    assert_eq!(cut["request"]["uri"], "a".repeat(uri));
+    assert_eq!(cut["request"]["headers"], whole["request"]["headers"]);
+    assert_eq!(cut["verdict"], whole["verdict"]);
+}
+
+/// D260: the rule that denied, or would have, stays, then the more severe rules, then those that matched first, all in
+/// the order of the record: many cheap matches do not push out a critical one.
+#[test]
+fn the_rule_that_denied_and_the_most_severe_ones_stay() {
+    let with = |id, severity| MatchedRule {
+        severity,
+        log_data: vec![b'a'; 280],
+        ..rule(id, vec![found(b"q", b"v"); 20])
+    };
+    let mut rules: Vec<_> = (1000..1400)
+        .map(|id| with(id, Some(Severity::Notice)))
+        .collect();
+    rules.insert(50, with(1, Some(Severity::Error)));
+    rules.extend([
+        with(2, Some(Severity::Critical)),
+        with(3, None),
+        with(4, None),
+    ]);
+    let deny = Interruption {
+        rule_id: 4,
+        status: 403,
+        phase: Phase::RequestBody,
+    };
+    for (interruption, would_interrupt) in [(Some(deny), None), (None, Some(deny))] {
+        let evaluation = Evaluation {
+            verdict: Verdict {
+                interruption,
+                would_interrupt,
+                matched_rules: rules.clone(),
+                ..Verdict::default()
+            },
+            ..Evaluation::default()
+        };
+        for level in [AuditLevel::Relevant, AuditLevel::Verbose] {
+            let (length, record) = line_at(level, &request(), &evaluation);
+            // Less than one more rule takes is left.
+            assert!((16_000..=16_384).contains(&length), "{length}");
+            let ids: Vec<u32> = record["verdict"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|rule| u32::try_from(rule["id"].as_u64().unwrap()).unwrap())
+                .collect();
+            assert!(ids.len() > 40, "{}", ids.len());
+            let notices = 1000..1000 + u32::try_from(ids.len()).unwrap() - 3;
+            let expected: Vec<u32> = rules
+                .iter()
+                .map(|rule| rule.id)
+                .filter(|id| [1, 2, 4].contains(id) || notices.contains(id))
+                .collect();
+            assert_eq!(ids, expected);
+            assert_eq!(record["verdict"]["rules_omitted"], rules.len() - ids.len());
+            if level == AuditLevel::Verbose {
+                // The headers and the matches come after the rules.
+                assert_eq!(record["verdict"]["rules"][0]["matches"], json!([]));
+                assert_eq!(record["verdict"]["rules"][0]["matches_omitted"], 20);
+            }
+        }
+    }
+}
+
+/// D260: a cut line is filled but for five bytes counted and not written: the commas after the record, after its last
+/// rule and after the URI, and the quotes of the empty one.
+#[test]
+fn a_cut_line_is_filled_and_never_too_long() {
+    let rules = (0..3000).map(|_| rule(1, Vec::new())).collect();
+    let evaluation = verdict(RuleEngine::On, rules);
+    // More lengths than a rule takes bytes, so that one leaves no byte.
+    let longest = (0..60)
+        .map(|uri| {
+            let mut request = request();
+            request.uri = vec![b'a'; uri];
+            let (length, record) = line_at(AuditLevel::Relevant, &request, &evaluation);
+            assert_eq!(record["cut"], true);
+            length
+        })
+        .max();
+    assert_eq!(longest, Some(16_379));
+}
+
+/// D260: a URI that is a string at its lower limit, and is not UTF-8 further on, fills the line as base64 and no more.
+#[test]
+fn a_uri_made_longer_fits_when_it_becomes_base64() {
+    let mut long = request();
+    long.uri = [vec![b'a'; 2048], vec![0xff; 20_000]].concat();
+    let longest = (900..940)
+        .filter_map(|tag| {
+            let long_rule = MatchedRule {
+                tags: vec![Box::from("t".repeat(tag))].into(),
+                ..rule(1, Vec::new())
+            };
+            let evaluation = verdict(RuleEngine::On, vec![long_rule; 500]);
+            let (length, record) = line_at(AuditLevel::Relevant, &long, &evaluation);
+            record["request"]["uri"].is_object().then_some(length)
+        })
+        .max();
+    assert_eq!(longest, Some(16_378));
+}
+
+/// D260: the matches go before a rule or a header does, those of the least important rules first, and each count is of
+/// all that a rule matched.
+#[test]
+fn the_matches_go_first() {
+    let with = |id, severity| MatchedRule {
+        severity: Some(severity),
+        ..rule(id, vec![found(b"q", &[b'a'; 250]); 40])
+    };
+    let evaluation = verdict(
+        RuleEngine::On,
+        vec![
+            with(1, Severity::Notice),
+            with(2, Severity::Critical),
+            with(3, Severity::Notice),
+            with(4, Severity::Warning),
+            with(5, Severity::Warning),
+        ],
+    );
+    let (length, record) = line_at(AuditLevel::Verbose, &request(), &evaluation);
+    assert!((16_384 - 350..=16_384).contains(&length), "{length}");
+    assert_eq!(record["verdict"].get("rules_omitted"), None);
+    assert_eq!(record["request"].get("headers_omitted"), None);
+    assert_eq!(record["request"]["headers"].as_array().unwrap().len(), 2);
+    let counts: Vec<(usize, u64)> = record["verdict"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| {
+            (
+                rule["matches"].as_array().unwrap().len(),
+                rule["matches_omitted"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(counts, [(6, 34), (16, 24), (0, 40), (16, 24), (16, 24)]);
+}
+
+/// D260: the headers have their room before any match, and the name and the value of a match are cut as written.
+#[test]
+fn matches_go_before_headers_and_are_cut_as_written() {
+    let mut many = request();
+    many.headers = vec![(b"X".to_vec(), vec![b'x'; 1000]); 8];
+    let evaluation = verdict(
+        RuleEngine::On,
+        vec![rule(1, vec![found(&[1; 280], &[1; 1024]); 16])],
+    );
+    let (_, record) = line_at(AuditLevel::Verbose, &many, &evaluation);
+    assert_eq!(record["request"].get("headers_omitted"), None);
+    let first = &record["verdict"]["rules"][0]["matches"][0];
+    assert_eq!(first["variable"], format!("ARGS:{}", "\u{1}".repeat(45)));
+    assert_eq!(first["value"], "\u{1}".repeat(170));
+}
+
+/// D260: headers that do not fit are counted; one that is long is cut, after what it must not show is hidden.
+#[test]
+fn headers_are_cut_then_left_out_and_counted() {
+    let header = |name: &str, value: Vec<u8>| (name.as_bytes().to_vec(), value);
+    let mut many = request();
+    many.headers = vec![
+        header("Authorization", vec![b's'; 70_000]),
+        header(&"n".repeat(281), vec![b'v'; 1025]),
+    ];
+    many.headers
+        .extend((0..100).map(|_| header("X", vec![b'x'; 1000])));
+    let evaluation = verdict(RuleEngine::On, vec![rule(1, Vec::new())]);
+    let (length, record) = line_at(AuditLevel::Verbose, &many, &evaluation);
+    assert!((16_384 - 1010..=16_384).contains(&length), "{length}");
+    let headers = record["request"]["headers"].as_array().unwrap();
+    assert_eq!(headers[0], json!(["Authorization", "[redacted]"]));
+    assert_eq!(headers[1], json!(["n".repeat(280), "v".repeat(1024)]));
+    assert_eq!(record["request"]["headers_omitted"], 102 - headers.len());
+    assert_eq!(record["verdict"]["rules"].as_array().unwrap().len(), 1);
+}
+
+/// D219, D260: the URI is hidden before it is cut, so a value the limit falls in does not show.
+#[test]
+fn a_cut_shows_nothing_of_a_hidden_value() {
+    let mut inside = 0;
+    for before in 15_600..16_000 {
+        let mut long = request();
+        long.uri = [
+            b"/?".as_slice(),
+            &vec![b'a'; before],
+            b"&password=",
+            &b"S3CR3T".repeat(20_000),
+            b"&z=",
+            &vec![b'z'; 70_000],
+        ]
+        .concat();
+        let evaluation = verdict(RuleEngine::On, vec![rule(1, Vec::new())]);
+        let (_, record) = line_at(AuditLevel::Relevant, &long, &evaluation);
+        assert_eq!(record["cut"], true);
+        let uri = record["request"]["uri"].as_str().unwrap();
+        assert!(!uri.contains('S'), "{uri}");
+        inside += u32::from(uri.ends_with("password=[red"));
+    }
+    assert_eq!(inside, 1, "the cut falls in the hidden value");
+}
+
+/// D260: what always stays takes less than half of a line at the most that each part can take, a control character being
+/// six bytes; so the bound holds whatever the request, the rules and the config are, and the other half is left.
+#[test]
+fn what_always_stays_fits_whatever_its_parts_are() {
+    let text = "\u{1}".repeat(70_000);
+    let bytes = text.as_bytes().to_vec();
+    let mut hostile = request();
+    hostile.id.clone_from(&text);
+    hostile.method.clone_from(&bytes);
+    hostile.uri.clone_from(&bytes);
+    hostile.proto.clone_from(&bytes);
+    let bytes = bytes[..2000].to_vec();
+    hostile.headers = vec![(bytes.clone(), bytes.clone()); 100];
+    let longest = |id| MatchedRule {
+        severity: Some(Severity::Emergency),
+        tags: vec![Box::from("\u{1}".repeat(100)); 100].into(),
+        msg: bytes.clone(),
+        log_data: bytes.clone(),
+        ..rule(id, vec![found(&bytes, &bytes); 20])
+    };
+    let evaluation = |first| Evaluation {
+        verdict: Verdict {
+            would_interrupt: Some(Interruption {
+                rule_id: 49,
+                status: 403,
+                phase: Phase::RequestBody,
+            }),
+            matched_rules: (first..50).map(longest).collect(),
+            blocking_anomaly_score: u32::MAX,
+            detection_anomaly_score: u32::MAX,
+            ..Verdict::default()
+        },
+        ..Evaluation::default()
+    };
+    let location = Location {
+        organisation: Some(text.as_str().into()),
+        ..Location::default()
+    };
+    let access = Match {
+        action: Action::WouldDeny,
+        by: By::List(text.as_str().into()),
+    };
+    let redaction = default_redaction();
+    for level in [AuditLevel::Relevant, AuditLevel::All, AuditLevel::Verbose] {
+        let origin = Origin {
+            application: &text,
+            route: Some(&text),
+            access: Some(&access),
+            level: Some(level),
+            ..origin(&redaction, &location)
+        };
+        let written = |first| {
+            let evaluation = evaluation(first);
+            let answer = Ok(Summary::of(&evaluation.verdict));
+            line_of(&origin, &hostile, &evaluation, &answer)
+        };
+        let (length, record) = written(0);
+        assert!(length <= 16_384, "{length}");
+        let name = "\u{1}".repeat(280 / 6);
+        for kept in ["/id", "/application", "/route", "/access/list"] {
+            assert_eq!(*record.pointer(kept).unwrap(), name, "{kept}");
+        }
+        assert_eq!(record["request"]["method"], name);
+        assert_eq!(record["request"]["proto"], name);
+        assert_eq!(record["request"]["client"]["geo"]["as_org"], name);
+        assert!(record["request"]["uri"].as_str().unwrap().len() >= 2048 / 6);
+        assert_eq!(record["request"]["client"]["address"], "192.0.2.1");
+        assert_eq!(record["reasons"], json!(["relevant", "access"]));
+        assert_eq!(record["verdict"]["would_deny"]["rule_id"], 49);
+        assert_eq!(record["verdict"]["blocking_score"], u32::MAX);
+        let rules = record["verdict"]["rules"].as_array().unwrap();
+        let denied = rules.last().unwrap();
+        assert_eq!(denied["id"], 49);
+        assert_eq!(denied["msg"], name);
+        assert_eq!(denied["data"], name);
+        // A tag of 100 control characters takes 603 bytes with its quotes and its comma.
+        assert_eq!(denied["tags"], json!(["\u{1}".repeat(100)]));
+        assert_eq!(record["verdict"]["rules_omitted"], 50 - rules.len());
+
+        if level != AuditLevel::Verbose {
+            // Alone, the rule that denied leaves the rest of the line to the URI.
+            let (length, record) = written(49);
+            let uri = record["request"]["uri"].as_str().unwrap().len() * 6;
+            let stays = length - uri + 2048;
+            assert!(stays < 8192, "{stays}");
+        }
+    }
+}
+
+proptest! {
+    /// D260: a text is cut to its longest start that takes the limit as written, bytes that are not UTF-8 to one that
+    /// is at most three bytes shorter.
+    #[test]
+    fn a_text_is_cut_to_what_it_takes_as_written(
+        bytes in prop_oneof![
+            "[a\u{0}-\u{1f}\u{7f}\"\\\\é€😀]{0,60}".prop_map(String::into_bytes),
+            prop::collection::vec(any::<u8>(), 0..60),
+        ],
+        limit in 0..200_usize,
+    ) {
+        let written = |bytes: &[u8]| {
+            let around = if std::str::from_utf8(bytes).is_ok() { 2 } else { r#"{"base64":""}"#.len() };
+            serde_json::to_vec(&Bytes(Cow::Borrowed(bytes))).unwrap().len() - around
+        };
+        let mut cut = Bytes(Cow::Borrowed(bytes.as_slice()));
+        cut.cut_written(limit);
+        prop_assert!(bytes.starts_with(&cut.0));
+        prop_assert!(written(&cut.0) <= limit);
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            let end = cut.0.len();
+            let next = text[end..].chars().next();
+            prop_assert!(next.is_none_or(|next| written(&bytes[..end + next.len_utf8()]) > limit));
+        }
+    }
+}
+
+/// D240, D260: the record of a request that a list answered, or that was not answered, is under the same bound.
+#[test]
+fn a_record_without_an_evaluation_is_under_the_same_bound() {
+    let mut long = request();
+    long.uri = b"\x01".repeat(70_000);
+    let denied = Summary {
+        denial: Some(Denial {
+            status: 403,
+            rule_id: 0,
+        }),
+        ..Summary::default()
+    };
+    let access = Match {
+        action: Action::Deny,
+        by: By::List("office".into()),
+    };
+    let (redaction, location) = (default_redaction(), Location::default());
+    for (answer, access, action) in [
+        (Ok(denied), Some(&access), "deny"),
+        (Err(Failure::Timeout), None, "error"),
+    ] {
+        let origin = Origin {
+            access,
+            level: Some(AuditLevel::All),
+            ..origin(&redaction, &location)
+        };
+        let (length, record) = line_of(&origin, &long, &Evaluation::default(), &answer);
+        assert!((16_350..=16_384).contains(&length), "{length}");
+        assert_eq!(record["cut"], true);
+        assert_eq!(record["verdict"]["action"], action);
+        assert_eq!(record["verdict"].get("rules_omitted"), None);
+    }
 }
