@@ -9,13 +9,13 @@
 //! few rules, not CRS: the engine's own cost is `conformance/benches/engine.rs`'s.
 //!
 //! The evaluation runs on the pool's worker, not on the thread of the benchmark function: Callgrind and DHAT count
-//! each thread apart, so both are told to count the functions of `Worker`. The engine runs inside them and cannot be
-//! left out, so the JSON rows are the engine's body parser's, mostly; read the rows against each other, and the
-//! others as what the runtime adds. The audit writer's thread is not counted: it only writes the line. The setup
-//! starts the runtime and sends one request of the same shape first, which checks the answer and leaves the runtime
-//! as a running agent's is (regex caches filled, metrics registered). That request is counted too: every row is two
-//! requests, a first and a second. The runtime is leaked, so that no drop is
-//! measured, and its timeouts are an hour, so that valgrind's slowness cannot turn a request into a timeout.
+//! each thread apart, so both are told to count the worker's thread. The engine runs on it and cannot be left out, so
+//! the JSON rows are the engine's body parser's, mostly; read the rows against each other, and the others as what the
+//! runtime adds. The audit writer's thread is not counted: it only writes the line. The setup starts the runtime and
+//! sends one request of the same shape first, which checks the answer and leaves the runtime as a running agent's is
+//! (regex caches filled, metrics registered). That request is counted too: every row is two requests, a first and a
+//! second, and the worker's waits for them. The runtime is leaked, so that no drop is measured, and its timeouts are
+//! an hour, so that valgrind's slowness cannot turn a request into a timeout.
 #![expect(missing_docs, reason = "gungraun's macros generate undocumented items")]
 #![expect(
     clippy::expect_used,
@@ -34,9 +34,14 @@ use gungraun::{Callgrind, Dhat};
 use metrics::{Counter, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString, Unit};
 use metrics_util::registry::{AtomicStorage, Registry};
 
-/// Every function of the pool's `Worker`, which both tools count, with what they call: the evaluation thread.
-/// Callgrind's count of it varies by about 0.2 % from run to run (the threads' timing); DHAT's is exact.
-const WORKER: &str = "*Worker*";
+/// The function of std that runs a worker's thread, which both tools count with what it calls.
+///
+/// Not a function of ours: `--toggle-collect` flips the collection at each function it enters whose name matches, and
+/// Callgrind 3.28.1 takes the code inlined from another source file for another function of the same name
+/// (`callgrind/fn.c:479-515`), entered by any `b` on aarch64, which Valgrind reads as a call
+/// (`VEX/priv/guest_arm64_toIR.c:7422-7439`). `*Worker*` so lost four fifths of an attack. This function only calls the
+/// worker's loop: std never inlines it, and `Worker::run` is never inlined into it.
+const WORKER: &str = "*__rust_begin_short_backtrace::<<*Pool>::start::*";
 
 /// A recorder that keeps every series in a registry, as the Prometheus exporter's does, so that a lookup costs what
 /// it costs in the agent.
@@ -247,6 +252,7 @@ library_benchmark_group!(name = runtime, benchmarks = [through_runtime]);
 main!(
     config = LibraryBenchmarkConfig::default()
         .tool(Callgrind::with_args([format!("--toggle-collect={WORKER}")]))
-        .tool(Dhat::default().frames([WORKER])),
+        // Valgrind keeps 12 frames of a stack: the JSON body's deepest allocations would miss `WORKER`.
+        .tool(Dhat::with_args(["--num-callers=40"]).frames([WORKER])),
     library_benchmark_groups = runtime
 );

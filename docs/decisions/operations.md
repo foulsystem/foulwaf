@@ -438,7 +438,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** a protobuf scrape with the rule metrics encodes several hundred more series per CRS application, as the text one prints them.
 - **Revisit when:** the exporter can render series it does not record, or the rule metrics go through the `metrics` facade.
 
-## D205: A request allocates little around the engine: metric handles per application, a pre-sized audit line, early exits in redaction (amends D112, D151, D160; amended by D219, D239)
+## D205: A request allocates little around the engine: metric handles per application, a pre-sized audit line, early exits in redaction (amends D112, D151, D160; amended by D219, D239, D267)
 
 - **Decision:**
   - **Handles:** each loaded application owns a `Meters` (`crates/runtime/src/telemetry.rs`), reached through `LoadedApplication` and `Selected`. It holds the handles of the metrics every request records, registered when first recorded, as the macros did: `foulwaf_requests_total`, `queue_wait_seconds`, `inbound_anomaly_score`, `evaluation_duration_seconds` by phase, `transactions_total` by mode, outcome and `suspicious`, and `handle_spoe_duration_seconds` by result. A request no longer builds a `Key`, hashes it and looks it up in the recorder for each of them. `rule_matches_total` (a label per rule), the failures, the timeouts and the audit counters stay lookups: they are rare, or their labels are not fixed. Names, labels and values are the same.
@@ -1168,3 +1168,33 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Cost:** in detect mode, `outcome="allow"` counts less than before: a query that means every request that passed sums `outcome=~"allow|would_deny"`. coraza-spoa has no such value and counts these as `allow` (`coraza-spoa 381ab07:internal/metrics.go:71-113`), so a comparison of the two needs that sum too.
 - **Tests (D28):** `crates/runtime/tests/metrics.rs`, `assert_would_deny`: through the runtime, two would-be denials, a suspicious request, a clean one, a denial and a timeout, their `result`, and the count of the audit records. `telemetry.rs`, `a_would_be_denial_is_an_outcome_of_its_own_and_not_suspicious` and `one_application_keeps_the_labels_of_its_answers_apart`.
 - **Revisit when:** the engine reports the disruptive action of an interruption (`docs/TODECIDE.md`).
+
+## D267: The runtime's benchmark counts the worker's thread, not the functions of `Worker` (amends D205, D216, D236, D238)
+
+- **Decision:** in `crates/runtime/benches/request.rs`, Callgrind and DHAT count std's `__rust_begin_short_backtrace` of the worker's closure, with what it calls. std never inlines it, and `Worker::run` is `#[inline(never)]`, so none of our code is inlined into it. DHAT keeps 40 frames of a stack.
+- **Because:** the filter `*Worker*` gave 70,231 instructions for a GET and 34,562 for an attack, which does more work.
+  - **The cause:** `--toggle-collect` flips the collection each time a function whose name matches is entered or left. Callgrind tells functions apart by object, source file and name (`valgrind 3.28.1:callgrind/fn.c:479-515`), so what is inlined into `Worker::run` from another file is another function of the same name. On aarch64 Valgrind reads a plain `b` as a call (`VEX/priv/guest_arm64_toIR.c:7422-7439`), so a branch to that code switched the collection off in the middle of a request. A Callgrind built to print each flip showed it.
+  - **DHAT** keeps 12 frames by default, too few for the deepest allocations of the JSON body to reach the filter: 1,796 blocks of 1,829 were counted.
+- **Measured** (aarch64 Linux, D112's container; a row is two requests; the three counts are of one build). "Thread" is all that the worker's thread runs, counted with no filter: it adds the start of the thread, about 4,500 instructions, and varies with how long the worker spins for a job.
+
+  | request, `audit` | thread | `*Worker*` | now |
+  |---|---:|---:|---:|
+  | GET, `relevant` | 136,231 | 68,925 | 131,684 |
+  | GET, `all` | 160,158 | 82,186 | 155,655 |
+  | attack, `relevant` | 198,296 | 33,981 | 184,344 |
+  | attack, `all` | 188,901 | 33,806 | 184,344 |
+  | JSON 16 KB, `all` | 4,538,228 | 2,245,544 | 4,533,715 |
+
+  Forcing `handle` and `evaluate` inline, then out of line, moves a row by 0.4 % at most. So does another run, but for one attack that counted 5.5 % more.
+- **Corrects** the instructions of `through_runtime` in four decisions. Each change and its base, measured again with this count:
+
+  | | GET, `relevant` | GET, `all` | attack, `relevant` | attack, `all` | JSON 16 KB | it said |
+  |---|---:|---:|---:|---:|---:|---|
+  | D205 | −4.2 % | −5.6 % | −5.3 % | −5.2 % | −0.2 % | −6.3, −0.9, −9.0, −8.9 and 0 % |
+  | D216 | −2.0 % | −1.7 % | −1.3 % | −1.5 % | −0.9 % | GET −5.0 %, attack −20.4 % |
+  | D236 | 0.0 % | 0.0 % | +0.1 % | +0.2 % | 0.0 % | −4.2 to +2.6 %, "noise" |
+  | D238 | 0.0 % | 0.0 % | +0.5 % | +0.5 % | 0.0 % | attacks +3.2 %, "noise" |
+
+  D205's blocks go 129 → 121, 143 → 123, 185 → 165, 185 → 165 and 1,847 → 1,827. D211's figures hold.
+- **Cost:** the first comparison across this change shows a jump that no code caused. On x86_64, where Valgrind does not read a jump as a call, both filters are right: in an emulated container, `*Worker*` counts 186,694 and this one 183,308 of the 187,577 instructions of an attack's thread.
+- **Revisit when:** std renames the function: every row then counts 0.
