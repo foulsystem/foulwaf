@@ -44,6 +44,9 @@ impl Fingerprint {
 /// The fingerprint of `input` when libinjection takes it for SQL injection, `None` when it does not.
 #[must_use]
 pub fn detect_sqli(input: &[u8]) -> Option<Fingerprint> {
+    if is_one_token(input) {
+        return None;
+    }
     let result = crate_sqli(input);
     if !result.is_injection() {
         return None;
@@ -52,6 +55,20 @@ pub fn detect_sqli(input: &[u8]) -> Option<Fingerprint> {
     <[u8; 8]>::try_from(fingerprint.as_bytes())
         .ok()
         .map(Fingerprint)
+}
+
+/// Whether `input` is a word of ASCII letters, digits and `_` that no digit starts, digits alone, or empty.
+///
+/// libinjection makes at most one token of it, and the only fingerprint of one token that is an injection is `X`, which
+/// needs a `/*` or a `{` (D268). Digits before a letter are left to it: `1union` is two tokens.
+fn is_one_token(input: &[u8]) -> bool {
+    if input.first().is_some_and(u8::is_ascii_digit) {
+        input.iter().all(u8::is_ascii_digit)
+    } else {
+        input
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }
 }
 
 /// The cost of a value's bare words past which [`cut_costly_words`] cuts them (`sqliMaxValueCost`).
@@ -159,6 +176,8 @@ pub fn detect_xss(input: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     /// Two inputs whose fingerprints the differential against C v4.0.3 confirms (`tests/libinjection.rs`).
@@ -170,6 +189,92 @@ mod tests {
         ] {
             let found = detect_sqli(input).expect("injection");
             assert_eq!(found.as_bytes(), fingerprint, "{input:?}");
+        }
+    }
+
+    /// The bytes of a word.
+    const WORD: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+
+    /// Whether `is_one_token` takes `input`; what it takes is one token at most for the crate, not `X`, and no injection.
+    fn taken(input: &[u8]) -> bool {
+        let taken = is_one_token(input);
+        if taken {
+            let result = crate_sqli(input);
+            let shown = input.escape_ascii();
+            assert!(!result.is_injection(), "{shown}");
+            let fingerprint = result
+                .fingerprint
+                .expect("the crate gives it on a miss too");
+            assert!(
+                matches!(fingerprint.as_bytes(), [first, 0, ..] if *first != b'X'),
+                "{shown}: {fingerprint:?}"
+            );
+        }
+        taken
+    }
+
+    /// Every value of `len` bytes of `alphabet`.
+    fn values(alphabet: &[u8], len: u32) -> impl Iterator<Item = Vec<u8>> {
+        (0..alphabet.len().pow(len)).map(move |mut index| {
+            (0..len)
+                .map(|_| {
+                    let byte = alphabet[index % alphabet.len()];
+                    index /= alphabet.len();
+                    byte
+                })
+                .collect()
+        })
+    }
+
+    /// All values of up to two bytes, all of three bytes of a word, and those of four of the letters that start a string or
+    /// a number's prefix, exponent or suffix.
+    #[test]
+    fn a_short_value_of_one_token_is_no_injection_for_the_crate() {
+        let any: Vec<u8> = (0..=u8::MAX).collect();
+        assert!(taken(b""));
+        let count = |alphabet: &[u8], len| values(alphabet, len).filter(|v| taken(v)).count();
+        assert_eq!(count(&any, 1), 63);
+        assert_eq!(count(&any, 2), 53 * 63 + 100);
+        assert_eq!(count(WORD, 3), 53 * 63 * 63 + 1000);
+        assert_eq!(count(b"benquxdf01_", 4), 9 * 11 * 11 * 11 + 16);
+    }
+
+    /// Every word of the crate's table, as it is, in lower case, and with a letter, a digit or `_` before or after it.
+    #[test]
+    fn a_keyword_alone_is_no_injection_for_the_crate() {
+        let mut words = 0_usize;
+        for keyword in libinjectionrs::sqli::sqli_data::SQL_KEYWORDS {
+            let word = keyword.word.as_bytes();
+            if !taken(word) {
+                continue;
+            }
+            words += 1;
+            assert!(taken(&word.to_ascii_lowercase()));
+            for &byte in b"aX0_" {
+                taken(&[word, &[byte]].concat());
+                taken(&[&[byte], word].concat());
+            }
+        }
+        assert!(words > 800, "{words}");
+    }
+
+    proptest! {
+        /// Words of any length, of keywords and other bytes of a word.
+        #[test]
+        fn a_word_is_no_injection_for_the_crate(
+            parts in proptest::collection::vec(
+                prop_oneof![
+                    proptest::sample::select(vec!["select", "UNION", "or", "1", "0x", "e", "_", "null", "sleep"])
+                        .prop_map(|word| word.as_bytes().to_vec()),
+                    proptest::collection::vec(proptest::sample::select(WORD), 1..40),
+                ],
+                0..6,
+            ),
+        ) {
+            let word = parts.concat();
+            let digits = word.iter().all(u8::is_ascii_digit);
+            let starts_with_a_digit = word.first().is_some_and(u8::is_ascii_digit);
+            prop_assert_eq!(taken(&word), digits || !starts_with_a_digit);
         }
     }
 

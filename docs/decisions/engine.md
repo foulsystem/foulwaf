@@ -86,7 +86,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Because:** with 50 chains mostly prefixed `t:none,t:urlDecodeUni`, the cache is the biggest algorithmic win; Coraza has it, neither Rust engine does. Per-rule actions under-score whenever several values match (parapet, `docs/research/prior-art.md`).
 - **Revisit when:** a profile shows a different bottleneck.
 
-## D11: libinjection from `barbacane-libinjection`, behind a two-function seam (amended by D62, D95)
+## D11: libinjection from `barbacane-libinjection`, behind a two-function seam (amended by D62, D95, D268)
 
 - **Decision:** depend on `barbacane-libinjection` (pure Rust, BSD-3, library name `libinjectionrs`; dependencies `bitflags` and `smallvec` (default feature), and an offline build script with a `serde_json` build-dependency) through
 
@@ -1361,3 +1361,14 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - **Only the rarest set of each pattern, or the whole tree of alternatives.** On the sentences of CRS's documentation, the first spares 45 % of the time of `@rx`, the sets 50 % and the tree 58 %: the tree is one more evaluator on the request path for the difference.
 - **Tests (D28):** `compile::tests::needs` compares the sets with the regexes, on random patterns and values, non-UTF-8 included, and on CRS's patterns at paranoia level 4 with the values of its tests; `operator::tests::a_value_that_lacks_a_needed_byte_does_not_reach_the_regex`. The verdicts of CRS's regression requests and of the bodies above, at paranoia levels 1 and 4, are the same bytes before and after.
 - **Revisit when:** a profile of ordinary text has the regexes first again, or CRS's `@rx` stop needing a byte that text lacks.
+
+## D268: Work that a value cannot need is not done for each value (amends D11)
+
+- **Decision:**
+  - **`@detectSQLi`.** `detect_sqli` answers "no injection" without calling the crate when the value is empty, is digits alone, or is ASCII letters, digits and `_` with no digit first. Field names, identifiers, booleans and whole numbers are such values.
+  - **Why no match is lost.** libinjection makes at most one token of such a value, and an injection is a fingerprint in its table. The only fingerprint of one token there is `X`, a comment inside a comment or an ODBC brace, which needs a `/*` or a `{`. The letters that start a string or a number (`n'`, `q'`, `x'`, `b'`, `u&'`, `0x`) need a quote or a digit first. A digit before a letter is left out, since `1union` is two tokens; so are `.`, `$`, `@`, `\`, the backquote and every byte from 0x80. `TX:0` is written on a match only, and `!@detectSQLi` turns the same answer.
+- **Amends:** D11, whose seam called the crate for every value.
+- **Because:** 942100 inspects the name and the value of each argument, and was 1.8 ms of the 10 ms of the rules on a form of 560 fields of 100 bytes.
+- **Measured** (instructions of one request at paranoia level 1, callgrind, aarch64 Linux): a small GET -1.9 %, 560 fields of one byte -7.2 %, 560 of 100 bytes -1.6 %, 480 realistic short fields -3.3 %, a form of 60 attacks -1.3 %, sentences -0.7 %, one value of 60,000 bytes 0 %.
+- **Tests (D28):** `operator::libinjection::tests` compares with the crate every value of up to two bytes, every one of three bytes of a word, every keyword of the crate's table alone and next to a byte of a word, and random words; `tests/libinjection.rs` compares the seam with C.
+- **Revisit when:** the crate is updated: the tests above say whether one token is still never an injection.

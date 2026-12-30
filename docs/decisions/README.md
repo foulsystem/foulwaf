@@ -19,7 +19,7 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D8 [engine](engine.md) (amended by D36, D45, D67, D148): `regex::bytes` in byte mode with the `\x{HH}` rewrite
 - D9 [engine](engine.md) (amended by D54, D87): flat per-phase program, partially evaluated against the CRS setup
 - D10 [engine](engine.md) (amended by D46, D55, D56, D58, D85, D87, D265): interpreter, per-match actions, transformation cache, regex prefilter; no I/O, threads, global state, `unsafe` or panics in the engine
-- D11 [engine](engine.md) (amended by D62, D95): `barbacane-libinjection` pinned and vetted behind a two-function seam
+- D11 [engine](engine.md) (amended by D62, D95, D268): `barbacane-libinjection` pinned and vetted behind a two-function seam
 - D12 [engine](engine.md) (amended by D39, D43, D51, D65, D87, D148): a closed list of engine dependencies; WASM not a goal but kept possible
 - D13 [operations](operations.md) (amended by D31, D71): JSON-lines audit log, written by the runtime
 - D14 [integration](integration.md) (amended by D106): HAProxy SPOE agent, the first integration
@@ -233,4 +233,5 @@ Open questions: [`docs/TODECIDE.md`](../TODECIDE.md).
 - D265 [engine](engine.md) (amends D10, D115): an `@rx` runs only on a value that holds a byte of each set its matches need, read from its syntax tree at load; the bytes of a value are read once per transaction; the transformations and `cut_costly_words` skip what they do not look for; instructions of a form of 11 KB of ordinary sentences -29 %, of a small GET -4.6 %, compile +1.8 %; the same test for `@pm` is refused, since its lists need punctuation, which sentences have
 - D266 [operations](operations.md) (amends D29, D30, D32, D40, D69, D75, D161): the evaluation queue has four lanes by the bytes of the request (2 KB, 8 KB, 32 KB, larger), the next job from the lane served least in weighted bytes, no worker reserved, no key; `queue_size` is for each lane; `foulwaf_queue_errors_total{lane,kind}`
 - D267 [operations](operations.md) (amends D205, D216, D236, D238): the runtime's benchmark counts the worker's whole thread, from the function of std that runs it; the filter on the functions named `Worker` counted half of a GET's instructions on aarch64 and a fifth of an attack's; the four decisions' figures of `through_runtime` are corrected
+- D268 [engine](engine.md) (amends D11): `@detectSQLi` answers for a value that is one bare word (letters, digits and `_`, no digit first) or digits alone without calling libinjection, which makes one token of it and has no injection of one token but `X`
 - D269 [integration](integration.md) (amends D232, D256): a LAPI whose pulls fail is tried again every 45 to 60 seconds, a time each agent draws when it starts, in place of 5, 10 and every 15 minutes; the first retry stays one `interval` later, and the first minute of a source keeps its pull every 10 seconds; the `http` lists keep their delays
