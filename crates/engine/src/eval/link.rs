@@ -16,7 +16,7 @@ use crate::state::matched::Key;
 use crate::state::select::{Selected, Text};
 use crate::state::{Collections, State};
 use crate::transaction::Error;
-use crate::transform::{TransformCache, Transformation, apply_chain};
+use crate::transform::{Chain, TransformCache, apply_chain};
 
 /// What the operator's answer on a value calls for, kept out of the selection so that the writes can borrow the
 /// collections mutably (D57, D120).
@@ -168,7 +168,7 @@ fn inspect<'request>(
     compiled: &Compiled,
     link: &Link,
     target: &'request Target,
-    chain: &[Transformation],
+    chain: &Chain,
     selected: &[Selected<'_, 'request>],
     cache: &mut TransformCache,
     collections: &Collections<'_>,
@@ -193,7 +193,7 @@ fn inspect<'request>(
         if link.multi_match {
             // The value as it is, then each value a step of the chain changed (`rule.go:898-915`), each tried on its
             // own: a rule that matches several of them runs its actions for each (`rule.go:323-341`).
-            let mut steps = chain.iter();
+            let mut steps = chain.steps.iter();
             let mut candidate = value.value.reborrow();
             loop {
                 let mut captures = Captures::default();
@@ -216,22 +216,31 @@ fn inspect<'request>(
             }
             continue;
         }
-        // A value with no identity (a count, a size) has nothing to key on and is transformed where it stands.
-        let changed = value.id.filter(|_| !chain.is_empty()).map(|id| {
-            cache.changed(link.transformations, id, value.value.bytes(), |bytes| {
-                apply_chain(chain, bytes)
-            })
-        });
-        // The pair the cache keys on (D55) names the bytes the chain made of the value, so an `@rx` that folds them
-        // reads the copy another link made; a chain that left the value alone names the value itself (D203).
-        let fold = value.id.map(|value| FoldKey {
-            chain: changed.flatten().map(|_| link.transformations),
-            value,
-        });
-        let transformed = match changed {
-            Some(Some(bytes)) => Text::Transient(Cow::Borrowed(bytes)),
-            Some(None) => value.value.reborrow(),
-            None => value.value.through(chain),
+        let (transformed, fold) = if let Some(id) = value.id {
+            let bytes = value.value.bytes();
+            let mut fold = FoldKey {
+                chain: None,
+                value: id,
+            };
+            // A chain that cannot change the value is not run, nor kept by the cache (D268).
+            let changed = if chain.leaves_alone(|| bound.present(fold, bytes)) {
+                None
+            } else {
+                cache.changed(link.transformations, id, bytes, |bytes| {
+                    apply_chain(&chain.steps, bytes)
+                })
+            };
+            // The pair the cache keys on (D55) names the bytes the chain made of the value, so an `@rx` that folds them
+            // reads the copy another link made; a chain that left the value alone names the value itself (D203).
+            fold.chain = changed.map(|_| link.transformations);
+            let transformed = changed.map_or_else(
+                || value.value.reborrow(),
+                |bytes| Text::Transient(Cow::Borrowed(bytes)),
+            );
+            (transformed, Some(fold))
+        } else {
+            // A value with no identity (a count, a size) has nothing to key on and is transformed where it stands.
+            (value.value.through(&chain.steps), None)
         };
         let mut captures = Captures::default();
         let found = bound.matches(transformed.bytes(), fold, &mut captures);

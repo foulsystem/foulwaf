@@ -138,6 +138,76 @@ fn the_empty_input_stays_empty_except_for_those_that_make_a_new_value() {
     }
 }
 
+/// Without the bytes `transformation` acts on, `value` comes back as it is: the same bytes, borrowed, the flag unset.
+fn assert_left_alone(transformation: Transformation, value: &[u8]) {
+    let out = transformation.apply(value);
+    let same = matches!(out.value, Cow::Borrowed(bytes) if std::ptr::eq(bytes, value));
+    let shown = value.escape_ascii();
+    assert!(same && !out.changed, "{} {shown}", transformation.name());
+}
+
+/// Every value of up to two bytes, and the shortest that each decoder of longer sequences changes (D268).
+#[test]
+fn a_short_value_without_the_bytes_a_transformation_acts_on_is_left_alone() {
+    for transformation in Transformation::ALL {
+        let Some(acts_on) = transformation.acts_on() else {
+            continue;
+        };
+        let left: Vec<u8> = (0..=u8::MAX)
+            .filter(|&byte| !acts_on.meets(ByteSet::of(&[byte])))
+            .collect();
+        for value in [&b""[..], b"&lt", b"&#1", b"%41", b"%u0041", b"<!--", b"-->"] {
+            if !acts_on.meets(ByteSet::of(value)) {
+                assert_left_alone(transformation, value);
+            }
+        }
+        for &first in &left {
+            assert_left_alone(transformation, &[first]);
+            for &second in &left {
+                assert_left_alone(transformation, &[first, second]);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_transformations_that_make_a_new_value_act_on_any() {
+    let any: Vec<Transformation> = Transformation::ALL
+        .into_iter()
+        .filter(|transformation| transformation.acts_on().is_none())
+        .collect();
+    assert_eq!(
+        any,
+        [
+            Transformation::HexEncode,
+            Transformation::Length,
+            Transformation::Base64Decode,
+            Transformation::Sha1,
+        ]
+    );
+}
+
+/// A chain acts on what each of its steps does, whatever its place; one that makes a new value makes one of the empty
+/// value too; `t:none` does not ask for the bytes.
+#[test]
+fn a_chain_leaves_alone_a_value_that_no_step_acts_on() {
+    let leaves = |steps: &[Transformation], value: &[u8]| {
+        Chain::new(steps.into()).leaves_alone(|| ByteSet::of(value))
+    };
+    let chain = [Transformation::UrlDecodeUni, Transformation::Lowercase];
+    assert!(leaves(&chain, b"abc"));
+    assert!(leaves(&chain, b""));
+    assert!(!leaves(&chain, b"a+c"));
+    assert!(!leaves(&chain, b"abC"));
+    for steps in [
+        [Transformation::Lowercase, Transformation::Length],
+        [Transformation::Length, Transformation::Lowercase],
+    ] {
+        assert!(!leaves(&steps, b""));
+    }
+    assert!(Chain::new(Box::default()).leaves_alone(|| panic!("asked for the bytes")));
+}
+
 /// Properties over any input (D73): what holds for every value, where the examples above and the oracle's corpus
 /// (`tests/transform_parity.rs`) hold for chosen ones.
 mod properties {
@@ -210,6 +280,33 @@ mod properties {
             if let Cow::Borrowed(value) = transformation.apply(&input).value {
                 prop_assert_eq!(value.as_ptr(), input.as_ptr());
                 prop_assert!(value.len() <= input.len());
+            }
+        }
+
+        /// A chain that says it leaves a value alone gives it back as it is, and so does each of its steps (D268).
+        #[test]
+        fn a_value_without_the_bytes_a_chain_acts_on_is_left_alone(
+            steps in prop::collection::vec(transformation(), 0..4),
+            input in input(),
+        ) {
+            let acts_on = steps
+                .iter()
+                .filter_map(|step| step.acts_on())
+                .fold(ByteSet::default(), ByteSet::union);
+            let without: Vec<u8> = input
+                .iter()
+                .copied()
+                .filter(|&byte| !acts_on.meets(ByteSet::of(&[byte])))
+                .collect();
+            let chain = Chain::new(steps.into());
+            for value in [input, without] {
+                if chain.leaves_alone(|| ByteSet::of(&value)) {
+                    for &step in &chain.steps {
+                        assert_left_alone(step, &value);
+                    }
+                    let out = apply_chain(&chain.steps, &value);
+                    prop_assert!(matches!(out, Cow::Borrowed(bytes) if std::ptr::eq(bytes, &raw const *value)));
+                }
             }
         }
 

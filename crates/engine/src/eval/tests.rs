@@ -1728,7 +1728,8 @@ mod deadline {
     }
 }
 
-/// Which links go through the transform cache (D51, `rule.go:471-475`): a link with a chain, and not `multiMatch`.
+/// Which links go through the transform cache (D51, `rule.go:471-475`): a link whose chain may change the value (D268),
+/// and not `multiMatch`.
 /// The cache is invisible in a verdict, so these read how many pairs it holds after one operation over one header.
 mod cache {
     use super::deadline::run_op;
@@ -1740,8 +1741,14 @@ mod cache {
 
     #[test]
     fn a_link_with_a_chain_transforms_through_the_cache() {
-        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:lowercase""#;
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^1" "id:1,phase:1,pass,t:length""#;
         assert_eq!(cached(rule), 1);
+    }
+
+    #[test]
+    fn a_chain_that_cannot_change_the_value_is_not_run() {
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:lowercase""#;
+        assert_eq!(cached(rule), 0);
     }
 
     #[test]
@@ -1752,7 +1759,7 @@ mod cache {
 
     #[test]
     fn a_multi_match_link_does_not_use_the_cache() {
-        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:lowercase,multiMatch""#;
+        let rule = r#"SecRule REQUEST_HEADERS "@rx ^x" "id:1,phase:1,pass,t:length,multiMatch""#;
         assert_eq!(cached(rule), 0);
     }
 }

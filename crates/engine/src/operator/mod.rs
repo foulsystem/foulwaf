@@ -196,6 +196,11 @@ impl Link {
 }
 
 impl Bound<'_> {
+    /// The bytes `value` holds, which `key` names, read once per transaction (D265).
+    pub(crate) fn present(&mut self, key: FoldKey, value: &[u8]) -> ByteSet {
+        self.present.of(key, value)
+    }
+
     /// Whether `value`, which `key` names, lacks a byte that every match of the link's `@rx` holds (D265). A value with no
     /// key is left to the regex.
     fn lacks_a_need(&mut self, value: &[u8], key: Option<FoldKey>) -> bool {

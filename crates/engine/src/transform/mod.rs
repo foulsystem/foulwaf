@@ -61,6 +61,8 @@ use std::borrow::Cow;
 pub(crate) use cache::{IdHasher, TransformCache, ValueId};
 pub(crate) use go::{fold_key, to_lower, to_lower_bytes};
 
+use crate::operator::ByteSet;
+
 /// What one transformation gives back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transformed<'input> {
@@ -230,6 +232,31 @@ impl Transformation {
         }
     }
 
+    /// The bytes the transformation acts on: a value that holds none of them comes back as it is, borrowed, with the flag
+    /// unset. `None` for one that makes a new value of any (D268).
+    fn acts_on(self) -> Option<ByteSet> {
+        // `\x80` stands for every byte from 0x80, as `ByteSet` counts them.
+        let bytes: &[u8] = match self {
+            Self::Lowercase => b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            Self::UrlDecodeUni | Self::UrlDecode => b"%+",
+            Self::RemoveNulls | Self::ReplaceNulls => b"\0",
+            Self::CompressWhitespace | Self::RemoveWhitespace => b"\t\n\x0b\x0c\r \x80",
+            Self::NormalizePath => b"/.",
+            Self::NormalizePathWin => b"/.\\: ",
+            Self::HtmlEntityDecode => b"&",
+            Self::JsDecode | Self::CssDecode | Self::EscapeSeqDecode => b"\\",
+            Self::Utf8ToUnicode => b"\x80",
+            // Not `/` and `(`, which only drop a space before them.
+            Self::CmdLine => b"ABCDEFGHIJKLMNOPQRSTUVWXYZ\"'\\^ ,;\t\r\n",
+            // Of `/*`, the byte that text has less.
+            Self::ReplaceComments => b"*",
+            // `/*`, `*/`, `<!--`, `-->`, `--` and `#`.
+            Self::RemoveCommentsChar => b"*-#",
+            Self::HexEncode | Self::Length | Self::Base64Decode | Self::Sha1 => return None,
+        };
+        Some(ByteSet::of(bytes))
+    }
+
     /// Applies the transformation to `input`.
     #[must_use]
     pub fn apply(self, input: &[u8]) -> Transformed<'_> {
@@ -256,6 +283,29 @@ impl Transformation {
             Self::Sha1 => digest::sha1(input),
             Self::RemoveCommentsChar => remove_comments_char::remove_comments_char(input),
         }
+    }
+}
+
+/// The transformations of a link, in order.
+#[derive(Debug)]
+pub(crate) struct Chain {
+    pub(crate) steps: Box<[Transformation]>,
+    /// The bytes any of the steps acts on, `None` when one makes a new value of any.
+    acts_on: Option<ByteSet>,
+}
+
+impl Chain {
+    pub(crate) fn new(steps: Box<[Transformation]>) -> Self {
+        let acts_on = steps.iter().try_fold(ByteSet::default(), |all, step| {
+            Some(all.union(step.acts_on()?))
+        });
+        Self { steps, acts_on }
+    }
+
+    /// Whether the chain leaves a value alone that holds the bytes `present` gives, which it asks for only when they
+    /// decide. If no step acts on a byte of the value, the first leaves it as it is, so the next reads the same one.
+    pub(crate) fn leaves_alone(&self, present: impl FnOnce() -> ByteSet) -> bool {
+        self.steps.is_empty() || self.acts_on.is_some_and(|bytes| !bytes.meets(present()))
     }
 }
 

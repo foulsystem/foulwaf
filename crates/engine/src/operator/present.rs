@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The bytes a value holds, which tell that an `@rx` cannot match it without running the regex (D265).
+//! The bytes a value holds, which tell that an `@rx` cannot match it without running the regex (D265), and that a chain
+//! of transformations leaves it alone (D268).
 //!
 //! The compiler gives each `@rx` the sets of bytes a match must meet (`compile/needs.rs`). A value that holds no byte of
 //! one of them has no match. [`Present`] reads each value once per transaction, for all the rules that inspect it.
@@ -59,21 +60,49 @@ impl ByteSet {
     }
 }
 
-/// The bytes of each value the `@rx` of a transaction read, by the identity of the value (D55), as
-/// [`Folds`](super::Folds) keeps the folded copies.
+/// The bytes of each value a transaction inspects, by the identity of the value (D55), as [`Folds`](super::Folds) keeps
+/// the folded copies.
 #[derive(Debug, Default)]
-pub(crate) struct Present(HashMap<FoldKey, ByteSet, BuildHasherDefault<IdHasher>>);
+pub(crate) struct Present {
+    /// Those of the values the state stored, at the place their id gives, which is cheaper than a hash: most reads are
+    /// of these (D268). Empty for a value not read yet, or empty.
+    stored: Vec<ByteSet>,
+    /// Those of the values a chain made, and of the ids from [`STORED`].
+    others: HashMap<FoldKey, ByteSet, BuildHasherDefault<IdHasher>>,
+}
+
+/// The ids [`Present::stored`] has a place for: 1 MiB of sets at most, however many values the rules write.
+const STORED: usize = 65_536;
 
 impl Present {
     /// The bytes of `value`, which `key` names: read the first time.
     pub(crate) fn of(&mut self, key: FoldKey, value: &[u8]) -> ByteSet {
-        *self.0.entry(key).or_insert_with(|| ByteSet::of(value))
+        let place = usize::try_from(key.value.0)
+            .ok()
+            .filter(|&place| key.chain.is_none() && place < STORED);
+        let Some(place) = place else {
+            return *self.others.entry(key).or_insert_with(|| ByteSet::of(value));
+        };
+        if place >= self.stored.len() {
+            // By 128, so that a small request allocates once.
+            let len = place.saturating_add(1).next_multiple_of(128);
+            self.stored.resize(len, ByteSet::default());
+        }
+        let Some(set) = self.stored.get_mut(place) else {
+            return ByteSet::of(value);
+        };
+        if *set == ByteSet::default() {
+            *set = ByteSet::of(value);
+        }
+        *set
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compile::ir::TransformationChainId;
+    use crate::transform::ValueId;
 
     /// Each byte alone, at any place of a value, is in the set of the value and of no other byte's; a range has the
     /// bytes between its ends.
@@ -101,5 +130,26 @@ mod tests {
         }
         assert_eq!(ByteSet::of(b""), ByteSet::default());
         assert!(!ByteSet::default().meets(ByteSet::default()));
+    }
+
+    /// A value is read once, whatever its id, and apart from what a chain made of it.
+    #[test]
+    fn each_key_keeps_the_bytes_first_read() {
+        let mut present = Present::default();
+        let ids = [0, 1, 127, 128, 300, 65_535, 65_536, u32::MAX];
+        let keys = ids.into_iter().flat_map(|id| {
+            [None, Some(0), Some(1)].map(|chain| FoldKey {
+                chain: chain.map(TransformationChainId),
+                value: ValueId(id),
+            })
+        });
+        let named: Vec<_> = keys.zip(b'!'..).collect();
+        for &(key, byte) in &named {
+            assert_eq!(present.of(key, &[byte]), ByteSet::of(&[byte]), "{key:?}");
+        }
+        for (key, byte) in named {
+            assert_eq!(present.of(key, b"~"), ByteSet::of(&[byte]), "{key:?}");
+        }
+        assert_eq!(present.stored.len(), STORED);
     }
 }
