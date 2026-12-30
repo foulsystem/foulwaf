@@ -133,7 +133,7 @@ fn follow(
     };
     let clock = || start + Duration::from_millis(time.get());
     let (_alive, orders) = mpsc::channel();
-    let mut state = State::new(store, pull, pace, tell, clock());
+    let mut state = State::new(store, pull, Schedule::new(pace, RETRY, clock()), tell);
     for _ in 0..10_000 {
         let next = state.next(clock()).duration_since(start).as_millis();
         let next = u64::try_from(next).unwrap();
@@ -279,7 +279,7 @@ fn the_time_between_two_startup_pulls_is_the_caller_s() {
 #[test]
 fn an_hourly_pull_that_fails_is_tried_again_and_the_hour_starts_at_the_one_that_succeeds() {
     let lines = play(10_000, 3 * HOUR, |_, time| {
-        if (HOUR..HOUR + 10 * MINUTE).contains(&time.get()) {
+        if (HOUR..HOUR + 2 * MINUTE).contains(&time.get()) {
             return Err(Failure::Status(500));
         }
         Ok(answer(&[], &[]))
@@ -290,16 +290,16 @@ fn an_hourly_pull_that_fails_is_tried_again_and_the_hour_starts_at_the_one_that_
             0,
             HOUR,
             HOUR + 10_000,
-            HOUR + 310_000,
-            HOUR + 910_000,
-            2 * HOUR + 910_000
+            HOUR + 70_000,
+            HOUR + 130_000,
+            2 * HOUR + 130_000
         ]
     );
 }
 
 #[test]
 fn a_lapi_that_never_answers_is_tried_every_10_s_for_a_minute_then_as_after_a_success() {
-    let lines = play(10_000, 50 * MINUTE, |_, _| Err(Failure::Status(403)));
+    let lines = play(10_000, 3 * MINUTE, |_, _| Err(Failure::Status(403)));
     assert_eq!(
         lines,
         [
@@ -318,32 +318,26 @@ fn a_lapi_that_never_answers_is_tried_every_10_s_for_a_minute_then_as_after_a_su
             "60000: Startup",
             "60000: status 7, 10s",
             "70000: Startup",
-            "70000: status 8, 300s",
-            "370000: Startup",
-            "370000: status 9, 600s",
-            "970000: Startup",
-            "970000: status 10, 900s",
-            "1870000: Startup",
-            "1870000: status 11, 900s",
-            "2770000: Startup",
-            "2770000: status 12, 900s",
+            "70000: status 8, 60s",
+            "130000: Startup",
+            "130000: status 9, 60s",
         ]
     );
     // The minute is of time, and not of six pulls: the delays count from the end of a pull.
-    let slow = play(10_000, 10 * MINUTE, |_, time| {
+    let slow = play(10_000, 3 * MINUTE, |_, time| {
         time.set(time.get() + 25_000);
         Err(Failure::Transport("too slow"))
     });
-    assert_eq!(startups(&slow), [0, 35_000, 70_000, 395_000]);
+    assert_eq!(startups(&slow), [0, 35_000, 70_000, 155_000]);
 }
 
 #[test]
-fn a_pull_that_fails_after_a_success_is_tried_after_the_interval_then_5_10_and_15_minutes() {
+fn a_pull_that_fails_after_a_success_is_tried_after_the_interval_then_every_minute() {
     let once = |_, time: &Cell<u64>| match time.get() {
         0 => Ok(answer(&[], &[])),
         _ => Err(Failure::Io(io::ErrorKind::ConnectionRefused)),
     };
-    let lines = play(10_000, 50 * MINUTE, once);
+    let lines = play(10_000, 3 * MINUTE, once);
     let failed: Vec<_> = lines
         .iter()
         .filter(|line| line.contains("transport"))
@@ -352,17 +346,15 @@ fn a_pull_that_fails_after_a_success_is_tried_after_the_interval_then_5_10_and_1
         failed,
         [
             "10000: transport 1, 10s",
-            "20000: transport 2, 300s",
-            "320000: transport 3, 600s",
-            "920000: transport 4, 900s",
-            "1820000: transport 5, 900s",
-            "2720000: transport 6, 900s",
+            "20000: transport 2, 60s",
+            "80000: transport 3, 60s",
+            "140000: transport 4, 60s",
         ]
     );
     // A long interval does not make the first delay longer than the second.
     assert_eq!(
-        startups(&play(HOUR, HOUR + 30 * MINUTE, once)),
-        [0, 60, 65, 70, 80].map(|minutes| minutes * MINUTE)
+        startups(&play(HOUR, HOUR + 2 * MINUTE, once)),
+        [0, 60, 61, 62].map(|minutes| minutes * MINUTE)
     );
     assert_eq!(pulls(&lines)[1], (10_000, Kind::Delta));
     assert!(
@@ -370,6 +362,14 @@ fn a_pull_that_fails_after_a_success_is_tried_after_the_interval_then_5_10_and_1
             .iter()
             .all(|pull| pull.1 == Kind::Startup)
     );
+}
+
+#[test]
+fn threads_retry_at_different_times_within_the_minute() {
+    let drawn: Vec<_> = (0..100).map(|_| retry()).collect();
+    let bounds = Duration::from_secs(45)..=RETRY;
+    assert!(drawn.iter().all(|delay| bounds.contains(delay)));
+    assert!(drawn.iter().any(|delay| *delay != drawn[0]));
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn a_failure_keeps_the_bans() {
 
 #[test]
 fn bans_end_by_themselves_while_the_lapi_is_away_and_at_most_once_a_second() {
-    let lines = play(10_000, 200_000, |_, time| match time.get() {
+    let lines = play(10_000, 100_000, |_, time| match time.get() {
         0 => Ok(answer(
             &[
                 (1, 1, 5000),
@@ -466,9 +466,11 @@ fn bans_end_by_themselves_while_the_lapi_is_away_and_at_most_once_a_second() {
             "10000: Delta",
             "10000: status 1, 10s",
             "20000: Startup",
-            "20000: status 2, 300s",
+            "20000: status 2, 60s",
             "60000: +0 -0 x1 [3456]",
             "61000: +0 -0 x2 [56]",
+            "80000: Startup",
+            "80000: status 3, 60s",
             "90000: +0 -0 x1 [6]",
         ]
     );
@@ -543,9 +545,8 @@ fn the_bans_that_ended_before_a_pull_was_due_end_before_it_and_do_not_put_it_off
             bytes: 0,
             answer: Err(Failure::Status(500)),
         },
-        hourly(10_000),
+        Schedule::new(hourly(10_000), RETRY, start + Duration::from_secs(20)),
         |event: Event<'_>| told.borrow_mut().push(line(&event)),
-        start + Duration::from_secs(20),
     );
     let (_alive, orders) = mpsc::channel();
     for _ in 0..2 {
@@ -676,12 +677,11 @@ fn bans_the_caller_was_not_told_for_its_panic_are_told_again() {
                 Kind::Delta => answer(&[], &[]),
             }),
         },
-        hourly(10_000),
+        Schedule::new(hourly(10_000), RETRY, start),
         |event: Event<'_>| {
             told.borrow_mut().push(line(&event));
             assert!(told.borrow().len() > 2, "a panic of the test");
         },
-        start,
     );
     for seconds in [0, 10, 20] {
         let _ = state.step(&|| start + Duration::from_secs(seconds), &orders);
@@ -908,7 +908,8 @@ mod properties {
             };
             let (_alive, orders) = mpsc::channel();
             let soonest = interval.min(10_000);
-            let mut state = State::new(Store::default(), pull, hourly(interval), tell, start);
+            let schedule = Schedule::new(hourly(interval), RETRY, start);
+            let mut state = State::new(Store::default(), pull, schedule, tell);
 
             // The address and the end of each ban, by the answers that were applied.
             let mut bans = BTreeMap::<u64, (u8, u64)>::new();

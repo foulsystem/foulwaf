@@ -431,7 +431,7 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Out of scope:** LAPIs before v1.7.0; what the client does about the three cases that leave the list wrong without an error: a delta skipped on v1.7 and the deletion of the longest decision with `dedup` on (D232), and a startup cut short by a database error (all three in D232); the HTTP client itself (D232).
 - **Revisit when:** CrowdSec releases v1.9 or a v2 API, or a recorded release fails the tests.
 
-## D232: The ban list's HTTP client, when it pulls, and `dedup=false` (amends D41, D81; amended by D254, D256)
+## D232: The ban list's HTTP client, when it pulls, and `dedup=false` (amends D41, D81; amended by D254, D256, D269)
 
 - **Decision:**
   - **HTTP client:** `ureq` with its default features off, which is a cleartext client. The LAPI client has no TLS for now, in any build: D41's client certificate is not built, and the LAPI is reached over `http` with an API key. D81's `http` list source fetches `https` URLs only, so TLS arrives with it; nothing more about that source is decided here.
@@ -523,3 +523,17 @@ How the engine meets proxies: the integration-neutral layers, the HAProxy SPOE a
 - **Tests (D28):** `notify::tests::notify_reads_a_string_as_sent_whether_utf8_or_not` and `notify_accepts_a_lossy_id_and_app`. `spec::tests::spop_refuses_a_bad_header_only_when_the_frame_is_whole` and `spop_gives_a_frame_too_short_for_its_header_status_4` pin what keeps `codec.rs`, so a release that changes it shows.
 - **Amends:** D98, which says that `codec.rs` can go when a release has #18, and whose refusal of U+FFFD is gone. D99, whose `req.hdrs` no longer carries that loss. D100, which makes a STRING that holds U+FFFD an error, and says that a `bytes(0)` of an empty input is an empty BINARY: it is an empty STRING. D15, D108 and D110, whose `url` has a `bytes(0)`.
 - **Revisit when:** `spop` refuses a frame at its header and types the end of a stream inside a frame.
+
+## D269: A LAPI that is away is tried again every minute (amends D232, D256)
+
+- **Decision (the user's, 2026-12-30):** after a pull that fails, the next is one `interval` later, as D256 has it, then one comes every minute at the most until one succeeds. D232's 5, 10 and 15 minutes are gone.
+  - **Spread:** each agent takes from 45 to 60 seconds, drawn once when its thread starts, for all its retries. The first retry waits no longer than that, however long `interval` is.
+  - **Unchanged:** a retry is a `startup=true` pull, the first minute of a source has one every 10 seconds, the delays are no settings, and the `http` lists keep D243's.
+- **Because:**
+  - **Every minute:** a list learns no new ban until a pull succeeds, so the delay is time that a client banned since then passes. After a long outage it was up to 15 minutes. A pull that a LAPI refuses costs one connection.
+  - **A spread:** agents that lost one LAPI together would otherwise ask it for the whole list together, right when it is back.
+- **Cost:**
+  - A LAPI that is up but fails each whole pull, for being slow or for its limit on requests, is asked for the whole list every minute by each agent, where it was every 15.
+  - Each failed pull is a warning in the log: up to 80 an hour for each source, where it was 4.
+- **Tests (D28):** `foulwaf-crowdsec`, `puller::tests`: `a_pull_that_fails_after_a_success_is_tried_after_the_interval_then_every_minute`, `a_lapi_that_never_answers_is_tried_every_10_s_for_a_minute_then_as_after_a_success`, `threads_retry_at_different_times_within_the_minute`.
+- **Revisit when:** the retries keep a LAPI from coming back, or their warnings fill a log.

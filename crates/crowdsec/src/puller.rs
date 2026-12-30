@@ -4,6 +4,7 @@
 
 //! The thread that keeps the bans of a LAPI up to date, and when it pulls (D232, D254).
 
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -20,6 +21,11 @@ mod tests;
 /// How long a LAPI that never answered is tried every [`STARTUP_RETRY`] (D232).
 const STARTUP: Duration = Duration::from_mins(1);
 const STARTUP_RETRY: Duration = Duration::from_secs(10);
+
+/// The longest time from a pull that failed to the next (D269).
+const RETRY: Duration = Duration::from_mins(1);
+/// How much sooner than [`RETRY`] a thread may try, so that agents do not all pull a LAPI that is back at once.
+const RETRY_SPREAD_MS: u64 = 15_000;
 
 /// The least time from one look at the bans that are over to the next, as each reads every ban (D254).
 const EXPIRY: Duration = Duration::from_secs(1);
@@ -134,8 +140,11 @@ impl Puller {
 
 fn run(orders: &Receiver<Order>) {
     let Ok(first) = orders.recv() else { return };
-    let begin =
-        |store, Order { pull, pace, tell }| State::new(store, pull, pace, tell, Instant::now());
+    let retry = retry();
+    let begin = |store, Order { pull, pace, tell }| {
+        let schedule = Schedule::new(pace, retry, Instant::now());
+        State::new(store, pull, schedule, tell)
+    };
     let mut state = begin(Store::default(), first);
     loop {
         let now = Instant::now();
@@ -153,6 +162,13 @@ fn run(orders: &Receiver<Order>) {
     }
 }
 
+/// The time from a failed pull to the next, of one thread: [`RETRY`], less a part of the spread drawn at random.
+fn retry() -> Duration {
+    // Its keys are random, and differ from one to the next.
+    let drawn = RandomState::new().hash_one(());
+    RETRY.saturating_sub(Duration::from_millis(drawn % RETRY_SPREAD_MS))
+}
+
 /// `delay` after `now`; no clock reaches the end of `Instant`.
 fn after(now: Instant, delay: Duration) -> Instant {
     now.checked_add(delay).unwrap_or(now)
@@ -162,6 +178,8 @@ fn after(now: Instant, delay: Duration) -> Instant {
 #[derive(Debug)]
 struct Schedule {
     pace: Pace,
+    /// From the end of a pull that failed to the next, but for the first ones.
+    retry: Duration,
     stage: Stage,
     due: Instant,
     /// The failures in a row.
@@ -174,14 +192,15 @@ enum Stage {
     Starting(Instant),
     /// The last pull succeeded; a startup pull is due at this time.
     Following(Instant),
-    /// So many pulls failed in a row, less those of the first minute.
-    Failing(u32),
+    /// The last pull failed, and it was not one of the first minute.
+    Failing,
 }
 
 impl Schedule {
-    fn new(pace: Pace, now: Instant) -> Self {
+    fn new(pace: Pace, retry: Duration, now: Instant) -> Self {
         Self {
             pace,
+            retry,
             stage: Stage::Starting(now),
             due: now,
             failures: 0,
@@ -208,23 +227,15 @@ impl Schedule {
         mem::take(&mut self.failures)
     }
 
-    /// Plans the pull after one that failed, and gives the delay to it (D232, D256).
+    /// Plans the pull after one that failed, and gives the delay to it (D232, D269).
     fn failed(&mut self, now: Instant) -> Duration {
         self.failures = self.failures.saturating_add(1);
         let delay = match self.stage {
             Stage::Starting(since) if now.duration_since(since) < STARTUP => STARTUP_RETRY,
-            stage => {
-                let before = match stage {
-                    Stage::Failing(before) => before,
-                    Stage::Starting(_) | Stage::Following(_) => 0,
-                };
-                self.stage = Stage::Failing(before.saturating_add(1));
-                match before {
-                    0 => self.pace.interval.min(Duration::from_mins(5)),
-                    1 => Duration::from_mins(5),
-                    2 => Duration::from_mins(10),
-                    _ => Duration::from_mins(15),
-                }
+            Stage::Failing => self.retry,
+            Stage::Starting(_) | Stage::Following(_) => {
+                self.stage = Stage::Failing;
+                self.pace.interval.min(self.retry)
             }
         };
         self.due = after(now, delay);
@@ -243,13 +254,13 @@ struct State<Fetch, Tell> {
 }
 
 impl<Fetch: FnMut(Kind) -> Pulled, Tell: FnMut(Event<'_>)> State<Fetch, Tell> {
-    /// Begins at `now`, with the bans of `store`, which another client may have given.
-    fn new(store: Store, pull: Fetch, pace: Pace, tell: Tell, now: Instant) -> Self {
+    /// Begins with the bans of `store`, which another client may have given.
+    fn new(store: Store, pull: Fetch, schedule: Schedule, tell: Tell) -> Self {
         Self {
             pull,
             tell,
             store,
-            schedule: Schedule::new(pace, now),
+            schedule,
             told: false,
         }
     }

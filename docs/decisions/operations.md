@@ -1020,7 +1020,7 @@ Since D88–D90, captures are records in daily JSON-lines files (D89), not go-ft
 - **Amends:** D41, whose parser, store and local expiry are built, with a map by id and D81's merged ranges, and without its mapping of `captcha`. D81, whose skipped entries are, for a CrowdSec source, counted by type and scope. D235, whose `crowdsec_ignored_total` also counts the bans that cannot be read or are too broad, under `ban` and their scope, and whose `crowdsec_changes_total` counts decisions. D242, whose `address.rs` and merged ranges are now `foulwaf-address`.
 - **Revisit when:** the memory of a store near a million bans matters in a sidecar; the set is wanted more often than about once a second; the scopes `Country` and `AS` are wanted.
 
-## D256: The `crowdsec` source of a list, and what a reload does to its bans (amends D41, D81, D232, D235, D242, D253, D254; amended by D261)
+## D256: The `crowdsec` source of a list, and what a reload does to its bans (amends D41, D81, D232, D235, D242, D253, D254; amended by D261, D269)
 
 - **Decision:** the `crowdsec` source of D81 is built, on D254's thread, behind the cargo feature `crowdsec`, which is a default of the agent as `lists-http` is (D244). The user settled on 2026-12-28 the bounds of `interval`, what a reload does to the bans, the key in a file alone, one source a list and the retries; the rest is ours.
   - **Shape:** `crowdsec: <url>` stands where `file: <path>` does, with two keys:
