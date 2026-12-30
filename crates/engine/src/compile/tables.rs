@@ -13,7 +13,7 @@ use regex::bytes::Regex;
 use super::ir::{TemplateId, TransformationChainId};
 use super::regexes::Regexes;
 use crate::seclang::{Macro, Segment, Template, Transformation};
-use crate::transform;
+use crate::transform::{self, Chain};
 
 /// What the compiler interns while it lowers rules; it becomes the program's tables.
 #[derive(Debug, Default)]
@@ -84,11 +84,12 @@ impl Tables {
             .chains
             .iter()
             .map(|chain| {
-                chain
-                    .iter()
-                    .copied()
-                    .filter_map(transform::Transformation::from_parsed)
-                    .collect()
+                let steps = chain.iter().copied();
+                Chain::new(
+                    steps
+                        .filter_map(transform::Transformation::from_parsed)
+                        .collect(),
+                )
             })
             .collect();
         TableParts {
@@ -103,7 +104,7 @@ impl Tables {
 #[derive(Debug)]
 pub(crate) struct TableParts {
     /// `TransformationChainId` indexes this: what each chain runs, in order.
-    pub(crate) chains: Box<[Box<[transform::Transformation]>]>,
+    pub(crate) chains: Box<[Chain]>,
     /// `TemplateId` indexes this.
     pub(crate) templates: Box<[Template]>,
     /// `RegexId` indexes this.

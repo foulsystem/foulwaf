@@ -6,7 +6,7 @@
 //!
 //! The CRS applies the same `t:` chain to the same value in many rules; the cache keeps the first result so that
 //! each (chain, value) pair is transformed once per transaction. It is lazy: a pair is stored when a rule first asks
-//! for it. A rule with `t:none` has an empty chain and does not go through the cache.
+//! for it. A chain that cannot change the value, `t:none` included, does not go through the cache (D268).
 //!
 //! The chain is a [`TransformationChainId`]. The value is a [`ValueId`]: the transaction state
 //! (`crate::state`) gives every value it stores a new one, and a write to `TX` a new one for the key.
@@ -71,10 +71,10 @@ pub(crate) struct TransformCache {
     stored: Vec<Vec<u8>>,
 }
 
-/// The (chain, value) pairs the cache holds before its map grows: the most a table of 128 buckets takes, 7/8 of them.
-/// In gungraun's benchmarks (D112) a CRS request reaches 33 pairs clean at PL1, 47 at PL4, 86 for the attack at PL1
-/// and 117 at PL4: all but the last fit, in one allocation where growing from empty took five or six (D120).
-const PAIRS: usize = 112;
+/// The (chain, value) pairs the cache holds before its map grows: the most a table of 64 buckets takes, 7/8 of them.
+/// In gungraun's benchmarks (D112) a CRS request reaches 10 pairs clean at PL1, 15 at PL4, 23 for the attack at PL1
+/// and 31 at PL4 (D268): all fit, in one allocation where growing from empty takes several (D120).
+const PAIRS: usize = 56;
 
 /// The results the cache stores before its store grows. In gungraun's benchmarks (D112) a CRS request stores 8 clean
 /// at PL1, 11 at PL4, 18 for the attack at PL1 and 22 at PL4: all fit, in one allocation where growing from empty
