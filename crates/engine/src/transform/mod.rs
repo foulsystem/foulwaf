@@ -302,10 +302,10 @@ impl Chain {
         Self { steps, acts_on }
     }
 
-    /// Whether the chain leaves a value alone that holds the bytes `present` gives, which it asks for only when they
-    /// decide. If no step acts on a byte of the value, the first leaves it as it is, so the next reads the same one.
-    pub(crate) fn leaves_alone(&self, present: impl FnOnce() -> ByteSet) -> bool {
-        self.steps.is_empty() || self.acts_on.is_some_and(|bytes| !bytes.meets(present()))
+    /// Whether the chain leaves a value alone that holds the bytes `present`. If no step acts on a byte of the value, the
+    /// first leaves it as it is, so the next reads the same one.
+    pub(crate) fn leaves_alone(&self, present: ByteSet) -> bool {
+        self.acts_on.is_some_and(|bytes| !bytes.meets(present))
     }
 }
 

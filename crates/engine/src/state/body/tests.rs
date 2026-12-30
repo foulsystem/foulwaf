@@ -419,7 +419,11 @@ fn buffers_of_a_part(name: &str, least: usize) -> (usize, usize) {
     ];
     // The content as sent and decoded, the two readings of the file name, the form name, each under the name and
     // under its PHP name when it has one; the two header lines and the charset.
-    let entries: Vec<_> = lists.iter().flat_map(|list| list.iter_with(true)).collect();
+    let entries: Vec<_> = lists
+        .iter()
+        .flat_map(|list| list.lists(true))
+        .flatten()
+        .collect();
     let aliased = entries.iter().any(|entry| &*entry.name != name.as_bytes());
     assert_eq!(entries.len(), if aliased { 13 } else { 8 });
     let stored = distinct(

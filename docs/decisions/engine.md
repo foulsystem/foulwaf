@@ -485,7 +485,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Cost:** a value that matches is searched twice. A value matched by many capturing rules would pay more instructions than before; the CRS requests above do not.
 - **Revisit when:** a profile shows the second search, or a cache of slot tables per regex (one per transaction) is worth its state.
 
-## D120: A match records what it matched without copying it (amends D55, D57, D58; amended by D133, D150, D211)
+## D120: A match records what it matched without copying it (amends D55, D57, D58; amended by D133, D150, D211, D268)
 
 - **Decision:** recording a match (`Collections::record_match`, D57's Matches) allocates only for what the request did not already hold:
   - **`MATCHED_VARS` folds on lookup.** `MATCHED_VARS` leaves D57's keyed lists for a list of its own (`state/matched.rs`), whose matches keep their name as recorded and no lowercased copy. A selector, an exception or a macro that looks `MATCHED_VARS` up lowercases the name of each match it compares, when it compares it (`Filter::keeps` takes the key as a closure it calls at most once); a rule that reads every match folds nothing. The other keyed lists still fold once at insert, as D57 says.
@@ -1362,7 +1362,7 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
 - **Tests (D28):** `compile::tests::needs` compares the sets with the regexes, on random patterns and values, non-UTF-8 included, and on CRS's patterns at paranoia level 4 with the values of its tests; `operator::tests::a_value_that_lacks_a_needed_byte_does_not_reach_the_regex`. The verdicts of CRS's regression requests and of the bodies above, at paranoia levels 1 and 4, are the same bytes before and after.
 - **Revisit when:** a profile of ordinary text has the regexes first again, or CRS's `@rx` stop needing a byte that text lacks.
 
-## D268: Work that a value cannot need is not done for each value (amends D11, D55, D265)
+## D268: Work that a value cannot need is not done for each value (amends D11, D55, D120, D265)
 
 - **Decision:**
   - **`@detectSQLi`.** `detect_sqli` answers "no injection" without calling the crate when the value is empty, is digits alone, or is ASCII letters, digits and `_` with no digit first. Field names, identifiers, booleans and whole numbers are such values.
@@ -1370,22 +1370,25 @@ Scope, data model, compile model and evaluation of the `foulwaf` engine crate. E
   - **The transformations.** Each states the bytes it acts on (`Transformation::acts_on`): `A` to `Z` for `lowercase`, `%` and `+` for `urlDecodeUni`, and so on; `hexEncode`, `length`, `base64Decode` and `sha1` act on any value, the empty one included. The program keeps the union for each chain. A value that holds none of these bytes is not transformed and has no entry in the transform cache: the link reads the value itself, under the key of a chain that left it alone.
 
     No match is lost: without its bytes a transformation gives back the same bytes, borrowed, with Coraza's flag unset, so each step reads what the first did. The steps of `multiMatch` and a value with no identity are transformed as before.
-  - **The bytes of a value** (D265) are kept at the place its id gives, not under a hash, for the first 65,536 ids of a transaction (1 MiB at most); a map keeps those of the later ids and of the values a chain made. The transform cache starts with room for 56 pairs, not 112.
+  - **The bytes of a value** (D265) are kept at the place its id gives, not under a hash, for the first 65,536 ids of a transaction (2 MiB at most); a map keeps those of the later ids and of the values a chain made. The transform cache starts with room for 56 pairs, not 112.
+  - **The work of a link per value.** The bytes of a value are read once per link, and decide both skips: a value that the chain leaves alone and that lacks a byte every match of the `@rx` holds (D265) is passed over before anything is built for a match. With `!`, such a value is a match, so the operator answers. A target with no selector and no exception takes whole lists, without comparing a key.
   - **The deadline** (D85) counts the same two steps for each value, skipped or not.
-- **Amends:** D11, whose seam called the crate for every value; D55, whose chains ran on each value once; D265, whose map kept the bytes of every value.
+- **Amends:** D11, whose seam called the crate for every value; D55, whose chains ran on each value once; D120, whose cache started with room for 112 pairs; D265, whose map kept the bytes of every value.
 - **Because:** 942100 inspects the name and the value of each argument, and was 1.8 ms of the 10 ms of the rules on a form of 560 fields of 100 bytes. The transformations were 23 % of the instructions of that form, and most of them changed nothing.
-- **Measured** (instructions of one request at paranoia level 1, callgrind, aarch64 Linux; each column adds a change to the one before it):
+- **Measured** (instructions of one request at paranoia level 1, callgrind, aarch64 Linux; each column adds a change to the one before it, all against v0.8.0):
 
-  | request | `@detectSQLi` | transformations |
-  | --- | ---: | ---: |
-  | a small GET | -1.9 % | -5.9 % |
-  | 560 fields of 1 byte | -7.2 % | -20.5 % |
-  | 560 fields of 100 bytes | -1.6 % | -7.2 % |
-  | 1,120 fields of 50 bytes | -2.1 % | -8.4 % |
-  | 480 realistic short fields | -3.3 % | -12.7 % |
-  | JSON, 105 KB | -0.8 % | -7.7 % |
-  | 40 fields of sentences | -0.7 % | -3.3 % |
-  | one value of 60,000 bytes | 0 % | -3.7 % |
-- **Tests (D28):** `operator::libinjection::tests` compares with the crate every value of up to two bytes, every one of three bytes of a word, every keyword of the crate's table alone and next to a byte of a word, and random words; `tests/libinjection.rs` compares the seam with C. `transform::tests` checks, on every value of up to two bytes and on random values and chains, that a value without the bytes comes back as it is; `eval::tests::cache` that such a chain is not run.
-- **Rejected:** the same skip with the bytes kept under a hash: a second lookup for each value took back half of the gain.
+  | request | `@detectSQLi` | transformations | per value |
+  | --- | ---: | ---: | ---: |
+  | a GET with three query arguments | -1.9 % | -5.9 % | -13.5 % |
+  | a GET with headers alone (`evaluate.clean_pl1`) | +0.1 % | -0.8 % | -0.4 % |
+  | 560 fields of 1 byte | -7.2 % | -20.5 % | -46.3 % |
+  | 560 fields of 100 bytes | -1.6 % | -7.2 % | -16.0 % |
+  | 1,120 fields of 50 bytes | -2.1 % | -8.4 % | -19.9 % |
+  | 480 realistic short fields | -3.3 % | -12.7 % | -28.6 % |
+  | JSON, 105 KB | -0.8 % | -7.7 % | -20.9 % |
+  | 40 fields of sentences | -0.7 % | -3.3 % | -7.0 % |
+  | one value of 60,000 bytes | 0 % | -3.7 % | -3.7 % |
+- **Tests (D28):** `operator::libinjection::tests` compares with the crate every value of up to two bytes, every one of three bytes of a word, every keyword of the crate's table alone and next to a byte of a word, and random words; `tests/libinjection.rs` compares the seam with C. `transform::tests` checks, on every value of up to two bytes and on random values and chains, that a value without the bytes comes back as it is; `eval::tests::cache` that such a chain is not run. `operator::tests` checks that a value is passed over only without `!`, and `eval::tests::deadline` that one passed over still counts its steps.
+- **Rejected:** the same skip with the bytes kept under a hash: a second lookup for each value took back half of the gain. One selection shared by the links with the same target: it borrows the collections, which the effects of a link write, so it would have to be a list of places with a version of each collection; selecting is now 3.6 M of the 34 M instructions of 560 fields of 1 byte, the most it could save.
+- **Cost:** the bytes of a value take 16 bytes at its id, in steps of 128 ids: against v0.8.0, `just gungraun-diff` counts 3.4 KB more allocated for `evaluate.clean_pl1` (+21 %) and 10 KB more for `attack_pl1` (+34 %), in as many blocks or fewer; the JSON body allocates 38 % less.
 - **Revisit when:** the crate is updated: the tests above say whether one token is still never an injection.
