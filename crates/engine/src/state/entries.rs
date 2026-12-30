@@ -379,19 +379,8 @@ impl<'request> Entries<'request> {
     }
 
     /// The entries, then the aliases when `aliases` is set: what `FindAll`, or a lookup by key, walks.
-    pub(crate) fn iter_with(
-        &self,
-        aliases: bool,
-    ) -> std::iter::Chain<
-        std::slice::Iter<'_, Entry<'request>>,
-        std::slice::Iter<'_, Entry<'request>>,
-    > {
-        let aliases = if aliases {
-            self.aliases.as_slice()
-        } else {
-            &[]
-        };
-        self.entries.iter().chain(aliases)
+    pub(crate) fn lists(&self, aliases: bool) -> [&[Entry<'request>]; 2] {
+        [&self.entries, if aliases { &self.aliases } else { &[] }]
     }
 
     /// The number of entries, without the aliases.

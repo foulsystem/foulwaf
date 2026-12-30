@@ -472,6 +472,9 @@ fn a_value_that_lacks_a_needed_byte_does_not_reach_the_regex() {
         let link = link(Matcher::Rx { rx, needs }, negated, true);
         let mut scratch = Scratch::default();
         let mut bound = link.bind(&env, &mut scratch);
+        // Seen from the bytes alone, `!` leaves the answer to the operator (D268).
+        assert_eq!(bound.rules_out(ByteSet::of(b"xb")), !negated);
+        assert!(!bound.rules_out(ByteSet::of(b"ac")));
         for (value, key, found) in [
             (&b"xb"[..], key(1), false),
             (b"ac", key(2), true),

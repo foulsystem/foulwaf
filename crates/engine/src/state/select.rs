@@ -148,6 +148,11 @@ impl Filter<'_> {
         }
     }
 
+    /// Whether [`Self::keeps`] is true of any key.
+    fn keeps_all(&self) -> bool {
+        self.target.selector.is_none() && self.target.exceptions.is_empty()
+    }
+
     /// Whether the selector takes the key `folded` gives and no exception drops it. `folded` runs only when a
     /// selector or an exception compares it, at most once.
     ///
@@ -267,7 +272,7 @@ impl<'request> Collections<'request> {
     /// The entries of a keyed list, in collection order, each list followed by its aliases when `aliases` is set
     /// (D124): `ARGS` is `ARGS_GET`, its aliases, `ARGS_POST`, its aliases, as Coraza concatenates the two
     /// (`coraza v3.9.0:internal/collections/concat.go:102-127`).
-    fn entries(&self, source: Source, aliases: bool) -> impl Iterator<Item = &Entry<'request>> {
+    fn lists(&self, source: Source, aliases: bool) -> [&[Entry<'request>]; 4] {
         let (first, second) = match source {
             Source::Args => (&self.args_get, Some(&self.args_post)),
             Source::ArgsGet => (&self.args_get, None),
@@ -279,11 +284,10 @@ impl<'request> Collections<'request> {
             Source::PartHeaders => (&self.part_headers, None),
             Source::FilenameCharsets => (&self.filename_charsets, None),
         };
-        first.iter_with(aliases).chain(
-            second
-                .into_iter()
-                .flat_map(move |list| list.iter_with(aliases)),
-        )
+        let [first, first_aliases] = first.lists(aliases);
+        let [second, second_aliases] =
+            second.map_or_else(Default::default, |list| list.lists(aliases));
+        [first, first_aliases, second, second_aliases]
     }
 
     /// `ARGS_COMBINED_SIZE`: the bytes of every GET and POST key and value (`internal/collections/sized.go`).
@@ -322,11 +326,13 @@ impl<'request> Collections<'request> {
             Home::Entries { source, names } => {
                 let folded = fold_key(key);
                 let entry = self
-                    .entries(source, false)
+                    .lists(source, false)
+                    .into_iter()
+                    .flatten()
                     .find(|entry| entry.folded() == &*folded)
                     .or_else(|| {
                         key.is_empty()
-                            .then(|| self.entries(source, false).next())
+                            .then(|| self.lists(source, false).into_iter().flatten().next())
                             .flatten()
                     })?;
                 Some(Cow::Borrowed(if names {
@@ -380,11 +386,11 @@ impl<'request> Collections<'request> {
                 // of all the values skips them (`coraza v3.9.0:internal/collections/map.go:122-215`,
                 // `named.go:109-232`).
                 let aliases = names || target.selector.is_some();
-                push_entries(self.entries(source, aliases), names, &filter, out);
+                push_entries(&self.lists(source, aliases), names, &filter, out);
                 // The joined values of the repeated headers come after the lines, and are not counted
                 // (`coraza v3.9.0:internal/corazawaf/transaction.go:750-775`).
                 if matches!(source, Source::Headers) && !names && !target.count {
-                    push_entries(self.headers_joined.iter(), false, &filter, out);
+                    push_entries(&self.headers_joined.lists(false), false, &filter, out);
                 }
             }
             Home::MatchedVars => {
@@ -465,22 +471,31 @@ impl<'request> Collections<'request> {
 
 /// The entries `filter` keeps: their values, or their keys for a `*_NAMES` variable (the key is the value).
 fn push_entries<'collections, 'request: 'collections>(
-    entries: impl Iterator<Item = &'collections Entry<'request>>,
+    lists: &[&'collections [Entry<'request>]],
     names: bool,
     filter: &Filter<'_>,
     out: &mut Vec<Selected<'collections, 'request>>,
 ) {
-    for entry in entries.filter(|entry| filter.keeps(|| entry.folded())) {
+    let selected = |entry: &'collections Entry<'request>| {
         let (value, id) = if names {
             (entry.name.text(), entry.name_id)
         } else {
             (Text::of(&entry.value), entry.value_id)
         };
-        out.push(Selected {
+        Selected {
             key: entry.name.text(),
             value,
             id: Some(id),
-        });
+        }
+    };
+    for list in lists.iter().filter(|list| !list.is_empty()) {
+        // Most targets name whole lists: the length is known, and no key is compared (D268).
+        if filter.keeps_all() {
+            out.extend(list.iter().map(selected));
+        } else {
+            let kept = list.iter().filter(|entry| filter.keeps(|| entry.folded()));
+            out.extend(kept.map(selected));
+        }
     }
 }
 
@@ -496,5 +511,44 @@ fn push_matched<'collections, 'request: 'collections>(
             value: Text::of(&matched.value),
             id: Some(matched.value_id),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::ir::RegexId;
+
+    /// A target keeps every key, unread, when it has neither a selector nor an exception, counted or not; one of either
+    /// is enough to read them.
+    #[test]
+    fn only_a_bare_target_keeps_every_key() {
+        let key = || Selector::Key("a".into());
+        let regex = || Selector::Regex(RegexId(0));
+        for count in [false, true] {
+            for (selector, exceptions, all) in [
+                (None, vec![], true),
+                (Some(key()), vec![], false),
+                (Some(regex()), vec![], false),
+                (None, vec![key()], false),
+                (None, vec![regex()], false),
+                (Some(regex()), vec![key()], false),
+            ] {
+                let target = Target {
+                    variable: Variable::Args,
+                    count,
+                    selector,
+                    exceptions: exceptions.into(),
+                };
+                let filter = Filter {
+                    target: &target,
+                    regexes: &[],
+                };
+                assert_eq!(filter.keeps_all(), all, "{target:?}");
+                if all {
+                    assert!(filter.keeps(|| -> &[u8] { panic!("read a key") }));
+                }
+            }
+        }
     }
 }

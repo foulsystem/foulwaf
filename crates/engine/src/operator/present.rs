@@ -71,7 +71,7 @@ pub(crate) struct Present {
     others: HashMap<FoldKey, ByteSet, BuildHasherDefault<IdHasher>>,
 }
 
-/// The ids [`Present::stored`] has a place for: 1 MiB of sets at most, however many values the rules write.
+/// The ids [`Present::stored`] has a place for: 2 MiB of sets at most, however many values the rules write.
 const STORED: usize = 65_536;
 
 impl Present {

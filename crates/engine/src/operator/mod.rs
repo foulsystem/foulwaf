@@ -168,6 +168,8 @@ pub(crate) struct Bound<'link> {
     link: &'link Link,
     tables: &'link TableParts,
     operand: Option<&'link [u8]>,
+    /// The sets of bytes each match of an `@rx` meets (D265); none for another operator.
+    needs: &'link [ByteSet],
     folds: &'link mut Folds,
     present: &'link mut Present,
 }
@@ -189,6 +191,10 @@ impl Link {
             link: self,
             tables: env.tables,
             operand: self.matcher.operand(env, operand),
+            needs: match &self.matcher {
+                Matcher::Rx { needs, .. } => needs,
+                _ => &[],
+            },
             folds,
             present,
         }
@@ -201,17 +207,14 @@ impl Bound<'_> {
         self.present.of(key, value)
     }
 
-    /// Whether `value`, which `key` names, lacks a byte that every match of the link's `@rx` holds (D265). A value with no
-    /// key is left to the regex.
-    fn lacks_a_need(&mut self, value: &[u8], key: Option<FoldKey>) -> bool {
-        let (Matcher::Rx { needs, .. }, Some(key)) = (&self.link.matcher, key) else {
-            return false;
-        };
-        if needs.is_empty() {
-            return false;
-        }
-        let present = self.present.of(key, value);
-        !needs.iter().all(|need| need.meets(present))
+    /// Whether the link does not match a value because of the bytes it holds, `present`: it lacks one that every match of
+    /// the `@rx` holds (D265), and no `!` turns that into a match. Then the operator need not run, and captures nothing.
+    pub(crate) fn rules_out(&self, present: ByteSet) -> bool {
+        !self.link.negated && self.lacks_a_need(present)
+    }
+
+    fn lacks_a_need(&self, present: ByteSet) -> bool {
+        !self.needs.iter().all(|need| need.meets(present))
     }
 
     /// Whether the link's operator matches one inspected value, `!` applied.
@@ -233,7 +236,13 @@ impl Bound<'_> {
         captures: &mut Captures,
     ) -> bool {
         let captures = self.link.capture.then_some(captures);
-        let found = !self.lacks_a_need(value, fold)
+        // A value with no key is left to the regex.
+        let lacks = !self.needs.is_empty()
+            && fold.is_some_and(|key| {
+                let present = self.present(key, value);
+                self.lacks_a_need(present)
+            });
+        let found = !lacks
             && self
                 .link
                 .matcher

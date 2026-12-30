@@ -154,7 +154,9 @@ fn collect<'request>(
 /// Hands back `buffer`'s allocation, emptied, as a buffer of `U`, which is `T` with other lifetimes: a type is the
 /// same size whatever it borrows, so the standard library collects in place, and the next link selects or matches
 /// without allocating.
-fn recycle<T, U>(buffer: Vec<T>) -> Vec<U> {
+fn recycle<T, U>(mut buffer: Vec<T>) -> Vec<U> {
+    // Dropped in place: the iterator would move each element out first.
+    buffer.clear();
     buffer.into_iter().filter_map(|_| None).collect()
 }
 
@@ -222,8 +224,12 @@ fn inspect<'request>(
                 chain: None,
                 value: id,
             };
+            let present = bound.present(fold, bytes);
             // A chain that cannot change the value is not run, nor kept by the cache (D268).
-            let changed = if chain.leaves_alone(|| bound.present(fold, bytes)) {
+            let changed = if chain.leaves_alone(present) {
+                if bound.rules_out(present) {
+                    continue;
+                }
                 None
             } else {
                 cache.changed(link.transformations, id, bytes, |bytes| {

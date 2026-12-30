@@ -418,14 +418,20 @@ fn a_name_php_keeps_costs_no_alias() {
     let snap = Snapshot::new();
     let mut c = Collections::new(&snap, &connection(), UniqueId::Absent, limit(1000));
     c.request_line(b"GET", b"/?a=1&b[c]=2", b"HTTP/1.1");
-    assert!(c.args_get.iter_with(true).all(|entry| matches!(
-        entry.name,
-        entries::Name::Own {
-            name: Cow::Borrowed(_),
-            ..
-        }
-    )));
-    assert_eq!(c.args_get.iter_with(true).count(), 2);
+    assert!(
+        c.args_get
+            .lists(true)
+            .into_iter()
+            .flatten()
+            .all(|entry| matches!(
+                entry.name,
+                entries::Name::Own {
+                    name: Cow::Borrowed(_),
+                    ..
+                }
+            ))
+    );
+    assert_eq!(c.args_get.lists(true).into_iter().flatten().count(), 2);
 }
 
 // --- headers and cookies ---

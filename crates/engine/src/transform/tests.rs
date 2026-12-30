@@ -192,7 +192,7 @@ fn only_the_transformations_that_make_a_new_value_act_on_any() {
 #[test]
 fn a_chain_leaves_alone_a_value_that_no_step_acts_on() {
     let leaves = |steps: &[Transformation], value: &[u8]| {
-        Chain::new(steps.into()).leaves_alone(|| ByteSet::of(value))
+        Chain::new(steps.into()).leaves_alone(ByteSet::of(value))
     };
     let chain = [Transformation::UrlDecodeUni, Transformation::Lowercase];
     assert!(leaves(&chain, b"abc"));
@@ -205,7 +205,7 @@ fn a_chain_leaves_alone_a_value_that_no_step_acts_on() {
     ] {
         assert!(!leaves(&steps, b""));
     }
-    assert!(Chain::new(Box::default()).leaves_alone(|| panic!("asked for the bytes")));
+    assert!(Chain::new(Box::default()).leaves_alone(ByteSet::range(0, 0x7F)));
 }
 
 /// Properties over any input (D73): what holds for every value, where the examples above and the oracle's corpus
@@ -300,7 +300,7 @@ mod properties {
                 .collect();
             let chain = Chain::new(steps.into());
             for value in [input, without] {
-                if chain.leaves_alone(|| ByteSet::of(&value)) {
+                if chain.leaves_alone(ByteSet::of(&value)) {
                     for &step in &chain.steps {
                         assert_left_alone(step, &value);
                     }
