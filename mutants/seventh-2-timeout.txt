@@ -1,0 +1,9 @@
+crates/engine/src/state/target.rs:266:49: replace match guard at > 0 with false in split_scheme
+crates/engine/src/state/target.rs:266:49: replace match guard at > 0 with true in split_scheme
+crates/engine/src/state/target.rs:266:52: replace > with < in split_scheme
+crates/engine/src/state/target.rs:266:52: replace > with == in split_scheme
+crates/engine/src/state/target.rs:266:52: replace > with >= in split_scheme
+crates/engine/src/state/xml.rs:701:38: replace > with >= in Name::split
+crates/engine/src/state/xml.rs:707:9: replace Name::space -> &'body[u8] with Vec::leak(Vec::new())
+crates/engine/src/state/xml.rs:707:9: replace Name::space -> &'body[u8] with Vec::leak(vec![0])
+crates/engine/src/state/xml.rs:707:9: replace Name::space -> &'body[u8] with Vec::leak(vec![1])
