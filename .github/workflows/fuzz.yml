@@ -51,7 +51,7 @@ jobs:
           just-version: "1.60.0"
       - run: just toolchains
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       # A failure prints the shrunk case and its seed: add the seed to the test's proptest-regressions/ file.
@@ -117,7 +117,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
       # Each run grows its target's corpus from the last one: a key per run, restored from the newest.
