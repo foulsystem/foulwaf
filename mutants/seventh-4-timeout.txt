@@ -1,7 +1,20 @@
-crates/engine/src/state/multipart/disposition.rs:178:53: replace < with <= in unquote_pairs
-crates/engine/src/state/multipart/disposition.rs:200:40: replace < with <= in percent_decode_lenient
-crates/engine/src/state/multipart/disposition.rs:210:43: replace | with ^ in percent_decode_lenient
-crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![0], Vec::leak(vec![0])))
-crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![0], Vec::leak(vec![1])))
-crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![1], Vec::leak(vec![0])))
-crates/engine/src/state/multipart/media.rs:153:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![0], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![1], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![0], vec![], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![1], vec![0], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![1], vec![], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![0], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![1], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![1], Vec::leak(vec![1])))
+crates/engine/src/state/multipart/media.rs:157:5: replace consume_media_param -> Option<(Vec<u8>, Vec<u8>, &[u8])> with Some((vec![], vec![], Vec::leak(vec![0])))
+crates/engine/src/state/multipart/window.rs:106:22: replace < with == in Window<'body>::peek
+crates/engine/src/state/multipart/window.rs:106:22: replace < with > in Window<'body>::peek
+crates/engine/src/state/multipart/window.rs:140:9: replace Window<'body>::read_slice -> (&'body[u8], Option<Fault>) with (Vec::leak(Vec::new()), None)
+crates/engine/src/state/multipart/window.rs:171:9: replace Window<'body>::read_line -> Result<(&'body[u8], bool), Fault> with Ok((Vec::leak(Vec::new()), true))
+crates/engine/src/state/multipart/window.rs:172:18: replace == with != in Window<'body>::read_line
+crates/engine/src/state/multipart/window.rs:83:9: replace Window<'body>::fill with ()
+crates/engine/src/state/multipart/window.rs:94:9: replace Window<'body>::take_error -> Option<Fault> with None
+crates/engine/src/state/multipart/window.rs:99:35: replace && with || in Window<'body>::peek
+crates/engine/src/state/multipart/window.rs:99:9: replace Window<'body>::peek -> (&'body[u8], Option<Fault>) with (Vec::leak(Vec::new()), None)
+crates/engine/src/state/multipart/window.rs:99:9: replace Window<'body>::peek -> (&'body[u8], Option<Fault>) with (Vec::leak(vec![1]), None)

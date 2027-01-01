@@ -1,37 +1,46 @@
-crates/engine/src/state/multipart/disposition.rs:65:54: replace && with || in has_filename_continuation
-crates/engine/src/state/multipart/header.rs:109:40: replace && with || in trim
-crates/engine/src/state/multipart/header.rs:149:26: replace > with < in read_continued_line
-crates/engine/src/state/multipart/header.rs:149:26: replace > with == in read_continued_line
-crates/engine/src/state/multipart/header.rs:149:26: replace > with >= in read_continued_line
-crates/engine/src/state/multipart/header.rs:152:28: replace match guard first.is_ascii_alphabetic() || *first == b'\n' with false in read_continued_line
-crates/engine/src/state/multipart/header.rs:152:56: replace || with && in read_continued_line
-crates/engine/src/state/multipart/header.rs:153:13: delete match arm [b'\r', b'\n'] in read_continued_line
-crates/engine/src/state/multipart/header.rs:164:26: replace < with <= in read_continued_line
-crates/engine/src/state/multipart/header.rs:164:26: replace < with == in read_continued_line
-crates/engine/src/state/multipart/header.rs:164:26: replace < with > in read_continued_line
-crates/engine/src/state/multipart/header.rs:267:24: replace < with <= in read_header
-crates/engine/src/state/multipart/header.rs:267:24: replace < with == in read_header
-crates/engine/src/state/multipart/header.rs:282:23: replace < with <= in read_header
-crates/engine/src/state/multipart/header.rs:282:23: replace < with == in read_header
-crates/engine/src/state/multipart/header.rs:87:73: replace > with >= in read_line_slice
-crates/engine/src/state/multipart/media.rs:141:26: replace || with && in consume_value
-crates/engine/src/state/multipart/media.rs:79:25: replace < with <= in is_token_char
-crates/engine/src/transform/normalise_path_win.rs:161:5: replace has_trimmable_component -> bool with true
-crates/engine/src/transform/normalise_path_win.rs:162:46: replace && with || in has_trimmable_component
-crates/engine/src/transform/url_decode.rs:25:71: replace | with ^ in url_decode
-crates/engine/src/transform/url_decode.rs:54:9: replace proofs::bounded_and_flagged_as_coraza with ()
-crates/engine/src/transform/url_decode.rs:56:26: replace <= with > in proofs::bounded_and_flagged_as_coraza
-crates/engine/src/transform/url_decode.rs:69:9: replace proofs::hex_nibble_is_the_hex_digits with ()
-crates/engine/src/transform/url_decode.rs:71:13: delete match arm b'0'..= b'9' in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:71:38: replace - with + in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:71:38: replace - with / in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:72:13: delete match arm b'a'..= b'f' in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:72:38: replace - with + in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:72:38: replace - with / in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:72:45: replace + with * in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:72:45: replace + with - in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:73:13: delete match arm b'A'..= b'F' in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:73:38: replace - with + in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:73:38: replace - with / in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:73:45: replace + with * in proofs::hex_nibble_is_the_hex_digits
-crates/engine/src/transform/url_decode.rs:73:45: replace + with - in proofs::hex_nibble_is_the_hex_digits
+crates/engine/src/state/multipart/disposition.rs:182:53: replace < with <= in unquote_pairs
+crates/engine/src/state/multipart/disposition.rs:204:40: replace < with <= in percent_decode_lenient
+crates/engine/src/state/multipart/disposition.rs:214:43: replace | with ^ in percent_decode_lenient
+crates/engine/src/state/multipart/disposition.rs:69:54: replace && with || in has_filename_continuation
+crates/engine/src/state/multipart/header.rs:121:40: replace && with || in trim
+crates/engine/src/state/multipart/header.rs:161:26: replace > with < in read_continued_line
+crates/engine/src/state/multipart/header.rs:161:26: replace > with == in read_continued_line
+crates/engine/src/state/multipart/header.rs:161:26: replace > with >= in read_continued_line
+crates/engine/src/state/multipart/header.rs:164:28: replace match guard first.is_ascii_alphabetic() || *first == b'\n' with false in read_continued_line
+crates/engine/src/state/multipart/header.rs:164:56: replace || with && in read_continued_line
+crates/engine/src/state/multipart/header.rs:165:13: delete match arm [b'\r', b'\n'] in read_continued_line
+crates/engine/src/state/multipart/header.rs:176:26: replace < with <= in read_continued_line
+crates/engine/src/state/multipart/header.rs:176:26: replace < with == in read_continued_line
+crates/engine/src/state/multipart/header.rs:176:26: replace < with > in read_continued_line
+crates/engine/src/state/multipart/header.rs:279:24: replace < with <= in read_header
+crates/engine/src/state/multipart/header.rs:279:24: replace < with == in read_header
+crates/engine/src/state/multipart/header.rs:294:23: replace < with <= in read_header
+crates/engine/src/state/multipart/header.rs:294:23: replace < with == in read_header
+crates/engine/src/state/multipart/header.rs:99:73: replace > with >= in read_line_slice
+crates/engine/src/state/multipart/media.rs:145:26: replace || with && in consume_value
+crates/engine/src/state/multipart/media.rs:175:9: delete match arm b'a'..= b'f' in hex_value
+crates/engine/src/state/multipart/media.rs:176:9: delete match arm b'A'..= b'F' in hex_value
+crates/engine/src/state/multipart/media.rs:200:39: replace | with ^ in percent_hex_unescape
+crates/engine/src/state/multipart/media.rs:83:25: replace < with <= in is_token_char
+crates/engine/src/state/multipart/window.rs:102:14: replace > with == in Window<'body>::peek
+crates/engine/src/state/multipart/window.rs:102:14: replace > with >= in Window<'body>::peek
+crates/engine/src/state/multipart/window.rs:99:31: replace < with <= in Window<'body>::peek
+crates/engine/src/state/multipart/window.rs:99:54: replace < with <= in Window<'body>::peek
+crates/oracle-client/src/lib.rs:44:5: replace assert_transform_parity with ()
+crates/oracle-client/src/lib.rs:66:5: replace assert_score_parity with ()
+crates/oracle-client/src/lib.rs:67:8: delete ! in assert_score_parity
+crates/oracle-client/src/oracle.rs:187:9: replace <impl Drop for Oracle>::drop with ()
+crates/oracle-client/src/oracle.rs:203:43: delete ! in in_ci
+crates/oracle-client/src/oracle.rs:203:5: replace in_ci -> bool with false
+crates/oracle-client/src/oracle.rs:203:5: replace in_ci -> bool with true
+crates/oracle-client/src/oracle.rs:211:5: replace go_available -> bool with false
+crates/oracle-client/src/oracle.rs:211:5: replace go_available -> bool with true
+crates/oracle-client/src/oracle.rs:221:5: replace crs_dir -> Option<PathBuf> with None
+crates/oracle-client/src/oracle.rs:222:62: delete ! in crs_dir
+crates/oracle-client/src/oracle.rs:236:27: delete ! in build_and_spawn
+crates/oracle-client/src/oracle.rs:259:5: replace start -> Result<Option<Mutex<Oracle>>, Error> with Ok(None)
+crates/oracle-client/src/oracle.rs:260:71: delete ! in start
+crates/oracle-client/src/oracle.rs:266:8: delete ! in start
+crates/oracle-client/src/oracle.rs:287:5: replace shared -> Option<MutexGuard<'static, Oracle>> with None
+crates/oracle-client/src/oracle.rs:97:9: replace Oracle::has_crs -> bool with false
+crates/oracle-client/src/oracle.rs:97:9: replace Oracle::has_crs -> bool with true
