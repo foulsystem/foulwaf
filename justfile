@@ -12,9 +12,9 @@ channel := `grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2`
 # The `rust` images of `just musl` and `just gungraun` (D112), pinned by digest (`.github/AGENTS.md`). Renovate moves
 # them in the pull request that moves the channel (`renovate.json5`): with another Rust in the image, rustup would
 # download the channel's in the container, so both recipes refuse it.
-alpine_image := "1.100.1-alpine@sha256:2f8c15e04967a212aa08ed42123f793030e0db65b3d5da840b54cc48ef4bd51b"
+alpine_image := "1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997"
 
-trixie_image := "1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819"
+trixie_image := "1.101.0-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97"
 
 # The one pinned nightly (D72): cargo-fuzz and cargo-careful, which need `-Z` flags. Stable is pinned in
 # rust-toolchain.toml. Speculaire's pin at 397c06bd.
